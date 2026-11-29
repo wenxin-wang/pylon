@@ -27,3 +27,5 @@
    （北京时间）读起。
 5. 工作机：单独一个策略仓库（比如 `agent-policy-work`），装在同一个
    `~/.local/share/agent-policies/` 下；工作相关的记忆、skill、反思产出都进那里。
+6. 以后：日 recap 和周 recap。agent 每天、每周把人做过的工作总结给人看，和反思读同一批
+   会话记录，产出是给人读的总结，不是 PR。要回答的问题见 [README 待定](README.md#待定)。
