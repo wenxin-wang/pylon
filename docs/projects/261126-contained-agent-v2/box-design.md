@@ -129,7 +129,7 @@ traj-record 的 `instances`、`out`：
 - 放在 agent-policy 的 `boxes/<盒子名>.toml`，一个盒子一个文件（11/28）。没有文件的盒子
   只有默认授权。
 - 写的是这个盒子的授权：SSH 目标、GitHub 令牌的范围、设备、网络放行、共享路径等，具体
-  的键迁到各节时定。设备只写 `gpu` 这类名字，实际路径由 `box-manager` 在主机上查。暂不做
+  的键迁到各节时定。设备只写 `kvm` 这类名字，实际路径由 `box-manager` 在主机上查。暂不做
   共用授权，每个盒子把授权直接写在自己的文件里，真要复用时再加一种共用文件。
 - 格式是 TOML，用 Python 标准库的 `tomllib` 读。严格校验：未知的键、类型不对都报错。
   校验代码在 pylon，主机上和 CI 里用的是同一份。
@@ -237,11 +237,52 @@ agent-policy 里另有一个 CI workflow：checkout 公开的 pylon，跑同一�
 - 慢：要等 PR 合并，再等最多一分钟的定时器。临时用一下的授权要提两个 PR，一个加、一个撤。
   以后有了审批通道，可以再加限时的临时授权。
 - skills 模块要知道 `box-manager`。
-- 撤销收不干净，直到重建盒子。设备也一样，迁“设备”一节时细说。
+- 撤销收不干净，直到重建盒子。设备也一样。
 
 还没测：uraj 实测时盒子由 `contained-podman` 起，进的是它的 user namespace；改成
 `box-manager` 自己调 Podman 后，入口换成 rootless Podman 自己的 user namespace，按理是
 同一个，第 3 步做原型时测。
+
+## 设备
+
+- GPU 每个盒子默认就有（11/29）：每个 `/dev/dri/renderD*`，加上 Mesa 找设备要读的
+  `/sys/dev/char` 和这个设备自己的 `/sys/devices/...` 目录，只读。不给
+  `/dev/dri/card*`、debugfs 和可写的 sysfs。
+- 其余设备（例如 `/dev/kvm`）按盒子写进策略。运行中加、撤和挂载一样，见“运行中改授权”；
+  撤销时把目标处的占位文件一起删掉。
+- 盒子里的进程带上主机用户的附加组，内核按主机上的组检查设备权限：主机用户没有的权限，
+  盒子里也没有。
+- KVM 等 Guix system 那部分迁进 pylon 后再开（11/29），到时在主机配置里把用户加进 `kvm`
+  组。在那之前，策略里写了 `kvm` 而主机用户打不开，`box-manager` 报错，不默默跳过。
+- 资源上限（11/29）：每个盒子用同一组内存、CPU、进程数上限，数值第 3 步实测后定；策略里
+  暂不加键，哪个盒子不够用了再加。做法：`box-manager` 以普通用户身份在 `/sys/fs/cgroup`
+  下建子 cgroup，开 `cpu`、`memory`、`pids` 控制器，用 `--cgroup-parent` 交给 Podman。
+- 真实 USB 设备现在不设计。用 adb 连网络上的 Android 容器算网络授权，不算设备。
+
+为什么：
+
+- GPU 默认给：大多数盒子都要用浏览器，没有 render node 时浏览器退回软件渲染
+  （SwiftShader）。v1 也是每个会话都给，不能关。
+- 不用 root 就够：uraj 实测（[devices-measure-20261115][devices-measure]），运行中挂进
+  render node，盒子里读出了驱动版本；附加组带进了盒子；agent 自己 `mknod` 失败。
+- KVM 晚开：用户进了 `kvm` 组，这个用户在主机上的所有进程都能用 KVM，不只是盒子；主机
+  配置还在 uraj，先不改。
+
+代价：
+
+- 任何盒子里的 agent，包括被提示注入的，都能向 GPU 驱动发 ioctl、提交 GPU 任务：内核的
+  攻击面变大，任务卡死时可能影响桌面。单用户主机上接受。
+- 大的构建可能撞上限而失败，要调默认值，或者给那个盒子加键。
+
+还没测：
+
+- Mesa 实际用 GPU，实测只发了 ioctl；KVM 真正起虚拟机。
+- 附加组怎么带：uraj 经 Podman 的远程 API 起盒子，`--group-add keep-groups` 不支持，用的是
+  crun 的 annotation `run.oci.keep_original_groups=1`。`box-manager` 直接调 `podman`，
+  按理 `--group-add keep-groups` 也行。
+- 资源上限的做法：依据是 Guix 的 rootless Podman 服务让 `cgroup` 组拥有
+  `/sys/fs/cgroup`（[Guix 手册][guix-podman]），没在主机上看过；Podman 上游也说，不经
+  systemd 的 rootless cgroupfs 要手动配好权限（[podman#21578][podman-cgroupfs]）。
 
 [uraj-v2]: https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/README.md
 [box-prototype]: https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/box-prototype-design-20261115.md
@@ -251,3 +292,6 @@ agent-policy 里另有一个 CI workflow：checkout 公开的 pylon，跑同一�
 [fedora-passt]: https://bodhi.fedoraproject.org/updates/FEDORA-2026-a9cb0876bc
 [pesto-man]: https://www.mankier.com/1/pesto
 [podman-pesto]: https://github.com/podman-container-tools/podman/pull/28478
+[devices-measure]: https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/devices-measure-20261115.md
+[guix-podman]: https://guix.gnu.org/manual/devel/en/html_node/Miscellaneous-Services.html
+[podman-cgroupfs]: https://github.com/podman-container-tools/podman/discussions/21578
