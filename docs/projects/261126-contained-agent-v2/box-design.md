@@ -433,7 +433,14 @@ workflow，不能靠保护 `main` 阻止它。已有决定是：有 secrets 的�
 environment，要求人审批，或只允许受保护的 `main` 使用；不放任意分支可用的仓库级 secrets。
 GitHub 的 [Actions 安全说明][github-actions-security]也把仓库写权限视为能读仓库 secrets。
 
-这个办法有套餐前提：[GitHub 文档][github-environments]说明，免费账号的私有仓库不能用
+不给 Workflows 权限，不等于可以改 CI、提 PR 而只把合并留给人。本地编辑不需要 GitHub
+权限，但把新建或修改的 `.github/workflows/` 文件推上 PR 分支也需要这项权限；GitHub 的
+[文件写入接口][github-contents]和[更新分支引用接口][github-refs]列出了这项额外权限。
+若要去掉权限，可由 agent 交补丁、人发布，或从有相应权限的 fork 提 PR；具体路径仍待
+选择。只禁写 workflow 也不能保证 secrets 对 agent 不可见：已有 CI 可能执行 agent 可改的
+构建或测试脚本，若这些任务拿到 secrets，同样能把它们带出去。
+
+environment 保护有套餐前提：[GitHub 文档][github-environments]说明，免费账号的私有仓库不能用
 environment secrets；Pro 的私有仓库能限部署分支，但 required reviewers 仍只对公开仓库
 提供。启用 App 前须逐仓库确认保护可用；不满足的仓库，怎样处理 secrets 再给写权限，
 仍是待定项，不能照搬“放进 environment 就安全”。限制部署分支还须核对 workflow 执行的
@@ -447,7 +454,24 @@ environment secrets；Pro 的私有仓库能限部署分支，但 required revie
 能访问全部仓库；不能据此认为它能任意 fork 上游项目。
 
 uraj 曾给 `world` 建议机器账号 token；11/26 已定用 App、不用机器人账号，因此这部分不
-原样迁入。对未安装 App 的上游怎样 fork、提 PR，仍待讨论；不退回人的 token 来绕过。
+原样迁入。11/30 人希望自动 fork、开 issue、提 PR，不希望逐次人工 fork；若实现过于复杂，
+可以暂缓。开 issue 不需要先 fork，[issue 接口][github-issues]允许有读取权限的用户创建
+issue，但凭据仍须能在该仓库操作，给安装令牌加 Issues 权限不能扩大安装范围。
+
+候选（未决定）：自己的仓库继续用 App；对外贡献增加专用机器账号，只给 `public_repo`
+scope 的 classic PAT，不给账号人的仓库写权限。GitHub 的 [scope 说明][github-scopes]把
+`public_repo` 限在公开仓库；若要修改 fork 的 workflow，另外需要 `workflow`。
+[PAT 文档][github-pats]目前把向非成员的公开仓库贡献列为 fine-grained PAT 的限制，不能
+直接认为换成 fine-grained 就能覆盖这些操作。
+
+这个候选使用普通用户身份，agent 可通过常规 Git 和 gh 完成公开项目的 fork、推分支、提
+PR、开 issue，无需每次由人 fork。只把人的 token 缩到 `public_repo` 仍会覆盖人有写权限的
+公开仓库，并把操作记在人身上；独立账号才把这部分身份和人的批准分开。成本是人一次性
+创建账号和 PAT，并管理到期、撤销；PAT 没有安装令牌的每盒仓库限制和一小时自动过期，
+仍可在任意公开项目发言。这是需要人选择的权限边界，不能直接套用 App 的授权承诺。
+
+建议采用这个候选，实际权限和工具行为仍需实测；它会改变“不用机器人账号”的决定，
+仍待人选择。
 
 ### 还没实测
 
@@ -488,3 +512,8 @@ uraj 曾给 `world` 建议机器账号 token；11/26 已定用 App、不用机�
 [github-actions-security]: https://docs.github.com/en/actions/reference/security/secure-use
 [github-environments]: https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments
 [github-forks]: https://docs.github.com/en/rest/repos/forks#create-a-fork
+[github-contents]: https://docs.github.com/en/rest/repos/contents#create-or-update-file-contents
+[github-refs]: https://docs.github.com/en/rest/git/refs#update-a-reference
+[github-issues]: https://docs.github.com/en/rest/issues/issues#create-an-issue
+[github-scopes]: https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/scopes-for-oauth-apps
+[github-pats]: https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens
