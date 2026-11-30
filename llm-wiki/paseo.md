@@ -1,5 +1,5 @@
 ---
-description: Paseo behaviours that surprised agents: worktree base, file paths, fork, MCP tools, API auth
+description: Paseo behaviours: worktrees, file paths, fork, connected hosts, terminal activity, MCP/API auth
 category: agents
 sources:
   - https://github.com/getpaseo/paseo/releases/tag/v0.17.3
@@ -28,6 +28,11 @@ sources:
   - https://github.com/getpaseo/paseo/blob/v0.15.4/packages/server/src/server/agent/providers/opencode/v2/capabilities.ts
   - https://github.com/getpaseo/paseo/blob/v0.15.4/public-docs/mcp.md
   - https://github.com/getpaseo/paseo/blob/v0.15.4/public-docs/orchestration.md
+  - https://github.com/getpaseo/paseo/blob/v0.18.1/public-docs/orchestration.md
+  - https://github.com/getpaseo/paseo/blob/v0.18.1/packages/server/src/server/bootstrap.ts#L229-L248
+  - https://github.com/getpaseo/paseo/blob/v0.18.1/docs/terminal-activity.md
+  - https://github.com/getpaseo/paseo/blob/v0.18.1/docs/connected-hosts.md
+  - https://github.com/getpaseo/paseo/blob/v0.18.1/packages/server/src/server/agent/providers/codex-app-server-agent.ts#L2829-L2851
   - https://github.com/getpaseo/paseo/blob/v0.15.4/docs/permissions.md#L32-L55
   - https://github.com/getpaseo/paseo/blob/v0.15.4/packages/server/src/server/agent/tools/paseo-tools.ts#L873-L893
   - https://github.com/getpaseo/paseo/blob/v0.15.4/packages/server/src/server/agent/tools/paseo-tools.ts#L1589-L1660
@@ -40,7 +45,7 @@ sources:
   - https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/paseo/daemon-guide.md
   - https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/contained-agent/container-guide.md
   - https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/paseo-connected-hosts-review-20261115.md
-checked: 2026-11-27
+checked: 2026-11-30
 ---
 
 # Paseo
@@ -50,7 +55,10 @@ Claude Code and Codex agents. Checked against source at v0.15.4 (2026-11-10, the
 deployed version) and v0.17.3 (2026-11-23 01:46 UTC+8); each fact holds in both unless
 noted. v0.17.4 followed on 2026-11-24 and does not touch the checked code paths beyond
 small refactors. Links below point at the v0.15.4 tag, except the fork section,
-rechecked at v0.17.6 (2026-11-27). What uraj does around Paseo
+rechecked at v0.17.6 (2026-11-27), and terminal activity, checked at v0.18.1
+(2026-11-30). Connected-host hop semantics and CLI independence from MCP were also
+rechecked in the v0.18.1 docs; other sections were not rechecked for that version.
+What uraj does around Paseo
 (daemon container, broker, mounts) is in uraj's own docs, linked where needed.
 
 ## New worktrees from the app start from origin, not local main
@@ -159,7 +167,10 @@ rechecked at v0.17.6 (2026-11-27). What uraj does around Paseo
   [changelog](https://github.com/getpaseo/paseo/blob/v0.15.4/CHANGELOG.md#L198-L213)).
 - One hop only: a routed session cannot select a second hop, and saving a host grants no
   reverse access (same doc). The app skips discovery on hosts it already reaches by a
-  routed connection.
+  routed connection. The hop is A → B; the app's connection to A, including via relay,
+  does not consume it. This is not by itself a barrier between B and another host:
+  their network/socket access and saved registrations still matter
+  ([v0.18.1 doc](https://github.com/getpaseo/paseo/blob/v0.18.1/docs/connected-hosts.md)).
 - uraj's detailed review of the routing and authority model:
   [paseo-connected-hosts-review](https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/paseo-connected-hosts-review-20261115.md).
 
@@ -210,6 +221,30 @@ rechecked at v0.17.6 (2026-11-27). What uraj does around Paseo
   `create_agent`, `send_agent_prompt`) removes tools from the catalog; upstream says
   this "is not a security boundary for an agent that can access the host through a
   shell" (mcp.md).
+
+## Terminal activity needs TCP and installed hooks, independently of MCP
+
+- At v0.18.1, `createTerminalActivityUrl` and `createAgentMcpBaseUrl` return null for
+  non-TCP listeners. A unix-only daemon therefore has no terminal activity callback
+  URL ([bootstrap.ts](https://github.com/getpaseo/paseo/blob/v0.18.1/packages/server/src/server/bootstrap.ts#L229-L248)).
+- In a Paseo terminal, provider hooks run `paseo hooks` and POST activity to the local
+  `/api/terminal-activity` endpoint. This drives terminal dots and finished notifications;
+  the generated hooks no-op without `PASEO_TERMINAL_ID`, even when installed
+  ([terminal-activity.md](https://github.com/getpaseo/paseo/blob/v0.18.1/docs/terminal-activity.md)).
+- Agents launched directly by Paseo have their own status path. Its Codex provider
+  consumes app-server `turn/started` and `turn/completed` notifications
+  ([provider](https://github.com/getpaseo/paseo/blob/v0.18.1/packages/server/src/server/agent/providers/codex-app-server-agent.ts#L2829-L2851)).
+  A managed agent's working status does not verify terminal hooks; missing terminal
+  variables in that session do not establish the host daemon's hook setting either.
+- Hook installation is opt-in: `daemon.enableTerminalAgentHooks` defaults to false.
+  It writes provider configs in the daemon user's home, preserving unrelated hooks.
+  Install/report failures silently leave activity unavailable, without preventing daemon
+  startup. Verify actual transitions, not just that the daemon and terminal start
+  (same doc).
+- The orchestration CLI does not require MCP tool injection
+  ([orchestration.md](https://github.com/getpaseo/paseo/blob/v0.18.1/public-docs/orchestration.md)).
+  Using a CLI skill does not remove the TCP/hook requirements for terminal activity.
+  These are separate features. Checked from source/docs, not run.
 
 ## Permission popups on the phone
 

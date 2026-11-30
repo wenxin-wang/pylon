@@ -1,6 +1,6 @@
 # contained-agent-v2 进度
 
-状态：进行中：按节迁设计，边迁边讨论。下一节：Paseo 接盒子（路线 C）。
+状态：进行中：按节迁设计，边迁边讨论。下一节：agent 的 GitHub 身份。
 
 当前：第 1 步。
 
@@ -9,13 +9,15 @@ uraj 里已做完的原型和实测（11/15）见 README 的“文档”一节�
 
 1. 迁设计并讨论：把 uraj 的 [v2 README][uraj-v2] 按节迁进 [box-design](box-design.md)，
    一节一个 PR，迁到哪节就讨论哪节。进行中。已迁：盒子怎么起、网络、文件怎么进盒子、
-   访问盒子里的服务、盒子策略、运行中改授权、设备。还剩：Paseo 接盒子
-   （路线 C）、agent 的 GitHub 身份、建盒子和删盒子、不用 Paseo 时怎么进盒子。已知的坑
+   访问盒子里的服务、盒子策略、运行中改授权、设备、Paseo 接盒子（路线 C）。还剩：
+   agent 的 GitHub 身份、建盒子和删盒子、不用 Paseo 时怎么进盒子。已知的坑
    见 [step-1-handoff](step-1-handoff.md)。讨论特权执行器时，一并讨论
    [审计日志是否需要、怎么做](README.md#待定)。
 2. 盒子边界清单：列出 v1 agent 容器的挂载、synthetic HOME、凭据和设备，逐项决定在盒子里
    怎么实现。
    一并讨论[同盒内不同 session 怎样复用构建缓存](README.md#待定)，用真实构建验证效果。
-3. agent 进盒子：按路线 C 在盒子里起 agent。
+3. agent 进盒子：按路线 C 在盒子里起 agent。必验项见
+   [box-design 的“实测和第 3 步的验收”](box-design.md#实测和第-3-步的验收)，包括 Paseo
+   终端里手动启动 coding agent 的状态点和完成通知、手机经互联网实际走 relay。
 
 [uraj-v2]: https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/README.md

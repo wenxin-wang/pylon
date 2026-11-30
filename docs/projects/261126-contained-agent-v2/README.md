@@ -102,17 +102,12 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   `podman system service` 的用户级 Shepherd 服务，v1 要它是因为 Paseo broker 的
   user namespace 里用不了 subordinate ID）。少一个服务和一个 socket。没测过的一处见
   [box-design](box-design.md) 的“运行中改授权”。
-- 11/27：盒子里的 session 不经 Paseo broker（v1 里主机 daemon 经它在主机上用
-  contained-agent 起 agent）：盒子里的 daemon 直接起 agent，盒子本身就是沙箱。broker
-  在 v2 稳定后和 v1 一起退役，不迁进 pylon；它的共用 SSH agent 在迁 SSH 那一节时另定。
-- 11/27：v1 退役后不留 host 层（agent 直接跑在主机上的那一档）：主机的 Paseo daemon 不配
-  provider，只连各盒子。以后有要主机权限的需求，起一个带特权的盒子；现在还没有这种需求。
-- 11/27：v1 退役后，主机的 Paseo daemon 仍关在 Guix 容器里，只挂 `~/.paseo` 和放盒子
-  socket 的目录。它不起 agent、不放项目，经 unix socket 连各盒子的 daemon；登记盒子是
-  盒子管理服务调 `paseo host add`，daemon 不用反过来找盒子管理服务。还关着，是因为它
-  仍能在主机上开终端、跑 git（在 app 里随便打开一个主机目录就行），经 relay 配对的 app
-  等于拿到主机上人的 shell。代价：沿用 v1 的容器服务。维护嫌麻烦时可以改成不关，代价是
-  app 和 daemon 自身的缺陷都直通主机。
+- 11/27：盒子 daemon 直接起 agent，主机 daemon 不跑 agent，仍关在 Guix 容器里，经
+  connected hosts 连各盒子；v2 稳定后 v1 和 broker 一起退役。见
+  [box-design 的“Paseo 接盒子（路线 C）”](box-design.md#paseo-接盒子路线-c)。
+- 11/30：Paseo 终端里手动启动 coding agent 的状态点和完成通知必须保留，盒子 daemon
+  用回环 TCP 加 socat，开启终端 agent hooks；agent 可以用 CLI 配合 skill，不要求 MCP
+  工具注入。见 [box-design 的“终端状态必须保留”](box-design.md#终端状态必须保留)。
 - 11/27：仓库默认在盒子里 clone，超大的、要用自己的工具管理的仓库另想办法；worktree 用
   盒子里 Paseo 建的。推翻 uraj 11/15 的 reflink 拷贝和“不放 Paseo 的 worktree 根目录”，
   见 [box-design](box-design.md) 的“文件怎么进盒子”。
