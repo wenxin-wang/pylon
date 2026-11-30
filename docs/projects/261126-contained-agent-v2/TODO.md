@@ -17,7 +17,7 @@ uraj 里已做完的原型和实测（11/15）见 README 的“文档”一节�
    怎么实现。
    一并讨论[同盒内不同 session 怎样复用构建缓存](README.md#待定)，用真实构建验证效果。
 3. agent 进盒子：按路线 C 在盒子里起 agent。必验项见
-   [box-design 的“实测和第 3 步的验收”](box-design.md#实测和第-3-步的验收)，包括 Paseo
-   终端里手动启动 coding agent 的状态点和完成通知、手机经互联网实际走 relay。
+   [box-design 的“实测和第 3 步的验收”](box-design.md#实测和第-3-步的验收)，包括直接监听
+   unix socket、CLI 操作、Paseo 直接启动的 agent 状态和完成通知、手机经互联网实际走 relay。
 
 [uraj-v2]: https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/README.md

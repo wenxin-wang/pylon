@@ -105,9 +105,9 @@ traj-record 的 `instances`、`out`：
   - pesto：passt 带的客户端，能在运行中给 pasta 增删端口转发。`box-manager` 起盒子时给
     盒子的 pasta 传 `-c <控制 socket>`，开转发就是 `pesto -A -t 127.0.0.1/<端口>`，
     关掉用 `-D`。盒子里和主机上都不用多跑进程。
-  - socat：盒子里用 socat 把端口转成 `/run/box/` 下的 unix socket，和路线 C 暴露
-    `paseo.sock` 一样；`box-manager` 在主机上把它接到回环端口。代价：每个转发在盒子里有
-    一个 socat 进程，`box-manager` 要为每个端口跑一个回环 TCP 到 unix socket 的转接。
+  - socat：盒子里用 socat 把端口转成 `/run/box/` 下的 unix socket；`box-manager` 在主机上
+    把它接到回环端口。代价：每个转发在盒子里有一个 socat 进程，`box-manager` 要为每个
+    端口跑一个回环 TCP 到 unix socket 的转接。
 - 以后再做：按 `*.localhost` 分发 HTTP 的反向代理；从别的机器访问。
 
 为什么：
@@ -297,43 +297,39 @@ app 只和主机 daemon 配对（11/15）。盒子里的 daemon 直接起 agent�
 
 ### 连接和身份
 
-- 盒子 daemon 监听本盒的 `127.0.0.1:6767`，盒子里的 socat 把它转成
-  `/run/box/paseo.sock`，主机 daemon 经这个 unix socket 连接。`/run/box/` 每盒独立，
-  主机 daemon 看得到各盒子的 socket，每个盒子只看得到自己的。
+- 盒子 daemon 直接监听 `/run/box/paseo.sock`，主机 daemon 经这个 unix socket 连接
+  （11/30）。`/run/box/` 每盒独立，主机 daemon 看得到各盒子的 socket，每个盒子只看得到
+  自己的。
 - 盒子 daemon 关 relay、不设密码。unix socket 连接不支持密码，访问控制靠 socket 和
-  所在目录的权限；回环 TCP 只在本盒的网络 namespace 里，不发布到主机。
+  所在目录的权限。
 - 盒子管理服务调 `paseo host add` 在主机 daemon 登记盒子，`sourceKey` 用盒子名来保证
   重复登记不多建一份；删盒子时 `host rm` 注销。盒子在 app 里是单独的 host，名字用盒子名，
   新建 workspace 时选这个 host（11/15 接受）。
 - 重建盒子保留 `$PASEO_HOME`，包括 `server-id`、会话状态和 worktree；启动新 daemon 前
   删旧的 `paseo.pid`。主机 daemon 按 `server-id` 认出同一个盒子，PID 锁不删会把新进程
   当成旧 daemon，直接退出。
-- 互联网访问的路径是：手机或桌面 app → relay → 主机 daemon → unix socket → socat →
+- 互联网访问的路径是：手机或桌面 app → relay → 主机 daemon → unix socket →
   盒子 daemon。app 到主机 daemon 经 relay 端到端加密，主机 daemon 看得到明文。
   connected hosts 的“一跳”指主机 daemon 到盒子 daemon；app 经 relay 连主机不算这一跳，
   所以不妨碍从互联网访问。限制的是到了盒子 daemon 后不能再转到下一个 daemon。
 
-### 终端状态必须保留
+### agent 的状态和工具
 
-在 Paseo 终端里手动启动 coding agent 时，运行中、等待输入、完成的状态点和完成通知必须
-保留（11/30）。因此沿用盒子内回环 TCP 加 socat，不改成只监听 unix socket。
+人只需要 Paseo 直接启动的 agent，不需要在 Paseo 终端里手动启动 coding agent（11/30）。
+这些 agent 的运行中、等待输入、完成状态和完成通知必须保留；状态来自 provider 的接入，
+例如 Codex provider 处理 app-server 的 `turn/started`、`turn/completed` 事件，见
+[provider 源码][paseo-codex-provider]。
 
-上游的 `createTerminalActivityUrl` 只为 TCP 监听生成回调地址。终端里的 provider hook
-用 `paseo hooks` 向本盒 daemon 的 `/api/terminal-activity` 报告状态，再由 daemon 发给
-app。只监听 unix socket 不会生成回调地址，终端状态就丢了；这和由 Paseo 直接启动的
-agent 自己的状态显示是两条路径。依据见上游的 [bootstrap.ts][paseo-bootstrap] 和
+终端里手动启动的 agent 另靠 hook 向本盒 daemon 的 `/api/terminal-activity` 报告状态，
+`createTerminalActivityUrl` 只为 TCP 监听生成回调地址。这条路径这次不需要，因此盒子
+daemon 直接监听 unix socket，不启用 `daemon.enableTerminalAgentHooks`，也不用为了它
+增加回环 TCP 监听和 socat。依据见上游的 [bootstrap.ts][paseo-bootstrap] 和
 [终端活动文档][terminal-activity]（11/30 核对 v0.18.1）。
 
-盒子 daemon 要开启 `daemon.enableTerminalAgentHooks`，让 Paseo 在盒子的 agent 配置里
-安装 hook；上游默认关闭。已有的其他 hook 要保留。安装失败不会阻止 daemon 启动，所以
-不能用“daemon 启动成功”代替状态显示的验证。
-
-agent 创建 workspace、管理 agent 可以用 `paseo` CLI 配合 skill，不要求开启 MCP 工具
+agent 创建 workspace、管理 agent 用 `paseo` CLI 配合 skill，不依赖 MCP 工具
 注入；上游的 [orchestration 文档][paseo-orchestration] 也明确 CLI 不依赖它。CLI 显式传
-`--host` 指向本盒 daemon。TCP 监听是保留终端状态的需要，和是否注入 MCP 分开。
-
-代价：每个盒子多一个 socat 进程，它挂了，主机就连不上这个盒子；维护盒子服务时要连它
-一起照管。
+`--host unix:///run/box/paseo.sock` 指向本盒 daemon。只监听 unix socket 也不会给 agent
+生成 Paseo MCP 的 URL；这次接受这个限制。
 
 ### 权限边界
 
@@ -358,13 +354,15 @@ uraj 的 [路线 C 原型][route-c-measure] 用 Paseo 0.15.4 验证了 TCP 加 s
 盒子、重建后连回同一 `server-id`，以及桌面 app 里的 host 发现、workspace、终端、文件和
 diff。测试主机 daemon 开了 relay，但记录没有确认 app 实际经 relay 还是本机直连。
 原型没装 coding agent 和凭据，也没同时跑嵌套 Podman。
+直接监听挂到主机上的 unix socket 还没测，原型的 TCP 加 socat 不能代替这一项验证。
 
 第 3 步必须验证：
 
+- 盒子 daemon 直接监听 `/run/box/paseo.sock`，主机 daemon 经挂出来的 socket 连接，
+  盒子内 CLI 显式传 `--host` 能创建 workspace、管理 agent。
 - 盒子里同时运行 Paseo daemon、真实 coding agent 和嵌套 Podman。
-- 在 Paseo 终端里手动启动 Claude Code、Codex，检查 hook 安装和状态上报，确认运行中、
-  等待输入、完成状态经主机 daemon 显示到桌面和手机 app，完成通知能收到。不能只测
-  Paseo 直接启动的 agent，也不能把终端能打开当成通过。
+- 由 Paseo 直接启动 Claude Code、Codex，确认运行中、等待输入、完成状态经主机 daemon
+  显示到桌面和手机 app，完成通知能收到。不能把 daemon 启动或终端能打开当成通过。
 - 手机经互联网、确认实际走 relay，发现盒子 host、打开 workspace 和终端、收发 agent
   消息和权限请求；同时核对权限请求的手机显示。
 - 手机推送登记到盒子 host，并能由盒子 daemon 经公网直接发出；原型没测推送。
@@ -388,3 +386,4 @@ diff。测试主机 daemon 开了 relay，但记录没有确认 app 实际经 re
 [terminal-activity]: https://github.com/getpaseo/paseo/blob/v0.18.1/docs/terminal-activity.md
 [paseo-orchestration]: https://github.com/getpaseo/paseo/blob/v0.18.1/public-docs/orchestration.md
 [connected-hosts]: https://github.com/getpaseo/paseo/blob/v0.18.1/docs/connected-hosts.md
+[paseo-codex-provider]: https://github.com/getpaseo/paseo/blob/v0.18.1/packages/server/src/server/agent/providers/codex-app-server-agent.ts#L2829-L2851

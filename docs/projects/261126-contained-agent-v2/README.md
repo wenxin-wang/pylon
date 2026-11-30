@@ -105,9 +105,9 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
 - 11/27：盒子 daemon 直接起 agent，主机 daemon 不跑 agent，仍关在 Guix 容器里，经
   connected hosts 连各盒子；v2 稳定后 v1 和 broker 一起退役。见
   [box-design 的“Paseo 接盒子（路线 C）”](box-design.md#paseo-接盒子路线-c)。
-- 11/30：Paseo 终端里手动启动 coding agent 的状态点和完成通知必须保留，盒子 daemon
-  用回环 TCP 加 socat，开启终端 agent hooks；agent 可以用 CLI 配合 skill，不要求 MCP
-  工具注入。见 [box-design 的“终端状态必须保留”](box-design.md#终端状态必须保留)。
+- 11/30：只需要 Paseo 直接启动的 agent，保留它们的状态和完成通知；盒子 daemon 直接
+  监听 unix socket，agent 用 CLI 配合 skill，不依赖 Paseo MCP 注入，不启用终端 agent
+  hooks。见 [box-design 的“agent 的状态和工具”](box-design.md#agent-的状态和工具)。
 - 11/27：仓库默认在盒子里 clone，超大的、要用自己的工具管理的仓库另想办法；worktree 用
   盒子里 Paseo 建的。推翻 uraj 11/15 的 reflink 拷贝和“不放 Paseo 的 worktree 根目录”，
   见 [box-design](box-design.md) 的“文件怎么进盒子”。
