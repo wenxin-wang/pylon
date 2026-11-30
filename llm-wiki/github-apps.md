@@ -166,3 +166,5 @@ Account setup and periodic PAT replacement are additional operational work.
 
 These are documentation checks, not live App integration tests. Test API and gh
 operations with the actual permissions and repository rules before relying on them.
+For private-repository alternatives and the distinction between reserving merge
+rights and requiring approval records, see [forge-permissions](forge-permissions.md).

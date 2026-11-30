@@ -92,17 +92,22 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   再选择把 secrets 移到盒子不能写的部署仓库或宿主，或升级后限制部署分支。建议先检查实际
   仓库，不为尚未出现的 CI 需求扩大权限。见
   [box-design](box-design.md#main-和-actions-secrets)。
-- **支持 ruleset 的仓库怎样保证人工批准。** 普通“一次批准”可以由有写权限的 App 满足；
-  同盒的公开贡献账号可先 fork、提 PR，再由 App 批准和合并，不需要绕过 ruleset。这条路径
-  是按官方权限规则作出的推断，尚未实测。A：所有文件（包括 CODEOWNERS 自身）只指定人
-  或纯人工团队为代码所有者，开启必审，并在新提交改变 diff 时取消旧批准；需逐仓库配置，
-  但能把批准绑定到人。B：保留当前普通批准规则，以行为规则要求 agent 不合并；配置较少，
-  但 GitHub 不技术性保证人工批准。建议 A，仍待人决定。仅限制 secrets 给受保护 `main`
-  使用，也不能替代这道人工边界。见 [box-design](box-design.md#main-和-actions-secrets)。
 - **特权执行器的审计日志是否需要、怎么做。** 候选是由宿主执行器写 agent 不可修改的
   日志，记录请求者、内容 hash、批准来源和退出码。可以单独写日志，便于关联审批和执行，
   但要管理存放、权限和保留；也可以复用系统日志，少维护一套存储，但要核对记录是否完整、
   agent 能否改写。建议与 sudo-tiers 的执行器设计一起讨论。目前只列为待讨论项。
+- **私有仓库是否改用其他代码托管平台。** 11/30 人允许比较能在服务端限制私有仓库权限的
+  候选，还没有决定迁移。GitLab Free 可把 agent 设为 Developer，`main` 只准 Maintainer
+  合并并禁用直推；这是按官方角色规则推得的人工合并边界，仍需验证全部 agent 身份。
+  强制人工批准记录或 CODEOWNER 必审仍需付费，不能把这两种保证混为一谈。见
+  [分支保护](https://docs.gitlab.com/user/project/repository/branches/protected/)和
+  [审批套餐](https://docs.gitlab.com/user/project/merge_requests/approvals/)。Forgejo 的
+  [公开 API schema](https://codeberg.org/swagger.v1.json)有指定合并者、指定批准者和取消旧批准
+  的字段，[令牌](https://forgejo.org/docs/latest/user/authentication/token-scope/)也能按仓库
+  限定；若自托管，还要维护服务、备份和升级，行为需在选定版本实测。不想新增服务运维时，
+  建议先验证 GitLab 的角色限制；若需要指定人的强制批准记录而不采用付费审批，再考虑
+  Forgejo。换平台还须改 GitHub 专用的凭据、CLI 和生效前检查；当前 PR 先完成已定的
+  GitHub 设计，平台选择与迁移范围另定。
 - **同盒内不同 session 怎样复用构建缓存。** 人反馈 v1 按 agent 隔离环境时，构建缓存
   无法互用；[agent 协作](../261130-agent-collaboration/README.md)已定每轮新起 reviewer，
   重复构建的成本需要考虑。v2 使用长期存在的盒子，但 session 各有 worktree，共享缓存的
@@ -122,6 +127,9 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   公开上游贡献用无本仓写权限的专用机器账号和 `public_repo` 范围的 classic PAT，自动
   fork、开 issue、提 PR。暂不支持 CI 编辑：App 不给 Workflows，PAT 不给 `workflow`。见
   [box-design 的“agent 的 GitHub 身份”](box-design.md#agent-的-github-身份)。
+- 11/30：支持 ruleset 的仓库强制人工代码所有者必审，覆盖所有文件和 CODEOWNERS 自身；
+  只指定人或纯人工团队，新提交改变 diff 时取消旧批准，逐仓库配置并验收。见
+  [box-design 的“main 和 Actions secrets”](box-design.md#main-和-actions-secrets)。
 - 11/30：App 安装令牌按盒列仓库，新增私有仓库或写权限走盒子策略 PR，公开仓库只读 clone
   不用申请；撤销只停止签发和续签，接受已有令牌最多残留一小时。公开贡献 PAT 的范围和
   有效期另算，见

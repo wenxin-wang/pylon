@@ -26,9 +26,6 @@
 
 ## 待定
 
-- **GitHub 的人工批准边界**跟 v2 一起定：普通“一次批准”可以被 App 满足，是否加人工
-  代码所有者必审见 [v2 的待定项](../261126-contained-agent-v2/README.md#待定)。主机的
-  生效前检查仍单独核对 `main` 的实际操作者，不能用 GitHub 的 review 数量代替。
 - **已有 CI 的 secrets 隔离**在 v2 接入实际仓库时检查；不支持 environment secrets 的仓库，
   如有需要再定秘密放在哪里。见 [v2 的待定项](../261126-contained-agent-v2/README.md#待定)，
   已迁设计见
@@ -58,6 +55,9 @@
   公开上游贡献用无本仓写权限的机器账号和 `public_repo` 范围的 classic PAT。暂不支持
   CI 编辑：App 不给 Workflows，PAT 不给 `workflow`。也在 v2 里做，v1 的凭据不改。
   设计和权限边界见 [v2 的设计](../261126-contained-agent-v2/box-design.md#agent-的-github-身份)。
+- 11/30：支持 ruleset 的仓库要求人工代码所有者必审，覆盖全部文件和 CODEOWNERS 自身，
+  新改动使旧批准失效；主机的生效前检查仍单独核对实际操作者。见
+  [v2 的设计](../261126-contained-agent-v2/box-design.md#main-和-actions-secrets)。
 - 11/30：每盒的 App 安装令牌仓库范围写进盒子策略，增加权限走 PR；撤销停止续签，已有
   安装令牌最多残留一小时。公开贡献 PAT 的范围和有效期另算，见
   [v2 的设计](../261126-contained-agent-v2/box-design.md#agent-的-github-身份)。
