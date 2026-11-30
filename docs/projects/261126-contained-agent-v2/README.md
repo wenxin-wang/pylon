@@ -85,14 +85,6 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   workshop skill 的 “Where agents work” 要改：它现在写的是“可以改别的 workshop，范围暂
   不限”“How agents work together is still open”。建议等 v2 能用了再改，因为在那之前
   agent 还不在盒子里，改了就和实际不符。
-- **运行中加的仓库要不要人确认。** 盒子里的 agent 用 gh 现场 clone 别的仓库，GitHub App
-  的令牌只在读私有仓库或写入时才需要覆盖它；公开仓库只读 clone 不用凭据。候选是每盒列出
-  仓库，新增权限走盒子策略 PR，范围明确但要等人合并；或每盒可用 App 安装范围内的所有仓库，
-  少申请但盒子之间不再按仓库隔离。建议按盒列仓库，沿用运行中改授权的流程。
-- **GitHub 授权撤销怎样处理已有令牌。** 令牌交给盒子以后，拒绝下一次签发不等于收回它。
-  可以由宿主记录签发的令牌，策略缩小时主动调用 GitHub 吊销接口，维护状态更多，断网时仍
-  最多残留一小时；也可以只拒绝续签，实现少一些，但明确接受最多一小时的撤销延迟。
-  建议主动吊销，细节见 [box-design](box-design.md#宿主怎样给盒子令牌)。
 - **免费私有仓库里的 Actions secrets 怎么办。** 已定保留 Workflows 写权限、用 environment
   保护 secrets，但免费私有仓库不支持 environment secrets。可以把 secrets 移到盒子不能写的
   部署仓库或宿主，仍保留当前套餐，但要另做部署接口；也可以升级后用只允许受保护 `main` 的
@@ -125,6 +117,9 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   盒子、策略写在 area 文档里、workspace 对应 space 里 project 的决定都作废。
 - 11/26：agent 的 GitHub 身份用 GitHub App，私钥在宿主，盒子拿一小时的安装令牌；见
   [box-design 的“agent 的 GitHub 身份”](box-design.md#agent-的-github-身份)。
+- 11/30：GitHub 凭据按盒列仓库，新增私有仓库或写权限走盒子策略 PR，公开仓库只读 clone
+  不用申请；撤销只停止签发和续签，接受已有令牌最多残留一小时，先用实现简单的方案。见
+  [box-design](box-design.md#agent-的-github-身份)。
 - 11/28：盒子策略放在 agent-policy，一个盒子一个 TOML 文件；新提交在主机上生效前由
   `pylon-skills update` 查批准和格式，每台主机上的定时器每分钟触发一次；agent-policy 的
   CI 跑同一份校验。见

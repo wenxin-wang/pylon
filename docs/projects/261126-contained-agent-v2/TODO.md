@@ -1,6 +1,6 @@
 # contained-agent-v2 进度
 
-状态：等人：定 GitHub 身份的仓库范围、令牌撤销方式、Actions secrets 和对外贡献，见
+状态：等人：定 GitHub 身份的 Actions secrets 和对外贡献，见
 [README 的待定项](README.md#待定)。
 
 当前预期结果：[近期结果](README.md#近期结果)；验收标准与阶段范围仍有
