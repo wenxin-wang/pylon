@@ -15,6 +15,7 @@ uraj 里已做完的原型和实测（11/15）见 README 的“文档”一节�
    [审计日志是否需要、怎么做](README.md#待定)。
 2. 盒子边界清单：列出 v1 agent 容器的挂载、synthetic HOME、凭据和设备，逐项决定在盒子里
    怎么实现。
+   一并讨论[同盒内不同 session 怎样复用构建缓存](README.md#待定)，用真实构建验证效果。
 3. agent 进盒子：按路线 C 在盒子里起 agent。
 
 [uraj-v2]: https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/README.md
