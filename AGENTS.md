@@ -26,6 +26,8 @@ disagree, this file wins.
     in long-lived boxes with Podman inside, one box per piece of work.
   - [reflection](docs/projects/261122-reflection/README.md): agents review past work on
     a timer and turn lessons into PRs for the human.
+  - [agent-collaboration](docs/projects/261130-agent-collaboration/README.md): designing
+    how agents delegate, hand off work, and review results before the human reviews them.
   - [sketchpad-migration](docs/projects/261130-sketchpad-migration/README.md): reviewing
     sketchpad's old content and PRs with the human, and moving what is worth keeping.
   - [uraj-migration](docs/projects/261119-uraj-migration/README.md): moving modules
