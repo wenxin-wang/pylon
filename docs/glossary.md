@@ -10,6 +10,7 @@
 |---|---|
 | 人（the human） | 本仓库的主人，审阅并合并 PR。文档里不用“我”指人，也不用“我”指 agent |
 | agent | 写代码和文档的 AI，不论哪个工具、哪个 session |
+| agent 协作（agent collaboration） | agent 之间分工、交接和审查彼此工作的过程 |
 | space | 人自己写的笔记本（org mode）。agent 只读，不写。例：garden |
 | workshop | 由 agent 推进、人审阅的仓库，按 workshop skill（一个全局 skill）的约定运作，自己的 `AGENTS.md` 写必须时刻成立的规则。有没有代码都算。pylon 是一个 workshop |
 | skill | 给 agent 的一份说明，一个目录，里面有 `SKILL.md` |
