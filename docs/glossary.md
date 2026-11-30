@@ -70,3 +70,4 @@
 | 安装令牌（installation access token） | GitHub 为 App 的某次安装签发的短期凭据，操作记在 App 身上；仓库和权限不能超出该次安装的授权 |
 | 个人访问令牌（personal access token，PAT） | 与 GitHub 用户账号绑定的凭据，操作记在该用户身上；classic 按 scope 限权，fine-grained 按仓库和具体权限限权 |
 | 机器账号（machine account） | 专供自动化使用的普通 GitHub 用户账号；与 GitHub App 的 Bot 身份不同 |
+| 代码所有者（code owner） | GitHub 的 CODEOWNERS 文件为路径指定的审阅用户或团队；开启必审规则后，匹配路径的改动须获其中一个所有者批准 |

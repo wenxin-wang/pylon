@@ -26,6 +26,9 @@
 
 ## 待定
 
+- **GitHub 的人工批准边界**跟 v2 一起定：普通“一次批准”可以被 App 满足，是否加人工
+  代码所有者必审见 [v2 的待定项](../261126-contained-agent-v2/README.md#待定)。主机的
+  生效前检查仍单独核对 `main` 的实际操作者，不能用 GitHub 的 review 数量代替。
 - **已有 CI 的 secrets 隔离**在 v2 接入实际仓库时检查；不支持 environment secrets 的仓库，
   如有需要再定秘密放在哪里。见 [v2 的待定项](../261126-contained-agent-v2/README.md#待定)，
   已迁设计见

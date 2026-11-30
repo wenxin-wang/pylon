@@ -1,5 +1,5 @@
 ---
-description: GitHub credentials: App scope, workflow writes and secrets, and public contributions
+description: GitHub credential scope, workflow writes and secrets, and public contributions
 category: agents
 sources:
   - https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/authenticating-as-a-github-app-installation
@@ -20,6 +20,9 @@ sources:
   - https://docs.github.com/en/apps/using-github-apps/installing-your-own-github-app
   - https://docs.github.com/en/apps/using-github-apps/installing-a-github-app-from-a-third-party
   - https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/making-a-github-app-public-or-private
+  - https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets
+  - https://docs.github.com/en/rest/pulls/reviews#create-a-review-for-a-pull-request
+  - https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners
 checked: 2026-11-30
 ---
 
@@ -85,6 +88,25 @@ that boundary. [Rulesets](https://docs.github.com/en/repositories/configuring-br
 are available for public repositories on Free, and private repositories on Pro,
 Team, or Enterprise Cloud. A Free private repository cannot rely on them.
 
+Requiring one approving review does not bind approval to a human. The
+[required review rule](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets#require-a-pull-request-before-merging)
+accepts an authorized reviewer with write access, and an installation token with
+Pull requests write can [submit APPROVE](https://docs.github.com/en/rest/pulls/reviews#create-a-review-for-a-pull-request).
+Inferred path, not live-tested: a machine account opens a fork PR against a public
+repository, then an App with repository write access approves and merges it. The
+account needs no upstream write grant and the App needs no ruleset bypass. Thus,
+removing bypass rights or separating the two identities does not itself force human
+participation, even on repositories that support rulesets.
+
+One way to bind approval to humans is required code-owner approval with all files,
+including CODEOWNERS itself, assigned only to the intended human or a human-only team.
+The [CODEOWNERS reference](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners)
+states that the base branch supplies the ownership file and that any listed owner
+can satisfy approval, so agent identities must not be included among eligible owners.
+Dismiss stale approvals when the diff changes if approval must cover the current
+contents. Merely adding CODEOWNERS without enabling required owner review is
+insufficient; actual rule behavior and all available identities need integration tests.
+
 ## Actions secrets and plan limits
 
 Someone who can write executable workflows can make them consume repository secrets.
@@ -106,6 +128,8 @@ An environment name in YAML does not itself establish protection. Rules must be
 configured in settings. Deployment branch rules inspect the triggering ref; they
 do not verify the trustworthiness of code the job executes. See
 [deployment restrictions](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments).
+Restricting secrets to a protected main branch does not ensure human approval when
+the main branch's required-review rule can be satisfied by agent-controlled identities.
 
 ## Forks outside an installation
 
