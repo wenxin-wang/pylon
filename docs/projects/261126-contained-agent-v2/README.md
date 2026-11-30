@@ -86,8 +86,24 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   不限”“How agents work together is still open”。建议等 v2 能用了再改，因为在那之前
   agent 还不在盒子里，改了就和实际不符。
 - **运行中加的仓库要不要人确认。** 盒子里的 agent 用 gh 现场 clone 别的仓库，GitHub App
-  的令牌就得覆盖这些仓库：盒子策略里事先列出能访问哪些仓库，还是 agent 运行中申请、人确认。
-  迁到 agent 的 GitHub 身份那一节时定。
+  的令牌只在读私有仓库或写入时才需要覆盖它；公开仓库只读 clone 不用凭据。候选是每盒列出
+  仓库，新增权限走盒子策略 PR，范围明确但要等人合并；或每盒可用 App 安装范围内的所有仓库，
+  少申请但盒子之间不再按仓库隔离。建议按盒列仓库，沿用运行中改授权的流程。
+- **GitHub 授权撤销怎样处理已有令牌。** 令牌交给盒子以后，拒绝下一次签发不等于收回它。
+  可以由宿主记录签发的令牌，策略缩小时主动调用 GitHub 吊销接口，维护状态更多，断网时仍
+  最多残留一小时；也可以只拒绝续签，实现少一些，但明确接受最多一小时的撤销延迟。
+  建议主动吊销，细节见 [box-design](box-design.md#宿主怎样给盒子令牌)。
+- **免费私有仓库里的 Actions secrets 怎么办。** 已定保留 Workflows 写权限、用 environment
+  保护 secrets，但免费私有仓库不支持 environment secrets。可以把 secrets 移到盒子不能写的
+  部署仓库或宿主，仍保留当前套餐，但要另做部署接口；也可以升级后用只允许受保护 `main` 的
+  environment，少拆流程，但有费用且私有仓库的 required reviewers 仍不可用。建议先逐仓库
+  确认是否有这个需要；没有 secrets 的仓库不受影响。见
+  [box-design](box-design.md#main-和-actions-secrets)。
+- **对未安装 App 的上游怎样 fork、提 PR。** 安装令牌不能覆盖任意上游。旧方案给 `world`
+  用机器账号，与 11/26 的 App 决定不一致。可以先由人 fork、完成对外提 PR，agent 只把分支
+  推到已授权的 fork；或另设计独立的对外贡献身份，自动化更多，但要重新讨论凭据边界。
+  建议先用前一种，遇到真实任务再讨论后者。见
+  [box-design](box-design.md#给别人的仓库贡献)。
 - **特权执行器的审计日志是否需要、怎么做。** 候选是由宿主执行器写 agent 不可修改的
   日志，记录请求者、内容 hash、批准来源和退出码。可以单独写日志，便于关联审批和执行，
   但要管理存放、权限和保留；也可以复用系统日志，少维护一套存储，但要核对记录是否完整、
@@ -107,8 +123,8 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   [box-design](box-design.md)，没迁的暂见 uraj 的 [v2 README][uraj-v2]。
 - 11/26：盒子是独立的概念，和 space、area 无关，每个盒子对应一件事；11/16 按 area 分
   盒子、策略写在 area 文档里、workspace 对应 space 里 project 的决定都作废。
-- 11/26：agent 的 GitHub 身份用 GitHub App，见
-  [agent-policy](../261120-agent-policy/README.md) 的决定。
+- 11/26：agent 的 GitHub 身份用 GitHub App，私钥在宿主，盒子拿一小时的安装令牌；见
+  [box-design 的“agent 的 GitHub 身份”](box-design.md#agent-的-github-身份)。
 - 11/28：盒子策略放在 agent-policy，一个盒子一个 TOML 文件；新提交在主机上生效前由
   `pylon-skills update` 查批准和格式，每台主机上的定时器每分钟触发一次；agent-policy 的
   CI 跑同一份校验。见

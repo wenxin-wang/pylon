@@ -369,6 +369,94 @@ diff。测试主机 daemon 开了 relay，但记录没有确认 app 实际经 re
 - 删除登记后 app 里残留 host 怎么清：0.15.4 的发现只增不删，新版是否解决还没核实，迁
   “建盒子和删盒子”时处理。
 
+## agent 的 GitHub 身份
+
+agent 用 GitHub App 的安装令牌，私钥留在宿主上，盒子只拿一小时过期的令牌（11/26）。
+v1 的凭据不改；这套身份和盒子策略的生效前检查一起在 v2 做。
+
+为什么：v1 的 agent 用人的 token，GitHub 上的操作者也是人，无法据此区分人合并的 PR
+和 agent 自己推的提交。安装令牌的 API 操作记在 App 身上，人的批准才能由“生效前检查”
+核实。这个区别来自请求使用的凭据，不来自 git commit 的 author 或 committer；后两者
+可以由 agent 自己填写。[GitHub 的安装身份说明][github-installation-auth]确认操作归属 App。
+
+### App 的权限和仓库范围
+
+- App 装在人的账号上，只勾 agent 要用的仓库（uraj 11/16）。安装范围是可授权的上限，
+  盒子的实际范围由盒子策略再限制。给新仓库安装 App 由人操作，改盒子策略不能代替安装。
+- 沿用 uraj 已定的三项写权限：Contents（推代码）、Pull requests（提 PR、审查）、
+  Workflows（修改 `.github/workflows/`）。不给 Administration，不让 App 修改仓库设置或
+  分支规则。Git 访问和修改 workflow 所需的权限见 [GitHub 权限文档][github-app-permissions]。
+- 每盒能拿哪些仓库的令牌、运行中怎样加仓库，仍待人决定，见
+  [README 的待定项](README.md#待定)。公开仓库的只读 clone 本身不需要 GitHub 凭据，
+  盒子已放行公网；读代码和获得写权限是两件事。
+- 盒子需要修改 agent-policy 时，也必须有相应的仓库授权。App 能提策略 PR，不等于它
+  提交或合并的策略会生效；主机只接受人的批准。
+- 以后主机特权操作的批准材料所在仓库不向盒子发写令牌（uraj 11/16），具体审批通道仍
+  另行设计。
+
+### 宿主怎样给盒子令牌
+
+沿用 uraj 11/16 的做法，由 `box-manager` 持有宿主上的 App 私钥，向 GitHub 换安装令牌，
+经每盒独立的凭据 socket 交给盒子。私钥由宿主的秘密管理提供，不挂进盒子。请求来源由
+挂给哪个盒子的 socket 决定，不信请求里自报的盒子名。
+
+每次签发都读当前生效的盒子策略，显式指定仓库和权限；没有授权、仓库清单为空都拒绝，
+不省略参数来退回整个安装的范围。GitHub 允许签发时缩小安装令牌的仓库和权限，不能扩大到
+App 没有的范围，令牌一小时后过期，见 [GitHub 的签发说明][github-installation-token]。
+
+盒子里的 Git credential helper 和 gh 调用凭据 socket 取令牌，过期后重新取，不把令牌写进
+远端 URL 或持久配置。具体怎样给 gh 续签，在第 3 步实测；不能靠启动时设一次环境变量，
+那样一小时后就失效了。
+
+撤销时，socket 可以立刻拒绝新的签发，但已交给盒子的令牌仍可用到过期。GitHub 提供
+`DELETE /installation/token`，使用要撤销的那枚令牌调用，见
+[吊销接口][github-revoke-token]。宿主是否记录并主动吊销已签发的令牌，待人决定；这里不能
+承诺“每次调用查策略就立即收回已有令牌”。
+
+### main 和 Actions secrets
+
+沿用 uraj 11/16 的方向：能开 ruleset 的仓库，`main` 要求 PR 和一个批准，绕过只给人，
+App 不在绕过名单里。实际规则和 App 的推送、合并行为还没实测，不能只凭 App 没有
+Administration 就认为它合不进 `main`：GitHub 的
+[合并接口][github-merge-pr]接受有 Contents 写权限的安装令牌。
+
+免费账号的私有仓库用不了 ruleset（[套餐限制][github-rulesets]）。这些仓库里“agent 不推
+main、不合 PR”仍是行为规则，安装令牌在技术上有写权限；agent-policy 靠主机上的 activity
+检查拒绝 App 造成的变动，已经在“盒子策略”一节定下。这只能防止策略生效，不能阻止
+GitHub 上的分支被改，也不能保护其他仓库的 `main`。
+
+Workflows 写权限保留（uraj 11/17），代价是 agent 能在分支里加入读取 Actions secrets 的
+workflow，不能靠保护 `main` 阻止它。已有决定是：有 secrets 的仓库把 secrets 放进受保护的
+environment，要求人审批，或只允许受保护的 `main` 使用；不放任意分支可用的仓库级 secrets。
+GitHub 的 [Actions 安全说明][github-actions-security]也把仓库写权限视为能读仓库 secrets。
+
+这个办法有套餐前提：[GitHub 文档][github-environments]说明，免费账号的私有仓库不能用
+environment secrets；Pro 的私有仓库能限部署分支，但 required reviewers 仍只对公开仓库
+提供。启用 App 前须逐仓库确认保护可用；不满足的仓库，怎样处理 secrets 再给写权限，
+仍是待定项，不能照搬“放进 environment 就安全”。限制部署分支还须核对 workflow 执行的
+代码来源；受保护分支里的 workflow 若执行未审的 PR 代码，仍可能泄漏 secrets，见
+[Actions 安全说明][github-actions-security]。
+
+### 给别人的仓库贡献
+
+安装令牌只覆盖 App 已获授权的仓库，不能当成旧 `world` 档那样通用的用户凭据。GitHub 的
+[fork 接口][github-forks]支持安装令牌，但要求 App 在来源账号有源仓库权限，在目标账号
+能访问全部仓库；不能据此认为它能任意 fork 上游项目。
+
+uraj 曾给 `world` 建议机器账号 token；11/26 已定用 App、不用机器人账号，因此这部分不
+原样迁入。对未安装 App 的上游怎样 fork、提 PR，仍待讨论；不退回人的 token 来绕过。
+
+### 还没实测
+
+- 用真实 App 跑 HTTPS clone、fetch、push、gh 提 PR、读 CI 和审查；按实际 API 核对是否
+  还缺读取权限，再由人定。私有仓库的 issue、Actions 日志等不能假定已有权限。
+- 连续工作超过一小时，Git 和 gh 能续取令牌；同盒不同 session 都可用，其他盒子的 socket
+  和仓库令牌拿不到。
+- 未授权仓库的签发被拒绝；缩小策略后新的令牌范围正确，旧令牌按最终选定的撤销方式处理。
+- App 改 `main` 的 activity 操作者和“生效前检查”的拒绝；有 ruleset 的仓库另测推分支、
+  提 PR 可用，直推 `main` 和未获批准的合并被拒绝。不能在人的在用仓库上做破坏性测试。
+- 用无敏感值的测试 secret 验证环境保护；不能用真实 secrets 做泄漏测试。
+
 [uraj-v2]: https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/README.md
 [box-prototype]: https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/box-prototype-design-20261115.md
 [zombie-debug]: https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/pasta-zombie-debug-20261115.md
@@ -387,3 +475,12 @@ diff。测试主机 daemon 开了 relay，但记录没有确认 app 实际经 re
 [paseo-orchestration]: https://github.com/getpaseo/paseo/blob/v0.18.1/public-docs/orchestration.md
 [connected-hosts]: https://github.com/getpaseo/paseo/blob/v0.18.1/docs/connected-hosts.md
 [paseo-codex-provider]: https://github.com/getpaseo/paseo/blob/v0.18.1/packages/server/src/server/agent/providers/codex-app-server-agent.ts#L2829-L2851
+[github-installation-auth]: https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/authenticating-as-a-github-app-installation
+[github-app-permissions]: https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/choosing-permissions-for-a-github-app
+[github-installation-token]: https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app
+[github-revoke-token]: https://docs.github.com/en/rest/apps/installations#revoke-an-installation-access-token
+[github-merge-pr]: https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request
+[github-rulesets]: https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/about-rulesets
+[github-actions-security]: https://docs.github.com/en/actions/reference/security/secure-use
+[github-environments]: https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments
+[github-forks]: https://docs.github.com/en/rest/repos/forks#create-a-fork

@@ -26,8 +26,10 @@
 
 ## 待定
 
-- **GitHub App 的细节**（跟 v2 的“agent 的 GitHub 身份”一节一起定）：App 装在哪些仓库、
-  给什么权限；宿主上谁拿私钥换令牌。
+- **GitHub App 的剩余细节**跟 v2 一起定：按盒限制仓库、撤销已有令牌、Actions secrets
+  的套餐限制，以及对外贡献。候选和建议见
+  [v2 的待定项](../261126-contained-agent-v2/README.md#待定)，已迁设计见
+  [agent 的 GitHub 身份](../261126-contained-agent-v2/box-design.md#agent-的-github-身份)。
 
 ## 决定
 
@@ -51,6 +53,7 @@
   [box-design](../261126-contained-agent-v2/box-design.md)“盒子策略”一节。
 - 11/26：agent 的 GitHub 身份用 GitHub App，不用机器人账号：私钥留在宿主上，agent 只拿
   1 小时过期的安装令牌；也在 v2 里做。在那之前 agent 用人的 token，能直接推 `main`。
+  设计和权限边界见 [v2 的设计](../261126-contained-agent-v2/box-design.md#agent-的-github-身份)。
 
 ## 文档
 

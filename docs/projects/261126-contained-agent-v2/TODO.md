@@ -1,6 +1,7 @@
 # contained-agent-v2 进度
 
-状态：进行中：按节迁设计，边迁边讨论。下一节：agent 的 GitHub 身份。
+状态：等人：定 GitHub 身份的仓库范围、令牌撤销方式、Actions secrets 和对外贡献，见
+[README 的待定项](README.md#待定)。
 
 当前预期结果：[近期结果](README.md#近期结果)；验收标准与阶段范围仍有
 [待定项](README.md#待定)，迁设计按已有约定继续。
@@ -12,9 +13,9 @@ uraj 里已做完的原型和实测（11/15）见 README 的“文档”一节�
 
 1. 迁设计并讨论：把 uraj 的 [v2 README][uraj-v2] 按节迁进 [box-design](box-design.md)，
    一节一个 PR，迁到哪节就讨论哪节。进行中。已迁：盒子怎么起、网络、文件怎么进盒子、
-   访问盒子里的服务、盒子策略、运行中改授权、设备、Paseo 接盒子（路线 C）。还剩：
-   agent 的 GitHub 身份、建盒子和删盒子、不用 Paseo 时怎么进盒子。已知的坑
-   见 [step-1-handoff](step-1-handoff.md)。讨论特权执行器时，一并讨论
+   访问盒子里的服务、盒子策略、运行中改授权、设备、Paseo 接盒子（路线 C）、agent 的
+   GitHub 身份（已迁，待定项等人决定）。接着迁：建盒子和删盒子、不用 Paseo 时怎么进盒子。
+   已知的坑见 [step-1-handoff](step-1-handoff.md)。讨论特权执行器时，一并讨论
    [审计日志是否需要、怎么做](README.md#待定)。
 2. 盒子边界清单：列出 v1 agent 容器的挂载、synthetic HOME、凭据和设备，逐项决定在盒子里
    怎么实现。
@@ -22,6 +23,8 @@ uraj 里已做完的原型和实测（11/15）见 README 的“文档”一节�
 3. agent 进盒子：按路线 C 在盒子里起 agent。必验项见
    [box-design 的“实测和第 3 步的验收”](box-design.md#实测和第-3-步的验收)，包括直接监听
    unix socket、CLI 操作、Paseo 直接启动的 agent 状态和完成通知、手机经互联网实际走 relay。
+   同时实测 [GitHub 身份](box-design.md#还没实测)的令牌续签、范围和撤销，以及 App 操作的
+   批准检查；这节目前只核对了 GitHub 文档，没有创建 App 或签发令牌。
 4. 近期结果验收：按人确认的范围，把盒子能力、Bot 身份和权限流程用于真实工作；
    逐项链接验收证据，写明仍未满足的标准，再判断是否达到日常可用。候选标准见
    [近期验收提议](README.md#近期验收提议)。
