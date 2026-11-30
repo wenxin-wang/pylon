@@ -29,10 +29,13 @@
 | 能讲（explain） | 懂设计本身和关键决定 |
 | 影响范围（blast radius） | 一个模块碰到的权限、秘密、网络和主机，坏了会怎样，怎么关掉。写在 `docs/<module>.md` |
 | 子项目（project） | `docs/projects/<yymmdd>-<project>/` 下推进的一件事 |
+| 预期结果（expected outcome） | 一个阶段结束后，谁能做什么、什么问题得到解决，或获得什么可用于决定的结论；定义在子项目 `README.md` |
+| 验收标准（acceptance criteria） | 判断预期结果是否达到的可观察条件；定义在子项目 `README.md`，已取得的证据和进度记在 `TODO.md` |
+| 优先顺序（priority order） | workshop 内跨子项目、当前要推进的预期结果的先后及取舍；唯一来源是 `docs/priorities.md` |
 | 状态（status） | 子项目 `TODO.md` 标题下的第一行，三选一：进行中；等人（要定什么）；挂起（原因） |
 | 步（step） | 子项目 `TODO.md` 里的一条，带编号和语义名 |
 | 交接（handoff） | `step-<n>-handoff.md`，第 n 步交给下一个 session 的文档 |
-| 活文档（living doc） | 描述现状、随时改的文档：术语表、模块入口、guide |
+| 活文档（living doc） | 描述现状、随时改的文档：术语表、优先顺序、模块入口、guide |
 | 用法手册（guide） | `docs/<module>/<topic>-guide.md`，不带日期，描述 `main` 上的现状 |
 | 设计文档（design doc） | 子项目里的 `<topic>-design.md`，项目进行中可以改，随项目归档 |
 | 记录（record） | 子项目里的 `<topic>-<kind>-<yyyymmdd>.md`，一次发生过的事，写完不改 |

@@ -2,6 +2,9 @@
 
 状态：进行中：按节迁设计，边迁边讨论。下一节：agent 的 GitHub 身份。
 
+当前预期结果：[近期结果](README.md#近期结果)；验收标准与阶段范围仍有
+[待定项](README.md#待定)，迁设计按已有约定继续。
+
 当前：第 1 步。
 
 uraj 里已做完的原型和实测（11/15）见 README 的“文档”一节，结论在
@@ -19,5 +22,8 @@ uraj 里已做完的原型和实测（11/15）见 README 的“文档”一节�
 3. agent 进盒子：按路线 C 在盒子里起 agent。必验项见
    [box-design 的“实测和第 3 步的验收”](box-design.md#实测和第-3-步的验收)，包括直接监听
    unix socket、CLI 操作、Paseo 直接启动的 agent 状态和完成通知、手机经互联网实际走 relay。
+4. 近期结果验收：按人确认的范围，把盒子能力、Bot 身份和权限流程用于真实工作；
+   逐项链接验收证据，写明仍未满足的标准，再判断是否达到日常可用。候选标准见
+   [近期验收提议](README.md#近期验收提议)。
 
 [uraj-v2]: https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/README.md

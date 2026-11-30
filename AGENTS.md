@@ -19,6 +19,9 @@ disagree, this file wins.
   exist, where to start. **Written for the human**, one page at most.
 - [Glossary](docs/glossary.md): one name per concept; register a new term before
   using it.
+- [Priority order](docs/priorities.md): the human's current order of outcomes across
+  projects, the reasons, and work still to be placed. Read it when choosing what to
+  work on next; progress stays in each project's `TODO.md`.
 - Projects (status in each `TODO.md`):
   - [agent-policy](docs/projects/261120-agent-policy/README.md): a private repo for
     agents' standing instructions and permissions.
