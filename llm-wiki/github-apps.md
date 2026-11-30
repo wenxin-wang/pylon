@@ -17,6 +17,9 @@ sources:
   - https://docs.github.com/en/rest/issues/issues#create-an-issue
   - https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens
   - https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/scopes-for-oauth-apps
+  - https://docs.github.com/en/apps/using-github-apps/installing-your-own-github-app
+  - https://docs.github.com/en/apps/using-github-apps/installing-a-github-app-from-a-third-party
+  - https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/making-a-github-app-public-or-private
 checked: 2026-11-30
 ---
 
@@ -35,6 +38,21 @@ hour. The request can restrict repositories and permissions to a subset of the
 installation's grants. Omitting either restriction inherits that part of the full
 installation grant; the endpoint is not a policy boundary by itself. See
 [token generation](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app).
+
+A single App can be installed on a personal account and multiple organizations, but
+its visibility must allow those installations: `Only on this account` is limited to
+the App owner's account; `Any account` permits other accounts even when the same
+human controls them. See [installing your own App](https://docs.github.com/en/apps/using-github-apps/installing-your-own-github-app).
+Public App visibility controls who may install it, not repository visibility.
+Marketplace listing is optional; see [App visibility](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/making-a-github-app-public-or-private).
+
+Organization owners can install an App. Repository admins may also install it for
+their repositories under specific permission and organization-policy conditions;
+otherwise they request owner approval. Each installation selects its own repositories.
+See [installation requirements](https://docs.github.com/en/apps/using-github-apps/installing-a-github-app-from-a-third-party).
+An installation token is issued for one installation ID. Clients accessing repositories
+under multiple accounts need to select the correct installation and its token for
+each target rather than treat one token as universal.
 
 HTTP Git access needs Contents permission; editing `.github/workflows/` also needs
 Workflows. The

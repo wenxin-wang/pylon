@@ -188,8 +188,8 @@ agent-policy 里另有一个 CI workflow：checkout 公开的 pylon，跑同一�
 - skills 模块要调用盒子策略的校验代码，这段代码至少是“能管”级；`box-manager` 大概率是
   “能讲”级，所以实际不抬级别。skills 模块多调一个 GitHub API，`update` 还会改运行中盒子的
   授权，做的时候更新它的影响范围。
-- agent 的 PR 能改 CI workflow，让检查永远通过，只能靠人读 diff 看出来；主机上的检查跑的
-  是本机的 pylon，不受影响。
+- agent 暂无 Workflows 写权限，不能发布新的 CI workflow 内容；仍能修改校验代码和被 CI
+  调用的脚本，检查是否被削弱要由人读 diff。主机上的检查跑的是本机的 pylon，不受影响。
 - 合并就是唯一的关口：人不再自己跑 `update`，偏好、skill、hook 和盒子策略合并后一分钟内
   就到了所有主机上。
 - 检查失败只记在日志里，有了通知通道才会推给人。
@@ -372,8 +372,9 @@ diff。测试主机 daemon 开了 relay，但记录没有确认 app 实际经 re
 
 ## agent 的 GitHub 身份
 
-agent 用 GitHub App 的安装令牌，私钥留在宿主上，盒子只拿一小时过期的令牌（11/26）。
-v1 的凭据不改；这套身份和盒子策略的生效前检查一起在 v2 做。
+自己的个人和组织仓库用 GitHub App 的安装令牌，私钥留在宿主上，盒子只拿一小时过期的
+令牌；公开上游贡献用独立机器账号和公开仓库范围的 PAT（11/30）。v1 的凭据不改；这套
+身份和盒子策略的生效前检查一起在 v2 做。
 
 为什么：v1 的 agent 用人的 token，GitHub 上的操作者也是人，无法据此区分人合并的 PR
 和 agent 自己推的提交。安装令牌的 API 操作记在 App 身上，人的批准才能由“生效前检查”
@@ -382,12 +383,12 @@ v1 的凭据不改；这套身份和盒子策略的生效前检查一起在 v2 �
 
 ### App 的权限和仓库范围
 
-- App 装在人的账号上，只勾 agent 要用的仓库（uraj 11/16）。“安装”是人在 GitHub 上授权
+- App 装在人的个人账号或组织上，只勾 agent 要用的仓库。“安装”是人在 GitHub 上授权
   App 访问哪些仓库，不是在盒子里装软件。这个范围是可授权的上限，盒子的实际范围由盒子
   策略再限制。给新仓库安装 App 由人操作，改盒子策略不能代替安装。
-- 沿用 uraj 已定的三项写权限：Contents（推代码）、Pull requests（提 PR、审查）、
-  Workflows（修改 `.github/workflows/`）。不给 Administration，不让 App 修改仓库设置或
-  分支规则。Git 访问和修改 workflow 所需的权限见 [GitHub 权限文档][github-app-permissions]。
+- App 的写权限只保留 Contents（推代码）和 Pull requests（提 PR、审查），撤掉 Workflows
+  （11/30），暂不支持 CI 编辑；遇到实际需求再讨论，不自动扩权。不给 Administration，
+  不让 App 修改仓库设置或分支规则。权限的含义见 [GitHub 权限文档][github-app-permissions]。
 - 每盒列出能拿令牌的仓库，运行中新增私有仓库或写权限走盒子策略 PR（11/30），和其他
   授权用同一个流程。清单写在盒子策略的 `github.repositories`，每项是 `owner/repo` 全名；
   没有这一项或清单为空，就不签发令牌。公开仓库的只读 clone 不需要 GitHub 凭据，盒子
@@ -396,6 +397,23 @@ v1 的凭据不改；这套身份和盒子策略的生效前检查一起在 v2 �
   提交或合并的策略会生效；主机只接受人的批准。
 - 以后主机特权操作的批准材料所在仓库不向盒子发写令牌（uraj 11/16），具体审批通道仍
   另行设计。
+
+人的其他组织里的私有仓库，沿用同一条 App 授权路径：
+
+1. 由组织 owner 安装或批准 App，选 Only select repositories 并勾选所需仓库；不需要把
+   公开贡献的机器账号加成协作者，也不扩大 PAT 到私有仓库。GitHub 允许同一个 App 安装在
+   个人账号和多个组织；仓库管理员是否可自行安装取决于 App 权限和组织限制，见
+   [安装要求][github-install-app]。
+2. 复用同一个 App 跨账号安装时，App 的安装范围需选 Any account。Only on this account
+   只能安装在拥有 App 的那个账号上，即使其他组织也由同一个人拥有也不例外。GitHub 将
+   前者称为 public App；它允许别人安装这个 App，不会使已授权的私有仓库公开，也不要求
+   上架 Marketplace。见 [App 的安装范围][github-own-app]和[可见性说明][github-app-visibility]。
+3. 把 `组织名/仓库名` 加入对应盒子策略的 `github.repositories`，经人的策略 PR 批准后
+   才给该盒子签发令牌。组织里安装 App 不会自动授权所有盒子。
+
+不同个人账号和组织的安装各有 installation ID。宿主根据目标仓库找到对应安装，并按当前
+盒子策略缩小仓库范围；跨组织不能把一枚安装令牌当成通用令牌。Git credential helper 和
+gh 的取凭据逻辑须按目标仓库选择安装，见 [令牌签发说明][github-installation-token]。
 
 ### 宿主怎样给盒子令牌
 
@@ -428,17 +446,17 @@ main、不合 PR”仍是行为规则，安装令牌在技术上有写权限；a
 检查拒绝 App 造成的变动，已经在“盒子策略”一节定下。这只能防止策略生效，不能阻止
 GitHub 上的分支被改，也不能保护其他仓库的 `main`。
 
-Workflows 写权限保留（uraj 11/17），代价是 agent 能在分支里加入读取 Actions secrets 的
-workflow，不能靠保护 `main` 阻止它。已有决定是：有 secrets 的仓库把 secrets 放进受保护的
-environment，要求人审批，或只允许受保护的 `main` 使用；不放任意分支可用的仓库级 secrets。
-GitHub 的 [Actions 安全说明][github-actions-security]也把仓库写权限视为能读仓库 secrets。
+暂不支持 CI 编辑，App 不给 Workflows 权限，公开贡献 PAT 也不给 `workflow` scope
+（11/30）。原因是当前没有明确的 CI 编辑需求，先保留较小的权限范围。把新建或修改的
+`.github/workflows/` 文件推上 PR 分支也需要这项权限，不存在“仍能正常提 CI PR，只限制
+合并”的承诺；GitHub 的[文件写入接口][github-contents]和[更新分支引用接口][github-refs]
+列出了这项额外权限。
 
-不给 Workflows 权限，不等于可以改 CI、提 PR 而只把合并留给人。本地编辑不需要 GitHub
-权限，但把新建或修改的 `.github/workflows/` 文件推上 PR 分支也需要这项权限；GitHub 的
-[文件写入接口][github-contents]和[更新分支引用接口][github-refs]列出了这项额外权限。
-若要去掉权限，可由 agent 交补丁、人发布，或从有相应权限的 fork 提 PR；具体路径仍待
-选择。只禁写 workflow 也不能保证 secrets 对 agent 不可见：已有 CI 可能执行 agent 可改的
-构建或测试脚本，若这些任务拿到 secrets，同样能把它们带出去。
+只禁写 workflow 不能保证 secrets 对 agent 不可见：已有 CI 可能执行 agent 可改的构建或
+测试脚本，若这些任务拿到 secrets，同样能把它们带出去。接入实际仓库时检查已有 CI；
+有 secrets 的仓库沿用受保护 environment 的方向，要求人审批，或只允许受保护的 `main`
+使用，不放任意分支可用的仓库级 secrets。GitHub 的 [Actions 安全说明][github-actions-security]
+也把仓库写权限视为能读仓库 secrets。
 
 environment 保护有套餐前提：[GitHub 文档][github-environments]说明，免费账号的私有仓库不能用
 environment secrets；Pro 的私有仓库能限部署分支，但 required reviewers 仍只对公开仓库
@@ -453,30 +471,32 @@ environment secrets；Pro 的私有仓库能限部署分支，但 required revie
 [fork 接口][github-forks]支持安装令牌，但要求 App 在来源账号有源仓库权限，在目标账号
 能访问全部仓库；不能据此认为它能任意 fork 上游项目。
 
-uraj 曾给 `world` 建议机器账号 token；11/26 已定用 App、不用机器人账号，因此这部分不
-原样迁入。11/30 人希望自动 fork、开 issue、提 PR，不希望逐次人工 fork；若实现过于复杂，
-可以暂缓。开 issue 不需要先 fork，[issue 接口][github-issues]允许有读取权限的用户创建
-issue，但凭据仍须能在该仓库操作，给安装令牌加 Issues 权限不能扩大安装范围。
+公开贡献用专用机器账号，自动 fork、开 issue、提 PR（11/30）。开 issue 不需要先 fork，
+[issue 接口][github-issues]允许有读取权限的用户创建 issue，但凭据仍须能在该仓库操作，
+给安装令牌加 Issues 权限不能扩大安装范围。
 
-候选（未决定）：自己的仓库继续用 App；对外贡献增加专用机器账号，只给 `public_repo`
-scope 的 classic PAT，不给账号人的仓库写权限。GitHub 的 [scope 说明][github-scopes]把
-`public_repo` 限在公开仓库；若要修改 fork 的 workflow，另外需要 `workflow`。
+自己的仓库继续用 App；对外贡献的机器账号只给 `public_repo` scope 的 classic PAT，
+不给 `repo` 或 `workflow`，不给账号人的仓库写权限。GitHub 的 [scope 说明][github-scopes]
+把 `public_repo` 限在公开仓库；私有仓库走上面的 App 授权路径。
 [PAT 文档][github-pats]目前把向非成员的公开仓库贡献列为 fine-grained PAT 的限制，不能
 直接认为换成 fine-grained 就能覆盖这些操作。
 
-这个候选使用普通用户身份，agent 可通过常规 Git 和 gh 完成公开项目的 fork、推分支、提
+这条路径使用普通用户身份，agent 可通过常规 Git 和 gh 完成公开项目的 fork、推分支、提
 PR、开 issue，无需每次由人 fork。只把人的 token 缩到 `public_repo` 仍会覆盖人有写权限的
 公开仓库，并把操作记在人身上；独立账号才把这部分身份和人的批准分开。成本是人一次性
 创建账号和 PAT，并管理到期、撤销；PAT 没有安装令牌的每盒仓库限制和一小时自动过期，
-仍可在任意公开项目发言。这是需要人选择的权限边界，不能直接套用 App 的授权承诺。
+仍可在任意公开项目发言，不能直接套用 App 的授权承诺。
 
-建议采用这个候选，实际权限和工具行为仍需实测；它会改变“不用机器人账号”的决定，
-仍待人选择。
+PAT 留在宿主，只给获准使用公开贡献身份的盒子取用，哪些盒子获准在第 2 步的边界清单中
+明确；不作为所有盒子的全局环境变量。命令按目标仓库和操作选择身份；App 授权失败须
+报告，不能自动换成人的 token。CI 编辑不在这条自动贡献路径的能力范围内。
 
 ### 还没实测
 
 - 用真实 App 跑 HTTPS clone、fetch、push、gh 提 PR、读 CI 和审查；按实际 API 核对是否
   还缺读取权限，再由人定。私有仓库的 issue、Actions 日志等不能假定已有权限。
+- 同盒内访问个人账号和不同组织的已授权仓库，按目标选择正确安装，只能取得相应安装中
+  盒子策略已授权的仓库令牌。新 session 沿用盒子授权，不能要求人逐 session 配置。
 - 连续工作超过一小时，Git 和 gh 能续取令牌；同盒不同 session 都可用，其他盒子的 socket
   和仓库令牌拿不到。
 - 未授权仓库、空清单的签发被拒绝；缩小策略后新的令牌范围正确，旧令牌过期后不能再用，
@@ -484,6 +504,10 @@ PR、开 issue，无需每次由人 fork。只把人的 token 缩到 `public_rep
 - App 改 `main` 的 activity 操作者和“生效前检查”的拒绝；有 ruleset 的仓库另测推分支、
   提 PR 可用，直推 `main` 和未获批准的合并被拒绝。不能在人的在用仓库上做破坏性测试。
 - 用无敏感值的测试 secret 验证环境保护；不能用真实 secrets 做泄漏测试。
+- App 的 Workflows 权限和公开贡献 PAT 的 `workflow` scope 均未授予，不能发布新的 CI
+  文件内容；普通代码 PR 仍可用。
+- 公开贡献账号跑 fork、push、issue 和 PR，核对操作归该账号；不能直推人的仓库或访问
+  未安装 App 的私有仓库。验证 PAT 到期和主动撤销后操作失败。
 
 [uraj-v2]: https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/README.md
 [box-prototype]: https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/box-prototype-design-20261115.md
@@ -517,3 +541,6 @@ PR、开 issue，无需每次由人 fork。只把人的 token 缩到 `public_rep
 [github-issues]: https://docs.github.com/en/rest/issues/issues#create-an-issue
 [github-scopes]: https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/scopes-for-oauth-apps
 [github-pats]: https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens
+[github-install-app]: https://docs.github.com/en/apps/using-github-apps/installing-a-github-app-from-a-third-party
+[github-own-app]: https://docs.github.com/en/apps/using-github-apps/installing-your-own-github-app
+[github-app-visibility]: https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/making-a-github-app-public-or-private

@@ -85,23 +85,13 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   workshop skill 的 “Where agents work” 要改：它现在写的是“可以改别的 workshop，范围暂
   不限”“How agents work together is still open”。建议等 v2 能用了再改，因为在那之前
   agent 还不在盒子里，改了就和实际不符。
-- **免费私有仓库里的 Actions secrets 怎么办。** 已定保留 Workflows 写权限、用 environment
-  保护 secrets，但免费私有仓库不支持 environment secrets。可以把 secrets 移到盒子不能写的
-  部署仓库或宿主，仍保留当前套餐，但要另做部署接口；也可以升级后用只允许受保护 `main` 的
-  environment，少拆流程，但有费用且私有仓库的 required reviewers 仍不可用。建议先逐仓库
-  确认是否有这个需要；没有 secrets 的仓库不受影响。见
+- **已有 CI 使用 secrets 时怎样隔离。** 已定暂不支持 CI 编辑，App 不给 Workflows 权限，
+  公开贡献的 PAT 不给 `workflow` scope。不过已有 CI 若拿着 secrets 执行 agent 可改的脚本，
+  仍可能泄漏。接入实际仓库时检查这一点；没有 secrets 的仓库不受影响。需要秘密的仓库，
+  可用受保护的 environment；免费私有仓库不支持 environment secrets，若遇到这个情况，
+  再选择把 secrets 移到盒子不能写的部署仓库或宿主，或升级后限制部署分支。建议先检查实际
+  仓库，不为尚未出现的 CI 需求扩大权限。见
   [box-design](box-design.md#main-和-actions-secrets)。
-  人提出能否不给 Workflows 权限，仍由 agent 编辑 CI、提 PR，再由人合并；这个权限也限制
-  把修改推上 PR 分支，不能只靠去掉权限实现。可由 agent 交补丁、人发布，或在有相应权限的
-  fork 里提 PR；现有 CI 执行的脚本若能接触 secrets，仍要单独检查。修改路径尚未决定。
-- **对未安装 App 的上游怎样自动贡献。** 11/30 人希望 agent 自动 fork、开 issue、提 PR，
-  不希望逐次人工 fork；若实现过于复杂，可以暂缓。安装令牌不能覆盖任意上游；开 issue
-  本身不需要 fork，但仍需要可在目标仓库操作的凭据。建议增加专用机器账号，只给公开仓库
-  范围的 classic PAT（`public_repo`），不给它人的仓库写权限；自己的仓库仍用 App。需要
-  修改 fork 的 CI 时还要 `workflow` scope。代价是一次性建账号、管理 PAT 的到期和撤销，
-  以及接受它能在任意公开项目发言，不能沿用安装令牌的每盒仓库范围和一小时有效期。这会
-  改变 11/26 不用机器账号的决定，仍待人选择；人工 fork 不作为当前建议。见
-  [box-design](box-design.md#给别人的仓库贡献)。
 - **特权执行器的审计日志是否需要、怎么做。** 候选是由宿主执行器写 agent 不可修改的
   日志，记录请求者、内容 hash、批准来源和退出码。可以单独写日志，便于关联审批和执行，
   但要管理存放、权限和保留；也可以复用系统日志，少维护一套存储，但要核对记录是否完整、
@@ -121,10 +111,13 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   [box-design](box-design.md)，没迁的暂见 uraj 的 [v2 README][uraj-v2]。
 - 11/26：盒子是独立的概念，和 space、area 无关，每个盒子对应一件事；11/16 按 area 分
   盒子、策略写在 area 文档里、workspace 对应 space 里 project 的决定都作废。
-- 11/26：agent 的 GitHub 身份用 GitHub App，私钥在宿主，盒子拿一小时的安装令牌；见
+- 11/30：自己的个人和组织仓库用 GitHub App，私钥在宿主，盒子拿一小时的安装令牌；
+  公开上游贡献用无本仓写权限的专用机器账号和 `public_repo` 范围的 classic PAT，自动
+  fork、开 issue、提 PR。暂不支持 CI 编辑：App 不给 Workflows，PAT 不给 `workflow`。见
   [box-design 的“agent 的 GitHub 身份”](box-design.md#agent-的-github-身份)。
-- 11/30：GitHub 凭据按盒列仓库，新增私有仓库或写权限走盒子策略 PR，公开仓库只读 clone
-  不用申请；撤销只停止签发和续签，接受已有令牌最多残留一小时，先用实现简单的方案。见
+- 11/30：App 安装令牌按盒列仓库，新增私有仓库或写权限走盒子策略 PR，公开仓库只读 clone
+  不用申请；撤销只停止签发和续签，接受已有令牌最多残留一小时。公开贡献 PAT 的范围和
+  有效期另算，见
   [box-design](box-design.md#agent-的-github-身份)。
 - 11/28：盒子策略放在 agent-policy，一个盒子一个 TOML 文件；新提交在主机上生效前由
   `pylon-skills update` 查批准和格式，每台主机上的定时器每分钟触发一次；agent-policy 的
