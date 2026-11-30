@@ -45,6 +45,13 @@
 | garden | `wenxin-wang/garden`，人的公开笔记和主页（原名 pylon），一个 space |
 | sketchpad | `wenxin-wang/sketchpad`，重新开始的个人作品仓库；原名 khalis，旧内容保留在 `khalis-deprecated` 分支 |
 
+## 知识检索
+
+| 术语 | 含义 |
+|---|---|
+| 标签（tag） | 附在资料上的标记，供检索或组合浏览；一份资料可以有多个标签 |
+| 受控词表（controlled vocabulary） | 在一个检索范围内维护的一组标签及其定义，统一同义词、语言和词形 |
+
 ## contained-agent-v2
 
 | 术语 | 含义 |
