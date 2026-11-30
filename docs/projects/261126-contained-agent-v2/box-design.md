@@ -105,9 +105,9 @@ traj-record 的 `instances`、`out`：
   - pesto：passt 带的客户端，能在运行中给 pasta 增删端口转发。`box-manager` 起盒子时给
     盒子的 pasta 传 `-c <控制 socket>`，开转发就是 `pesto -A -t 127.0.0.1/<端口>`，
     关掉用 `-D`。盒子里和主机上都不用多跑进程。
-  - socat：盒子里用 socat 把端口转成 `/run/box/` 下的 unix socket，和路线 C 暴露
-    `paseo.sock` 一样；`box-manager` 在主机上把它接到回环端口。代价：每个转发在盒子里有
-    一个 socat 进程，`box-manager` 要为每个端口跑一个回环 TCP 到 unix socket 的转接。
+  - socat：盒子里用 socat 把端口转成 `/run/box/` 下的 unix socket；`box-manager` 在主机上
+    把它接到回环端口。代价：每个转发在盒子里有一个 socat 进程，`box-manager` 要为每个
+    端口跑一个回环 TCP 到 unix socket 的转接。
 - 以后再做：按 `*.localhost` 分发 HTTP 的反向代理；从别的机器访问。
 
 为什么：
@@ -284,6 +284,91 @@ agent-policy 里另有一个 CI workflow：checkout 公开的 pylon，跑同一�
   `/sys/fs/cgroup`（[Guix 手册][guix-podman]），没在主机上看过；Podman 上游也说，不经
   systemd 的 rootless cgroupfs 要手动配好权限（[podman#21578][podman-cgroupfs]）。
 
+## Paseo 接盒子（路线 C）
+
+每个盒子跑自己的 Paseo daemon，主机 daemon 用 Paseo 自带的 connected hosts 连各盒子，
+app 只和主机 daemon 配对（11/15）。盒子里的 daemon 直接起 agent，git、终端、仓库脚本、
+文件读写也都在盒子里做。
+
+为什么选 C：daemon 留在主机、用包装程序把执行转进盒子（路线 A），会漏掉仓库脚本等
+执行点，每次升级都要重新查；自写代理向 app 冒充一个 daemon（路线 B），则要跟着 Paseo
+的协议维护路由和状态。C 复用上游的连接和 app，不用维护这两套东西，具体比较见 uraj 的
+[路线调研][route-design]。
+
+### 连接和身份
+
+- 盒子 daemon 直接监听 `/run/box/paseo.sock`，主机 daemon 经这个 unix socket 连接
+  （11/30）。`/run/box/` 每盒独立，主机 daemon 看得到各盒子的 socket，每个盒子只看得到
+  自己的。
+- 盒子 daemon 关 relay、不设密码。unix socket 连接不支持密码，访问控制靠 socket 和
+  所在目录的权限。
+- 盒子管理服务调 `paseo host add` 在主机 daemon 登记盒子，`sourceKey` 用盒子名来保证
+  重复登记不多建一份；删盒子时 `host rm` 注销。盒子在 app 里是单独的 host，名字用盒子名，
+  新建 workspace 时选这个 host（11/15 接受）。
+- 重建盒子保留 `$PASEO_HOME`，包括 `server-id`、会话状态和 worktree；启动新 daemon 前
+  删旧的 `paseo.pid`。主机 daemon 按 `server-id` 认出同一个盒子，PID 锁不删会把新进程
+  当成旧 daemon，直接退出。
+- 互联网访问的路径是：手机或桌面 app → relay → 主机 daemon → unix socket →
+  盒子 daemon。app 到主机 daemon 经 relay 端到端加密，主机 daemon 看得到明文。
+  connected hosts 的“一跳”指主机 daemon 到盒子 daemon；app 经 relay 连主机不算这一跳，
+  所以不妨碍从互联网访问。限制的是到了盒子 daemon 后不能再转到下一个 daemon。
+
+### agent 的状态和工具
+
+人只需要 Paseo 直接启动的 agent，不需要在 Paseo 终端里手动启动 coding agent（11/30）。
+这些 agent 的运行中、等待输入、完成状态和完成通知必须保留；状态来自 provider 的接入，
+例如 Codex provider 处理 app-server 的 `turn/started`、`turn/completed` 事件，见
+[provider 源码][paseo-codex-provider]。
+
+终端里手动启动的 agent 另靠 hook 向本盒 daemon 的 `/api/terminal-activity` 报告状态，
+`createTerminalActivityUrl` 只为 TCP 监听生成回调地址。这条路径这次不需要，因此盒子
+daemon 直接监听 unix socket，不启用 `daemon.enableTerminalAgentHooks`，也不用为了它
+增加回环 TCP 监听和 socat。依据见上游的 [bootstrap.ts][paseo-bootstrap] 和
+[终端活动文档][terminal-activity]（11/30 核对 v0.18.1）。
+
+agent 创建 workspace、管理 agent 用 `paseo` CLI 配合 skill，不依赖 MCP 工具
+注入；上游的 [orchestration 文档][paseo-orchestration] 也明确 CLI 不依赖它。CLI 显式传
+`--host unix:///run/box/paseo.sock` 指向本盒 daemon。只监听 unix socket 也不会给 agent
+生成 Paseo MCP 的 URL；这次接受这个限制。
+
+### 权限边界
+
+- 同一盒子里的 agent 彼此不设防。任何能连本盒 daemon 的进程，都能用 CLI 或 API 建
+  agent、开终端、给别的 agent 发消息、回答同盒其他 agent 的权限请求。设密码也隔不开
+  同用户进程，它们能读 daemon 的本地凭据。所以 Paseo 权限弹窗不能作为盒子授权或主机
+  特权操作的批准；加授权走盒子策略 PR，主机特权操作的审批另设计。
+- 盒子之间的隔离靠文件和网络边界：盒子只拿到自己的 socket，连不到主机回环和其他盒子的
+  daemon，本盒也不登记其他 host。connected hosts 登记不给反向访问，“一跳”限制是额外
+  的约束，不代替这些边界，见上游的 [connected hosts 文档][connected-hosts]。
+- 主机 daemon 不跑 agent、不配 provider、不放项目（11/27）。它仍关在 Guix 容器里，只挂
+  `~/.paseo` 和放盒子 socket 的目录；因为即使不配 provider，app 仍能让它开终端、跑 git，
+  不关起来就等于给配对的 app 人在主机上的 shell。代价是继续维护这层容器服务。
+  v1 退役后不留 agent 直接跑在主机上的那一档；以后真有要主机权限的需求，另起带特权的
+  盒子，现在没有这种需求。登记由 `box-manager` 调 CLI 完成，主机 daemon 不用反过来找它。
+- 盒子里的 agent 不经 v1 的 Paseo broker，盒子本身就是沙箱（11/27）。broker 在 v2 稳定后
+  和 v1 一起退役，不迁进 pylon；它的共用 SSH agent 在迁 SSH 时另定。
+
+### 实测和第 3 步的验收
+
+uraj 的 [路线 C 原型][route-c-measure] 用 Paseo 0.15.4 验证了 TCP 加 socat、主机登记
+盒子、重建后连回同一 `server-id`，以及桌面 app 里的 host 发现、workspace、终端、文件和
+diff。测试主机 daemon 开了 relay，但记录没有确认 app 实际经 relay 还是本机直连。
+原型没装 coding agent 和凭据，也没同时跑嵌套 Podman。
+直接监听挂到主机上的 unix socket 还没测，原型的 TCP 加 socat 不能代替这一项验证。
+
+第 3 步必须验证：
+
+- 盒子 daemon 直接监听 `/run/box/paseo.sock`，主机 daemon 经挂出来的 socket 连接，
+  盒子内 CLI 显式传 `--host` 能创建 workspace、管理 agent。
+- 盒子里同时运行 Paseo daemon、真实 coding agent 和嵌套 Podman。
+- 由 Paseo 直接启动 Claude Code、Codex，确认运行中、等待输入、完成状态经主机 daemon
+  显示到桌面和手机 app，完成通知能收到。不能把 daemon 启动或终端能打开当成通过。
+- 手机经互联网、确认实际走 relay，发现盒子 host、打开 workspace 和终端、收发 agent
+  消息和权限请求；同时核对权限请求的手机显示。
+- 手机推送登记到盒子 host，并能由盒子 daemon 经公网直接发出；原型没测推送。
+- 删除登记后 app 里残留 host 怎么清：0.15.4 的发现只增不删，新版是否解决还没核实，迁
+  “建盒子和删盒子”时处理。
+
 [uraj-v2]: https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/README.md
 [box-prototype]: https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/box-prototype-design-20261115.md
 [zombie-debug]: https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/pasta-zombie-debug-20261115.md
@@ -295,3 +380,10 @@ agent-policy 里另有一个 CI workflow：checkout 公开的 pylon，跑同一�
 [devices-measure]: https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/devices-measure-20261115.md
 [guix-podman]: https://guix.gnu.org/manual/devel/en/html_node/Miscellaneous-Services.html
 [podman-cgroupfs]: https://github.com/podman-container-tools/podman/discussions/21578
+[route-design]: https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/paseo-route-design-20261115.md
+[route-c-measure]: https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/route-c-measure-20261115.md
+[paseo-bootstrap]: https://github.com/getpaseo/paseo/blob/v0.18.1/packages/server/src/server/bootstrap.ts#L229-L248
+[terminal-activity]: https://github.com/getpaseo/paseo/blob/v0.18.1/docs/terminal-activity.md
+[paseo-orchestration]: https://github.com/getpaseo/paseo/blob/v0.18.1/public-docs/orchestration.md
+[connected-hosts]: https://github.com/getpaseo/paseo/blob/v0.18.1/docs/connected-hosts.md
+[paseo-codex-provider]: https://github.com/getpaseo/paseo/blob/v0.18.1/packages/server/src/server/agent/providers/codex-app-server-agent.ts#L2829-L2851
