@@ -7,6 +7,12 @@ sources:
   - https://docs.gitlab.com/user/project/merge_requests/approvals/
   - https://docs.gitlab.com/user/project/settings/project_access_tokens/
   - https://docs.gitlab.com/user/free_user_limit/
+  - https://docs.gitlab.com/auth/tokens/fine_grained_access_tokens/
+  - https://docs.gitlab.com/auth/tokens/fine_grained_access_tokens_rest/
+  - https://docs.gitlab.com/auth/tokens/fine_grained_access_tokens_other/
+  - https://docs.gitlab.com/security/tokens/access_token_scopes/
+  - https://git-scm.com/docs/git-receive-pack
+  - https://git-scm.com/docs/git-config
   - https://forgejo.org/docs/latest/user/repository/protection/
   - https://forgejo.org/docs/latest/user/collaboration/repo-permissions/
   - https://forgejo.org/docs/latest/user/authentication/token-scope/
@@ -52,6 +58,46 @@ Token scope, expiry and Git/API behavior still require validation.
 users in top-level private namespaces and three top-level groups for accounts created
 after January 27, 2026. A small deployment must still count the intended automation
 identities rather than assume unlimited private-namespace membership.
+
+## GitLab read-only code with issue creation
+
+[Fine-grained personal access tokens](https://docs.gitlab.com/auth/tokens/fine_grained_access_tokens/)
+are documented for all tiers, GA in 19.2 (beta in 18.10, feature flag removed in 19.6).
+Check the target instance rather than assuming a third-party GitLab supports them.
+Tokens constrain both resource boundaries and operations; the owner's permissions
+must also authorize each request. They are not installation tokens or project tokens.
+
+For [Git over HTTPS](https://docs.gitlab.com/auth/tokens/fine_grained_access_tokens_other/),
+Code: Download permits clone/pull and LFS download; Code: Push is separate. For the
+[REST issue creation endpoint](https://docs.gitlab.com/auth/tokens/fine_grained_access_tokens_rest/),
+POST /projects/:id/issues is covered by Work Item: Create. That grant includes other
+creation endpoints (including discussions), so it is not an issue-only permission.
+The documented separation suggests a project-bound token can support read-only Git
+and issue creation without code writes; CLI discovery/read permissions and enforcement
+through all write APIs still require an integration test.
+
+Legacy [read_repository](https://docs.gitlab.com/security/tokens/access_token_scopes/)
+is suitable for Git reads, while api is broad read/write access, including Git over
+HTTP for personal tokens. Do not give a broadly privileged user's api token to a
+worker merely to enable issue creation. A constrained issue endpoint with credentials
+outside the worker is an alternative when native scopes are insufficient.
+
+## Local Git receiving and publication boundaries
+
+[git-receive-pack](https://git-scm.com/docs/git-receive-pack) invokes server hooks;
+pre-receive can reject updates before refs change. It supplies the proposed object
+IDs and refs; its documentation recommends using the supplied IDs because refs can
+change concurrently. [Git configuration](https://git-scm.com/docs/git-config) controls
+hook lookup through core.hooksPath, normally under the repository's hooks directory.
+
+Security inference: restricting commands to Git does not make a writable repository
+directory safe for a privileged publisher. Keep repository metadata and server hooks
+outside worker filesystem writes, bind the receiving endpoint to an authorized
+repository/ref namespace, and isolate receiving from remote write credentials.
+Pin publication to an object ID; do not execute submitted checkout content or inherit
+worker-controlled Git configuration. A fixed publishing API restricts its callers,
+but does not reduce what the remote credential could do if the publisher is compromised.
+These are design deductions from Git behavior, not an implemented or tested service.
 
 ## Forgejo
 

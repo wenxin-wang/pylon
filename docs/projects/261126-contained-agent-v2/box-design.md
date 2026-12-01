@@ -457,6 +457,9 @@ main、不合 PR”仍是行为规则，安装令牌在技术上有写权限；a
 检查拒绝 App 造成的变动，已经在“盒子策略”一节定下。这只能防止策略生效，不能阻止
 GitHub 上的分支被改，也不能保护其他仓库的 `main`。
 
+12/01 人决定先接受这些残余权限风险，沿用当前 GitHub 路径；集中发布和换平台的复杂
+方案[以后再讨论](README.md#以后再讨论)，已定的人工必审和禁写 CI 继续保留。
+
 暂不支持 CI 编辑，App 不给 Workflows 权限，公开贡献 PAT 也不给 `workflow` scope
 （11/30）。原因是当前没有明确的 CI 编辑需求，先保留较小的权限范围。把新建或修改的
 `.github/workflows/` 文件推上 PR 分支也需要这项权限，不存在“仍能正常提 CI PR，只限制
@@ -505,6 +508,61 @@ PR、开 issue，无需每次由人 fork。只把人的 token 缩到 `public_rep
 PAT 留在宿主，只给获准使用公开贡献身份的盒子取用，哪些盒子获准在第 2 步的边界清单中
 明确；不作为所有盒子的全局环境变量。命令按目标仓库和操作选择身份；App 授权失败须
 报告，不能自动换成人的 token。CI 编辑不在这条自动贡献路径的能力范围内。
+
+### 候选：集中代码发布
+
+12/01 人决定先接受上面现有 GitHub 方案的残余权限风险，保留已定的人工必审和禁写 CI。
+本节候选、通过本地仓库部署各自分支、以及私有仓库换平台都留到以后讨论，不作为当前
+实现或验收的前置条件；接受风险不授权 agent 直推 `main`、合并 PR 或部署服务。
+
+11/30 人提出收紧大多数盒子的代码写权限：先把分支推到本地，再由一个相对特权的角色
+发布远端分支和 PR。同时明确保留普通盒子只读访问其他 GitLab 仓库、自主开 issue 的
+能力。下面是设计候选，还没有取代上面每盒取得 App 写令牌和公开贡献 PAT 的方案。
+
+以后若采用这个候选，可让这个角色使用代码发布服务，写凭据只交给程序；即使由 agent
+协调发布，agent 也只调用受限接口。把同一枚宽权限令牌转交另一个可执行任意命令的
+agent，仍须依赖那个 agent 遵守“不合并”的指令，不能形成这里希望增加的技术边界。
+
+| 操作 | 普通盒子 | 代码发布服务 |
+|---|---|---|
+| 读取远端代码 | 可以；公开仓库直接读，私有 GitLab 仓库按授权取只读凭据 | 按发布需要读取 |
+| 开 issue | 可以自主发起；使用独立权限或受限接口 | 不要求与代码发布绑定 |
+| 推本地分支 | 只能推该盒子获准仓库的分支 | 读取请求指定的提交 |
+| 推远端代码、建或更新 PR | 请求发布服务执行，不持有代码写凭据 | 只准目标仓库的工作分支和 PR；公开贡献可代做 fork |
+| 直推 main、合并 PR、改保护规则 | 不提供 | 不提供相应接口；人负责合并 |
+
+GitLab 的具体只读与 issue 授权，按目标实例的版本和能力选择：
+
+- 支持[细粒度访问令牌][gitlab-fine-grained]时，按获准项目限定资源范围；Git 的
+  [Code: Download 与 Code: Push 分开][gitlab-git-permissions]，只给前者。创建 issue 对应
+  [Work Item: Create][gitlab-rest-permissions]，它还涵盖部分讨论等创建操作，不能说成
+  仅有单个 issue 接口的权限。所需读取权限、Git 和 CLI 的实际兼容性仍要实测，不给代码
+  推送、合并和管理权限来绕过兼容问题。
+- 不支持时，给盒子 `read_repository` 凭据用于 clone/fetch，开 issue 走宿主持有凭据的
+  受限接口，调用时核对盒子和目标项目。传统 `api` scope 很宽，不能为了开 issue 就把
+  它作为只读凭据交给盒子，见 [GitLab scope 说明][gitlab-token-scopes]。
+
+这两条都不需要人先 fork 才能开 issue。新增私有仓库的读取或 issue 授权仍走策略 PR；
+公开仓库只读 clone 不增加审批。令牌期限和撤销按实际 GitLab 凭据设计，不能套用 GitHub
+安装令牌的一小时约定。
+
+本地接收仓库由独立服务拥有，只向盒子开放 Git 协议，不把仓库目录可写挂进盒子。Git
+接收时会执行服务端 hooks（[git-receive-pack][git-receive-pack]）；若盒子能改仓库配置或
+hooks，发布进程就可能执行盒子写入的命令。接收进程与持有远端凭据的发布进程也应隔离。
+宿主按盒子身份限定仓库和分支范围，不能信请求自报的盒子名。
+
+发布请求固定目标仓库、目标工作分支和提交 OID，不接受任意远端 URL、Git 参数或 shell
+命令；发布服务不检出、构建或执行提交中的代码与指令。策略须允许目标，发布的是请求中
+确定的提交，避免等待期间分支移动后发布了另一份内容。测试仍在普通盒子里运行。
+
+这把普通盒子的代码发布边界放到本地程序上，可作为继续使用现有平台的候选，代价是维护
+接收与发布服务及其 Git/PR 适配。它不会缩小远端令牌本身的能力：若发布服务被攻破，仍
+可能动用令牌原有的写权限；平台侧可用的人工必审和分支保护仍保留。
+
+若选此方案，另验：两盒不能覆盖彼此本地分支；请求不能改目标、越权推 main 或调用合并；
+提交确定后再改分支不改变发布内容；恶意 hooks、配置和仓库指令不会被发布进程执行；
+普通盒子可读获准的私有 GitLab 仓库并开 issue，但不能通过 Git、文件 API 或其他写接口
+修改远端代码。这里只核对了文档，尚未实现或实测。
 
 ### 还没实测
 
@@ -558,6 +616,11 @@ PAT 留在宿主，只给获准使用公开贡献身份的盒子取用，哪些�
 [github-forks]: https://docs.github.com/en/rest/repos/forks#create-a-fork
 [github-contents]: https://docs.github.com/en/rest/repos/contents#create-or-update-file-contents
 [github-refs]: https://docs.github.com/en/rest/git/refs#update-a-reference
+[gitlab-fine-grained]: https://docs.gitlab.com/auth/tokens/fine_grained_access_tokens/
+[gitlab-git-permissions]: https://docs.gitlab.com/auth/tokens/fine_grained_access_tokens_other/
+[gitlab-rest-permissions]: https://docs.gitlab.com/auth/tokens/fine_grained_access_tokens_rest/
+[gitlab-token-scopes]: https://docs.gitlab.com/security/tokens/access_token_scopes/
+[git-receive-pack]: https://git-scm.com/docs/git-receive-pack
 [github-issues]: https://docs.github.com/en/rest/issues/issues#create-an-issue
 [github-scopes]: https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/scopes-for-oauth-apps
 [github-pats]: https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens

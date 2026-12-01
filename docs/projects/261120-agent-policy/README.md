@@ -33,6 +33,8 @@
 
 ## 决定
 
+- 12/01：先沿用现有 GitHub 身份和保护，接受仍未被技术性限制的风险；集中代码发布、
+  分支部署和平台迁移以后再讨论，见 [v2 的取舍](../261126-contained-agent-v2/README.md#以后再讨论)。
 - 11/20：偏好和 contained-agent 策略合进同一个私有仓库，分两步：先只放偏好，
   同步用和 skills 一样只跟 `main` 的检出；再加权限策略、agent 自己的 GitHub 身份和批准校验。
 - 11/20：仓库叫 `agent-policy`（`wenxin-wang/agent-policy`，私有，人已建好）。

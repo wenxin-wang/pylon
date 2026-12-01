@@ -96,18 +96,6 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   日志，记录请求者、内容 hash、批准来源和退出码。可以单独写日志，便于关联审批和执行，
   但要管理存放、权限和保留；也可以复用系统日志，少维护一套存储，但要核对记录是否完整、
   agent 能否改写。建议与 sudo-tiers 的执行器设计一起讨论。目前只列为待讨论项。
-- **私有仓库是否改用其他代码托管平台。** 11/30 人允许比较能在服务端限制私有仓库权限的
-  候选，还没有决定迁移。GitLab Free 可把 agent 设为 Developer，`main` 只准 Maintainer
-  合并并禁用直推；这是按官方角色规则推得的人工合并边界，仍需验证全部 agent 身份。
-  强制人工批准记录或 CODEOWNER 必审仍需付费，不能把这两种保证混为一谈。见
-  [分支保护](https://docs.gitlab.com/user/project/repository/branches/protected/)和
-  [审批套餐](https://docs.gitlab.com/user/project/merge_requests/approvals/)。Forgejo 的
-  [公开 API schema](https://codeberg.org/swagger.v1.json)有指定合并者、指定批准者和取消旧批准
-  的字段，[令牌](https://forgejo.org/docs/latest/user/authentication/token-scope/)也能按仓库
-  限定；若自托管，还要维护服务、备份和升级，行为需在选定版本实测。不想新增服务运维时，
-  建议先验证 GitLab 的角色限制；若需要指定人的强制批准记录而不采用付费审批，再考虑
-  Forgejo。换平台还须改 GitHub 专用的凭据、CLI 和生效前检查；当前 PR 先完成已定的
-  GitHub 设计，平台选择与迁移范围另定。
 - **同盒内不同 session 怎样复用构建缓存。** 人反馈 v1 按 agent 隔离环境时，构建缓存
   无法互用；[agent 协作](../261130-agent-collaboration/README.md)已定每轮新起 reviewer，
   重复构建的成本需要考虑。v2 使用长期存在的盒子，但 session 各有 worktree，共享缓存的
@@ -117,8 +105,26 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
 - uraj 里还开着的几条（盒子用容器还是 microVM、部署接口放不放进本项目、创建 workspace
   的卡片和上游 Paseo 的修改），迁到相应的节时搬过来。
 
+## 以后再讨论
+
+12/01 人决定先接受当前方案的风险，下面的复杂方案留到以后讨论，不作为当前实现和
+验收的前置条件。仍沿用每盒取得远端令牌的 GitHub 路径，保留已定的人工必审和禁写 CI。
+
+- **集中代码发布和分支部署。** 可让盒子只向本地接收仓库推分支，由代码发布服务持有
+  远端写凭据，只执行发布工作分支、创建 PR 等固定操作；代价是维护接收和发布服务及其
+  平台适配。通过本地仓库部署各自分支的范围、目标和权限也留待以后讨论。候选保留在
+  [box-design](box-design.md#候选集中代码发布)，尚未采用。
+- **私有仓库换平台。** GitLab、Forgejo 的权限差异已作候选比较；换平台要改凭据、CLI 和
+  生效前检查，自托管还要维护服务、备份和升级。当前不选择或迁移；人工执行合并与独立的
+  强制批准记录仍是两种保证。比较的依据见文末参考资料。
+
 ## 决定
 
+- 12/01：先接受现有 GitHub 方案的残余权限风险，沿用 App 和公开贡献机器账号，保留已定
+  的人工必审及禁写 CI；集中代码发布、分支部署和平台迁移以后再讨论。接受风险不改变
+  agent 不得直推 `main`、合并 PR 的规则。见[以后再讨论](#以后再讨论)。
+- 11/30：收紧代码发布权限时，普通盒子仍须只读访问获准的其他 GitLab 仓库，并自主开
+  issue；私有仓库仍须授权。这项能力要求保留，集中发布已[延后讨论](#以后再讨论)。
 - 11/15–11/17 在 uraj 定的设计，凡没被下面推翻的都还有效：已迁的见
   [box-design](box-design.md)，没迁的暂见 uraj 的 [v2 README][uraj-v2]。
 - 11/26：盒子是独立的概念，和 space、area 无关，每个盒子对应一件事；11/16 按 area 分
@@ -191,6 +197,11 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
     之间的消息）、[relay][relay-review]（身份、配对、加密、推送）、
     [host-exec][host-exec-review]（daemon 在主机上执行什么）、
     [connected-hosts][connected-hosts-review]（发现、权限、隔离和缺口）。
+
+## 参考资料
+
+- [私有仓库权限比较](../../../llm-wiki/forge-permissions.md)：GitLab、Forgejo 的角色、分支
+  保护、令牌与审批差异；只核对了文档和 schema，未实测。
 
 [uraj-v2]: https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/README.md
 [podman-guide]: https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/contained-agent/podman-guide.md
