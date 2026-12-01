@@ -7,6 +7,11 @@
 
 当前：第 2 步；第 1 步的近期范围、领域归属和请求细节仍未定，未标作完成。
 
+12/01 已定[包和用户服务的部署](box-design.md#包和用户服务的部署)：v2 用独立
+Guix profile 和用户 Shepherd 服务运行，不等 uraj 的 system/Home 或其他模块迁移。
+现有文档原先只写了盒内 profile 和新版 Podman/passt 的来源，现已补齐主机软件、用户
+服务和宿主条件的边界；正式入口、版本切换、v1 并存及 reconfigure 范围仍待第 3 步验证。
+
 12/01 范围取舍：先接受现有 GitHub 方案的残余风险，保留已定保护；集中代码发布、分支
 部署和平台迁移[以后再讨论](README.md#以后再讨论)，不作为当前实现和验收的前置条件。
 盒子可放多个仓库，统一从远端 URL 或本地路径 clone；本地用
@@ -91,6 +96,8 @@ workspace、终端、文件和 diff，创建 agent 尚未验证；正式实现�
 3. agent 进盒子：按路线 C 在盒子里起 agent。必验项见
    [box-design 的“实测和第 3 步的验收”](box-design.md#实测和第-3-步的验收)，包括直接监听
    unix socket、CLI 操作、Paseo 直接启动的 agent 状态和完成通知、手机经互联网实际走 relay。
+   先验[独立 profile 与用户服务部署](box-design.md#包和用户服务的部署)：不靠整套
+   system/Home reconfigure 安装和起停，固定辅助程序路径及 GC root，验证与 v1 并存。
    同时实测 [GitHub 身份](box-design.md#还没实测)的令牌续签、范围和撤销，以及 App 操作的
    批准检查；这节目前只核对了 GitHub 文档，没有创建 App 或签发令牌。
    验证个人账号和多个组织之间选择正确的安装令牌；用公开贡献账号跑 fork、push、issue 和

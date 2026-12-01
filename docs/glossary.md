@@ -91,3 +91,9 @@
 | 代码托管平台（forge） | 托管 Git 仓库，并提供 issue、PR、账号权限等协作功能的平台，如 GitHub、GitLab、Forgejo |
 | 本地接收仓库（local receiving repository） | 接收盒子所推分支的本地 Git 仓库，由独立服务管理；盒子不能直接改它的配置、hooks 或其他盒子的引用 |
 | 代码发布服务（code publishing service） | 持有远端代码写凭据，按策略把本地指定提交推到远端工作分支并创建或更新 PR 的受限程序 |
+
+## Guix
+
+| 术语 | 含义 |
+|---|---|
+| Guix profile（profile） | 一组 Guix 软件包组成的环境，有独立的代际和回滚入口；提供软件和搜索路径，本身不启动服务，也不提供进程或权限隔离 |
