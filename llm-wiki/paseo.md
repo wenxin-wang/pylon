@@ -21,6 +21,8 @@ sources:
   - https://github.com/getpaseo/paseo/blob/v0.15.4/CHANGELOG.md#L198-L213
   - https://github.com/getpaseo/paseo/blob/v0.15.4/docs/connected-hosts.md
   - https://github.com/getpaseo/paseo/blob/v0.15.4/packages/app/src/runtime/host-runtime.ts#L2452-L2500
+  - https://github.com/getpaseo/paseo/blob/v0.18.1/packages/app/src/runtime/host-runtime.ts#L2613-L2661
+  - https://github.com/getpaseo/paseo/blob/v0.18.1/packages/app/src/runtime/host-runtime.ts#L2399-L2433
   - https://github.com/getpaseo/paseo/blob/v0.15.4/SECURITY.md#L49-L55
   - https://github.com/getpaseo/paseo/blob/v0.15.4/packages/server/src/server/config.ts#L476-L490
   - https://github.com/getpaseo/paseo/blob/v0.15.4/packages/server/src/server/auth.ts#L81-L85
@@ -32,6 +34,10 @@ sources:
   - https://github.com/getpaseo/paseo/blob/v0.18.1/packages/server/src/server/bootstrap.ts#L229-L248
   - https://github.com/getpaseo/paseo/blob/v0.18.1/docs/terminal-activity.md
   - https://github.com/getpaseo/paseo/blob/v0.18.1/docs/connected-hosts.md
+  - https://github.com/getpaseo/paseo/pull/10944
+  - https://github.com/getpaseo/paseo/blob/v0.18.1/packages/app/src/desktop/browser/proxy/internal/classify.ts
+  - https://github.com/getpaseo/paseo/blob/v0.18.1/packages/app/src/desktop/browser/proxy/internal/use-host-browser-proxy.ts
+  - https://github.com/getpaseo/paseo/blob/v0.18.1/docs/service-proxy.md
   - https://github.com/getpaseo/paseo/blob/v0.18.1/packages/server/src/server/agent/providers/codex-app-server-agent.ts#L2829-L2851
   - https://github.com/getpaseo/paseo/blob/v0.15.4/docs/permissions.md#L32-L55
   - https://github.com/getpaseo/paseo/blob/v0.15.4/packages/server/src/server/agent/tools/paseo-tools.ts#L873-L893
@@ -45,7 +51,7 @@ sources:
   - https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/paseo/daemon-guide.md
   - https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/contained-agent/container-guide.md
   - https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/paseo-connected-hosts-review-20261115.md
-checked: 2026-11-30
+checked: 2026-12-01
 ---
 
 # Paseo
@@ -57,7 +63,8 @@ noted. v0.17.4 followed on 2026-11-24 and does not touch the checked code paths 
 small refactors. Links below point at the v0.15.4 tag, except the fork section,
 rechecked at v0.17.6 (2026-11-27), and terminal activity, checked at v0.18.1
 (2026-11-30). Connected-host hop semantics and CLI independence from MCP were also
-rechecked in the v0.18.1 docs; other sections were not rechecked for that version.
+rechecked in the v0.18.1 docs; discovery/removal was rechecked in its source on
+2026-12-01. Other sections were not rechecked for that version.
 What uraj does around Paseo
 (daemon container, broker, mounts) is in uraj's own docs, linked where needed.
 
@@ -173,6 +180,32 @@ What uraj does around Paseo
   ([v0.18.1 doc](https://github.com/getpaseo/paseo/blob/v0.18.1/docs/connected-hosts.md)).
 - uraj's detailed review of the routing and authority model:
   [paseo-connected-hosts-review](https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/paseo-connected-hosts-review-20261115.md).
+- At v0.18.1, app discovery still only upserts the returned hosts; it does not remove
+  a saved route when the origin's directory stops listing it
+  ([syncHostDiscovery](https://github.com/getpaseo/paseo/blob/v0.18.1/packages/app/src/runtime/host-runtime.ts#L2613-L2661)).
+  The app has separate `removeHost` and `removeConnection` operations
+  ([code](https://github.com/getpaseo/paseo/blob/v0.18.1/packages/app/src/runtime/host-runtime.ts#L2399-L2433)).
+  Inference from source: removing the daemon's registration alone leaves a saved app
+  connection. Manual removal and restored-host display need desktop/mobile testing;
+  the code paths do not establish which UI entry is available on each device.
+
+## Remote service links and browser network routing
+
+Checked docs and source at v0.18.1 on 2026-12-01; not tested on a device.
+
+- Desktop workspace browser routing was merged in
+  [#10944](https://github.com/getpaseo/paseo/pull/10944). It covers remote TCP,
+  SSH and relay connections, but excludes mobile, external browsers and routed hosts.
+- The fixed-version [classifier](https://github.com/getpaseo/paseo/blob/v0.18.1/packages/app/src/desktop/browser/proxy/internal/classify.ts#L130-L182)
+  returns `routed_unsupported` for an active routed connection, even if its origin
+  uses a supported transport. The [pane state](https://github.com/getpaseo/paseo/blob/v0.18.1/packages/app/src/desktop/browser/proxy/internal/use-host-browser-proxy.ts#L136-L149)
+  reports that state in host mode. Inference: pairing with a relay-connected origin
+  does not itself make a routed destination's localhost URLs usable.
+- The separate [service proxy](https://github.com/getpaseo/paseo/blob/v0.18.1/docs/service-proxy.md)
+  registers workspace `type: service` scripts. `publicBaseUrl` adds aliases; reachable
+  DNS and a network listener/proxy must still be arranged. It is not an automatic
+  tunnel for arbitrary links in agent messages. Its docs explicitly say daemon
+  password authentication does not protect the proxied service.
 
 ## The API has no auth unless a password is set
 

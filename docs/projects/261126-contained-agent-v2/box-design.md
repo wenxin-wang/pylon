@@ -60,24 +60,59 @@ UID 的镜像，盒子里访问发布的端口是透明的。
 
 ## 文件怎么进盒子
 
-- 仓库默认在盒子里 clone（11/27）：盒子开始时的那个 workshop 在建盒子时 clone，运行中
-  加的仓库由盒子里的 agent 用 gh 现场 clone，两者是同一种方式。
-- 超大的、要用自己的工具管理的仓库（例如一组 monorepo）另想办法，接入时再定，默认的
-  clone 不套用到它们身上。候选之一是 reflink 拷贝主机上的 checkout：uraj 实测拷 uraj
-  用 0.04 s、btrfs 上新占用为 0，拷完第一次 `git status` 要 1 s 左右（stat 缓存失效），
-  大仓库没测（uraj 的 [box-network-measure-20261115][network-measure]）。
-- 盒子里的 `.git` 可写。主机不在盒子里的仓库上运行 git，盒子和外界只经远端 push、fetch
-  交换。
+- 一个盒子可以放多个仓库，不限一个 workshop（12/01）。仓库统一 clone 进去，支持代码
+  托管平台的 Git 远端 URL 和本地仓库路径；建盒子时和运行中都能加入仓库。
+- 本地 clone 用 `git clone --no-hardlinks --dissociate`，建立独立的 `.git`，不硬链接宿主
+  的对象文件，也不借用宿主对象库；暂不做目录复制或 reflink 导入（12/01）。
+- 本地已提交、尚未 push 的当前提交可以带入；未提交、未跟踪及被忽略的工作文件不随
+  clone 带入。需要带入的改动先提交，不要求先 push（12/01）。
+- 远端 clone 使用相应仓库的读取授权，公开仓库只读 clone 不用申请。本地来源要明确源
+  目录和盒内目标；初次接入主机目录由人确认，导入过程只读访问来源及所需 Git 数据。
+  所需挂载、linked worktree 的公共 Git 目录和 UID 映射在第 3 步验证。
+- [本地 clone 实测](local-clone-measure-20261201.md)已验证从 linked worktree 得到独立
+  仓库，移除来源后 `git fsck --full` 通过；正式服务及真实盒子接入尚未实现。
+- Git 在盒子内或受限导入环境中以普通 agent 用户运行；主机不在盒子里的仓库上运行 Git。
+  盒内 `.git` 可写，仓库与宿主来源各自独立，后续改动经远端 push、fetch 交换。
+- agent-policy 不在盒子里另行 clone；agent 缺权限时向它提 issue，流程见“运行中改授权”。
+  主机仍保留用于校验和生效的策略检出，偏好和 skill 继续按已有机制分发。
 - 路径沿用主机的 layout：仓库放在和主机相同的绝对路径，HOME 也是同一路径。HOME 是合成
   的，只放声明过的东西。
 - worktree 用盒子里 Paseo 建的（11/27），一个 session 一个；删盒子时一起删。
 
+仓库列表放在盒子的创建配置或显式添加仓库的请求里，与 agent-policy 中的授权策略分开。
+字段示例如下，完整请求格式仍待定：
+
+```toml
+[[repositories]]
+source = "https://github.com/wenxin-wang/pylon.git"
+target = "~/src/pylon"
+
+[[repositories]]
+source = "~/src/other"
+```
+
+`source` 为 Git 远端 URL（HTTPS、SSH 等 Git 远端写法）时做远端 clone；为本地绝对路径
+或 `~/...` 时做上述本地 clone。本地来源可以省略 `target`，默认用展开后的来源绝对
+路径作为盒内目标，沿用主机的 layout，不必重复填写（12/01）。远端 URL 本身不包含
+本地目录，示例仍显式给出 `target`。
+
+本地 `source` 和 `target` 都允许用 `~` 或 `~/...` 代替具体 HOME 路径。由管理服务按
+盒子所属人的主机 HOME 展开，盒内合成 HOME 沿用同一路径；不取服务进程或初始化 root
+的 HOME，也不交给 shell 展开。展开后的绝对路径用于授权检查和确认摘要，省略目标
+不省略本地来源的授权。其他相对路径和 `~其他用户` 暂不支持，无法识别的来源拒绝，
+clone 失败如实报错。
+
+本地 clone 后须核对 `origin`，让后续 push、fetch 指向需要的代码托管平台，不能保留为
+临时的宿主来源路径；没有可用的 forge 远端时明确报告，需要发布前再补齐。
+
+这份列表描述创建或添加时的输入；更改列表不自动覆盖或删除已经加入的仓库，生命周期
+仍是显式操作。
+
 为什么：
 
-- 默认 clone，不默认 reflink：只有一种进盒子的方式；盒子不依赖主机上的 checkout，主机
-  本地的 `out/`、`tmp/`、`.git/config` 不会带进去，`box-manager` 也不用读主机上的仓库。
-  代价：主机上没 push 的提交和没提交的改动带不进去，要先 push；私有仓库要等 agent 的
-  GitHub 身份就位才能 clone，不过盒子要 push 本来就要这个身份。
+- 统一 clone，让 Git 处理 linked worktree 的仓库关系，减少手写目录复制与外置 Git 数据
+  整理；接受只导入已提交内容。Git 2.55 的本地优化默认是对象硬链接，禁用后是普通复制，
+  没有原生 reflink。选择独立对象库，代价是本地 clone 不享受 reflink 的空间和复制优化。
 - 用 Paseo 的 worktree，少维护一套逻辑和代码。uraj 原来定的是 agent 自己建、不放在
   Paseo 的 worktree 根目录下，理由没有记下来；推测是当时还在比较路线 A，daemon 留在
   主机上，用它建 worktree 就成了主机在盒子的仓库上跑 git。路线 C 下盒子 daemon 的
@@ -98,17 +133,40 @@ traj-record 的 `instances`、`out`：
 
 ## 访问盒子里的服务
 
-- 按需转发：agent 要让主机访问盒子里的某个端口时，请盒子管理服务开一个转发，接到主机的
-  `127.0.0.1:<端口>`。端口号尽量和盒子里相同，冲突时另分一个。
-- 只开在主机回环上，不算授权，agent 可以自己开，不用确认。
+12/01 人明确：agent 提供的服务链接要能在宿主电脑和同一局域网的手机上直接打开，
+人不用逐次手工配置端口转发。只转发到主机回环不能满足手机访问；第一版支持局域网，
+手机在外网或移动网络下访问另行讨论。
+
+- 按需转发：agent 启动本盒服务后，请盒子管理服务发布这个端口；管理服务分配主机端口，
+  返回实际可用的访问 URL，agent 把这个链接交给人。端口号尽量和盒子里相同，冲突时
+  另分一个，不覆盖主机或其他盒子的监听。同一局域网的电脑和手机使用主机局域网地址，
+  例如 `http://192.168.1.10:43000/report/`；地址和端口以管理服务返回值为准。
+- `127.0.0.1`、`localhost` 指打开链接的设备自身；盒内原始链接不能原样交给手机。
+  发布链接保留服务所需的路径、查询和片段；若服务的重定向、资源或 WebSocket 地址写死
+  了 localhost，agent 要配置成发布地址，并验证完整页面可用。盒子自己的 IP 也不能当作
+  人可达的局域网地址。
+- 保留只向主机 `127.0.0.1:<端口>` 转发的入口；这一范围 agent 可以自己开，不用确认。
+  局域网发布限定在盒外配置的主机局域网监听地址，agent 只能请求发布本盒端口，不能
+  自选主机监听地址或把接口当作访问其他主机的代理。所选局域网中的其他可达设备也可能
+  访问发布的服务；本次不把端口开放到公网，也不开放主机或盒子的 Paseo 管理接口。
+- 从局域网进入已发布的服务，与盒子主动访问内网是两个方向；保留“网络”一节的出站
+  限制。转发的回包要能通过现有规则，具体规则与主机防火墙的配合在第 3 步实测。
 - 做法（11/27）：能用 pesto 就用 pesto，不行就用 socat。
   - pesto：passt 带的客户端，能在运行中给 pasta 增删端口转发。`box-manager` 起盒子时给
-    盒子的 pasta 传 `-c <控制 socket>`，开转发就是 `pesto -A -t 127.0.0.1/<端口>`，
-    关掉用 `-D`。盒子里和主机上都不用多跑进程。
+    盒子的 pasta 传 `-c <控制 socket>`，回环转发用 `pesto -A -t 127.0.0.1/<端口>`，
+    关掉用 `-D`；局域网发布改用选定的监听地址。盒子里和主机上都不用多跑进程。
   - socat：盒子里用 socat 把端口转成 `/run/box/` 下的 unix socket；`box-manager` 在主机上
-    把它接到回环端口。代价：每个转发在盒子里有一个 socat 进程，`box-manager` 要为每个
-    端口跑一个回环 TCP 到 unix socket 的转接。
-- 以后再做：按 `*.localhost` 分发 HTTP 的反向代理；从别的机器访问。
+    把它接到主机监听端口。代价：每个转发在盒子里有一个 socat 进程，`box-manager` 要为每个
+    端口跑一个 TCP 到 unix socket 的转接。局域网发布时监听上述局域网地址。
+- 转发由管理服务跟踪，关闭发布、停止或删除盒子时释放本盒监听，不影响其他盒子的
+  转发；恢复或重新发布时，agent 重新取得当前链接。
+- 以后再做：按域名分发 HTTP 的反向代理，以及从局域网以外访问。
+
+Paseo v0.18.1 已有远端桌面浏览器代理，但[路由判定源码][paseo-browser-routing]明确对
+`routed` 返回 `routed_unsupported`；[上游功能说明][paseo-browser-proxy-pr]也不支持
+手机或外部浏览器。因此不能用它代替路线 C 的服务转发，也不能把 app 经 relay 连接
+成功当作服务 URL 可达的证据。这里给人的局域网链接应能在普通浏览器中打开，不依赖
+Paseo 的内置浏览器。
 
 为什么：
 
@@ -124,6 +182,17 @@ traj-record 的 `instances`、`out`：
 的地方是 rootless bridge 下的实验选项 `rootless_port_forwarder`
 （[podman#28478][podman-pesto]），不是 pasta 模式。第 3 步做原型时测；测不通就用 socat。
 
+### 服务访问验收
+
+服务发布尚未接入真实盒子。第 3 步验证：
+
+- 盒内服务只监听 `127.0.0.1` 时，agent 请求发布后，宿主电脑和同一局域网的手机都能
+  从消息中的链接打开页面；不用人配置转发。分别核对页面资源、重定向和 WebSocket。
+- 两盒同时使用相同盒内端口，主机端口冲突时正确另分，链接指向各自的内容；不覆盖主机
+  已有服务。重复请求不积累监听，关闭、停止或删除后本盒监听释放，其他盒子仍可访问。
+- 主机防火墙允许选定范围访问，盒子的内网出站限制仍有效；只向回环发布的服务不能从
+  手机访问，未发布端口和 Paseo 管理接口不因服务发布而暴露。
+
 ## 盒子策略
 
 - 放在 agent-policy 的 `boxes/<盒子名>.toml`，一个盒子一个文件（11/28）。没有文件的盒子
@@ -133,6 +202,8 @@ traj-record 的 `instances`、`out`：
   共用授权，每个盒子把授权直接写在自己的文件里，真要复用时再加一种共用文件。
 - 格式是 TOML，用 Python 标准库的 `tomllib` 读。严格校验：未知的键、类型不对都报错。
   校验代码在 pylon，主机上和 CI 里用的是同一份。
+- 盒内 agent 不用 clone agent-policy 或直接改策略；需要授权就向 agent-policy 提 issue，
+  说明本盒和所需权限，由人在盒外修改策略并批准。
 
 ### 生效前检查
 
@@ -206,8 +277,9 @@ agent-policy 里另有一个 CI workflow：checkout 公开的 pylon，跑同一�
 
 ## 运行中改授权
 
-- 盒子运行中加、撤授权，只有一条路：改盒子策略的 PR，人合并（11/28）。不另设请求和确认
-  卡片。
+- 盒内 agent 需要权限时向 agent-policy 提 issue（12/01），说明盒子、目标资源、所需权限和
+  用途，不在盒子里 clone 策略仓库。人在盒外改盒子策略，经 PR 批准合并；加、撤授权仍以
+  这份策略为准，不另设授权确认卡片。issue 是申请，不是批准，关闭 issue 也不触发授权。
 - 生效：生效前检查通过、快进之后，`pylon-skills update` 让 `box-manager` 拿新策略和每个
   运行中的盒子对账，缺的加上，多的撤掉（11/28）。`box-manager` 没在跑就跳过；没运行的盒子
   下次启动时按当时的策略起。
@@ -235,7 +307,8 @@ agent-policy 里另有一个 CI workflow：checkout 公开的 pylon，跑同一�
 
 代价：
 
-- 慢：要等 PR 合并，再等最多一分钟的定时器。临时用一下的授权要提两个 PR，一个加、一个撤。
+- 慢：要等 issue 被处理、策略 PR 合并，再等最多一分钟的定时器。临时授权的策略变更
+  仍需一次加、一次撤。
   以后有了审批通道，可以再加限时的临时授权。
 - skills 模块要知道 `box-manager`。
 - 撤销收不干净，直到重建盒子。设备也一样。
@@ -367,8 +440,7 @@ diff。测试主机 daemon 开了 relay，但记录没有确认 app 实际经 re
 - 手机经互联网、确认实际走 relay，发现盒子 host、打开 workspace 和终端、收发 agent
   消息和权限请求；同时核对权限请求的手机显示。
 - 手机推送登记到盒子 host，并能由盒子 daemon 经公网直接发出；原型没测推送。
-- 删除登记后 app 里残留 host 怎么清：0.15.4 的发现只增不删，新版是否解决还没核实，迁
-  “建盒子和删盒子”时处理。
+- 删除登记后 app 里残留 host 怎么清，见[删除后的 app 记录](#删除后的-app-记录)。
 
 ## agent 的 GitHub 身份
 
@@ -386,15 +458,20 @@ diff。测试主机 daemon 开了 relay，但记录没有确认 app 实际经 re
 - App 装在人的个人账号或组织上，只勾 agent 要用的仓库。“安装”是人在 GitHub 上授权
   App 访问哪些仓库，不是在盒子里装软件。这个范围是可授权的上限，盒子的实际范围由盒子
   策略再限制。给新仓库安装 App 由人操作，改盒子策略不能代替安装。
-- App 的写权限只保留 Contents（推代码）和 Pull requests（提 PR、审查），撤掉 Workflows
-  （11/30），暂不支持 CI 编辑；遇到实际需求再讨论，不自动扩权。不给 Administration，
-  不让 App 修改仓库设置或分支规则。权限的含义见 [GitHub 权限文档][github-app-permissions]。
+- 开发仓库使用 Contents（推代码）和 Pull requests（提 PR、审查）写权限；向 agent-policy
+  申请授权另需 Issues 写权限（12/01）。不给 Workflows，暂不支持 CI 编辑；遇到实际需求
+  再讨论，不自动扩权。不给 Administration，不让 App 修改仓库设置或分支规则。权限的
+  含义见 [GitHub 权限文档][github-app-permissions]。
 - 每盒列出能拿令牌的仓库，运行中新增私有仓库或写权限走盒子策略 PR（11/30），和其他
   授权用同一个流程。清单写在盒子策略的 `github.repositories`，每项是 `owner/repo` 全名；
-  没有这一项或清单为空，就不签发令牌。公开仓库的只读 clone 不需要 GitHub 凭据，盒子
+  没有这一项或清单为空，就不签发开发仓库令牌。公开仓库的只读 clone 不需要 GitHub 凭据，盒子
   已放行公网，不用为此申请授权。
-- 盒子需要修改 agent-policy 时，也必须有相应的仓库授权。App 能提策略 PR，不等于它
-  提交或合并的策略会生效；主机只接受人的批准。
+- 每个盒子都要能向 agent-policy 提授权申请 issue，无须先取得该仓库的代码读取或写入
+  权限。主机为这个用途单独签发限定该仓库、只含 Issues 权限的安装令牌，不混进开发仓库的
+  代码令牌，也不给 Contents 或 Pull requests 权限。此用途与 `github.repositories` 的开发
+  仓库清单分开，不能因开发清单为空而堵住权限申请。GitHub 的
+  [创建 issue 接口][github-issues]要求 Issues 写权限；公开贡献 PAT 不能访问这个私有仓库。
+  具体凭据接口在实现时核对，不因此在盒子里 clone agent-policy；主机仍只接受人的批准。
 - 以后主机特权操作的批准材料所在仓库不向盒子发写令牌（uraj 11/16），具体审批通道仍
   另行设计。
 
@@ -421,8 +498,9 @@ gh 的取凭据逻辑须按目标仓库选择安装，见 [令牌签发说明][g
 经每盒独立的凭据 socket 交给盒子。私钥由宿主的 SOPS 秘密管理提供，不挂进盒子。请求来源由
 挂给哪个盒子的 socket 决定，不信请求里自报的盒子名。
 
-每次签发都读当前生效的盒子策略，显式指定仓库和权限；没有授权、仓库清单为空都拒绝，
-不省略参数来退回整个安装的范围。GitHub 允许签发时缩小安装令牌的仓库和权限，不能扩大到
+开发仓库令牌每次签发都读当前生效的盒子策略，显式指定仓库和权限；没有授权或清单为空
+就拒绝。申请权限的 issue 用途按上面的独立范围签发；两种用途都不省略参数来退回整个
+安装的范围。GitHub 允许签发时缩小安装令牌的仓库和权限，不能扩大到
 App 没有的范围，令牌一小时后过期，见 [GitHub 的签发说明][github-installation-token]。
 
 盒子里的 Git credential helper 和 gh 调用凭据 socket 取令牌，过期后重新取，不把令牌写进
@@ -567,12 +645,15 @@ hooks，发布进程就可能执行盒子写入的命令。接收进程与持有
 ### 还没实测
 
 - 用真实 App 跑 HTTPS clone、fetch、push、gh 提 PR、读 CI 和审查；按实际 API 核对是否
-  还缺读取权限，再由人定。私有仓库的 issue、Actions 日志等不能假定已有权限。
+  还缺读取权限，再由人定。其他私有仓库的 issue、Actions 日志等不能假定已有权限。
+- 在盒子没有 agent-policy clone、开发仓库授权清单为空时，仍能提交权限申请 issue；
+  该用途的令牌不能 clone、push 或提策略 PR。issue 提交或关闭不改变授权；人在盒外批准
+  策略 PR 后，主机才校验并生效。
 - 同盒内访问个人账号和不同组织的已授权仓库，按目标选择正确安装，只能取得相应安装中
   盒子策略已授权的仓库令牌。新 session 沿用盒子授权，不能要求人逐 session 配置。
 - 连续工作超过一小时，Git 和 gh 能续取令牌；同盒不同 session 都可用，其他盒子的 socket
   和仓库令牌拿不到。
-- 未授权仓库、空清单的签发被拒绝；缩小策略后新的令牌范围正确，旧令牌过期后不能再用，
+- 开发仓库未授权或清单为空时拒绝签发代码令牌；缩小策略后新的令牌范围正确，旧令牌过期后不能再用，
   也不能按旧范围续签。
 - App 改 `main` 的 activity 操作者和“生效前检查”的拒绝；有 ruleset 的仓库另测推分支、
   提 PR 可用，以及直推 `main`、缺少规则要求的批准时合并被拒绝。普通批准数不代表人的
@@ -586,6 +667,115 @@ hooks，发布进程就可能执行盒子写入的命令。接收进程与持有
   文件内容；普通代码 PR 仍可用。
 - 公开贡献账号跑 fork、push、issue 和 PR，核对操作归该账号；不能直推人的仓库或访问
   未安装 App 的私有仓库。验证 PAT 到期和主动撤销后操作失败。
+
+## 建盒子和删盒子
+
+授权声明式，生命周期命令式（uraj 11/15 定）：盒子策略写授权，建盒子、删盒子要显式
+请求。策略文件的增删不等于建、删盒子；盒子里有未推送的提交、worktree 和 Podman 卷，
+不能按策略目录对账时顺手删除。盒子的名字和运行状态存在主机侧，不要求人给每个
+Paseo workspace 提 PR。
+
+每个盒子对应一件事，可以放多个仓库，不限一个 workshop（12/01）。已有盒子里新建
+workspace 沿用本盒授权，由 agent 自己建，不再确认。旧请求中的 area、topic、space
+属性不再使用。
+
+### 新建
+
+- agent 可以请求新建盒子，但确认必须在盒外（uraj 11/15 定）。审批通道以后与特权
+  执行器共用，做好之前由人在主机终端确认；人在主机上直接建盒子，不再另发手机确认。
+  盒子里的 Paseo 权限框不能代替这个确认，原因见[权限边界](#权限边界)。
+- 额外授权仍只走盒子策略 PR。创建确认只批准新建这件事，不能顺带批准请求中的挂载、
+  设备或仓库写权限；管理服务只用已通过生效前检查的策略，没有策略文件就用默认授权。
+  私有远端的 clone 要先取得相应读取授权；本地来源要单独列明源目录、所需 Git 数据和
+  盒内目标，并由人确认。
+- 批准后的流程按已定设计串起来：`box-manager` 起盒子，设置网络和挂载，按请求在盒内
+  从远端 URL 或获准的本地来源 clone 仓库，起盒子 daemon，再向主机 daemon 登记 host。仓库也可以
+  在盒子运行后加入；主机不在盒子仓库上运行 git，登记用盒子名作 `sourceKey`。
+
+请求与确认摘要的具体内容仍是建议：每盒独立的管理 socket 确定请求来源，不信请求
+自报的盒子名；请求带新盒子名、待加入的仓库列表及目的说明。每项用 `source` 写远端
+URL 或本地路径及起始引用；本地来源的 `target` 可省略，默认与来源同路径，路径支持
+`~/...`。摘要展示展开后的来源与实际目标、当前生效策略及其提交号，本地来源另列
+核对过的源目录及所需 Git 数据，把 agent 自述单列。请求标识、
+有效期、待确认请求上限及失败后的重试和清理方式，实施前仍需定清。
+
+### 删除和恢复
+
+- agent 只能请求删除自己所在的盒子，删别的盒子只能由人在主机上做（uraj 11/15 定，
+  11/16 起对象从 workspace 改为盒子）。来源仍由本盒管理 socket 确定；盒内请求不能把
+  目标改成别的盒子。
+- 删除前检查盒子内所有仓库及 worktree 的未推送提交、stash、未提交改动、未跟踪文件，
+  以及非空 Podman 卷和运行中的 agent（uraj 11/15 定）。检查在盒子里做；检查干净时
+  一次确认，有内容时列出后仍可由人确认删除。检查失败或结果不全不能显示成“干净”。
+- 删除先停盒子、清理本盒服务转发，在主机 daemon 上注销 host，再把状态和盒子专属数据放进盒子回收站，
+  保留一个月后才清除，期间可恢复（uraj 11/15 定）。保留范围须覆盖仓库、worktree、
+  合成 HOME、`$PASEO_HOME` 和盒子内 Podman 的卷等持久数据；主机共享路径的原件不删。
+- 恢复沿用原来的 `server-id` 和会话状态，按重建流程去掉旧 PID 锁，
+  并重新登记；启动时仍按当前生效策略授权，不因恢复而重新获得已撤销的权限。
+
+一个月保留期是避免误删的缓冲，不替代删前检查；对没有 upstream 的本地分支、多远端
+仓库及 Paseo 未登记的仓库，具体怎样找到并判断“未推送”还没实现，确认摘要要说明检查
+覆盖范围。
+
+### 删除后的 app 记录
+
+主机 daemon 的 host 登记和 app 自己保存的连接是两份状态。核对 Paseo v0.18.1 的
+[发现代码][paseo-host-discovery]，它遍历发现结果新增或更新连接，没有随登记消失而清除
+旧连接；app 另有[删除 host 和连接的操作][paseo-host-remove]。因此 `host rm` 后不能承诺
+app 里的旧 host 自动消失，也不能把残留记录当成盒子仍在运行。
+
+12/01 人决定：第一版在 app 手动清理残留连接，验证可行后再考虑自动化。这样先复用
+已有删除操作，不增加自动清理逻辑；桌面、手机的删除入口和恢复后的显示尚未实测，
+第 3 步验证。以后若做自动清理，再验证不会误删独立的直连记录。
+
+### 生命周期的待定项
+
+- 创建请求和确认摘要采用哪些字段，失败后怎样重试和清理。A：采用上面的最小请求和
+  摘要，让 agent 请求、人在主机确认，要实现请求标识、有效期和待确认队列；B：第一版
+  只提供人的主机命令，agent 准备参数，少做请求队列，但每次要人操作。建议 A，沿用
+  agent 代加的方向，具体字段和失败处理先定清。
+- profile 和 Paseo 的升级、开机自动启动、worktree 与 Podman 镜像和卷的空间回收，
+  旧设计只提出了需求，没有定流程。重建须保住状态和 `server-id`，不能把它当成删除。
+  建议先明确手动创建、删除和恢复，再单独讨论升级和自动回收。
+
+### 生命周期验收
+
+生命周期服务尚未实现；[本地 clone 已实测](local-clone-measure-20261201.md)，还没有接入
+真实盒子。第 3 步另验：
+
+- 新建确认后，仓库列表、有效授权、daemon 和主机 host 登记一致；拒绝或失败不留下
+  可工作的越权盒子。策略文件的增删本身不创建或删除盒子。
+- 同盒内加入多个仓库，分别验证远端和本地 clone；本地来源含普通仓库及 linked worktree，
+  Git 数据完整、不硬链接或借用盒外对象库，移除来源后仍可用，修改目标不影响来源。
+  本地已提交内容带入，未提交、未跟踪文件不带入；`origin` 正确，能够继续开发和 push。
+- 验证 URL 与本地路径都走 clone，无法识别的来源被拒绝；失败不发布半成品，不覆盖已有
+  目标。修改来源列表不覆盖或删除已有仓库。submodule 和来源使用 alternates 的情况另验。
+- 本地来源省略 `target` 时落到盒内同一绝对路径；`source` 和 `target` 的 `~`、`~/...`
+  均按盒子所属人的 HOME 展开，服务进程 HOME 不同也不改变结果。确认摘要展示实际路径，
+  授权检查不因缩写或默认目标而跳过，目标冲突仍拒绝覆盖。
+- 两盒不能伪造对方的请求来源；盒内只能请求删除本盒，不能借创建确认扩大授权。
+- 删前检查覆盖多个仓库和 worktree；有未推送提交、stash、脏文件、非空卷、运行中 agent
+  或检查失败时如实显示。测试使用专门的测试盒子和可丢弃数据。
+- 删除后盒子停止、主机 host 注销、共享路径原件仍在；保留期内恢复仓库、worktree、卷和
+  Paseo 身份，撤销过的授权不恢复。到期清理能处理 subordinate ID 所属文件，只清本盒数据。
+- 桌面和手机上的残留连接能清理，恢复后没有重复 host；核对运行时实际采用的 Paseo 版本。
+
+## 不用 Paseo 时怎么进盒子
+
+盒子是带 shell 的开发机，Paseo daemon 只是其中一个服务（uraj 11/15 定）。分三层：
+盒子本身负责生命周期和授权；独立入口负责进入；Paseo daemon 负责 app 和它托管的 agent。
+提供在主机上进入已有盒子的入口，背后用 `podman exec`，可以开 shell 或直接运行某个
+coding agent，不单独重做 v1 的启动体验。
+
+Podman 的 [exec 文档][podman-exec]支持指定运行用户和盒内工作目录；入口要进入普通
+agent 用户，沿用本盒的合成 HOME 和授权，不能默认进初始化用的 root 身份。不把主机的
+Podman 管理 socket 交给盒子。盒内可执行文件和工作目录都由盒内解释，不要求主机上有
+同一份 checkout。
+
+这个入口不依赖 Paseo daemon 正常运行；退出 shell 不等于删除盒子。直接启动的 coding
+agent 沿用 11/30 的取舍，不增加终端 hooks；Paseo 的状态和完成通知验收针对它直接托管
+的 agent。第 3 步验证 daemon 停止时仍能进入，用户、HOME、工作目录和权限正确，退出再
+进入后文件仍在。独立入口本身还没实现，v1 在 v2 稳定前照常可用。
 
 [uraj-v2]: https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/README.md
 [box-prototype]: https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/box-prototype-design-20261115.md
@@ -604,7 +794,12 @@ hooks，发布进程就可能执行盒子写入的命令。接收进程与持有
 [terminal-activity]: https://github.com/getpaseo/paseo/blob/v0.18.1/docs/terminal-activity.md
 [paseo-orchestration]: https://github.com/getpaseo/paseo/blob/v0.18.1/public-docs/orchestration.md
 [connected-hosts]: https://github.com/getpaseo/paseo/blob/v0.18.1/docs/connected-hosts.md
+[paseo-host-discovery]: https://github.com/getpaseo/paseo/blob/v0.18.1/packages/app/src/runtime/host-runtime.ts#L2613-L2661
+[paseo-host-remove]: https://github.com/getpaseo/paseo/blob/v0.18.1/packages/app/src/runtime/host-runtime.ts#L2399-L2433
+[podman-exec]: https://docs.podman.io/en/latest/markdown/podman-exec.1.html
 [paseo-codex-provider]: https://github.com/getpaseo/paseo/blob/v0.18.1/packages/server/src/server/agent/providers/codex-app-server-agent.ts#L2829-L2851
+[paseo-browser-routing]: https://github.com/getpaseo/paseo/blob/v0.18.1/packages/app/src/desktop/browser/proxy/internal/classify.ts#L130-L182
+[paseo-browser-proxy-pr]: https://github.com/getpaseo/paseo/pull/10944
 [github-installation-auth]: https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/authenticating-as-a-github-app-installation
 [github-app-permissions]: https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/choosing-permissions-for-a-github-app
 [github-installation-token]: https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app

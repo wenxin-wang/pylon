@@ -38,6 +38,9 @@ v2 做好之前，uraj 里的 contained-agent（v1）照常用，不为 v2 改�
 - **Bot 身份审查 PR。** agent 的审查在 GitHub 上使用 Bot 身份，能与人的审阅区分。
 - **新 Workspace 的 GitHub 权限。** v1 中新建 sketchpad Workspace 时，漏配权限导致
   不能 push。v2 应让已批准范围内的仓库操作顺畅可用，减少逐个 Workspace 排查配置的成本。
+- **服务链接直接可用。** agent 提供的盒内服务链接要能在宿主电脑和同一局域网的手机上
+  打开，不用人逐次配置转发；第一版不要求手机在外网或移动网络下访问。见
+  [服务访问设计与验收](box-design.md#访问盒子里的服务)。
 
 这些结果与上面的现有要求一起用于确定近期交付范围；只把 Paseo daemon 放进盒子，
 还不足以说明日常使用已经可行。当前进度和下一步见 [TODO](TODO.md)。
@@ -50,7 +53,7 @@ v2 做好之前，uraj 里的 contained-agent（v1）照常用，不为 v2 改�
 |---|---|
 | Bot 审查 | 一个真实 PR 上由 Bot 身份发出的 review；与人的审阅可区分。作者与 reviewer 的身份划分在 GitHub 身份设计中确认 |
 | 新 Workspace | 以 sketchpad 为例，在已批准的仓库范围内完成 clone、push 和提 PR；新 session 能沿用所属盒子的授权，无需逐 session 补配置 |
-| 补授权 | 缺权限时能指出缺少哪项授权；按已定的盒子策略 PR 流程批准后，验证所需操作可用 |
+| 补授权 | 缺权限时向 agent-policy 提 issue，说明所需授权；人在盒外改策略并批准后，验证所需操作可用，无须在盒子里 clone 策略仓库 |
 | 日常开发 | 一项真实任务的修改、测试和结果查看记录；覆盖原有 Paseo 状态、完成通知及相关必验项，并核对该任务所需的持久化和服务访问 |
 
 实际任务、近期必须覆盖的其余要求，以及达到何种使用程度可以结束本阶段，见
@@ -76,15 +79,15 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
 
 ## 待定
 
-- **近期交付范围与验收标准。** 上面的两类使用场景是人提出的需求，其余现有要求哪些必须
+- **近期交付范围与验收标准。** 上面的使用场景是人提出的需求，其余现有要求哪些必须
   在第一版具备、怎样验收，尚未完整确定。A：围绕一个人选定的真实任务，先覆盖日常使用、
   Bot 审查和权限流程，其他要求分阶段补齐；较早得到可用结果，但要明确以后补什么。
   B：现有要求全部覆盖后再切换日常工作；第一版能力完整，但取得可用结果更晚。建议 A，
   先确认真实任务、必须消除的 v1 不便及[近期验收提议](#近期验收提议)，再定阶段边界。
-- **workshop skill 什么时候改。** 一个盒子一个 workshop、盒子之间写信（见决定）定了以后，
-  workshop skill 的 “Where agents work” 要改：它现在写的是“可以改别的 workshop，范围暂
-  不限”“How agents work together is still open”。建议等 v2 能用了再改，因为在那之前
-  agent 还不在盒子里，改了就和实际不符。
+- **workshop skill 什么时候改。** v2 用盒子的授权界定工作范围，仓库可按需从远端或本地 clone
+  进去；盒子之间的通信另有约定（见决定）。workshop skill 的 “Where agents work” 现在
+  写的是“可以改别的 workshop，范围暂不限”“How agents work together is still open”。
+  建议等 v2 能用了再按实际边界更新，因为在那之前 agent 还不在盒子里，改了就和实际不符。
 - **已有 CI 使用 secrets 时怎样隔离。** 已定暂不支持 CI 编辑，App 不给 Workflows 权限，
   公开贡献的 PAT 不给 `workflow` scope。不过已有 CI 若拿着 secrets 执行 agent 可改的脚本，
   仍可能泄漏。接入实际仓库时检查这一点；没有 secrets 的仓库不受影响。需要秘密的仓库，
@@ -102,8 +105,15 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   路径和效果尚未验证。可以在同盒内使用共同的缓存目录，减少重复构建，但要核对具体工具
   的缓存有效性和并发支持；也可以各自保留，配置简单但重复构建更多。建议先选一个真实
   构建，验证不同 worktree、不同 session 的复用效果，再定缓存路径和保留方式。
-- uraj 里还开着的几条（盒子用容器还是 microVM、部署接口放不放进本项目、创建 workspace
-  的卡片和上游 Paseo 的修改），迁到相应的节时搬过来。
+- **创建和删除的确认摘要。** 新建盒子在盒外确认、先用主机终端，以及
+  删除保留一个月、agent 只能请求删自己所在盒子，均已定。请求和摘要的具体字段、失败
+  后的重试清理仍是建议：实现最小请求队列可让 agent 代加；也可先只做人的主机命令，
+  代码更少，但每次要人操作。建议前者，见[生命周期设计](box-design.md#建盒子和删盒子)。
+- **长期盒子的维护。** profile 和 Paseo 升级、开机自动启动、worktree 与 Podman 数据的
+  空间回收还没定流程。建议先明确手动创建、删除和恢复，再单独讨论；重建要保住状态和
+  `server-id`，不能等同删除。见[生命周期的待定项](box-design.md#生命周期的待定项)。
+- uraj 里还开着的两条（盒子用容器还是 microVM、部署接口放不放进本项目），迁到相应的
+  节时搬过来。
 
 ## 以后再讨论
 
@@ -120,6 +130,8 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
 
 ## 决定
 
+- 12/01：删除盒子后，第一版在 Paseo app 手动清理残留连接，验证可行后再考虑自动化。
+  桌面和手机的清理入口尚未实测，见[删除后的 app 记录](box-design.md#删除后的-app-记录)。
 - 12/01：先接受现有 GitHub 方案的残余权限风险，沿用 App 和公开贡献机器账号，保留已定
   的人工必审及禁写 CI；集中代码发布、分支部署和平台迁移以后再讨论。接受风险不改变
   agent 不得直推 `main`、合并 PR 的规则。见[以后再讨论](#以后再讨论)。
@@ -144,20 +156,28 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   `pylon-skills update` 查批准和格式，每台主机上的定时器每分钟触发一次；agent-policy 的
   CI 跑同一份校验。见
   [box-design](box-design.md) 的“盒子策略”。
-- 11/28：运行中加、撤授权只走改盒子策略的 PR；生效前检查通过后由 `box-manager` 对运行中的
-  盒子对账；撤销收不回的文件描述符只报告，重不重建盒子由人定。见
+- 12/01：盒内 agent 缺权限就向 agent-policy 提 issue，不在盒子里另行 clone 策略仓库。
+  人在盒外改策略，经 PR 批准后仍由主机校验、生效，再由 `box-manager` 对运行中的盒子
+  对账；撤销收不回的文件描述符只报告，重不重建盒子由人定。主机的策略检出和已有偏好、
+  skill 分发保留。见
   [box-design](box-design.md) 的“运行中改授权”。
 - 11/29：GPU 的 render node 每个盒子默认有；其余设备按盒子写进策略；KVM 等 Guix system
   那部分迁进 pylon 后再开；资源上限每个盒子同一组默认值，策略里暂不加键。见
   [box-design](box-design.md) 的“设备”。
-- 11/26：一个盒子开始时只放一个 workshop，限定工作范围。别的仓库运行中按需加：盒子里有
-  Paseo 和 gh，一个任务要哪些仓库，人一开始也想不清。agent-policy 要改时，在盒子里现场
-  clone，或者给它提 issue。
+- 12/01：一个盒子可以放多个仓库，不限一个 workshop；统一从远端 URL 或本地路径 clone，
+  运行中也能按需加入。本地用 `--no-hardlinks --dissociate`，接受只导入已提交内容，需要
+  带入的改动先提交，不要求先 push；暂不做目录复制或 reflink 导入。本地来源省略目标时
+  沿用同一绝对路径，路径允许 `~` 代替 HOME。worktree 继续用盒子里的 Paseo 建，见
+  [文件怎么进盒子](box-design.md#文件怎么进盒子)。
 - 11/26：盒子之间经 GitHub issue 通信，像写信，延迟高：agent 起草，人审阅后自己发。
   发出去发现不妥，就删掉。
 - 11/26：单位盒子的策略（例如能 SSH 到哪些工作主机）也放进 agent-policy。
 - 11/26：设计按节迁，一节一个 PR；uraj 里的记录和 `exp/` 脚本留在 uraj，用固定 commit
   的链接引用。
+- uraj 11/15–11/16：授权声明式，盒子生命周期命令式；新建在盒外确认，审批通道做好前
+  用主机终端。删除先停机、注销登记，专属数据留在盒子回收站一个月，可恢复；agent 只能
+  请求删自己所在盒子。独立进入入口用 `podman exec`，可开 shell 或直接起 coding agent。
+  见[生命周期和进入入口](box-design.md#建盒子和删盒子)。
 - 11/27：每个盒子默认有 Podman，agent 测试方便，也只有一种盒子要测。代价：每个盒子都有
   一段 subordinate ID、放宽的 seccomp（允许 `mount`、`unshare`、`setns` 等）和
   `/dev/fuse`，agent 能在盒子里建 user namespace，碰到的内核接口更多。
@@ -172,15 +192,17 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
 - 11/30：只需要 Paseo 直接启动的 agent，保留它们的状态和完成通知；盒子 daemon 直接
   监听 unix socket，agent 用 CLI 配合 skill，不依赖 Paseo MCP 注入，不启用终端 agent
   hooks。见 [box-design 的“agent 的状态和工具”](box-design.md#agent-的状态和工具)。
-- 11/27：仓库默认在盒子里 clone，超大的、要用自己的工具管理的仓库另想办法；worktree 用
-  盒子里 Paseo 建的。推翻 uraj 11/15 的 reflink 拷贝和“不放 Paseo 的 worktree 根目录”，
-  见 [box-design](box-design.md) 的“文件怎么进盒子”。
-- 11/27：盒子里的服务按需转发到主机回环，能用 pesto 就用 pesto，不行就用 socat；见
-  [box-design](box-design.md) 的“访问盒子里的服务”。
+- 12/01：盒子里的服务按需发布，agent 返回宿主电脑和同一局域网手机可直接打开的链接，
+  不用人逐次配转发；保留主机回环入口，局域网以外访问以后再讨论。沿用 pesto／socat
+  路径，见[服务访问设计与验收](box-design.md#访问盒子里的服务)。
 
 ## 文档
 
 - [TODO](TODO.md)：进度。
+- [仓库来源对比实测](repository-source-measure-20261201.md)：reflink、回退与失败处理，
+  以及原样复制 linked worktree 的外置 Git 数据问题；目录复制未采用。
+- [本地 clone 实测](local-clone-measure-20261201.md)：硬链接、独立副本和 linked worktree，
+  以及本地 clone 不带工作现场的边界。
 - [step-1-handoff](step-1-handoff.md)：第 1 步交接：迁设计并讨论，已知的坑。
 - [box-design](box-design.md)：盒子的设计和理由。
 - uraj 里的记录（11/15，写完不改）：

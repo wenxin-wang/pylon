@@ -23,10 +23,13 @@ sources:
   - https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets
   - https://docs.github.com/en/rest/pulls/reviews#create-a-review-for-a-pull-request
   - https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners
-checked: 2026-11-30
+checked: 2026-12-01
 ---
 
 # GitHub App installation tokens
+
+Issue-creation permissions were rechecked on 2026-12-01; the other checks below
+remain from 2026-11-30. No live App integration test was run.
 
 ## Identity and scope
 
@@ -147,6 +150,14 @@ Creating an issue does not require a fork. The
 allows users with pull access to create issues, subject to token permissions and the
 repository allowing issues. Installation tokens remain limited to their installation;
 adding Issues write alone does not give an App access to arbitrary upstreams.
+
+For installation tokens, that endpoint specifically requires Issues write. Contents
+and Pull requests write do not substitute for this permission. An App installed on
+a private repository can issue a token restricted to that repository with Issues
+write and no Contents or Pull requests grants; this supports issue-based requests
+without giving Git access. Issue creation does not require a local clone. Scope
+both the repository list and permissions explicitly when generating this token;
+omitting either inherits the installation's corresponding grants, as described above.
 
 GitHub currently lists contributing to public repositories where the user is not a
 member as a [fine-grained PAT limitation](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens).
