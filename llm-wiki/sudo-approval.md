@@ -9,6 +9,9 @@ sources:
   - https://www.freedesktop.org/software/polkit/docs/latest/polkit.8.html
   - https://git-scm.com/docs/git-archive
   - https://codeberg.org/guix/guix/src/commit/b5a4d619c848bd00cbeec9d27d045112636881aa/guix/gexp.scm#L692-L717
+  - https://guix.gnu.org/manual/en/html_node/Substitute-Authentication.html
+  - https://guix.gnu.org/manual/en/html_node/Invoking-guix-daemon.html
+  - https://guix.gnu.org/manual/en/html_node/Invoking-guix-challenge.html
 checked: 2026-12-01
 ---
 
@@ -56,6 +59,16 @@ Guix 的 [`program-file`][gexp]把 gexp 表示为可执行 store 对象，编译
 需要的模块和外部工具仍须显式纳入构建定义。设计含义（推论）：可把程序及软件环境
 准备成固定 store 入口，但可变目标文件、设备和服务状态仍属于外部输入；store 路径
 本身也不证明产物来自某份获批源码。此处仅核对机制与源码，未做任务打包实测。
+
+Guix 手册的 Substitute Authentication、Invoking guix-daemon 与 Invoking guix challenge
+区分了替代品签名认证、隔离构建与独立构建结果比较。已在本地 Guix 1.5.0-6.64d4de2 的
+随附手册核对，网络手册抓取被拒绝：构建过程使用受限的文件系统和构建用户；这一环境
+不自动延续到产物的普通执行。替代品认证依赖受信公钥；独立重构建可比较内容，不能由
+“store 路径匹配”推导已独立核实所有源码与产物。
+
+设计含义（推论）：可信来源链需要固定源码、构建定义和其余输入，并信任实际构建与
+接受替代品的路径。它仍不能说明程序在任意主机状态下的行为。运行时配置、可加载代码、
+文件系统与服务状态需要另外定义边界；记录命令与返回码不等于记录全部输入或副作用。
 
 [verify]: https://www.w3.org/TR/webauthn-3/#sctn-verifying-assertion
 [injection]: https://www.w3.org/TR/webauthn-3/#sctn-code-injection
