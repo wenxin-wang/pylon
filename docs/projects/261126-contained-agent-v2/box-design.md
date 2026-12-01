@@ -125,17 +125,40 @@ traj-record 的 `instances`、`out`：
 
 ## 访问盒子里的服务
 
-- 按需转发：agent 要让主机访问盒子里的某个端口时，请盒子管理服务开一个转发，接到主机的
-  `127.0.0.1:<端口>`。端口号尽量和盒子里相同，冲突时另分一个。
-- 只开在主机回环上，不算授权，agent 可以自己开，不用确认。
+12/01 人明确：agent 提供的服务链接要能在宿主电脑和同一局域网的手机上直接打开，
+人不用逐次手工配置端口转发。只转发到主机回环不能满足手机访问；第一版支持局域网，
+手机在外网或移动网络下访问另行讨论。
+
+- 按需转发：agent 启动本盒服务后，请盒子管理服务发布这个端口；管理服务分配主机端口，
+  返回实际可用的访问 URL，agent 把这个链接交给人。端口号尽量和盒子里相同，冲突时
+  另分一个，不覆盖主机或其他盒子的监听。同一局域网的电脑和手机使用主机局域网地址，
+  例如 `http://192.168.1.10:43000/report/`；地址和端口以管理服务返回值为准。
+- `127.0.0.1`、`localhost` 指打开链接的设备自身；盒内原始链接不能原样交给手机。
+  发布链接保留服务所需的路径、查询和片段；若服务的重定向、资源或 WebSocket 地址写死
+  了 localhost，agent 要配置成发布地址，并验证完整页面可用。盒子自己的 IP 也不能当作
+  人可达的局域网地址。
+- 保留只向主机 `127.0.0.1:<端口>` 转发的入口；这一范围 agent 可以自己开，不用确认。
+  局域网发布限定在盒外配置的主机局域网监听地址，agent 只能请求发布本盒端口，不能
+  自选主机监听地址或把接口当作访问其他主机的代理。所选局域网中的其他可达设备也可能
+  访问发布的服务；本次不把端口开放到公网，也不开放主机或盒子的 Paseo 管理接口。
+- 从局域网进入已发布的服务，与盒子主动访问内网是两个方向；保留“网络”一节的出站
+  限制。转发的回包要能通过现有规则，具体规则与主机防火墙的配合在第 3 步实测。
 - 做法（11/27）：能用 pesto 就用 pesto，不行就用 socat。
   - pesto：passt 带的客户端，能在运行中给 pasta 增删端口转发。`box-manager` 起盒子时给
-    盒子的 pasta 传 `-c <控制 socket>`，开转发就是 `pesto -A -t 127.0.0.1/<端口>`，
-    关掉用 `-D`。盒子里和主机上都不用多跑进程。
+    盒子的 pasta 传 `-c <控制 socket>`，回环转发用 `pesto -A -t 127.0.0.1/<端口>`，
+    关掉用 `-D`；局域网发布改用选定的监听地址。盒子里和主机上都不用多跑进程。
   - socat：盒子里用 socat 把端口转成 `/run/box/` 下的 unix socket；`box-manager` 在主机上
-    把它接到回环端口。代价：每个转发在盒子里有一个 socat 进程，`box-manager` 要为每个
-    端口跑一个回环 TCP 到 unix socket 的转接。
-- 以后再做：按 `*.localhost` 分发 HTTP 的反向代理；从别的机器访问。
+    把它接到主机监听端口。代价：每个转发在盒子里有一个 socat 进程，`box-manager` 要为每个
+    端口跑一个 TCP 到 unix socket 的转接。局域网发布时监听上述局域网地址。
+- 转发由管理服务跟踪，关闭发布、停止或删除盒子时释放本盒监听，不影响其他盒子的
+  转发；恢复或重新发布时，agent 重新取得当前链接。
+- 以后再做：按域名分发 HTTP 的反向代理，以及从局域网以外访问。
+
+Paseo v0.18.1 已有远端桌面浏览器代理，但[路由判定源码][paseo-browser-routing]明确对
+`routed` 返回 `routed_unsupported`；[上游功能说明][paseo-browser-proxy-pr]也不支持
+手机或外部浏览器。因此不能用它代替路线 C 的服务转发，也不能把 app 经 relay 连接
+成功当作服务 URL 可达的证据。这里给人的局域网链接应能在普通浏览器中打开，不依赖
+Paseo 的内置浏览器。
 
 为什么：
 
@@ -150,6 +173,17 @@ traj-record 的 `instances`、`out`：
 还没测：Podman 的 `--network pasta:...` 能不能把 `-c` 传给 pasta。Podman 自己用 pesto
 的地方是 rootless bridge 下的实验选项 `rootless_port_forwarder`
 （[podman#28478][podman-pesto]），不是 pasta 模式。第 3 步做原型时测；测不通就用 socat。
+
+### 服务访问验收
+
+服务发布尚未接入真实盒子。第 3 步验证：
+
+- 盒内服务只监听 `127.0.0.1` 时，agent 请求发布后，宿主电脑和同一局域网的手机都能
+  从消息中的链接打开页面；不用人配置转发。分别核对页面资源、重定向和 WebSocket。
+- 两盒同时使用相同盒内端口，主机端口冲突时正确另分，链接指向各自的内容；不覆盖主机
+  已有服务。重复请求不积累监听，关闭、停止或删除后本盒监听释放，其他盒子仍可访问。
+- 主机防火墙允许选定范围访问，盒子的内网出站限制仍有效；只向回环发布的服务不能从
+  手机访问，未发布端口和 Paseo 管理接口不因服务发布而暴露。
 
 ## 盒子策略
 
@@ -664,7 +698,7 @@ URL 或本地路径，另写盒内 `target` 和起始引用。摘要展示来源
 - 删除前检查盒子内所有仓库及 worktree 的未推送提交、stash、未提交改动、未跟踪文件，
   以及非空 Podman 卷和运行中的 agent（uraj 11/15 定）。检查在盒子里做；检查干净时
   一次确认，有内容时列出后仍可由人确认删除。检查失败或结果不全不能显示成“干净”。
-- 删除先停盒子，在主机 daemon 上注销 host，再把状态和盒子专属数据放进盒子回收站，
+- 删除先停盒子、清理本盒服务转发，在主机 daemon 上注销 host，再把状态和盒子专属数据放进盒子回收站，
   保留一个月后才清除，期间可恢复（uraj 11/15 定）。保留范围须覆盖仓库、worktree、
   合成 HOME、`$PASEO_HOME` 和盒子内 Podman 的卷等持久数据；主机共享路径的原件不删。
 - 恢复沿用原来的 `server-id` 和会话状态，按重建流程去掉旧 PID 锁，
@@ -752,6 +786,8 @@ agent 沿用 11/30 的取舍，不增加终端 hooks；Paseo 的状态和完成�
 [paseo-host-remove]: https://github.com/getpaseo/paseo/blob/v0.18.1/packages/app/src/runtime/host-runtime.ts#L2399-L2433
 [podman-exec]: https://docs.podman.io/en/latest/markdown/podman-exec.1.html
 [paseo-codex-provider]: https://github.com/getpaseo/paseo/blob/v0.18.1/packages/server/src/server/agent/providers/codex-app-server-agent.ts#L2829-L2851
+[paseo-browser-routing]: https://github.com/getpaseo/paseo/blob/v0.18.1/packages/app/src/desktop/browser/proxy/internal/classify.ts#L130-L182
+[paseo-browser-proxy-pr]: https://github.com/getpaseo/paseo/pull/10944
 [github-installation-auth]: https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/authenticating-as-a-github-app-installation
 [github-app-permissions]: https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/choosing-permissions-for-a-github-app
 [github-installation-token]: https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app
