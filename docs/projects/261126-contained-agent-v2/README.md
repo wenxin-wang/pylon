@@ -112,8 +112,11 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
 - **本地复制支持哪些 Git 布局。** [实测](repository-source-measure-20261201.md)确认普通
   独立仓库可复制，linked worktree 原样复制会保留指向源仓库的 `.git` 引用。A：第一版只
   接受自包含仓库，遇外置 Git 数据明确报错，范围小但要先整理来源；B：自动转换或补齐
-  worktree、submodule、alternates 的外置数据，使用方便但要处理更多布局。建议 A，
-  先把普通仓库与盒子接通，再补自动转换。原型目前的拒绝行为不算正式支持范围已定。
+  worktree、submodule、alternates 的外置数据，使用方便但要处理更多布局。另有候选 C：
+  本地来源也用 `git clone --no-hardlinks --dissociate`，让 Git 整理仓库关系；
+  [实测](local-clone-measure-20261201.md)能从 linked worktree 得到独立仓库，但没有原生
+  reflink，且不带未提交、未跟踪文件。建议需要完整工作现场时先选 A；若只需已提交内容，
+  可选 C，减少手写 Git 布局处理。当前本地来源优先 reflink 的决定仍有效，候选未采用。
 - uraj 里还开着的两条（盒子用容器还是 microVM、部署接口放不放进本项目），迁到相应的
   节时搬过来。
 
@@ -201,6 +204,8 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
 - [TODO](TODO.md)：进度。
 - [仓库来源实测](repository-source-measure-20261201.md)：来源分流、reflink、回退与失败处理，
   以及 linked worktree 的外置 Git 数据问题；不是盒子端到端验收。
+- [本地 clone 实测](local-clone-measure-20261201.md)：硬链接、独立副本和 linked worktree，
+  以及本地 clone 不带工作现场的边界。
 - [step-1-handoff](step-1-handoff.md)：第 1 步交接：迁设计并讨论，已知的坑。
 - [box-design](box-design.md)：盒子的设计和理由。
 - uraj 里的记录（11/15，写完不改）：

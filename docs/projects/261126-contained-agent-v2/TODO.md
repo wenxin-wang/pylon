@@ -19,6 +19,11 @@ reflink，不支持时完整复制。缺权限时向 agent-policy 提 issue，�
 clone。直接复制 linked worktree 会保留外置 `.git` 引用，转换或拒绝的支持范围仍待定；
 正式 `box-manager`、真实盒子挂载和凭据链路尚未实现或验收。
 
+12/01 [本地 clone 实测](local-clone-measure-20261201.md)：Git 2.55.0 的本地 clone 用硬链接
+或普通复制，没有原生 reflink；`--no-hardlinks --dissociate` 能从 linked worktree 得到
+独立仓库并保留当前未 push 提交，但不带未提交和未跟踪文件。作为简化候选，尚未改变
+本地来源优先 reflink 的决定。
+
 uraj 里已做完的原型和实测（11/15）见 README 的“文档”一节，结论在
 [box-design](box-design.md)。
 
