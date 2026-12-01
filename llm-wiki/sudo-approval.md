@@ -12,6 +12,10 @@ sources:
   - https://guix.gnu.org/manual/en/html_node/Substitute-Authentication.html
   - https://guix.gnu.org/manual/en/html_node/Invoking-guix-daemon.html
   - https://guix.gnu.org/manual/en/html_node/Invoking-guix-challenge.html
+  - https://codeberg.org/guix/guix/src/commit/64d4de2a920445e5992f020e56490f5fcbdbba7c/guix/gexp.scm
+  - https://codeberg.org/guix/guix/src/commit/64d4de2a920445e5992f020e56490f5fcbdbba7c/guix/scripts/build.scm
+  - https://guix.gnu.org/manual/en/html_node/Invoking-guix-gc.html
+  - https://docs.python.org/3/using/cmdline.html#cmdoption-I
 checked: 2026-12-01
 ---
 
@@ -70,6 +74,17 @@ Guix 手册的 Substitute Authentication、Invoking guix-daemon 与 Invoking gui
 接受替代品的路径。它仍不能说明程序在任意主机状态下的行为。运行时配置、可加载代码、
 文件系统与服务状态需要另外定义边界；记录命令与返回码不等于记录全部输入或副作用。
 
+Guix 1.5.0-6.64d4de2 的 `local-file` 将显式本地输入导入 store，`computed-file` 表示由
+gexp 构建的产物。`guix build --derivations --root=FILE` 为派生登记 root，普通构建的
+`--root` 则保留产物；两种分支都调用 `register-root`。`guix gc --requisites` 查询运行时
+引用闭包，`--list-roots` 列用户的 roots。此处核对了已安装的 Guix 源码与随附手册，未运行
+daemon 查询；网络手册抓取被拒绝。比较派生身份和重构建后比较产物字节，是两项不同检查。
+
+[Python 的 `-I`][python-isolated] 忽略 `PYTHON*` 环境变量，并将脚本目录和用户
+site-packages 排除出模块搜索路径。设计含义（推论）：store 中的 Python 入口可使用
+绝对解释器路径和 `-I`，再显式加入自身不可变模块目录；外部工具也要使用确定路径。
+这样减少对调用者环境的依赖，不会自动限制程序能访问的文件、设备或网络。
+
 [verify]: https://www.w3.org/TR/webauthn-3/#sctn-verifying-assertion
 [injection]: https://www.w3.org/TR/webauthn-3/#sctn-code-injection
 [fragment]: https://www.rfc-editor.org/rfc/rfc3986#section-3.5
@@ -77,3 +92,4 @@ Guix 手册的 Substitute Authentication、Invoking guix-daemon 与 Invoking gui
 [polkit]: https://www.freedesktop.org/software/polkit/docs/latest/polkit.8.html
 [archive]: https://git-scm.com/docs/git-archive
 [gexp]: https://codeberg.org/guix/guix/src/commit/b5a4d619c848bd00cbeec9d27d045112636881aa/guix/gexp.scm#L692-L717
+[python-isolated]: https://docs.python.org/3/using/cmdline.html#cmdoption-I
