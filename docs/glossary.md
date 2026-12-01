@@ -64,12 +64,10 @@
 | 路线 C（route C） | 每个盒子跑自己的 Paseo daemon，主机 daemon 用 Paseo 自带的 connected hosts 连各盒子，app 只和主机 daemon 配对 |
 | 盒子管理服务（box manager） | 主机上用户级的服务，起停盒子，在运行中给盒子加、撤授权（挂载、网络规则、设备、凭据） |
 | 审批通道（approval channel） | 人在盒外查看请求并批准或拒绝的通道；手机批准用 passkey 签名绑定请求内容，通知本身不算批准 |
-| 特权执行器（privileged executor） | 主机上负责验签并以 root 执行获批快照的程序；与用户级的盒子管理服务分开 |
-| 执行快照（execution snapshot） | 审批绑定的固定代码和软件依赖、入口、参数及外部输入约束；store 产物可表达其中的代码和软件依赖，不自动包含运行时文件系统与主机状态 |
 | store 产物（store artifact） | Guix 构建或导入到 `/gnu/store` 的对象，以固定路径标识；任务产物可提供执行入口并引用所需软件依赖 |
 | 依赖闭包（dependency closure） | 一个 store 产物及它直接、间接引用的全部 store 对象 |
 | 能力（capability） | 可供人查看和请求的已知操作定义，说明用途、实现、参数和允许的审批方式；有定义不等于某个盒子已获授权 |
-| 操作授权（operation grant） | 人批准某个盒子在指定主机、资源、参数和有效期内执行操作的许可，可覆盖多次独立执行请求 |
+| 操作授权（operation grant） | 人批准可核实的身份在指定机器、权限范围和有效期内执行操作的许可；可覆盖多次 sudo，固定能力的授权也可按资源和参数限定 |
 | 盒子回收站（box trash） | 删除盒子后保留其专属状态和数据一个月、供恢复的存放处；不包含从主机挂入的共享路径 |
 | 仓库来源（repository source） | clone 到盒子里的仓库从哪里取得：代码托管平台的 Git 远端 URL，或主机上的本地仓库路径 |
 | 盒子策略（box policy） | 写明一个盒子有哪些授权（挂载、共享路径、网络、设备、凭据），放在 agent-policy 的 `boxes/<盒子名>.toml` |
