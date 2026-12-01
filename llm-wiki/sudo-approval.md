@@ -8,6 +8,7 @@ sources:
   - https://docs.ntfy.sh/publish/#limitations
   - https://www.freedesktop.org/software/polkit/docs/latest/polkit.8.html
   - https://git-scm.com/docs/git-archive
+  - https://codeberg.org/guix/guix/src/commit/b5a4d619c848bd00cbeec9d27d045112636881aa/guix/gexp.scm#L692-L717
 checked: 2026-12-01
 ---
 
@@ -50,9 +51,16 @@ subject 与 action 的缓存可能在传入变量变化后继续放行。依赖�
 审批绑定的那份源代码，不能重建解释器、已安装依赖、未提交输入和运行中状态。代码 hash
 固定了哪些字节，不证明构建产物来自这些源码，也不证明在另一个环境中可执行。
 
+Guix 的 [`program-file`][gexp]把 gexp 表示为可执行 store 对象，编译时调用
+`gexp->script` 并指定 Guile 与模块路径。它提供固定代码和软件依赖引用的机制；运行时
+需要的模块和外部工具仍须显式纳入构建定义。设计含义（推论）：可把程序及软件环境
+准备成固定 store 入口，但可变目标文件、设备和服务状态仍属于外部输入；store 路径
+本身也不证明产物来自某份获批源码。此处仅核对机制与源码，未做任务打包实测。
+
 [verify]: https://www.w3.org/TR/webauthn-3/#sctn-verifying-assertion
 [injection]: https://www.w3.org/TR/webauthn-3/#sctn-code-injection
 [fragment]: https://www.rfc-editor.org/rfc/rfc3986#section-3.5
 [ntfy]: https://docs.ntfy.sh/publish/#limitations
 [polkit]: https://www.freedesktop.org/software/polkit/docs/latest/polkit.8.html
 [archive]: https://git-scm.com/docs/git-archive
+[gexp]: https://codeberg.org/guix/guix/src/commit/b5a4d619c848bd00cbeec9d27d045112636881aa/guix/gexp.scm#L692-L717

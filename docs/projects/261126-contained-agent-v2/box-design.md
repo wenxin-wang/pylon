@@ -720,25 +720,38 @@ root shell、sudo 凭据或主机管理 socket 交给盒子；`box-manager` 仍�
 `--script` 只展示脚本，没有让执行使用这份内容。因此有效签名并不证明后来运行的程序
 和展示的一样，这个原型不能直接接成特权执行器。
 
-执行快照在这里指审批绑定的代码和参数，不是复制 agent 的整台开发机。复杂命令仍沿用
-先提 PR 的方向：审批记录仓库、获批的完整提交号、入口文件及内容 hash、参数、执行位置
-和必要输入。代码可以从指定提交取出，执行器控制这份代码不再被盒内替换；只读代码的
-提供方式尚未验证。[Git archive 文档][git-archive]说明可按指定提交导出文件，这只解决
-取哪份代码，不会提供该代码需要的已安装依赖和运行状态。
+### 用 store 产物准备代码和软件环境
 
-12/01 人指出，真正可用的环境可能只有 agent 所在盒子。只复制脚本到宿主并不能解决
-这个问题，固定代码也不等于固定整个行为。建议按实际操作选择执行路径：
+uraj 11/17 的 [sudo 用法盘点][sudo-inventory]已经提出 System 部署的路径：普通用户先
+`guix system build` 得到系统的 store 产物，审批绑定这个产物，并展示源码提交和 channels
+锁文件的 hash；root 一侧只做激活和 bootloader 安装。同一记录还建议把常用脚本打包进
+系统 profile。这是已有提议，尚未接入特权执行器，不能把它说成此前完全没有执行路径。
 
-- 能拆开的任务，准备、构建等普通用户步骤继续在盒内运行，宿主只执行所需的明确特权
-  步骤。宿主接收的文件或产物要有该操作对应的检查；一个 hash 只能标识内容，不能证明
-  它由获批代码构建。
-- 必须整体依赖盒内环境的特权脚本，先列解释器、依赖和可变输入，再决定由执行器提供
-  所需的受控环境，还是重写成较小的宿主操作。不能把在 agent 的可写环境中执行整段代码
-  当成已经解决的主机 root 执行路径。
+12/01 人提醒了更一般的方向：让 agent 把代码和所需软件环境都准备成 store 产物。
+这能处理“环境只有盒内那份”的问题，前提是运行所需的解释器、模块、工具和数据都已
+显式打包，入口引用确定的 store 路径，不依赖 agent 的可写工作目录或临时 profile。
+产物入口引用依赖闭包，不要求把所有文件塞进一个目录。[Guix 的 gexp 和 `program-file`][guix-gexp]
+可以生成带依赖引用的程序；uraj 的[运行时模块手册][guix-runtime-modules]也提醒，模块
+必须纳入产物，单独构建入口而不执行它不能证明运行时依赖完整。
 
-具体部署行为在实现 v2 时盘点，再用真实命令验证一条路径；通用环境复制不是预设方案。
-请求的执行位置、工作目录和必要环境仍须写明，敏感值留在宿主，不进入审批链接或默认
-日志。私有 PR 的长脚本怎样供手机读取，也仍需验证。
+把旧提议推广到一般特权命令，作为本轮建议：
+
+1. agent 准备命令实现、依赖和构建定义；复杂内容提 PR，以具体提交和锁定的 channels
+   为来源。通过已有的主机 Guix daemon 在普通用户阶段构建，不让 root 求值盒内工作树。
+2. 得到固定的 store 产物和入口，在明确列出的输入之外不依赖盒内环境；验证入口真的
+   能执行并保留依赖闭包的 GC root，避免等批准时被回收。产物与获批源码、构建定义的
+   对应关系要核实，不能只凭路径以 `/gnu/store/` 开头就认为已经批准。
+3. 执行请求绑定来源盒子、目标主机、具体 store 产物、入口、参数和显式外部输入；附上
+   源码 PR、提交、channels 和构建记录。人审代码与授权范围，签名批准具体执行对象。
+4. 主机执行器检查产物确实由可信 store 管理、批准与来源相符、参数在范围内，再用确定
+   的入口和环境执行。代码及软件依赖从同一个共享 store 取得，不重读 agent 的工作副本。
+5. 软件或代码变化产生新的执行对象，重新匹配授权；是否能在某种能力中接受新产物，
+   按该能力已批准的规则处理，不能自动继承上一个产物的许可。
+
+这套方案固定代码和软件环境；目标机器的当前状态、设备、待操作文件及秘密仍是显式
+外部输入，要由对应能力限定。秘密不写进 store 或审批链接。System 激活和 bootloader
+的具体调用、一般命令的打包方式、源码与产物的对应校验，以及私有 PR 的手机展示仍需
+原型验证。本轮只恢复旧记录并提出推广方案，没有实际构建产物或执行主机部署。
 
 ### 共用审批与重复执行
 
@@ -796,7 +809,7 @@ root shell、sudo 凭据或主机管理 socket 交给盒子；`box-manager` 仍�
 
 ### 待定与验收提议
 
-共用后端与请求管理仍是建议；代码版本的固定方式及其实际执行环境待原型验证。尚需
+共用后端与请求管理仍是建议；store 产物执行方案待原型验证。尚需
 细化能力清单、授权范围和期限、撤销语义及审计存储；部署清单在实现时盘点，见
 [README 待定](README.md#待定)。
 共用通道不代表盒内可直接调用主机的免口令 sudo 白名单。
@@ -811,8 +824,9 @@ root shell、sudo 凭据或主机管理 socket 交给盒子；`box-manager` 仍�
   参数越界时拒绝。重复投递同一请求或批准只返回原状态，不重做操作；到期或撤销后不
   开始新的执行，也不能借重放旧批准重新建立授权。
 - 批准后修改盒内脚本或 `PATH`，不能让未获批代码进入主机特权执行；长脚本取回内容
-  不符 hash 时拒绝。以真实依赖盒内环境的命令验证执行位置、依赖和特权步骤的边界，
-  不能只验证取回了某个 Git 提交。盒内不能改登记公钥、验签配置或被保护的代码副本。
+  不符 hash 时拒绝。把依赖盒内环境的命令打包为 store 产物，在不借用盒内 profile、
+  工作目录和 `PATH` 的情况下执行，核对依赖闭包、来源对应和等待期间的 GC 保留。
+  盒内不能改登记公钥、验签配置或 store 产物；未打包的运行时依赖应在测试中暴露。
 - 临时命令无需先登记为长期能力；已知但不允许长期授权的能力仍需按要求申请。长期
   授权也核对参数，超出批准范围重新申请；反思或人的意见只能产生扩权建议。
 - 生命周期确认只能触发获批的建删或本地导入，不绕过生效策略；主机服务和手机通知
@@ -932,6 +946,9 @@ agent 沿用 11/30 的取舍，不增加终端 hooks；Paseo 的状态和完成�
 [uraj-v2]: https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/README.md
 [sudo-tiers]: https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261116-sudo-tiers/README.md
 [sudo-tiers-progress]: https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261116-sudo-tiers/TODO.md
+[sudo-inventory]: https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261116-sudo-tiers/sudo-inventory-review-20261117.md
+[guix-runtime-modules]: https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/guix/runtime-modules-guide.md
+[guix-gexp]: https://codeberg.org/guix/guix/src/commit/b5a4d619c848bd00cbeec9d27d045112636881aa/guix/gexp.scm#L692-L717
 [approval-prototype]: https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/exp/sudo-tiers-approval_20261116/approve.py
 [approval-page]: https://github.com/wenxin-wang/arbiter
 [webauthn-verification]: https://www.w3.org/TR/webauthn-3/#sctn-verifying-assertion
