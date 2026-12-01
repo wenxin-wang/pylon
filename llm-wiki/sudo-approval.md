@@ -17,6 +17,7 @@ sources:
   - https://guix.gnu.org/manual/en/html_node/Invoking-guix-gc.html
   - https://docs.python.org/3/using/cmdline.html#cmdoption-I
   - https://www.sudo.ws/docs/man/1.9.14/sudoers.man.pdf
+  - https://man.openbsd.org/sshd
 checked: 2026-12-01
 ---
 
@@ -96,6 +97,13 @@ sudoers 官方手册区分身份验证缓存的 `timestamp_timeout` 与缓存粒
 路径，不能被另一层身份验证缓存绕过；到期不等于已取得的 root 权限、进程和系统改动
 自动消失。“仅用于排错”在授予通用 root 权限时是工作约定，不是 sudo 能强制的语义边界。
 sudo 调用日志也不自动完整记录该程序后续启动的全部动作。
+
+## SSH 的执行位置
+
+OpenSSH 的 `sshd(8)` 说明，认证后由服务端运行登录用户的 shell 或指定命令，命令通过
+该用户的登录 shell 执行；客户端取得服务端程序的退出状态。SSH 登录本身不等于 root。
+设计含义（推论）：同一执行通道也可指向客户端所在机器上的 sshd；在其登录会话里调用
+sudo 时，提权发生在 sshd 所在系统，仍须通过该系统的 sudo 策略和身份验证。
 
 [verify]: https://www.w3.org/TR/webauthn-3/#sctn-verifying-assertion
 [injection]: https://www.w3.org/TR/webauthn-3/#sctn-code-injection
