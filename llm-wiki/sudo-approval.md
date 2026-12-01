@@ -7,6 +7,7 @@ sources:
   - https://www.rfc-editor.org/rfc/rfc3986#section-3.5
   - https://docs.ntfy.sh/publish/#limitations
   - https://www.freedesktop.org/software/polkit/docs/latest/polkit.8.html
+  - https://git-scm.com/docs/git-archive
 checked: 2026-12-01
 ---
 
@@ -43,8 +44,15 @@ subject 与 action 的缓存可能在传入变量变化后继续放行。依赖�
 使用这种缓存。设计含义（推论）：按资源、参数限定的重复授权必须逐次检查完整范围，
 不能仅缓存“这个调用者刚批准过此动作”。这条约束不要求使用 polkit 实现。
 
+## 代码版本与执行环境
+
+[Git archive][archive]可按指定 tree 或 commit 导出文件。设计含义（推论）：它能提供
+审批绑定的那份源代码，不能重建解释器、已安装依赖、未提交输入和运行中状态。代码 hash
+固定了哪些字节，不证明构建产物来自这些源码，也不证明在另一个环境中可执行。
+
 [verify]: https://www.w3.org/TR/webauthn-3/#sctn-verifying-assertion
 [injection]: https://www.w3.org/TR/webauthn-3/#sctn-code-injection
 [fragment]: https://www.rfc-editor.org/rfc/rfc3986#section-3.5
 [ntfy]: https://docs.ntfy.sh/publish/#limitations
 [polkit]: https://www.freedesktop.org/software/polkit/docs/latest/polkit.8.html
+[archive]: https://git-scm.com/docs/git-archive
