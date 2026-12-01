@@ -50,7 +50,7 @@ v2 做好之前，uraj 里的 contained-agent（v1）照常用，不为 v2 改�
 |---|---|
 | Bot 审查 | 一个真实 PR 上由 Bot 身份发出的 review；与人的审阅可区分。作者与 reviewer 的身份划分在 GitHub 身份设计中确认 |
 | 新 Workspace | 以 sketchpad 为例，在已批准的仓库范围内完成 clone、push 和提 PR；新 session 能沿用所属盒子的授权，无需逐 session 补配置 |
-| 补授权 | 缺权限时能指出缺少哪项授权；按已定的盒子策略 PR 流程批准后，验证所需操作可用 |
+| 补授权 | 缺权限时向 agent-policy 提 issue，说明所需授权；人在盒外改策略并批准后，验证所需操作可用，无须在盒子里 clone 策略仓库 |
 | 日常开发 | 一项真实任务的修改、测试和结果查看记录；覆盖原有 Paseo 状态、完成通知及相关必验项，并核对该任务所需的持久化和服务访问 |
 
 实际任务、近期必须覆盖的其余要求，以及达到何种使用程度可以结束本阶段，见
@@ -81,10 +81,10 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   Bot 审查和权限流程，其他要求分阶段补齐；较早得到可用结果，但要明确以后补什么。
   B：现有要求全部覆盖后再切换日常工作；第一版能力完整，但取得可用结果更晚。建议 A，
   先确认真实任务、必须消除的 v1 不便及[近期验收提议](#近期验收提议)，再定阶段边界。
-- **workshop skill 什么时候改。** 一个盒子一个 workshop、盒子之间写信（见决定）定了以后，
-  workshop skill 的 “Where agents work” 要改：它现在写的是“可以改别的 workshop，范围暂
-  不限”“How agents work together is still open”。建议等 v2 能用了再改，因为在那之前
-  agent 还不在盒子里，改了就和实际不符。
+- **workshop skill 什么时候改。** v2 用盒子的授权界定工作范围，仓库可按需 clone 或复制
+  进去；盒子之间的通信另有约定（见决定）。workshop skill 的 “Where agents work” 现在
+  写的是“可以改别的 workshop，范围暂不限”“How agents work together is still open”。
+  建议等 v2 能用了再按实际边界更新，因为在那之前 agent 还不在盒子里，改了就和实际不符。
 - **已有 CI 使用 secrets 时怎样隔离。** 已定暂不支持 CI 编辑，App 不给 Workflows 权限，
   公开贡献的 PAT 不给 `workflow` scope。不过已有 CI 若拿着 secrets 执行 agent 可改的脚本，
   仍可能泄漏。接入实际仓库时检查这一点；没有 secrets 的仓库不受影响。需要秘密的仓库，
@@ -153,15 +153,17 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   `pylon-skills update` 查批准和格式，每台主机上的定时器每分钟触发一次；agent-policy 的
   CI 跑同一份校验。见
   [box-design](box-design.md) 的“盒子策略”。
-- 11/28：运行中加、撤授权只走改盒子策略的 PR；生效前检查通过后由 `box-manager` 对运行中的
-  盒子对账；撤销收不回的文件描述符只报告，重不重建盒子由人定。见
+- 12/01：盒内 agent 缺权限就向 agent-policy 提 issue，不在盒子里另行 clone 策略仓库。
+  人在盒外改策略，经 PR 批准后仍由主机校验、生效，再由 `box-manager` 对运行中的盒子
+  对账；撤销收不回的文件描述符只报告，重不重建盒子由人定。主机的策略检出和已有偏好、
+  skill 分发保留。见
   [box-design](box-design.md) 的“运行中改授权”。
 - 11/29：GPU 的 render node 每个盒子默认有；其余设备按盒子写进策略；KVM 等 Guix system
   那部分迁进 pylon 后再开；资源上限每个盒子同一组默认值，策略里暂不加键。见
   [box-design](box-design.md) 的“设备”。
-- 11/26：一个盒子开始时只放一个 workshop，限定工作范围。别的仓库运行中按需加：盒子里有
-  Paseo 和 gh，一个任务要哪些仓库，人一开始也想不清。agent-policy 要改时，在盒子里现场
-  clone，或者给它提 issue。
+- 12/01：一个盒子可以放多个仓库，不限一个 workshop；仓库可 clone 或复制进去，运行中
+  也能按需加入。worktree 继续用盒子里的 Paseo 建，见
+  [文件怎么进盒子](box-design.md#文件怎么进盒子)。
 - 11/26：盒子之间经 GitHub issue 通信，像写信，延迟高：agent 起草，人审阅后自己发。
   发出去发现不妥，就删掉。
 - 11/26：单位盒子的策略（例如能 SSH 到哪些工作主机）也放进 agent-policy。
@@ -185,9 +187,6 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
 - 11/30：只需要 Paseo 直接启动的 agent，保留它们的状态和完成通知；盒子 daemon 直接
   监听 unix socket，agent 用 CLI 配合 skill，不依赖 Paseo MCP 注入，不启用终端 agent
   hooks。见 [box-design 的“agent 的状态和工具”](box-design.md#agent-的状态和工具)。
-- 11/27：仓库默认在盒子里 clone，超大的、要用自己的工具管理的仓库另想办法；worktree 用
-  盒子里 Paseo 建的。推翻 uraj 11/15 的 reflink 拷贝和“不放 Paseo 的 worktree 根目录”，
-  见 [box-design](box-design.md) 的“文件怎么进盒子”。
 - 11/27：盒子里的服务按需转发到主机回环，能用 pesto 就用 pesto，不行就用 socat；见
   [box-design](box-design.md) 的“访问盒子里的服务”。
 
