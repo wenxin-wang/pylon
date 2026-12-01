@@ -166,8 +166,8 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   [box-design](box-design.md) 的“设备”。
 - 12/01：一个盒子可以放多个仓库，不限一个 workshop；统一从远端 URL 或本地路径 clone，
   运行中也能按需加入。本地用 `--no-hardlinks --dissociate`，接受只导入已提交内容，需要
-  带入的改动先提交，不要求先 push；暂不做目录复制或 reflink 导入。worktree 继续用盒子
-  里的 Paseo 建，见
+  带入的改动先提交，不要求先 push；暂不做目录复制或 reflink 导入。本地来源省略目标时
+  沿用同一绝对路径，路径允许 `~` 代替 HOME。worktree 继续用盒子里的 Paseo 建，见
   [文件怎么进盒子](box-design.md#文件怎么进盒子)。
 - 11/26：盒子之间经 GitHub issue 通信，像写信，延迟高：agent 起草，人审阅后自己发。
   发出去发现不妥，就删掉。
