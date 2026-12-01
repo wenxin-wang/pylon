@@ -6,6 +6,7 @@ sources:
   - https://www.w3.org/TR/webauthn-3/#sctn-code-injection
   - https://www.rfc-editor.org/rfc/rfc3986#section-3.5
   - https://docs.ntfy.sh/publish/#limitations
+  - https://www.freedesktop.org/software/polkit/docs/latest/polkit.8.html
 checked: 2026-12-01
 ---
 
@@ -18,8 +19,9 @@ WebAuthn assertion 的签名覆盖 `authenticatorData` 与 `SHA-256(clientDataJS
 有效签名绑定到这些字节。验签要按 [W3C 的完整步骤][verify]核对 credential、challenge、
 origin、RP ID 和用户在场、用户验证等条件，不能只验证密码学签名。
 
-设计含义（推论）：请求要包含不可重复的随机标识，执行方还要管理有效期与一次性消费；
-否则绑定内容不等于防止重放。执行环境和脚本如果不在绑定内容中，签名也不会固定它们。
+设计含义（推论）：一次执行请求要包含不可重复的随机标识，执行方还要管理有效期与
+一次性消费；需要重复执行时，可签名批准范围明确的授权，再逐次核对独立执行请求。
+不能用重放旧请求表示一次新的执行。执行环境和脚本如果不在绑定内容中，签名也不会固定它们。
 
 [W3C 的代码注入讨论][injection]指出，同一凭据作用域内的恶意页面代码会破坏 WebAuthn
 的保证。用于审批时，页面显示的内容与 challenge 必须一致；验签成功本身不证明页面
@@ -34,7 +36,15 @@ origin、RP ID 和用户在场、用户验证等条件，不能只验证密码�
 `click` 或 action URL 的最大长度；长审批链接需要另测通知服务、手机 app 和浏览器。
 通道能传签名不等于能可靠送达通知，两者应分别验证。
 
+## 临时授权的缓存粒度
+
+[polkit 的规则文档][polkit]明确提醒，`AUTH_SELF_KEEP`、`AUTH_ADMIN_KEEP` 对相同
+subject 与 action 的缓存可能在传入变量变化后继续放行。依赖变量限权的规则不应直接
+使用这种缓存。设计含义（推论）：按资源、参数限定的重复授权必须逐次检查完整范围，
+不能仅缓存“这个调用者刚批准过此动作”。这条约束不要求使用 polkit 实现。
+
 [verify]: https://www.w3.org/TR/webauthn-3/#sctn-verifying-assertion
 [injection]: https://www.w3.org/TR/webauthn-3/#sctn-code-injection
 [fragment]: https://www.rfc-editor.org/rfc/rfc3986#section-3.5
 [ntfy]: https://docs.ntfy.sh/publish/#limitations
+[polkit]: https://www.freedesktop.org/software/polkit/docs/latest/polkit.8.html
