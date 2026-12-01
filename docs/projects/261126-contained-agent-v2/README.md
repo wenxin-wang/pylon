@@ -85,9 +85,13 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   workshop skill 的 “Where agents work” 要改：它现在写的是“可以改别的 workshop，范围暂
   不限”“How agents work together is still open”。建议等 v2 能用了再改，因为在那之前
   agent 还不在盒子里，改了就和实际不符。
-- **运行中加的仓库要不要人确认。** 盒子里的 agent 用 gh 现场 clone 别的仓库，GitHub App
-  的令牌就得覆盖这些仓库：盒子策略里事先列出能访问哪些仓库，还是 agent 运行中申请、人确认。
-  迁到 agent 的 GitHub 身份那一节时定。
+- **已有 CI 使用 secrets 时怎样隔离。** 已定暂不支持 CI 编辑，App 不给 Workflows 权限，
+  公开贡献的 PAT 不给 `workflow` scope。不过已有 CI 若拿着 secrets 执行 agent 可改的脚本，
+  仍可能泄漏。接入实际仓库时检查这一点；没有 secrets 的仓库不受影响。需要秘密的仓库，
+  可用受保护的 environment；免费私有仓库不支持 environment secrets，若遇到这个情况，
+  再选择把 secrets 移到盒子不能写的部署仓库或宿主，或升级后限制部署分支。建议先检查实际
+  仓库，不为尚未出现的 CI 需求扩大权限。见
+  [box-design](box-design.md#main-和-actions-secrets)。
 - **特权执行器的审计日志是否需要、怎么做。** 候选是由宿主执行器写 agent 不可修改的
   日志，记录请求者、内容 hash、批准来源和退出码。可以单独写日志，便于关联审批和执行，
   但要管理存放、权限和保留；也可以复用系统日志，少维护一套存储，但要核对记录是否完整、
@@ -101,14 +105,41 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
 - uraj 里还开着的几条（盒子用容器还是 microVM、部署接口放不放进本项目、创建 workspace
   的卡片和上游 Paseo 的修改），迁到相应的节时搬过来。
 
+## 以后再讨论
+
+12/01 人决定先接受当前方案的风险，下面的复杂方案留到以后讨论，不作为当前实现和
+验收的前置条件。仍沿用每盒取得远端令牌的 GitHub 路径，保留已定的人工必审和禁写 CI。
+
+- **集中代码发布和分支部署。** 可让盒子只向本地接收仓库推分支，由代码发布服务持有
+  远端写凭据，只执行发布工作分支、创建 PR 等固定操作；代价是维护接收和发布服务及其
+  平台适配。通过本地仓库部署各自分支的范围、目标和权限也留待以后讨论。候选保留在
+  [box-design](box-design.md#候选集中代码发布)，尚未采用。
+- **私有仓库换平台。** GitLab、Forgejo 的权限差异已作候选比较；换平台要改凭据、CLI 和
+  生效前检查，自托管还要维护服务、备份和升级。当前不选择或迁移；人工执行合并与独立的
+  强制批准记录仍是两种保证。比较的依据见文末参考资料。
+
 ## 决定
 
+- 12/01：先接受现有 GitHub 方案的残余权限风险，沿用 App 和公开贡献机器账号，保留已定
+  的人工必审及禁写 CI；集中代码发布、分支部署和平台迁移以后再讨论。接受风险不改变
+  agent 不得直推 `main`、合并 PR 的规则。见[以后再讨论](#以后再讨论)。
+- 11/30：收紧代码发布权限时，普通盒子仍须只读访问获准的其他 GitLab 仓库，并自主开
+  issue；私有仓库仍须授权。这项能力要求保留，集中发布已[延后讨论](#以后再讨论)。
 - 11/15–11/17 在 uraj 定的设计，凡没被下面推翻的都还有效：已迁的见
   [box-design](box-design.md)，没迁的暂见 uraj 的 [v2 README][uraj-v2]。
 - 11/26：盒子是独立的概念，和 space、area 无关，每个盒子对应一件事；11/16 按 area 分
   盒子、策略写在 area 文档里、workspace 对应 space 里 project 的决定都作废。
-- 11/26：agent 的 GitHub 身份用 GitHub App，见
-  [agent-policy](../261120-agent-policy/README.md) 的决定。
+- 11/30：自己的个人和组织仓库用 GitHub App，私钥在宿主，盒子拿一小时的安装令牌；
+  公开上游贡献用无本仓写权限的专用机器账号和 `public_repo` 范围的 classic PAT，自动
+  fork、开 issue、提 PR。暂不支持 CI 编辑：App 不给 Workflows，PAT 不给 `workflow`。见
+  [box-design 的“agent 的 GitHub 身份”](box-design.md#agent-的-github-身份)。
+- 11/30：支持 ruleset 的仓库强制人工代码所有者必审，覆盖所有文件和 CODEOWNERS 自身；
+  只指定人或纯人工团队，新提交改变 diff 时取消旧批准，逐仓库配置并验收。见
+  [box-design 的“main 和 Actions secrets”](box-design.md#main-和-actions-secrets)。
+- 11/30：App 安装令牌按盒列仓库，新增私有仓库或写权限走盒子策略 PR，公开仓库只读 clone
+  不用申请；撤销只停止签发和续签，接受已有令牌最多残留一小时。公开贡献 PAT 的范围和
+  有效期另算，见
+  [box-design](box-design.md#agent-的-github-身份)。
 - 11/28：盒子策略放在 agent-policy，一个盒子一个 TOML 文件；新提交在主机上生效前由
   `pylon-skills update` 查批准和格式，每台主机上的定时器每分钟触发一次；agent-policy 的
   CI 跑同一份校验。见
@@ -166,6 +197,11 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
     之间的消息）、[relay][relay-review]（身份、配对、加密、推送）、
     [host-exec][host-exec-review]（daemon 在主机上执行什么）、
     [connected-hosts][connected-hosts-review]（发现、权限、隔离和缺口）。
+
+## 参考资料
+
+- [私有仓库权限比较](../../../llm-wiki/forge-permissions.md)：GitLab、Forgejo 的角色、分支
+  保护、令牌与审批差异；只核对了文档和 schema，未实测。
 
 [uraj-v2]: https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/README.md
 [podman-guide]: https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/contained-agent/podman-guide.md

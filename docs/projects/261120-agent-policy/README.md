@@ -26,11 +26,15 @@
 
 ## 待定
 
-- **GitHub App 的细节**（跟 v2 的“agent 的 GitHub 身份”一节一起定）：App 装在哪些仓库、
-  给什么权限；宿主上谁拿私钥换令牌。
+- **已有 CI 的 secrets 隔离**在 v2 接入实际仓库时检查；不支持 environment secrets 的仓库，
+  如有需要再定秘密放在哪里。见 [v2 的待定项](../261126-contained-agent-v2/README.md#待定)，
+  已迁设计见
+  [agent 的 GitHub 身份](../261126-contained-agent-v2/box-design.md#agent-的-github-身份)。
 
 ## 决定
 
+- 12/01：先沿用现有 GitHub 身份和保护，接受仍未被技术性限制的风险；集中代码发布、
+  分支部署和平台迁移以后再讨论，见 [v2 的取舍](../261126-contained-agent-v2/README.md#以后再讨论)。
 - 11/20：偏好和 contained-agent 策略合进同一个私有仓库，分两步：先只放偏好，
   同步用和 skills 一样只跟 `main` 的检出；再加权限策略、agent 自己的 GitHub 身份和批准校验。
 - 11/20：仓库叫 `agent-policy`（`wenxin-wang/agent-policy`，私有，人已建好）。
@@ -49,8 +53,16 @@
 - 11/26：权限策略由 contained-agent-v2 读，第 2 步跟 v2 一起做，不给 uraj 的 v1 加来源。
 - 11/28：盒子策略的分法、格式和生效前的批准校验见 contained-agent-v2 的
   [box-design](../261126-contained-agent-v2/box-design.md)“盒子策略”一节。
-- 11/26：agent 的 GitHub 身份用 GitHub App，不用机器人账号：私钥留在宿主上，agent 只拿
-  1 小时过期的安装令牌；也在 v2 里做。在那之前 agent 用人的 token，能直接推 `main`。
+- 11/30：自己的个人和组织仓库用 GitHub App，私钥留在宿主上，盒子拿一小时的安装令牌；
+  公开上游贡献用无本仓写权限的机器账号和 `public_repo` 范围的 classic PAT。暂不支持
+  CI 编辑：App 不给 Workflows，PAT 不给 `workflow`。也在 v2 里做，v1 的凭据不改。
+  设计和权限边界见 [v2 的设计](../261126-contained-agent-v2/box-design.md#agent-的-github-身份)。
+- 11/30：支持 ruleset 的仓库要求人工代码所有者必审，覆盖全部文件和 CODEOWNERS 自身，
+  新改动使旧批准失效；主机的生效前检查仍单独核对实际操作者。见
+  [v2 的设计](../261126-contained-agent-v2/box-design.md#main-和-actions-secrets)。
+- 11/30：每盒的 App 安装令牌仓库范围写进盒子策略，增加权限走 PR；撤销停止续签，已有
+  安装令牌最多残留一小时。公开贡献 PAT 的范围和有效期另算，见
+  [v2 的设计](../261126-contained-agent-v2/box-design.md#agent-的-github-身份)。
 
 ## 文档
 

@@ -188,8 +188,8 @@ agent-policy 里另有一个 CI workflow：checkout 公开的 pylon，跑同一�
 - skills 模块要调用盒子策略的校验代码，这段代码至少是“能管”级；`box-manager` 大概率是
   “能讲”级，所以实际不抬级别。skills 模块多调一个 GitHub API，`update` 还会改运行中盒子的
   授权，做的时候更新它的影响范围。
-- agent 的 PR 能改 CI workflow，让检查永远通过，只能靠人读 diff 看出来；主机上的检查跑的
-  是本机的 pylon，不受影响。
+- agent 暂无 Workflows 写权限，不能发布新的 CI workflow 内容；仍能修改校验代码和被 CI
+  调用的脚本，检查是否被削弱要由人读 diff。主机上的检查跑的是本机的 pylon，不受影响。
 - 合并就是唯一的关口：人不再自己跑 `update`，偏好、skill、hook 和盒子策略合并后一分钟内
   就到了所有主机上。
 - 检查失败只记在日志里，有了通知通道才会推给人。
@@ -216,7 +216,8 @@ agent-policy 里另有一个 CI workflow：checkout 公开的 pylon，跑同一�
     `open_tree(OPEN_TREE_CLONE | AT_RECURSIVE)` 克隆主机目录，再进盒子的 user 和 mount
     namespace，`move_mount` 挂到目标路径；撤销用 `umount2(MNT_DETACH)`。
   - 网络：进盒子的 netns 改 nftables。
-  - 凭据：走 socket，每次调用时查当前策略，策略一变就生效，不用对账。
+  - 凭据：走 socket，处理新请求时查当前策略，不用对账。已经交给盒子的 GitHub 安装令牌
+    最多残留一小时，见“agent 的 GitHub 身份”。
 - 撤销（11/28）：卸载、删规则立刻做，但已经打开的文件描述符收不回。`box-manager` 报告哪个
   盒子撤了什么、要彻底收回得重建盒子；重不重建、什么时候重建，由人定。
 - 要 root 的操作（sudo、部署）不归 `box-manager`，交给另一个能以 root 执行的服务；pylon 里
@@ -369,6 +370,223 @@ diff。测试主机 daemon 开了 relay，但记录没有确认 app 实际经 re
 - 删除登记后 app 里残留 host 怎么清：0.15.4 的发现只增不删，新版是否解决还没核实，迁
   “建盒子和删盒子”时处理。
 
+## agent 的 GitHub 身份
+
+自己的个人和组织仓库用 GitHub App 的安装令牌，私钥留在宿主上，盒子只拿一小时过期的
+令牌；公开上游贡献用独立机器账号和公开仓库范围的 PAT（11/30）。v1 的凭据不改；这套
+身份和盒子策略的生效前检查一起在 v2 做。
+
+为什么：v1 的 agent 用人的 token，GitHub 上的操作者也是人，无法据此区分人合并的 PR
+和 agent 自己推的提交。安装令牌的 API 操作记在 App 身上，人的批准才能由“生效前检查”
+核实。这个区别来自请求使用的凭据，不来自 git commit 的 author 或 committer；后两者
+可以由 agent 自己填写。[GitHub 的安装身份说明][github-installation-auth]确认操作归属 App。
+
+### App 的权限和仓库范围
+
+- App 装在人的个人账号或组织上，只勾 agent 要用的仓库。“安装”是人在 GitHub 上授权
+  App 访问哪些仓库，不是在盒子里装软件。这个范围是可授权的上限，盒子的实际范围由盒子
+  策略再限制。给新仓库安装 App 由人操作，改盒子策略不能代替安装。
+- App 的写权限只保留 Contents（推代码）和 Pull requests（提 PR、审查），撤掉 Workflows
+  （11/30），暂不支持 CI 编辑；遇到实际需求再讨论，不自动扩权。不给 Administration，
+  不让 App 修改仓库设置或分支规则。权限的含义见 [GitHub 权限文档][github-app-permissions]。
+- 每盒列出能拿令牌的仓库，运行中新增私有仓库或写权限走盒子策略 PR（11/30），和其他
+  授权用同一个流程。清单写在盒子策略的 `github.repositories`，每项是 `owner/repo` 全名；
+  没有这一项或清单为空，就不签发令牌。公开仓库的只读 clone 不需要 GitHub 凭据，盒子
+  已放行公网，不用为此申请授权。
+- 盒子需要修改 agent-policy 时，也必须有相应的仓库授权。App 能提策略 PR，不等于它
+  提交或合并的策略会生效；主机只接受人的批准。
+- 以后主机特权操作的批准材料所在仓库不向盒子发写令牌（uraj 11/16），具体审批通道仍
+  另行设计。
+
+人的其他组织里的私有仓库，沿用同一条 App 授权路径：
+
+1. 由组织 owner 安装或批准 App，选 Only select repositories 并勾选所需仓库；不需要把
+   公开贡献的机器账号加成协作者，也不扩大 PAT 到私有仓库。GitHub 允许同一个 App 安装在
+   个人账号和多个组织；仓库管理员是否可自行安装取决于 App 权限和组织限制，见
+   [安装要求][github-install-app]。
+2. 复用同一个 App 跨账号安装时，App 的安装范围需选 Any account。Only on this account
+   只能安装在拥有 App 的那个账号上，即使其他组织也由同一个人拥有也不例外。GitHub 将
+   前者称为 public App；它允许别人安装这个 App，不会使已授权的私有仓库公开，也不要求
+   上架 Marketplace。见 [App 的安装范围][github-own-app]和[可见性说明][github-app-visibility]。
+3. 把 `组织名/仓库名` 加入对应盒子策略的 `github.repositories`，经人的策略 PR 批准后
+   才给该盒子签发令牌。组织里安装 App 不会自动授权所有盒子。
+
+不同个人账号和组织的安装各有 installation ID。宿主根据目标仓库找到对应安装，并按当前
+盒子策略缩小仓库范围；跨组织不能把一枚安装令牌当成通用令牌。Git credential helper 和
+gh 的取凭据逻辑须按目标仓库选择安装，见 [令牌签发说明][github-installation-token]。
+
+### 宿主怎样给盒子令牌
+
+沿用 uraj 11/16 的做法，由 `box-manager` 持有宿主上的 App 私钥，向 GitHub 换安装令牌，
+经每盒独立的凭据 socket 交给盒子。私钥由宿主的 SOPS 秘密管理提供，不挂进盒子。请求来源由
+挂给哪个盒子的 socket 决定，不信请求里自报的盒子名。
+
+每次签发都读当前生效的盒子策略，显式指定仓库和权限；没有授权、仓库清单为空都拒绝，
+不省略参数来退回整个安装的范围。GitHub 允许签发时缩小安装令牌的仓库和权限，不能扩大到
+App 没有的范围，令牌一小时后过期，见 [GitHub 的签发说明][github-installation-token]。
+
+盒子里的 Git credential helper 和 gh 调用凭据 socket 取令牌，过期后重新取，不把令牌写进
+远端 URL 或持久配置。具体怎样给 gh 续签，在第 3 步实测；不能靠启动时设一次环境变量，
+那样一小时后就失效了。
+
+撤销只停止签发和续签，已经交给盒子的令牌最多继续有效一小时（11/30）。运行中的策略
+缩小后，新签发的令牌按新范围给；旧令牌等它自行过期。选择这个方案是因为实现简单，
+不用在宿主上持久保存每枚令牌并管理主动吊销。代价是接受这段残留时间，不能承诺立即收回。
+GitHub 虽有 [主动吊销接口][github-revoke-token]，本方案暂不使用。
+
+### main 和 Actions secrets
+
+支持 ruleset 的仓库，`main` 要求 PR 和人工代码所有者批准（11/30），绕过只给人，App
+不在绕过名单里。只要求普通“一次批准”不能保证批准来自人：[普通批准规则][github-required-review]
+接受有写权限的 reviewer，App 的 Pull requests 写权限允许[提交 APPROVE][github-create-review]，
+Contents 写权限又允许调用[合并接口][github-merge-pr]。
+
+按这些官方规则可推断：同时拿到两种凭据的盒子，可用公开贡献账号 fork 人的公开仓库并
+提 PR，再用 App 批准、合并；机器账号不需要本仓写权限，App 也不需要绕过规则。这条路径
+尚未用真实 App 实测。“agent 不合并”在普通 ruleset 下仍有行为约束的成分，不能只给
+免费私有仓库标这项限制。
+
+人工必审的配置（11/30）：把所有文件（包括 CODEOWNERS 自身）只指定给人或纯人工团队
+作为代码所有者，开启代码所有者必审，并在新提交改变 diff 时取消旧批准。逐仓库配置后，
+须验证下面列出的双身份场景。GitHub 使用目标分支的 CODEOWNERS，且任一匹配所有者的
+批准即可满足规则，因此不能把 agent 身份列为
+可满足批准的所有者，也不能只加文件而不开必审规则。见 [代码所有者说明][github-codeowners]。
+
+免费账号的私有仓库用不了 ruleset（[套餐限制][github-rulesets]）。这些仓库里“agent 不推
+main、不合 PR”仍是行为规则，安装令牌在技术上有写权限；agent-policy 靠主机上的 activity
+检查拒绝 App 造成的变动，已经在“盒子策略”一节定下。这只能防止策略生效，不能阻止
+GitHub 上的分支被改，也不能保护其他仓库的 `main`。
+
+12/01 人决定先接受这些残余权限风险，沿用当前 GitHub 路径；集中发布和换平台的复杂
+方案[以后再讨论](README.md#以后再讨论)，已定的人工必审和禁写 CI 继续保留。
+
+暂不支持 CI 编辑，App 不给 Workflows 权限，公开贡献 PAT 也不给 `workflow` scope
+（11/30）。原因是当前没有明确的 CI 编辑需求，先保留较小的权限范围。把新建或修改的
+`.github/workflows/` 文件推上 PR 分支也需要这项权限，不存在“仍能正常提 CI PR，只限制
+合并”的承诺；GitHub 的[文件写入接口][github-contents]和[更新分支引用接口][github-refs]
+列出了这项额外权限。
+
+只禁写 workflow 不能保证 secrets 对 agent 不可见：已有 CI 可能执行 agent 可改的构建或
+测试脚本，若这些任务拿到 secrets，同样能把它们带出去。接入实际仓库时检查已有 CI；
+有 secrets 的仓库沿用受保护 environment 的方向，要求人审批，或只允许受保护的 `main`
+使用，不放任意分支可用的仓库级 secrets。GitHub 的 [Actions 安全说明][github-actions-security]
+也把仓库写权限视为能读仓库 secrets。
+
+仅限制 environment 给受保护 `main` 使用，也不能替代人工批准：若 `main` 只用普通
+“一次批准”，上面的双身份路径仍可能把未获人批准的代码带进可用 secrets 的分支。依赖
+这条分支边界前，须验证它的人工必审规则对所有 agent 身份都有效。
+
+environment 保护有套餐前提：[GitHub 文档][github-environments]说明，免费账号的私有仓库不能用
+environment secrets；Pro 的私有仓库能限部署分支，但 required reviewers 仍只对公开仓库
+提供。启用 App 前须逐仓库确认保护可用；不满足的仓库，怎样处理 secrets 再给写权限，
+仍是待定项，不能照搬“放进 environment 就安全”。限制部署分支还须核对 workflow 执行的
+代码来源；受保护分支里的 workflow 若执行未审的 PR 代码，仍可能泄漏 secrets，见
+[Actions 安全说明][github-actions-security]。
+
+### 给别人的仓库贡献
+
+安装令牌只覆盖 App 已获授权的仓库，不能当成旧 `world` 档那样通用的用户凭据。GitHub 的
+[fork 接口][github-forks]支持安装令牌，但要求 App 在来源账号有源仓库权限，在目标账号
+能访问全部仓库；不能据此认为它能任意 fork 上游项目。
+
+公开贡献用专用机器账号，自动 fork、开 issue、提 PR（11/30）。开 issue 不需要先 fork，
+[issue 接口][github-issues]允许有读取权限的用户创建 issue，但凭据仍须能在该仓库操作，
+给安装令牌加 Issues 权限不能扩大安装范围。
+
+自己的仓库继续用 App；对外贡献的机器账号只给 `public_repo` scope 的 classic PAT，
+不给 `repo` 或 `workflow`，不给账号人的仓库写权限。GitHub 的 [scope 说明][github-scopes]
+把 `public_repo` 限在公开仓库；私有仓库走上面的 App 授权路径。
+[PAT 文档][github-pats]目前把向非成员的公开仓库贡献列为 fine-grained PAT 的限制，不能
+直接认为换成 fine-grained 就能覆盖这些操作。
+
+这条路径使用普通用户身份，agent 可通过常规 Git 和 gh 完成公开项目的 fork、推分支、提
+PR、开 issue，无需每次由人 fork。只把人的 token 缩到 `public_repo` 仍会覆盖人有写权限的
+公开仓库，并把操作记在人身上；独立账号才把这部分身份和人的批准分开。成本是人一次性
+创建账号和 PAT，并管理到期、撤销；PAT 没有安装令牌的每盒仓库限制和一小时自动过期，
+仍可在任意公开项目发言，不能直接套用 App 的授权承诺。
+
+PAT 留在宿主，只给获准使用公开贡献身份的盒子取用，哪些盒子获准在第 2 步的边界清单中
+明确；不作为所有盒子的全局环境变量。命令按目标仓库和操作选择身份；App 授权失败须
+报告，不能自动换成人的 token。CI 编辑不在这条自动贡献路径的能力范围内。
+
+### 候选：集中代码发布
+
+12/01 人决定先接受上面现有 GitHub 方案的残余权限风险，保留已定的人工必审和禁写 CI。
+本节候选、通过本地仓库部署各自分支、以及私有仓库换平台都留到以后讨论，不作为当前
+实现或验收的前置条件；接受风险不授权 agent 直推 `main`、合并 PR 或部署服务。
+
+11/30 人提出收紧大多数盒子的代码写权限：先把分支推到本地，再由一个相对特权的角色
+发布远端分支和 PR。同时明确保留普通盒子只读访问其他 GitLab 仓库、自主开 issue 的
+能力。下面是设计候选，还没有取代上面每盒取得 App 写令牌和公开贡献 PAT 的方案。
+
+以后若采用这个候选，可让这个角色使用代码发布服务，写凭据只交给程序；即使由 agent
+协调发布，agent 也只调用受限接口。把同一枚宽权限令牌转交另一个可执行任意命令的
+agent，仍须依赖那个 agent 遵守“不合并”的指令，不能形成这里希望增加的技术边界。
+
+| 操作 | 普通盒子 | 代码发布服务 |
+|---|---|---|
+| 读取远端代码 | 可以；公开仓库直接读，私有 GitLab 仓库按授权取只读凭据 | 按发布需要读取 |
+| 开 issue | 可以自主发起；使用独立权限或受限接口 | 不要求与代码发布绑定 |
+| 推本地分支 | 只能推该盒子获准仓库的分支 | 读取请求指定的提交 |
+| 推远端代码、建或更新 PR | 请求发布服务执行，不持有代码写凭据 | 只准目标仓库的工作分支和 PR；公开贡献可代做 fork |
+| 直推 main、合并 PR、改保护规则 | 不提供 | 不提供相应接口；人负责合并 |
+
+GitLab 的具体只读与 issue 授权，按目标实例的版本和能力选择：
+
+- 支持[细粒度访问令牌][gitlab-fine-grained]时，按获准项目限定资源范围；Git 的
+  [Code: Download 与 Code: Push 分开][gitlab-git-permissions]，只给前者。创建 issue 对应
+  [Work Item: Create][gitlab-rest-permissions]，它还涵盖部分讨论等创建操作，不能说成
+  仅有单个 issue 接口的权限。所需读取权限、Git 和 CLI 的实际兼容性仍要实测，不给代码
+  推送、合并和管理权限来绕过兼容问题。
+- 不支持时，给盒子 `read_repository` 凭据用于 clone/fetch，开 issue 走宿主持有凭据的
+  受限接口，调用时核对盒子和目标项目。传统 `api` scope 很宽，不能为了开 issue 就把
+  它作为只读凭据交给盒子，见 [GitLab scope 说明][gitlab-token-scopes]。
+
+这两条都不需要人先 fork 才能开 issue。新增私有仓库的读取或 issue 授权仍走策略 PR；
+公开仓库只读 clone 不增加审批。令牌期限和撤销按实际 GitLab 凭据设计，不能套用 GitHub
+安装令牌的一小时约定。
+
+本地接收仓库由独立服务拥有，只向盒子开放 Git 协议，不把仓库目录可写挂进盒子。Git
+接收时会执行服务端 hooks（[git-receive-pack][git-receive-pack]）；若盒子能改仓库配置或
+hooks，发布进程就可能执行盒子写入的命令。接收进程与持有远端凭据的发布进程也应隔离。
+宿主按盒子身份限定仓库和分支范围，不能信请求自报的盒子名。
+
+发布请求固定目标仓库、目标工作分支和提交 OID，不接受任意远端 URL、Git 参数或 shell
+命令；发布服务不检出、构建或执行提交中的代码与指令。策略须允许目标，发布的是请求中
+确定的提交，避免等待期间分支移动后发布了另一份内容。测试仍在普通盒子里运行。
+
+这把普通盒子的代码发布边界放到本地程序上，可作为继续使用现有平台的候选，代价是维护
+接收与发布服务及其 Git/PR 适配。它不会缩小远端令牌本身的能力：若发布服务被攻破，仍
+可能动用令牌原有的写权限；平台侧可用的人工必审和分支保护仍保留。
+
+若选此方案，另验：两盒不能覆盖彼此本地分支；请求不能改目标、越权推 main 或调用合并；
+提交确定后再改分支不改变发布内容；恶意 hooks、配置和仓库指令不会被发布进程执行；
+普通盒子可读获准的私有 GitLab 仓库并开 issue，但不能通过 Git、文件 API 或其他写接口
+修改远端代码。这里只核对了文档，尚未实现或实测。
+
+### 还没实测
+
+- 用真实 App 跑 HTTPS clone、fetch、push、gh 提 PR、读 CI 和审查；按实际 API 核对是否
+  还缺读取权限，再由人定。私有仓库的 issue、Actions 日志等不能假定已有权限。
+- 同盒内访问个人账号和不同组织的已授权仓库，按目标选择正确安装，只能取得相应安装中
+  盒子策略已授权的仓库令牌。新 session 沿用盒子授权，不能要求人逐 session 配置。
+- 连续工作超过一小时，Git 和 gh 能续取令牌；同盒不同 session 都可用，其他盒子的 socket
+  和仓库令牌拿不到。
+- 未授权仓库、空清单的签发被拒绝；缩小策略后新的令牌范围正确，旧令牌过期后不能再用，
+  也不能按旧范围续签。
+- App 改 `main` 的 activity 操作者和“生效前检查”的拒绝；有 ruleset 的仓库另测推分支、
+  提 PR 可用，以及直推 `main`、缺少规则要求的批准时合并被拒绝。普通批准数不代表人的
+  批准。用公开贡献账号 fork、提 PR，再用 App APPROVE 并尝试合并，验证两种身份配合的
+  完整路径；不能在人的在用仓库上做破坏性测试。
+- 验证已定的人工代码所有者必审：双身份路径在缺少人的批准时合并被拒绝；人批准后新增
+  改动须重新取得人的批准，CODEOWNERS 本身的改动也须过这道规则。再核对只允许 `main`
+  使用 secrets 的边界，不能仅因分支名匹配就认为已有人工批准。
+- 用无敏感值的测试 secret 验证环境保护；不能用真实 secrets 做泄漏测试。
+- App 的 Workflows 权限和公开贡献 PAT 的 `workflow` scope 均未授予，不能发布新的 CI
+  文件内容；普通代码 PR 仍可用。
+- 公开贡献账号跑 fork、push、issue 和 PR，核对操作归该账号；不能直推人的仓库或访问
+  未安装 App 的私有仓库。验证 PAT 到期和主动撤销后操作失败。
+
 [uraj-v2]: https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/README.md
 [box-prototype]: https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/box-prototype-design-20261115.md
 [zombie-debug]: https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/pasta-zombie-debug-20261115.md
@@ -387,3 +605,28 @@ diff。测试主机 daemon 开了 relay，但记录没有确认 app 实际经 re
 [paseo-orchestration]: https://github.com/getpaseo/paseo/blob/v0.18.1/public-docs/orchestration.md
 [connected-hosts]: https://github.com/getpaseo/paseo/blob/v0.18.1/docs/connected-hosts.md
 [paseo-codex-provider]: https://github.com/getpaseo/paseo/blob/v0.18.1/packages/server/src/server/agent/providers/codex-app-server-agent.ts#L2829-L2851
+[github-installation-auth]: https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/authenticating-as-a-github-app-installation
+[github-app-permissions]: https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/choosing-permissions-for-a-github-app
+[github-installation-token]: https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app
+[github-revoke-token]: https://docs.github.com/en/rest/apps/installations#revoke-an-installation-access-token
+[github-merge-pr]: https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request
+[github-rulesets]: https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/about-rulesets
+[github-actions-security]: https://docs.github.com/en/actions/reference/security/secure-use
+[github-environments]: https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments
+[github-forks]: https://docs.github.com/en/rest/repos/forks#create-a-fork
+[github-contents]: https://docs.github.com/en/rest/repos/contents#create-or-update-file-contents
+[github-refs]: https://docs.github.com/en/rest/git/refs#update-a-reference
+[gitlab-fine-grained]: https://docs.gitlab.com/auth/tokens/fine_grained_access_tokens/
+[gitlab-git-permissions]: https://docs.gitlab.com/auth/tokens/fine_grained_access_tokens_other/
+[gitlab-rest-permissions]: https://docs.gitlab.com/auth/tokens/fine_grained_access_tokens_rest/
+[gitlab-token-scopes]: https://docs.gitlab.com/security/tokens/access_token_scopes/
+[git-receive-pack]: https://git-scm.com/docs/git-receive-pack
+[github-issues]: https://docs.github.com/en/rest/issues/issues#create-an-issue
+[github-scopes]: https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/scopes-for-oauth-apps
+[github-pats]: https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens
+[github-install-app]: https://docs.github.com/en/apps/using-github-apps/installing-a-github-app-from-a-third-party
+[github-own-app]: https://docs.github.com/en/apps/using-github-apps/installing-your-own-github-app
+[github-app-visibility]: https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/making-a-github-app-public-or-private
+[github-required-review]: https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets#require-a-pull-request-before-merging
+[github-create-review]: https://docs.github.com/en/rest/pulls/reviews#create-a-review-for-a-pull-request
+[github-codeowners]: https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners
