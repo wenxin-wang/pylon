@@ -1,8 +1,8 @@
 # 盒子的设计
 
 盒子是 agent 工作的地方：一个长期存在的容器，coding agent 和它用的 Podman 都在里面，
-每个盒子对应一件事。本文按节从 uraj 的 [v2 README][uraj-v2] 迁过来，边迁边讨论；
-还没迁的节暂见那里。
+每个盒子对应一件事。设计从 uraj 的 [v2 README][uraj-v2] 按节迁入并讨论，原始讨论和
+原型上下文保留在那里；迁移和讨论的进度见 [TODO](TODO.md)。
 
 ## 盒子怎么起
 
@@ -292,8 +292,8 @@ agent-policy 里另有一个 CI workflow：checkout 公开的 pylon，跑同一�
     最多残留一小时，见“agent 的 GitHub 身份”。
 - 撤销（11/28）：卸载、删规则立刻做，但已经打开的文件描述符收不回。`box-manager` 报告哪个
   盒子撤了什么、要彻底收回得重建盒子；重不重建、什么时候重建，由人定。
-- 要 root 的操作（sudo、部署）不归 `box-manager`，交给另一个能以 root 执行的服务；pylon 里
-  还没有设计。
+- 要 root 的操作（sudo、部署）不归 `box-manager`，交给[特权执行器](#审批通道和特权执行器)。
+  审批通道已有原型，执行器还没有实现。
 
 为什么：
 
@@ -410,7 +410,7 @@ agent 创建 workspace、管理 agent 用 `paseo` CLI 配合 skill，不依赖 M
 - 同一盒子里的 agent 彼此不设防。任何能连本盒 daemon 的进程，都能用 CLI 或 API 建
   agent、开终端、给别的 agent 发消息、回答同盒其他 agent 的权限请求。设密码也隔不开
   同用户进程，它们能读 daemon 的本地凭据。所以 Paseo 权限弹窗不能作为盒子授权或主机
-  特权操作的批准；加授权走盒子策略 PR，主机特权操作的审批另设计。
+  特权操作的批准；加授权走盒子策略 PR，主机特权操作走[盒外审批通道](#审批通道和特权执行器)。
 - 盒子之间的隔离靠文件和网络边界：盒子只拿到自己的 socket，连不到主机回环和其他盒子的
   daemon，本盒也不登记其他 host。connected hosts 登记不给反向访问，“一跳”限制是额外
   的约束，不代替这些边界，见上游的 [connected hosts 文档][connected-hosts]。
@@ -472,8 +472,8 @@ diff。测试主机 daemon 开了 relay，但记录没有确认 app 实际经 re
   仓库清单分开，不能因开发清单为空而堵住权限申请。GitHub 的
   [创建 issue 接口][github-issues]要求 Issues 写权限；公开贡献 PAT 不能访问这个私有仓库。
   具体凭据接口在实现时核对，不因此在盒子里 clone agent-policy；主机仍只接受人的批准。
-- 以后主机特权操作的批准材料所在仓库不向盒子发写令牌（uraj 11/16），具体审批通道仍
-  另行设计。
+- 主机特权操作的审批页仓库不向盒子发写令牌（uraj 11/16），见
+  [审批通道和特权执行器](#审批通道和特权执行器)；执行器的具体形态仍待讨论。
 
 人的其他组织里的私有仓库，沿用同一条 App 授权路径：
 
@@ -668,6 +668,82 @@ hooks，发布进程就可能执行盒子写入的命令。接收进程与持有
 - 公开贡献账号跑 fork、push、issue 和 PR，核对操作归该账号；不能直推人的仓库或访问
   未安装 App 的私有仓库。验证 PAT 到期和主动撤销后操作失败。
 
+## 审批通道和特权执行器
+
+盒子管理、授权和主机 root 操作分开处理，不能因为共用审批通道就共用执行权限：
+
+| 请求 | 批准依据 | 执行方 |
+|---|---|---|
+| 增减挂载、网络、设备、凭据等盒子授权 | 人批准的盒子策略 PR，经生效前检查 | 用户级 `box-manager` 按生效策略对账 |
+| 建删盒子、从主机本地来源导入仓库 | 盒外确认；审批通道做好前用主机终端 | 用户级 `box-manager`，不能借创建确认增加授权 |
+| 需要 root 的主机操作 | 在盒外批准具体执行快照 | 独立的特权执行器，在 root 一侧验签和执行 |
+
+前两类的流程见[生命周期设计](#建盒子和删盒子)和[文件导入](#文件怎么进盒子)。人自己敲
+sudo 的分级、PAM 和应急口令仍在 uraj 的 [sudo-tiers][sudo-tiers] 里讨论；本节只迁
+v2 要共用的审批方式和执行器边界，不改主机 sudo 配置。
+
+### 已定的审批方式
+
+- 盒子生命周期和特权执行器共用盒外审批通道（uraj 11/15–11/16 定）。手机批准用
+  passkey、[arbiter 静态页][approval-page]和 ntfy.sh；方向是“批准就是对请求内容 hash 的签名”。
+  Paseo 可以发通知和链接，盒内权限弹窗不能作为人的批准。
+- 请求放在静态页 URL 的 fragment 中；页面展示内容，计算原始请求字节的 SHA-256，
+  用它作 WebAuthn challenge，再经请求指定的回复 topic 送回签名。主机以登记过的公钥
+  核对签名、请求和页面来源。请求标识与有效期也属于被批准的内容，不能只签一句摘要。
+- 展示分成宿主核实的事实（请求者、命令或摘要、内容 hash）和标明未核实的“agent 自述”
+  （uraj 11/15 定）。长脚本另开 PR，页面取回内容核对 hash；执行器保存并执行同一份
+  内容，不能批准后再读可变分支上的脚本。
+- 页面使用独立域名，页面仓库不向盒子发写令牌。通知和回复可以经不可信的中转，
+  但页面代码必须可信：它若显示一份内容、实际签另一份，签名不能保护人的判断。
+  登记公钥、验签配置和执行快照也不能由盒内 agent 改写。
+- uraj 11/16 接受请求内容明文经过 ntfy.sh，不加密；这不包括令牌、口令或私钥。
+  11/17 定拒绝不签名，伪造拒绝最多使该请求失败；无效或畸形回复忽略，继续等到有效期。
+
+为什么：不自建公网审批 server，手机打开通用静态页即可。通知可以走不同通道，批准
+仍绑定同一份请求；代价是要维护页面、登记与验签，通知送达也要单独验证。fragment
+不会随页面 HTTP 请求发给托管方，但页面脚本和承载完整链接的通知通道仍能读到它；
+这不是保密机制，见 [RFC 3986][uri-fragment]。
+
+WebAuthn 验签还要核对预期 origin、RP ID、challenge 和用户在场、用户验证标志，不能只
+校验公钥签名。依据是 [W3C 的验签步骤][webauthn-verification]；原型覆盖了其中部分
+检查，不等于完整协议和执行器已经验收。
+
+### 执行快照与原型的边界
+
+特权执行器负责保存请求、验签和执行，均在盒子不能改写的主机 root 一侧完成。它不把
+root shell、sudo 凭据或主机管理 socket 交给盒子；`box-manager` 仍是普通用户服务。
+审批通道没做好前，人在主机终端确认；不能回退到让 agent 自己输入口令或回答 Paseo
+权限框。
+
+11/17 的[原型代码][approval-prototype]以人的身份运行，不是 root 边界。它把 `argv`、
+`cwd` 和可选脚本文本放进签名请求，`--exec` 却直接执行 `argv`，沿用当前 `PATH` 和环境；
+`--script` 只展示脚本，没有让执行使用这份内容。因此有效签名并不证明后来运行的程序
+和展示的一样，这个原型不能直接接成特权执行器。
+
+落地时沿用 sudo-tiers 已列的约束：签名覆盖执行环境、解析后的可执行文件绝对路径或
+store 路径、工作目录和实际执行的脚本内容；批准后不再从盒内可写路径重新取脚本。
+只固定可执行文件路径也没有冻结它读取的其他文件。可变配置和构建输入怎样处理、快照
+怎样保存、请求怎样一次性消费，都还要在执行器设计中定清。长脚本的取回方式，尤其是
+私有 PR 的内容怎样供手机读取，也还没有实现。
+
+### 待定与验收提议
+
+执行器与 sudo 的 PAM 模块做成一个程序，还是独立请求队列共用验签代码，仍未定。
+建议后者：agent 的异步请求不依赖终端和 PAM，代价是多维护一个执行入口。审计日志、
+一次批准的有效范围及部署接口是否纳入近期结果，见 [README 待定](README.md#待定)；
+共用通道不代表盒内可直接调用主机的免口令 sudo 白名单。
+
+已有证据仅是 uraj 11/17 的[手机原型实测][sudo-tiers-progress]：Firefox 上登记、批准、
+拒绝通过，但 ntfy 后台通知收不到；本轮没有重做手机实测。主机终端打印同一审批链接
+是已有的兜底方向，手机不在时由人回到主机处理。正式接入时建议至少验证：
+
+- 正常批准只作用于对应主机、来源盒子和请求；改命令、脚本、环境、工作目录或页面来源
+  后验签失败。过期、拒绝和已消费的请求不能执行，无效回复不会变成批准。
+- 批准后修改盒内脚本或 `PATH`，执行内容仍与快照一致；长脚本取回内容不符 hash 时
+  拒绝执行。盒内不能改登记公钥、验签配置和待执行快照，也不能跳过审批直接以 root 执行。
+- 生命周期确认只能触发获批的建删或本地导入，不绕过生效策略；主机服务和手机通知
+  重启、断网后不误执行旧请求。真实手机验证通知与手动打开链接，分别记录证据。
+
 ## 建盒子和删盒子
 
 授权声明式，生命周期命令式（uraj 11/15 定）：盒子策略写授权，建盒子、删盒子要显式
@@ -778,6 +854,12 @@ agent 沿用 11/30 的取舍，不增加终端 hooks；Paseo 的状态和完成�
 进入后文件仍在。独立入口本身还没实现，v1 在 v2 稳定前照常可用。
 
 [uraj-v2]: https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/README.md
+[sudo-tiers]: https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261116-sudo-tiers/README.md
+[sudo-tiers-progress]: https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261116-sudo-tiers/TODO.md
+[approval-prototype]: https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/exp/sudo-tiers-approval_20261116/approve.py
+[approval-page]: https://github.com/wenxin-wang/arbiter
+[webauthn-verification]: https://www.w3.org/TR/webauthn-3/#sctn-verifying-assertion
+[uri-fragment]: https://www.rfc-editor.org/rfc/rfc3986#section-3.5
 [box-prototype]: https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/box-prototype-design-20261115.md
 [zombie-debug]: https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/pasta-zombie-debug-20261115.md
 [network-measure]: https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/box-network-measure-20261115.md

@@ -33,6 +33,12 @@ clone。直接复制 linked worktree 会保留外置 `.git` 引用；目录复�
 独立仓库并保留当前未 push 提交，但不带未提交和未跟踪文件。人已接受这个边界，采用
 统一 clone 的方案；真实盒子接入仍待第 3 步验证。
 
+12/01 已迁[审批通道和特权执行器的边界](box-design.md#审批通道和特权执行器)，保留 uraj
+的 passkey、静态页和 ntfy.sh 方案；策略批准、生命周期确认和 root 执行分开。本轮核对
+旧设计、原型源码和 WebAuthn、ntfy、URI 的官方资料，更新了过时的 `llm-wiki/sudo-approval.md`；
+未重做手机实测，未实现 root 执行器。原型执行未绑定完整环境与脚本快照，不能直接用于
+特权操作。容器或 microVM、部署接口的范围，以及执行器形态和审计仍待人定。
+
 uraj 里已做完的原型和实测（11/15）见 README 的“文档”一节，结论在
 [box-design](box-design.md)。
 
@@ -41,12 +47,13 @@ uraj 里已做完的原型和实测（11/15）见 README 的“文档”一节�
    访问盒子里的服务、盒子策略、运行中改授权、设备、Paseo 接盒子（路线 C）、agent 的
    GitHub 身份（自己的仓库用 App，公开贡献用机器账号；暂不给 CI 编辑权限）、
    [建盒子和删盒子](box-design.md#建盒子和删盒子)、
-   [不用 Paseo 时怎么进盒子](box-design.md#不用-paseo-时怎么进盒子)。
+   [不用 Paseo 时怎么进盒子](box-design.md#不用-paseo-时怎么进盒子)、
+   [审批通道和特权执行器](box-design.md#审批通道和特权执行器)。
    生命周期的请求与确认摘要仍待定，见 [README 待定](README.md#待定)。
    app 残留连接已定第一版手动清理，桌面和手机交互留到第 3 步实测。
-   接着迁：审批通道和特权执行器的边界，整理容器或 microVM、部署接口的待定项。
-   已知的坑见 [step-1-handoff](step-1-handoff.md)。讨论特权执行器时，一并讨论
-   [审计日志是否需要、怎么做](README.md#待定)。
+   第 1 步接着讨论 [README 待定](README.md#待定)：近期验收范围、执行器形态、审计日志、
+   容器或 microVM、主机部署接口；明确后再进入第 2 步的盒子边界清单。
+   已知的坑见 [step-1-handoff](step-1-handoff.md)。
 2. 盒子边界清单：列出 v1 agent 容器的挂载、synthetic HOME、凭据和设备，逐项决定在盒子里
    怎么实现。
    明确哪些盒子能取公开贡献 PAT；它不能沿用安装令牌的每盒仓库范围和一小时有效期。
