@@ -16,6 +16,7 @@ sources:
   - https://codeberg.org/guix/guix/src/commit/64d4de2a920445e5992f020e56490f5fcbdbba7c/guix/scripts/build.scm
   - https://guix.gnu.org/manual/en/html_node/Invoking-guix-gc.html
   - https://docs.python.org/3/using/cmdline.html#cmdoption-I
+  - https://www.sudo.ws/docs/man/1.9.14/sudoers.man.pdf
 checked: 2026-12-01
 ---
 
@@ -84,6 +85,17 @@ daemon 查询；网络手册抓取被拒绝。比较派生身份和重构建后�
 site-packages 排除出模块搜索路径。设计含义（推论）：store 中的 Python 入口可使用
 绝对解释器路径和 `-I`，再显式加入自身不可变模块目录；外部工具也要使用确定路径。
 这样减少对调用者环境的依赖，不会自动限制程序能访问的文件、设备或网络。
+
+## sudo 缓存与授权期限
+
+sudoers 官方手册区分身份验证缓存的 `timestamp_timeout` 与缓存粒度 `timestamp_type`；
+缓存可按终端、父进程或用户共享，不能假定一次批准自然对应一个盒子或一条 SSH 连接。
+手册的 Security Notes 也指出，获准程序可启动其他程序，`sudo ALL` 能取得 root shell。
+
+设计含义（推论）：审批后端自定义的截止时间与撤销，必须覆盖目标机实际的 sudo 检查
+路径，不能被另一层身份验证缓存绕过；到期不等于已取得的 root 权限、进程和系统改动
+自动消失。“仅用于排错”在授予通用 root 权限时是工作约定，不是 sudo 能强制的语义边界。
+sudo 调用日志也不自动完整记录该程序后续启动的全部动作。
 
 [verify]: https://www.w3.org/TR/webauthn-3/#sctn-verifying-assertion
 [injection]: https://www.w3.org/TR/webauthn-3/#sctn-code-injection
