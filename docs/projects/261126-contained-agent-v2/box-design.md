@@ -367,8 +367,7 @@ diff。测试主机 daemon 开了 relay，但记录没有确认 app 实际经 re
 - 手机经互联网、确认实际走 relay，发现盒子 host、打开 workspace 和终端、收发 agent
   消息和权限请求；同时核对权限请求的手机显示。
 - 手机推送登记到盒子 host，并能由盒子 daemon 经公网直接发出；原型没测推送。
-- 删除登记后 app 里残留 host 怎么清：0.15.4 的发现只增不删，新版是否解决还没核实，迁
-  “建盒子和删盒子”时处理。
+- 删除登记后 app 里残留 host 怎么清，见[删除后的 app 记录](#删除后的-app-记录)。
 
 ## agent 的 GitHub 身份
 
@@ -587,6 +586,104 @@ hooks，发布进程就可能执行盒子写入的命令。接收进程与持有
 - 公开贡献账号跑 fork、push、issue 和 PR，核对操作归该账号；不能直推人的仓库或访问
   未安装 App 的私有仓库。验证 PAT 到期和主动撤销后操作失败。
 
+## 建盒子和删盒子
+
+授权声明式，生命周期命令式（uraj 11/15 定）：盒子策略写授权，建盒子、删盒子要显式
+请求。策略文件的增删不等于建、删盒子；盒子里有未推送的提交、worktree 和 Podman 卷，
+不能按策略目录对账时顺手删除。盒子的名字和运行状态存在主机侧，不要求人给每个
+Paseo workspace 提 PR。
+
+11/26 已定每个盒子对应一件事，开始时只放一个 workshop；已有盒子里新建 workspace
+沿用本盒授权，由 agent 自己建，不再确认。旧请求中的 area、topic、space 属性不再使用。
+
+### 新建
+
+- agent 可以请求新建盒子，但确认必须在盒外（uraj 11/15 定）。审批通道以后与特权
+  执行器共用，做好之前由人在主机终端确认；人在主机上直接建盒子，不再另发手机确认。
+  盒子里的 Paseo 权限框不能代替这个确认，原因见[权限边界](#权限边界)。
+- 额外授权仍只走盒子策略 PR。创建确认只批准新建这件事，不能顺带批准请求中的挂载、
+  设备或仓库写权限；管理服务只用已通过生效前检查的策略，没有策略文件就用默认授权。
+  私有 workshop 要先取得相应仓库的读取授权，才能完成首次 clone。
+- 批准后的流程按已定设计串起来：`box-manager` 起盒子，设置网络和挂载，在盒子内
+  clone 初始 workshop，起盒子 daemon，再向主机 daemon 登记 host。仓库不从主机拷贝，
+  主机不在盒子仓库上运行 git；登记用盒子名作 `sourceKey`。
+
+请求与确认摘要的具体内容仍是建议：每盒独立的管理 socket 确定请求来源，不信请求
+自报的盒子名；请求只带新盒子名、初始 workshop（仓库 URL 和起始引用）及目的说明。
+摘要展示来源、目标、当前生效策略及其提交号，把 agent 自述单列。旧设计中主机路径的
+文件数、reflink 大小和
+topic 属性不适用于现在的 clone 方案。请求标识、有效期、待确认请求上限及失败后的
+重试和清理方式，实施前仍需定清。
+
+### 删除和恢复
+
+- agent 只能请求删除自己所在的盒子，删别的盒子只能由人在主机上做（uraj 11/15 定，
+  11/16 起对象从 workspace 改为盒子）。来源仍由本盒管理 socket 确定；盒内请求不能把
+  目标改成别的盒子。
+- 删除前检查盒子内所有仓库及 worktree 的未推送提交、stash、未提交改动、未跟踪文件，
+  以及非空 Podman 卷和运行中的 agent（uraj 11/15 定）。检查在盒子里做；检查干净时
+  一次确认，有内容时列出后仍可由人确认删除。检查失败或结果不全不能显示成“干净”。
+- 删除先停盒子，在主机 daemon 上注销 host，再把状态和盒子专属数据放进盒子回收站，
+  保留一个月后才清除，期间可恢复（uraj 11/15 定）。保留范围须覆盖仓库、worktree、
+  合成 HOME、`$PASEO_HOME` 和盒子内 Podman 的卷等持久数据；主机共享路径的原件不删。
+- 恢复沿用原来的 `server-id` 和会话状态，按重建流程去掉旧 PID 锁，
+  并重新登记；启动时仍按当前生效策略授权，不因恢复而重新获得已撤销的权限。
+
+一个月保留期是避免误删的缓冲，不替代删前检查；对没有 upstream 的本地分支、多远端
+仓库及 Paseo 未登记的仓库，具体怎样找到并判断“未推送”还没实现，确认摘要要说明检查
+覆盖范围。
+
+### 删除后的 app 记录
+
+主机 daemon 的 host 登记和 app 自己保存的连接是两份状态。核对 Paseo v0.18.1 的
+[发现代码][paseo-host-discovery]，它遍历发现结果新增或更新连接，没有随登记消失而清除
+旧连接；app 另有[删除 host 和连接的操作][paseo-host-remove]。因此 `host rm` 后不能承诺
+app 里的旧 host 自动消失，也不能把残留记录当成盒子仍在运行。
+
+这是源码核对，尚未实测桌面、手机的删除入口和恢复后的显示。可先让人清理残留连接，
+不改上游；也可给 Paseo 提自动清理路由的修改，要维护并验证不会误删独立的直连记录。
+建议先实测人工清理，是否向上游提修改由人定；这一项仍待人选择。
+
+### 生命周期的待定项
+
+- 创建请求和确认摘要采用哪些字段，失败后怎样重试和清理。A：采用上面的最小请求和
+  摘要，让 agent 请求、人在主机确认，要实现请求标识、有效期和待确认队列；B：第一版
+  只提供人的主机命令，agent 准备参数，少做请求队列，但每次要人操作。建议 A，沿用
+  agent 代加的方向，具体字段和失败处理先定清。
+- profile 和 Paseo 的升级、开机自动启动、worktree 与 Podman 镜像和卷的空间回收，
+  旧设计只提出了需求，没有定流程。重建须保住状态和 `server-id`，不能把它当成删除。
+  建议先明确手动创建、删除和恢复，再单独讨论升级和自动回收。
+
+### 生命周期验收
+
+目前只迁设计并核对上游源码，没有实现生命周期服务。第 3 步另验：
+
+- 新建确认后，初始 workshop、有效授权、daemon 和主机 host 登记一致；拒绝或失败不留下
+  可工作的越权盒子。策略文件的增删本身不创建或删除盒子。
+- 两盒不能伪造对方的请求来源；盒内只能请求删除本盒，不能借创建确认扩大授权。
+- 删前检查覆盖多个仓库和 worktree；有未推送提交、stash、脏文件、非空卷、运行中 agent
+  或检查失败时如实显示。测试使用专门的测试盒子和可丢弃数据。
+- 删除后盒子停止、主机 host 注销、共享路径原件仍在；保留期内恢复仓库、worktree、卷和
+  Paseo 身份，撤销过的授权不恢复。到期清理能处理 subordinate ID 所属文件，只清本盒数据。
+- 桌面和手机上的残留连接能清理，恢复后没有重复 host；核对运行时实际采用的 Paseo 版本。
+
+## 不用 Paseo 时怎么进盒子
+
+盒子是带 shell 的开发机，Paseo daemon 只是其中一个服务（uraj 11/15 定）。分三层：
+盒子本身负责生命周期和授权；独立入口负责进入；Paseo daemon 负责 app 和它托管的 agent。
+提供在主机上进入已有盒子的入口，背后用 `podman exec`，可以开 shell 或直接运行某个
+coding agent，不单独重做 v1 的启动体验。
+
+Podman 的 [exec 文档][podman-exec]支持指定运行用户和盒内工作目录；入口要进入普通
+agent 用户，沿用本盒的合成 HOME 和授权，不能默认进初始化用的 root 身份。不把主机的
+Podman 管理 socket 交给盒子。盒内可执行文件和工作目录都由盒内解释，不要求主机上有
+同一份 checkout。
+
+这个入口不依赖 Paseo daemon 正常运行；退出 shell 不等于删除盒子。直接启动的 coding
+agent 沿用 11/30 的取舍，不增加终端 hooks；Paseo 的状态和完成通知验收针对它直接托管
+的 agent。第 3 步验证 daemon 停止时仍能进入，用户、HOME、工作目录和权限正确，退出再
+进入后文件仍在。独立入口本身还没实现，v1 在 v2 稳定前照常可用。
+
 [uraj-v2]: https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/README.md
 [box-prototype]: https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/box-prototype-design-20261115.md
 [zombie-debug]: https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/pasta-zombie-debug-20261115.md
@@ -604,6 +701,9 @@ hooks，发布进程就可能执行盒子写入的命令。接收进程与持有
 [terminal-activity]: https://github.com/getpaseo/paseo/blob/v0.18.1/docs/terminal-activity.md
 [paseo-orchestration]: https://github.com/getpaseo/paseo/blob/v0.18.1/public-docs/orchestration.md
 [connected-hosts]: https://github.com/getpaseo/paseo/blob/v0.18.1/docs/connected-hosts.md
+[paseo-host-discovery]: https://github.com/getpaseo/paseo/blob/v0.18.1/packages/app/src/runtime/host-runtime.ts#L2613-L2661
+[paseo-host-remove]: https://github.com/getpaseo/paseo/blob/v0.18.1/packages/app/src/runtime/host-runtime.ts#L2399-L2433
+[podman-exec]: https://docs.podman.io/en/latest/markdown/podman-exec.1.html
 [paseo-codex-provider]: https://github.com/getpaseo/paseo/blob/v0.18.1/packages/server/src/server/agent/providers/codex-app-server-agent.ts#L2829-L2851
 [github-installation-auth]: https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/authenticating-as-a-github-app-installation
 [github-app-permissions]: https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/choosing-permissions-for-a-github-app
