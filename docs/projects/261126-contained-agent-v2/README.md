@@ -81,7 +81,7 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   Bot 审查和权限流程，其他要求分阶段补齐；较早得到可用结果，但要明确以后补什么。
   B：现有要求全部覆盖后再切换日常工作；第一版能力完整，但取得可用结果更晚。建议 A，
   先确认真实任务、必须消除的 v1 不便及[近期验收提议](#近期验收提议)，再定阶段边界。
-- **workshop skill 什么时候改。** v2 用盒子的授权界定工作范围，仓库可按需 clone 或复制
+- **workshop skill 什么时候改。** v2 用盒子的授权界定工作范围，仓库可按需从远端或本地 clone
   进去；盒子之间的通信另有约定（见决定）。workshop skill 的 “Where agents work” 现在
   写的是“可以改别的 workshop，范围暂不限”“How agents work together is still open”。
   建议等 v2 能用了再按实际边界更新，因为在那之前 agent 还不在盒子里，改了就和实际不符。
@@ -109,14 +109,6 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
 - **长期盒子的维护。** profile 和 Paseo 升级、开机自动启动、worktree 与 Podman 数据的
   空间回收还没定流程。建议先明确手动创建、删除和恢复，再单独讨论；重建要保住状态和
   `server-id`，不能等同删除。见[生命周期的待定项](box-design.md#生命周期的待定项)。
-- **本地复制支持哪些 Git 布局。** [实测](repository-source-measure-20261201.md)确认普通
-  独立仓库可复制，linked worktree 原样复制会保留指向源仓库的 `.git` 引用。A：第一版只
-  接受自包含仓库，遇外置 Git 数据明确报错，范围小但要先整理来源；B：自动转换或补齐
-  worktree、submodule、alternates 的外置数据，使用方便但要处理更多布局。另有候选 C：
-  本地来源也用 `git clone --no-hardlinks --dissociate`，让 Git 整理仓库关系；
-  [实测](local-clone-measure-20261201.md)能从 linked worktree 得到独立仓库，但没有原生
-  reflink，且不带未提交、未跟踪文件。建议需要完整工作现场时先选 A；若只需已提交内容，
-  可选 C，减少手写 Git 布局处理。当前本地来源优先 reflink 的决定仍有效，候选未采用。
 - uraj 里还开着的两条（盒子用容器还是 microVM、部署接口放不放进本项目），迁到相应的
   节时搬过来。
 
@@ -169,9 +161,10 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
 - 11/29：GPU 的 render node 每个盒子默认有；其余设备按盒子写进策略；KVM 等 Guix system
   那部分迁进 pylon 后再开；资源上限每个盒子同一组默认值，策略里暂不加键。见
   [box-design](box-design.md) 的“设备”。
-- 12/01：一个盒子可以放多个仓库，不限一个 workshop；仓库可 clone 或复制进去，运行中
-  也能按需加入。按配置里的仓库来源自动选择：Git 远端 URL 就 clone，本地目录就优先
-  reflink，不支持时完整复制。worktree 继续用盒子里的 Paseo 建，见
+- 12/01：一个盒子可以放多个仓库，不限一个 workshop；统一从远端 URL 或本地路径 clone，
+  运行中也能按需加入。本地用 `--no-hardlinks --dissociate`，接受只导入已提交内容，需要
+  带入的改动先提交，不要求先 push；暂不做目录复制或 reflink 导入。worktree 继续用盒子
+  里的 Paseo 建，见
   [文件怎么进盒子](box-design.md#文件怎么进盒子)。
 - 11/26：盒子之间经 GitHub issue 通信，像写信，延迟高：agent 起草，人审阅后自己发。
   发出去发现不妥，就删掉。
@@ -202,8 +195,8 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
 ## 文档
 
 - [TODO](TODO.md)：进度。
-- [仓库来源实测](repository-source-measure-20261201.md)：来源分流、reflink、回退与失败处理，
-  以及 linked worktree 的外置 Git 数据问题；不是盒子端到端验收。
+- [仓库来源对比实测](repository-source-measure-20261201.md)：reflink、回退与失败处理，
+  以及原样复制 linked worktree 的外置 Git 数据问题；目录复制未采用。
 - [本地 clone 实测](local-clone-measure-20261201.md)：硬链接、独立副本和 linked worktree，
   以及本地 clone 不带工作现场的边界。
 - [step-1-handoff](step-1-handoff.md)：第 1 步交接：迁设计并讨论，已知的坑。

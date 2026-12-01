@@ -64,7 +64,7 @@
 | 路线 C（route C） | 每个盒子跑自己的 Paseo daemon，主机 daemon 用 Paseo 自带的 connected hosts 连各盒子，app 只和主机 daemon 配对 |
 | 盒子管理服务（box manager） | 主机上用户级的服务，起停盒子，在运行中给盒子加、撤授权（挂载、网络规则、设备、凭据） |
 | 盒子回收站（box trash） | 删除盒子后保留其专属状态和数据一个月、供恢复的存放处；不包含从主机挂入的共享路径 |
-| 仓库来源（repository source） | 加入盒子的仓库从哪里取得：Git 远端 URL 对应 clone，主机本地目录对应优先 reflink 的独立复制 |
+| 仓库来源（repository source） | clone 到盒子里的仓库从哪里取得：代码托管平台的 Git 远端 URL，或主机上的本地仓库路径 |
 | 盒子策略（box policy） | 写明一个盒子有哪些授权（挂载、共享路径、网络、设备、凭据），放在 agent-policy 的 `boxes/<盒子名>.toml` |
 | 生效前检查（pre-apply check） | agent-policy 的新提交在主机上生效前要过的两道检查：每次变动都由人做（批准），盒子策略写得对（格式） |
 | 共享路径（shared path） | 不进盒子的仓库副本、直接从主机挂进盒子同一路径的目录，是盒子策略里的一类授权 |

@@ -60,23 +60,19 @@ UID 的镜像，盒子里访问发布的端口是透明的。
 
 ## 文件怎么进盒子
 
-- 一个盒子可以放多个仓库，不限一个 workshop（12/01）。仓库可以在盒子里 clone，也可以
-  复制进去；建盒子时和运行中都能加入仓库，不用为了多一个仓库另建盒子。
-- 按仓库来源选择方式（12/01）：配置里的 `source` 是代码托管平台的 Git 远端 URL 就
-  clone，是本地目录就优先 reflink；不另设 clone／copy 模式。具体表示见下面的示例。
-- clone 使用相应仓库的读取授权，公开仓库只读 clone 不用申请。复制主机仓库时，要明确
-  源目录和盒内目标；把新的主机目录带进盒子仍由人确认。复制得到独立副本，不能把主机
-  仓库可写地挂进去。linked worktree、submodule 等外置 Git 数据也要带齐或转换成独立
-  仓库，不能留下指向盒外 Git 数据的引用。
-- 复制可以用 reflink，不支持时完整复制。uraj 实测拷 uraj 用 0.04 s、btrfs 上新占用为 0，
-  拷完第一次 `git status` 要 1 s 左右（stat 缓存失效），大仓库没测，见
-  [box-network-measure-20261115][network-measure]。超大、要用专门工具管理的仓库接入时
-  再核对复制成本和布局。
-- 12/01 的[仓库来源实测](repository-source-measure-20261201.md)在 btrfs 验证了真正的
-  reflink、在 tmpfs 验证自动回退，并验证副本独立、失败清理和目标不覆盖；这是一次性原型，
-  正式服务还未实现。直接复制 linked worktree 会保留外置 `.git` 引用，不能当成独立仓库。
-- 盒子里的 `.git` 可写，主机不在盒子里的仓库上运行 git。复制完成后，盒内副本与主机副本
-  各自独立，改动经远端 push、fetch 交换。
+- 一个盒子可以放多个仓库，不限一个 workshop（12/01）。仓库统一 clone 进去，支持代码
+  托管平台的 Git 远端 URL 和本地仓库路径；建盒子时和运行中都能加入仓库。
+- 本地 clone 用 `git clone --no-hardlinks --dissociate`，建立独立的 `.git`，不硬链接宿主
+  的对象文件，也不借用宿主对象库；暂不做目录复制或 reflink 导入（12/01）。
+- 本地已提交、尚未 push 的当前提交可以带入；未提交、未跟踪及被忽略的工作文件不随
+  clone 带入。需要带入的改动先提交，不要求先 push（12/01）。
+- 远端 clone 使用相应仓库的读取授权，公开仓库只读 clone 不用申请。本地来源要明确源
+  目录和盒内目标；初次接入主机目录由人确认，导入过程只读访问来源及所需 Git 数据。
+  所需挂载、linked worktree 的公共 Git 目录和 UID 映射在第 3 步验证。
+- [本地 clone 实测](local-clone-measure-20261201.md)已验证从 linked worktree 得到独立
+  仓库，移除来源后 `git fsck --full` 通过；正式服务及真实盒子接入尚未实现。
+- Git 在盒子内或受限导入环境中以普通 agent 用户运行；主机不在盒子里的仓库上运行 Git。
+  盒内 `.git` 可写，仓库与宿主来源各自独立，后续改动经远端 push、fetch 交换。
 - agent-policy 不在盒子里另行 clone；agent 缺权限时向它提 issue，流程见“运行中改授权”。
   主机仍保留用于校验和生效的策略检出，偏好和 skill 继续按已有机制分发。
 - 路径沿用主机的 layout：仓库放在和主机相同的绝对路径，HOME 也是同一路径。HOME 是合成
@@ -96,21 +92,19 @@ source = "/home/user/src/other"
 target = "/home/user/src/other"
 ```
 
-`source` 为 Git 远端 URL（HTTPS、SSH 等 Git 远端写法）时，在盒内用普通 agent 用户
-clone；为本地绝对路径时，由 `box-manager` 复制获准的源目录到本盒持久数据中，再放到
-盒内 `target`。本地复制用 `cp -a --reflink=auto`，文件系统不支持时回退完整复制，见
-[GNU cp 文档][gnu-cp]；其他
-复制错误仍报错，不能把失败当成成功。无法识别的来源拒绝，不因 URL 访问失败而改走
-本地复制。源目录与目标目录的确认、clone 的凭据和网络授权仍分别按已有流程处理。
+`source` 为 Git 远端 URL（HTTPS、SSH 等 Git 远端写法）时做远端 clone；为本地绝对路径
+时做上述本地 clone，目标都是盒内 `target`。无法识别的来源拒绝，clone 失败如实报错。
+本地 clone 后须核对 `origin`，让后续 push、fetch 指向需要的代码托管平台，不能保留为
+临时的宿主来源路径；没有可用的 forge 远端时明确报告，需要发布前再补齐。
 
 这份列表描述创建或添加时的输入；更改列表不自动覆盖或删除已经加入的仓库，生命周期
 仍是显式操作。
 
 为什么：
 
-- clone 不依赖主机 checkout，也不带入本地未提交内容；复制可以带入主机尚未 push 的提交
-  和工作文件，但要核对源目录、Git 数据是否完整以及复制成本。两条路径都支持，按实际
-  任务选，不再要求每个盒子从一个 workshop 开始。
+- 统一 clone，让 Git 处理 linked worktree 的仓库关系，减少手写目录复制与外置 Git 数据
+  整理；接受只导入已提交内容。Git 2.55 的本地优化默认是对象硬链接，禁用后是普通复制，
+  没有原生 reflink。选择独立对象库，代价是本地 clone 不享受 reflink 的空间和复制优化。
 - 用 Paseo 的 worktree，少维护一套逻辑和代码。uraj 原来定的是 agent 自己建、不放在
   Paseo 的 worktree 根目录下，理由没有记下来；推测是当时还在比较路线 A，daemon 留在
   主机上，用它建 worktree 就成了主机在盒子的仓库上跑 git。路线 C 下盒子 daemon 的
@@ -650,17 +644,17 @@ workspace 沿用本盒授权，由 agent 自己建，不再确认。旧请求中
   盒子里的 Paseo 权限框不能代替这个确认，原因见[权限边界](#权限边界)。
 - 额外授权仍只走盒子策略 PR。创建确认只批准新建这件事，不能顺带批准请求中的挂载、
   设备或仓库写权限；管理服务只用已通过生效前检查的策略，没有策略文件就用默认授权。
-  私有仓库的 clone 要先取得相应读取授权；复制主机目录时单独列明源目录和目标并由人确认。
+  私有远端的 clone 要先取得相应读取授权；本地来源要单独列明源目录、所需 Git 数据和
+  盒内目标，并由人确认。
 - 批准后的流程按已定设计串起来：`box-manager` 起盒子，设置网络和挂载，按请求在盒内
-  clone 仓库或复制获准的源目录，起盒子 daemon，再向主机 daemon 登记 host。仓库也可以
+  从远端 URL 或获准的本地来源 clone 仓库，起盒子 daemon，再向主机 daemon 登记 host。仓库也可以
   在盒子运行后加入；主机不在盒子仓库上运行 git，登记用盒子名作 `sourceKey`。
 
 请求与确认摘要的具体内容仍是建议：每盒独立的管理 socket 确定请求来源，不信请求
-自报的盒子名；请求带新盒子名、待加入的仓库列表及目的说明。clone 项写仓库 URL 和
-起始引用，复制项写主机源目录，二者统一用 `source` 和盒内 `target` 表达，由来源自动
-选方式。摘要展示来源、目标、当前生效策略及其提交号，
-复制项另列核对过的源目录和复制范围，把 agent 自述单列。请求标识、有效期、待确认请求
-上限及失败后的重试和清理方式，实施前仍需定清。
+自报的盒子名；请求带新盒子名、待加入的仓库列表及目的说明。每项用 `source` 写远端
+URL 或本地路径，另写盒内 `target` 和起始引用。摘要展示来源、目标、当前生效策略及其
+提交号，本地来源另列核对过的源目录及所需 Git 数据，把 agent 自述单列。请求标识、
+有效期、待确认请求上限及失败后的重试和清理方式，实施前仍需定清。
 
 ### 删除和恢复
 
@@ -703,15 +697,16 @@ app 里的旧 host 自动消失，也不能把残留记录当成盒子仍在运�
 
 ### 生命周期验收
 
-生命周期服务尚未实现；来源分流与复制已做[一次性原型实测](repository-source-measure-20261201.md)，
-还没有接入真实盒子。第 3 步另验：
+生命周期服务尚未实现；[本地 clone 已实测](local-clone-measure-20261201.md)，还没有接入
+真实盒子。第 3 步另验：
 
 - 新建确认后，仓库列表、有效授权、daemon 和主机 host 登记一致；拒绝或失败不留下
   可工作的越权盒子。策略文件的增删本身不创建或删除盒子。
-- 同盒内加入多个仓库，分别验证 clone 和复制；复制不修改主机原件，Git 数据完整且不引用
-  盒外路径，未 push 提交和未提交文件按确认的范围带入。两条路径都能继续开发、push。
-- 验证 URL 来源走 clone，本地来源走 reflink／完整复制；不支持 reflink 时回退，其他错误
-  如实失败，无法识别的来源被拒绝。修改来源列表不覆盖或删除已有仓库。
+- 同盒内加入多个仓库，分别验证远端和本地 clone；本地来源含普通仓库及 linked worktree，
+  Git 数据完整、不硬链接或借用盒外对象库，移除来源后仍可用，修改目标不影响来源。
+  本地已提交内容带入，未提交、未跟踪文件不带入；`origin` 正确，能够继续开发和 push。
+- 验证 URL 与本地路径都走 clone，无法识别的来源被拒绝；失败不发布半成品，不覆盖已有
+  目标。修改来源列表不覆盖或删除已有仓库。submodule 和来源使用 alternates 的情况另验。
 - 两盒不能伪造对方的请求来源；盒内只能请求删除本盒，不能借创建确认扩大授权。
 - 删前检查覆盖多个仓库和 worktree；有未推送提交、stash、脏文件、非空卷、运行中 agent
   或检查失败时如实显示。测试使用专门的测试盒子和可丢弃数据。
@@ -756,7 +751,6 @@ agent 沿用 11/30 的取舍，不增加终端 hooks；Paseo 的状态和完成�
 [paseo-host-discovery]: https://github.com/getpaseo/paseo/blob/v0.18.1/packages/app/src/runtime/host-runtime.ts#L2613-L2661
 [paseo-host-remove]: https://github.com/getpaseo/paseo/blob/v0.18.1/packages/app/src/runtime/host-runtime.ts#L2399-L2433
 [podman-exec]: https://docs.podman.io/en/latest/markdown/podman-exec.1.html
-[gnu-cp]: https://www.gnu.org/software/coreutils/manual/coreutils.html#cp-invocation
 [paseo-codex-provider]: https://github.com/getpaseo/paseo/blob/v0.18.1/packages/server/src/server/agent/providers/codex-app-server-agent.ts#L2829-L2851
 [github-installation-auth]: https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/authenticating-as-a-github-app-installation
 [github-app-permissions]: https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/choosing-permissions-for-a-github-app
