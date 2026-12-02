@@ -18,7 +18,10 @@ sources:
   - https://docs.python.org/3/using/cmdline.html#cmdoption-I
   - https://www.sudo.ws/docs/man/1.9.14/sudoers.man.pdf
   - https://man.openbsd.org/sshd
-checked: 2026-12-01
+  - https://codeberg.org/guix/guix/src/commit/a22ac73df32103f8fd217937ff370b0cb0472e8b/guix/scripts/gc.scm
+  - https://codeberg.org/guix/guix/src/commit/a22ac73df32103f8fd217937ff370b0cb0472e8b/guix/store/roots.scm
+  - https://codeberg.org/guix/guix/src/commit/a22ac73df32103f8fd217937ff370b0cb0472e8b/guix/remote-procedures.scm
+checked: 2026-12-02
 ---
 
 # WebAuthn 请求签名与通知中转
@@ -79,8 +82,14 @@ Guix 手册的 Substitute Authentication、Invoking guix-daemon 与 Invoking gui
 Guix 1.5.0-6.64d4de2 的 `local-file` 将显式本地输入导入 store，`computed-file` 表示由
 gexp 构建的产物。`guix build --derivations --root=FILE` 为派生登记 root，普通构建的
 `--root` 则保留产物；两种分支都调用 `register-root`。`guix gc --requisites` 查询运行时
-引用闭包，`--list-roots` 列用户的 roots。此处核对了已安装的 Guix 源码与随附手册，未运行
-daemon 查询；网络手册抓取被拒绝。比较派生身份和重构建后比较产物字节，是两项不同检查。
+引用闭包。此处核对了已安装的 Guix 源码与随附手册。比较派生身份和重构建后比较产物
+字节，是两项不同检查。
+
+Guix `a22ac73` 的 `guix gc --list-roots` 在客户端枚举 gcroots 和 profiles 目录；只挂载
+daemon socket 而看不到主机 gcroots 目录时，可能漏掉已登记的 root。`(guix store)` 的
+`find-roots` 则查询 daemon，返回 root／target 对。核验时精确匹配二者，普通链接的存在
+不等于已登记。源码核对与真实 daemon 实测一致：已登记 root 可以查到，指向同一产物的
+未登记链接不在结果中。该查询可能清理失效的间接 root 链接；无需为核验执行 store GC。
 
 [Python 的 `-I`][python-isolated] 忽略 `PYTHON*` 环境变量，并将脚本目录和用户
 site-packages 排除出模块搜索路径。设计含义（推论）：store 中的 Python 入口可使用

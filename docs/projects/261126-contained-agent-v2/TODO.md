@@ -41,9 +41,12 @@ clone。直接复制 linked worktree 会保留外置 `.git` 引用；目录复�
 缓存、手机审批和连续调用；本轮只更新设计，没有修改主机规则、实测 SSH 提权或部署。
 
 Guix store 打包保留为独立实验，见 [#53](https://github.com/wenxin-wang/pylon/pull/53)和
-[12/01 核对记录](store-artifact-review-20261201.md)：3 项本地检查与 Guix 定义加载通过，
-真实构建因缺少 daemon socket 未完成，GC roots、依赖闭包和产物执行尚无实测证据。
-实验暂不继续，不作为 v2 当前实现或验收的前置；不要求人先跑通它才能继续盒子工作。
+[12/01 核对记录](store-artifact-review-20261201.md)。
+12/02 人关闭命令沙箱后，[真实构建实测](store-artifact-measure-20261202.md)的 7 项检查
+通过，覆盖 daemon 核实的 GC roots、21 项依赖闭包、删除源码导出后的空环境执行与
+调用者环境干扰；3 项本地检查和未登记链接的反例也通过。修正了旧脚本从客户端文件系统
+枚举 root 而漏报的问题。真实盒子与宿主分别执行、独立重构建和来源认证仍未验证。
+不作为 v2 当前实现或验收的前置；本次补齐证据后不继续扩展实验。
 虚拟机方案已按人的要求暂缓，当前继续按容器原型推进，不作为本轮讨论或验收的前置。
 
 uraj 的 11/15 原型已验证 Guix profile rootfs、嵌套 Podman、网络、reflink，以及不用 root
