@@ -15,7 +15,8 @@
 | agent 协作（agent collaboration） | agent 之间分工、交接和审查彼此工作的过程 |
 | workshop | 由 agent 推进、人审阅的仓库，按 workshop skill（一个全局 skill）的约定运作，自己的 `AGENTS.md` 写必须时刻成立的规则。有没有代码都算。pylon 是一个 workshop |
 | PARA | 按当前用途组织工作和资料的四类概念：项目、领域、资源、归档 |
-| 领域（area） | 需要持续关注和维护的一项责任，有范围和需要维持的标准；登记在领域表上，入口为 `docs/<area>.md`，也是 PR topic |
+| 领域（area） | 需要持续关注和维护的一项责任，有范围和需要维持的标准；登记在领域表上，入口为 `docs/<area>.md`；PR 标题以前缀标明主要领域 |
+| PR 标题前缀（PR title prefix） | `<area>: <short description>` 中的 `<area>`，取领域表中的主要领域；没有所属领域的仓库公共改动使用 `AGENTS.md` 声明的备用前缀；关联项目和其他领域在 PR 正文中链接 |
 | 资源（resources） | 围绕持续兴趣或学习主题积累的参考资料，可以支持项目或领域，也可以暂时没有关联工作；人读的放 `docs/resources/`，agent 查阅的外部知识放 `llm-wiki/` |
 | 归档（archives） | 项目、领域、资源中不再活跃但仍值得保留的材料，放在 `docs/archive/`，供查考 |
 | skill | 给 agent 的一份说明，一个目录，里面有 `SKILL.md` |
