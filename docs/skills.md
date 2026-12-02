@@ -1,5 +1,7 @@
 # skills
 
+领域：skills（[领域表](../README.md#areas)）。
+
 把全局 skill、它们要的 hook 和人的偏好装给 Claude Code 和 Codex。
 
 维护标准：获准来源的 `main` 上的全局 skill 和偏好在预定工具中可用，声明的 hook 装入

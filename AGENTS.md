@@ -22,23 +22,12 @@ disagree, this file wins.
 - [Priority order](docs/priorities.md): the human's current order of outcomes across
   projects, the reasons, and work still to be placed. Read it when choosing what to
   work on next; progress stays in each project's `TODO.md`.
+- [Project index](docs/projects/README.md): active projects, their outcomes and
+  `TODO.md` links. Keep the inventory there; this file holds standing rules.
 - Resources: human-facing topic material goes in `docs/resources/` when first
   needed; agent-facing external knowledge is in `llm-wiki/`, discovered through its
   generated index. Archives of inactive projects, areas and resources go in
   `docs/archive/`.
-- Projects (status in each `TODO.md`):
-  - [agent-policy](docs/projects/261120-agent-policy/README.md): a private repo for
-    agents' standing instructions and permissions.
-  - [contained-agent-v2](docs/projects/261126-contained-agent-v2/README.md): agents work
-    in long-lived boxes with Podman inside, one box per piece of work.
-  - [reflection](docs/projects/261122-reflection/README.md): agents review past work on
-    a timer and turn lessons into PRs for the human.
-  - [agent-collaboration](docs/projects/261130-agent-collaboration/README.md): designing
-    how agents delegate, hand off work, and review results before the human reviews them.
-  - [sketchpad-migration](docs/projects/261130-sketchpad-migration/README.md): reviewing
-    sketchpad's old content and PRs with the human, and moving what is worth keeping.
-  - [uraj-migration](docs/projects/261119-uraj-migration/README.md): moving modules
-    over from uraj.
 
 ## Languages
 

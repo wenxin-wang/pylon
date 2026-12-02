@@ -17,6 +17,9 @@ Each area is an ongoing responsibility with a standard to maintain. Projects
 pursue specific outcomes and end when those outcomes are reached. Reference
 material belongs in Resources; inactive material worth keeping goes in Archives.
 
+Active work is listed in the [project index](docs/projects/README.md), with its
+agreed order in [priorities](docs/priorities.md).
+
 Code from uraj moves over one module at a time, see
 [uraj-migration](docs/projects/261119-uraj-migration/README.md).
 

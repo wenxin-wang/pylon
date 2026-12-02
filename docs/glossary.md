@@ -1,5 +1,7 @@
 # 术语表
 
+范围：整个 workshop。
+
 一个东西只有一个名字，一个名字只指一个东西。新词先在这里登记再用；
 编号前必须带语义名。中文文档用中文名，英文文档用英文名，二者都登记。
 代码标识符跟着术语走。
@@ -19,7 +21,7 @@
 | skill | 给 agent 的一份说明，一个目录，里面有 `SKILL.md` |
 | 全局 skill（global skill） | 所有 session 都能用的 skill，来自一个或多个策略仓库的 `skills/<name>/`，由 skills 模块装给各工具。现在只有 agent-policy 一个 |
 | 项目 skill（project skill） | 只在某个仓库里用的 skill，放在那个仓库的 `.claude/skills/`、`.agents/skills/`，工具自己会读，不用安装 |
-| llm-wiki | workshop 下供 agent 查阅的外部知识资源集合，放在 `llm-wiki/`；仓库自身的事实和决定写在人读的文档里 |
+| llm-wiki | workshop 下供 agent 查阅的外部知识资源集合，放在 `llm-wiki/`；文档只在文末参考一节引用，所依赖的结论写在文档正文中；`src/`、`env/` 不引用它 |
 | 反思（reflection） | agent 定期回顾一段时间里的工作，把值得留下的东西整理成 PR 交给人审，由定时器触发 |
 | recap | agent 每天（日 recap）或每周（周 recap）把人做过的工作总结给人读；不是 PR，和反思读同一批会话记录。还没做，见 reflection 项目第 6 步 |
 | session 笔记（session notes） | 一个 session 的待办，放在宿主上，不属于哪个 workshop |
@@ -32,13 +34,14 @@
 | 能讲（explain） | 懂设计本身和关键决定 |
 | 影响范围（blast radius） | 一个领域碰到的权限、秘密、数据、网络和主机，坏了会怎样，怎么停下或恢复。写在 `docs/<area>.md` |
 | 项目（project） | 为取得具体结果而推进、有可观察完成条件的一件事，放在 `docs/projects/<yymmdd>-<project>/`；可以涉及多个领域 |
+| 项目索引（project index） | `docs/projects/README.md`，未归档项目清单的唯一来源，链接各项目的结果定义和 `TODO.md`；状态与进度仍只在各 `TODO.md` |
 | 预期结果（expected outcome） | 一个阶段结束后，谁能做什么、什么问题得到解决，或获得什么可用于决定的结论；定义在项目 `README.md` |
 | 验收标准（acceptance criteria） | 判断预期结果是否达到的可观察条件；定义在项目 `README.md`，已取得的证据和进度记在 `TODO.md` |
 | 优先顺序（priority order） | workshop 内跨项目、当前要推进的预期结果的先后及取舍；唯一来源是 `docs/priorities.md` |
 | 状态（status） | 项目 `TODO.md` 标题下的第一行；未归档时三选一：进行中、等人（要定什么）、挂起（原因）；完成或取消后归档时写已完成或已取消，保留验收证据或原因，暂时搁置而归档的保留挂起及原因 |
 | 步（step） | 项目 `TODO.md` 里的一条，带编号和语义名 |
 | 交接（handoff） | `step-<n>-handoff.md`，第 n 步交给下一个 session 的文档 |
-| 活文档（living doc） | 描述现状、随时改的文档：术语表、优先顺序、领域入口、guide、持续整理的主题资源 |
+| 活文档（living doc） | 描述现状、随时改的文档；领域入口和 guide 开头标明所属领域并链接入口，跨领域可列多个；全局文档标注整个 workshop，独立主题资源不强制关联领域 |
 | 用法手册（guide） | `docs/<area>/<topic>-guide.md`，不带日期，描述 `main` 上的现状 |
 | 设计文档（design doc） | 项目里的 `<topic>-design.md`，项目进行中可以改，随项目归档 |
 | 记录（record） | 项目里的 `<topic>-<kind>-<yyyymmdd>.md`，一次发生过的事，写完不改 |
