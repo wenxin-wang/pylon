@@ -35,7 +35,7 @@
 | 预期结果（expected outcome） | 一个阶段结束后，谁能做什么、什么问题得到解决，或获得什么可用于决定的结论；定义在项目 `README.md` |
 | 验收标准（acceptance criteria） | 判断预期结果是否达到的可观察条件；定义在项目 `README.md`，已取得的证据和进度记在 `TODO.md` |
 | 优先顺序（priority order） | workshop 内跨项目、当前要推进的预期结果的先后及取舍；唯一来源是 `docs/priorities.md` |
-| 状态（status） | 项目 `TODO.md` 标题下的第一行，三选一：进行中；等人（要定什么）；挂起（原因） |
+| 状态（status） | 项目 `TODO.md` 标题下的第一行；未归档时三选一：进行中、等人（要定什么）、挂起（原因）；完成或取消后归档时写已完成或已取消，保留验收证据或原因，暂时搁置而归档的保留挂起及原因 |
 | 步（step） | 项目 `TODO.md` 里的一条，带编号和语义名 |
 | 交接（handoff） | `step-<n>-handoff.md`，第 n 步交给下一个 session 的文档 |
 | 活文档（living doc） | 描述现状、随时改的文档：术语表、优先顺序、领域入口、guide、持续整理的主题资源 |
