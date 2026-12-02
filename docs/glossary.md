@@ -68,6 +68,7 @@
 | 术语 | 含义 |
 |---|---|
 | 盒子（box） | agent 工作的地方：一个长期存在的容器，coding agent 和它用的 Podman 都在里面，每个盒子对应一件事 |
+| 合成 HOME（synthetic HOME） | 在容器内单独构造的用户主目录；盒子中沿用宿主的路径，内容由盒内数据和获准挂载组成 |
 | 路线 C（route C） | 每个盒子跑自己的 Paseo daemon，主机 daemon 用 Paseo 自带的 connected hosts 连各盒子，app 只和主机 daemon 配对 |
 | 盒子管理服务（box manager） | 主机上用户级的服务，起停盒子，在运行中给盒子加、撤授权（挂载、网络规则、设备、凭据） |
 | 审批通道（approval channel） | 人在盒外查看请求并批准或拒绝的通道；手机批准用 passkey 签名绑定请求内容，通知本身不算批准 |

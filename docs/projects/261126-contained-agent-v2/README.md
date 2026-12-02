@@ -94,6 +94,10 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   workshop 和关联仓库工作，协作设计仍开放。v2 用盒子授权约束实际可访问的仓库和机器，
   盒间通信另有约定。A：现在把盒子规则写进全局 skill，会先于可用实现影响所有 session；
   B：等 v2 可用后按实测边界补充。建议 B，现阶段由本项目保存设计，不改变现有工作方式。
+- **盒子环境怎样持久化和提供凭据。** [边界清单](box-boundary-design.md)已逐项对照 v1
+  源码。HOME 采用每盒持久目录还是逐 session overlay、全局指令提供文件还是整份来源
+  检出、SSH 凭据怎样提供，以及浏览器登录是否进入第一阶段，选项、代价和建议见
+  [需确认的处理方式](box-boundary-design.md#需要确认的处理方式)。这些建议尚未作为决定。
 - **已有 CI 使用 secrets 时怎样隔离。** 已定暂不支持 CI 编辑，App 不给 Workflows 权限，
   公开贡献的 PAT 不给 `workflow` scope。不过已有 CI 若拿着 secrets 执行 agent 可改的脚本，
   仍可能泄漏。接入实际仓库时检查这一点；没有 secrets 的仓库不受影响。需要秘密的仓库，
@@ -242,6 +246,8 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   以及本地 clone 不带工作现场的边界。
 - [step-1-handoff](step-1-handoff.md)：第 1 步交接：迁设计并讨论，已知的坑。
 - [box-design](box-design.md)：盒子的设计和理由。
+- [盒子边界清单](box-boundary-design.md)：v1 挂载、HOME、凭据与设备如何对应到 v2，
+  已定边界、待定方案及接入验证。
 - uraj 里的记录（11/15，写完不改）：
   - [box-prototype-design-20261115][box-prototype]：Guix rootfs 的盒子原型方案和实测。
   - [paseo-route-design-20261115][route-design]：Paseo 接盒子的路线 A、B、C 调研和建议。
