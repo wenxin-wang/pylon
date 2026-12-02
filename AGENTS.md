@@ -59,7 +59,9 @@ Follows https://trop.in/blog/a-sane-directory-structure-for-software-projects.
 
 - `docs/` and the glossary follow the workshop skill. The first section of
   `README.md` ("from the human") is in the human's own voice.
-- PR topics: an area name, or `docs`, `env`, `layout`, `exp`.
+- PR titles: `<area>: <short description>`, using the primary area from the area
+  table. For workshop-wide changes without an area, use `docs`, `env`, `layout`,
+  or `exp`. Link related projects and other affected areas in the body.
 - Don't link to or mention private material outside the repo: this repo is public.
 
 ## Must
