@@ -1,5 +1,7 @@
 # 术语表
 
+范围：整个 workshop。
+
 一个东西只有一个名字，一个名字只指一个东西。新词先在这里登记再用；
 编号前必须带语义名。中文文档用中文名，英文文档用英文名，二者都登记。
 代码标识符跟着术语走。
@@ -11,34 +13,38 @@
 | 人（the human） | 本仓库的主人，审阅并合并 PR。文档里不用“我”指人，也不用“我”指 agent |
 | agent | 写代码和文档的 AI，不论哪个工具、哪个 session |
 | agent 协作（agent collaboration） | agent 之间分工、交接和审查彼此工作的过程 |
-| space | 人自己写的笔记本（org mode）。agent 只读，不写。例：garden |
 | workshop | 由 agent 推进、人审阅的仓库，按 workshop skill（一个全局 skill）的约定运作，自己的 `AGENTS.md` 写必须时刻成立的规则。有没有代码都算。pylon 是一个 workshop |
+| PARA | 按当前用途组织工作和资料的四类概念：项目、领域、资源、归档 |
+| 领域（area） | 需要持续关注和维护的一项责任，有范围和需要维持的标准；登记在领域表上，入口为 `docs/<area>.md`，也是 PR topic |
+| 资源（resources） | 围绕持续兴趣或学习主题积累的参考资料，可以支持项目或领域，也可以暂时没有关联工作；人读的放 `docs/resources/`，agent 查阅的外部知识放 `llm-wiki/` |
+| 归档（archives） | 项目、领域、资源中不再活跃但仍值得保留的材料，放在 `docs/archive/`，供查考 |
 | skill | 给 agent 的一份说明，一个目录，里面有 `SKILL.md` |
 | 全局 skill（global skill） | 所有 session 都能用的 skill，来自一个或多个策略仓库的 `skills/<name>/`，由 skills 模块装给各工具。现在只有 agent-policy 一个 |
 | 项目 skill（project skill） | 只在某个仓库里用的 skill，放在那个仓库的 `.claude/skills/`、`.agents/skills/`，工具自己会读，不用安装 |
-| llm-wiki | workshop 下的 `llm-wiki/`，放 agent 关心、人不关心的知识和素材 |
+| llm-wiki | workshop 下供 agent 查阅的外部知识资源集合，放在 `llm-wiki/`；文档只在文末参考一节引用，所依赖的结论写在文档正文中；`src/`、`env/` 不引用它 |
 | 反思（reflection） | agent 定期回顾一段时间里的工作，把值得留下的东西整理成 PR 交给人审，由定时器触发 |
 | recap | agent 每天（日 recap）或每周（周 recap）把人做过的工作总结给人读；不是 PR，和反思读同一批会话记录。还没做，见 reflection 项目第 6 步 |
 | session 笔记（session notes） | 一个 session 的待办，放在宿主上，不属于哪个 workshop |
 | 策略仓库（policy repo） | 私有的 `agent-policy` 仓库：全局的常驻指令、全局 skill 和 contained-agent 的权限策略。放数据，以及全局 skill 带的脚本；不是 workshop；格式由 pylon 里读它的代码定义 |
-| 模块表（module table） | `README.md` 里的模块表：有哪些模块、级别、依赖、入口。上限一页。改它要人点头 |
-| 模块（module） | 模块表上登记的一块功能；也是 `docs/<module>.md` 的名字和 PR topic |
-| 级别（level） | 人需要懂一个模块到什么程度：能用、能管、能讲。顺着依赖往下传 |
+| 领域表（area table） | `README.md` 里的领域表：有哪些领域、维护标准、级别、实现依赖、入口。上限一页。改它要人点头 |
+| 模块（module） | 实现一块代码功能的单元，边界按实现划分，可以服务多个领域 |
+| 级别（level） | 人需要懂一个领域到什么程度：能用、能管、能讲。顺着实际实现依赖往下传，普通资料引用不触发升级 |
 | 能用（use） | 知道它存在、干什么、怎么用 |
 | 能管（operate） | 还知道它碰什么、坏了会怎样、怎么关掉 |
 | 能讲（explain） | 懂设计本身和关键决定 |
-| 影响范围（blast radius） | 一个模块碰到的权限、秘密、网络和主机，坏了会怎样，怎么关掉。写在 `docs/<module>.md` |
-| 子项目（project） | `docs/projects/<yymmdd>-<project>/` 下推进的一件事 |
-| 预期结果（expected outcome） | 一个阶段结束后，谁能做什么、什么问题得到解决，或获得什么可用于决定的结论；定义在子项目 `README.md` |
-| 验收标准（acceptance criteria） | 判断预期结果是否达到的可观察条件；定义在子项目 `README.md`，已取得的证据和进度记在 `TODO.md` |
-| 优先顺序（priority order） | workshop 内跨子项目、当前要推进的预期结果的先后及取舍；唯一来源是 `docs/priorities.md` |
-| 状态（status） | 子项目 `TODO.md` 标题下的第一行，三选一：进行中；等人（要定什么）；挂起（原因） |
-| 步（step） | 子项目 `TODO.md` 里的一条，带编号和语义名 |
+| 影响范围（blast radius） | 一个领域碰到的权限、秘密、数据、网络和主机，坏了会怎样，怎么停下或恢复。写在 `docs/<area>.md` |
+| 项目（project） | 为取得具体结果而推进、有可观察完成条件的一件事，放在 `docs/projects/<yymmdd>-<project>/`；可以涉及多个领域 |
+| 项目索引（project index） | `docs/projects/README.md`，未归档项目清单的唯一来源，链接各项目的结果定义和 `TODO.md`；状态与进度仍只在各 `TODO.md` |
+| 预期结果（expected outcome） | 一个阶段结束后，谁能做什么、什么问题得到解决，或获得什么可用于决定的结论；定义在项目 `README.md` |
+| 验收标准（acceptance criteria） | 判断预期结果是否达到的可观察条件；定义在项目 `README.md`，已取得的证据和进度记在 `TODO.md` |
+| 优先顺序（priority order） | workshop 内跨项目、当前要推进的预期结果的先后及取舍；唯一来源是 `docs/priorities.md` |
+| 状态（status） | 项目 `TODO.md` 标题下的第一行；未归档时三选一：进行中、等人（要定什么）、挂起（原因）；完成或取消后归档时写已完成或已取消，保留验收证据或原因，暂时搁置而归档的保留挂起及原因 |
+| 步（step） | 项目 `TODO.md` 里的一条，带编号和语义名 |
 | 交接（handoff） | `step-<n>-handoff.md`，第 n 步交给下一个 session 的文档 |
-| 活文档（living doc） | 描述现状、随时改的文档：术语表、优先顺序、模块入口、guide |
-| 用法手册（guide） | `docs/<module>/<topic>-guide.md`，不带日期，描述 `main` 上的现状 |
-| 设计文档（design doc） | 子项目里的 `<topic>-design.md`，项目进行中可以改，随项目归档 |
-| 记录（record） | 子项目里的 `<topic>-<kind>-<yyyymmdd>.md`，一次发生过的事，写完不改 |
+| 活文档（living doc） | 描述现状、随时改的文档；领域入口和 guide 开头标明所属领域并链接入口，跨领域可列多个；全局文档标注整个 workshop，独立主题资源不强制关联领域 |
+| 用法手册（guide） | `docs/<area>/<topic>-guide.md`，不带日期，描述 `main` 上的现状 |
+| 设计文档（design doc） | 项目里的 `<topic>-design.md`，项目进行中可以改，随项目归档 |
+| 记录（record） | 项目里的 `<topic>-<kind>-<yyyymmdd>.md`，一次发生过的事，写完不改 |
 
 ## 仓库
 
@@ -46,7 +52,7 @@
 |---|---|
 | pylon | 本仓库，公开的 workshop |
 | uraj | `wenxin-wang/uraj`，pylon 的前身，模块逐个迁到 pylon 后退役 |
-| garden | `wenxin-wang/garden`，人的公开笔记和主页（原名 pylon），一个 space |
+| garden | `wenxin-wang/garden`，人的公开笔记和主页（原名 pylon） |
 | sketchpad | `wenxin-wang/sketchpad`，重新开始的个人作品仓库；原名 khalis，旧内容保留在 `khalis-deprecated` 分支 |
 
 ## 知识检索
