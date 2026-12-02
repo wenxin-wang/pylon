@@ -115,9 +115,11 @@ def run(args):
         report["artifact"] = artifact
         check((output / "result").resolve() == Path(artifact), "result root mismatch")
         check((output / "derivation-root").resolve() == Path(drv), "derivation root mismatch")
-        roots = command("roots", [guix, "gc", "--list-roots"], env=build_env)
-        for root in ("result", "derivation-root"):
-            check(str(output / root) in roots, f"{root} is missing from registered GC roots")
+        # --list-roots scans the client's filesystem, which may not include the
+        # daemon's gcroots directory. Query and check the daemon's view instead.
+        command("roots", [guix, "repl", "--", str(Path(__file__).with_name("roots.scm")),
+                          str(output / "result"), str(output / "derivation-root")],
+                env=build_env)
         report["checks"].append("artifact and derivation have registered GC roots")
 
         # The store copy must remain usable when the original export disappears.
