@@ -256,9 +256,11 @@ agent-policy 里另有一个 CI workflow：checkout 公开的 pylon，跑同一�
 代价：
 
 - pylon 要先支持新的键，策略才能用；CI 用 pylon `main` 上的版本，主机上用本机装的那份。
-- skills 模块要调用盒子策略的校验代码，这段代码至少是“能管”级；`box-manager` 大概率是
-  “能讲”级，所以实际不抬级别。skills 模块多调一个 GitHub API，`update` 还会改运行中盒子的
-  授权，做的时候更新它的影响范围。
+- [skills 领域](../../skills.md)当前为 operate（能管），将调用共享的盒子策略校验代码。
+  共享实现及其负责领域按所有实现依赖中的最高级别维护；盒子相关领域和级别尚未确定，
+  不能从 `box-manager` 的模块名推定为 explain（能讲）或断言无需抬级。
+  `update` 将增加 GitHub API 检查和运行中盒子的授权对账；实现前确认相关领域、级别和
+  skills 扩大的影响范围，并更新领域入口。
 - agent 暂无 Workflows 写权限，不能发布新的 CI workflow 内容；仍能修改校验代码和被 CI
   调用的脚本，检查是否被削弱要由人读 diff。主机上的检查跑的是本机的 pylon，不受影响。
 - 合并就是唯一的关口：人不再自己跑 `update`，偏好、skill、hook 和盒子策略合并后一分钟内
@@ -310,7 +312,7 @@ agent-policy 里另有一个 CI workflow：checkout 公开的 pylon，跑同一�
 - 慢：要等 issue 被处理、策略 PR 合并，再等最多一分钟的定时器。临时授权的策略变更
   仍需一次加、一次撤。
   以后有了审批通道，可以再加限时的临时授权。
-- skills 模块要知道 `box-manager`。
+- skills 的策略同步实现要调用 `box-manager`，维护责任和级别按上面的领域依赖处理。
 - 撤销收不干净，直到重建盒子。设备也一样。
 
 还没测：uraj 实测时盒子由 `contained-podman` 起，进的是它的 user namespace；改成
