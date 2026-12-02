@@ -2,6 +2,10 @@
 
 把全局 skill、它们要的 hook 和人的偏好装给 Claude Code 和 Codex。
 
+维护标准：获准来源的 `main` 上的全局 skill 和偏好在预定工具中可用，声明的 hook 装入
+Claude Code；更新只改本领域负责的链接和 hook，已有的其他配置保持完整。
+范围包括来源同步、链接和 hook 安装；项目 skill 由各仓库自行提供。
+
 - **全局 skill**：来自一个或多个来源仓库的 `skills/<name>/`（里面有 `SKILL.md`）。
   每个来源有一份只跟 `main` 的检出，所以人在自己的工作副本里切分支，不会改变 agent
   读到的 skill。来源都是策略仓库，现在只有一个：agent-policy；来源列表在
