@@ -7,21 +7,14 @@
 3. [box-design](box-design.md)
 4. uraj 的 [v2 README][uraj-v2]：还没迁的节。
 
-## 现在在哪
-
-| 环节 | 状态 | 代码 |
-|---|---|---|
-| 盒子 rootfs 原型（Guix profile、嵌套 Podman） | 实测通过 | uraj `exp/contained-agent-v2-box_20261115/` |
-| 网络、reflink | 实测完 | uraj `exp/contained-agent-v2-workspace-box_20261115/` |
-| 路线 C 原型 | 桌面 app 经测试主机 daemon 用盒子里的 workspace、终端、文件、diff；建 agent 未做 | uraj `exp/contained-agent-v2-route-c_20261115/` |
-| 动态授权、设备授权（不用 root） | 实测通过；KVM 要用户先进 `kvm` 组 | uraj `exp/contained-agent-v2-grants_20261115/` |
-| 正式代码 | 未开始 | |
+当前进度和已取得的证据只记在 [TODO](TODO.md)；原型和实测记录的入口见
+[README 的文档一节](README.md#文档)。交接只保留迁移方法和仍适用的注意事项。
 
 ## 下一步
 
 迁下一节时：读 uraj README 里对应的条目和它引用的记录，改写进 box-design（决定和理由
-分开写，理由留着）；凡提到 area、topic、space 里 project 的地方，按 11/26 的决定改掉，
-改不了的列进待定问人。每个 PR 只迁一两节。
+分开写，理由留着）；旧的 area、topic、space 与盒子绑定关系不沿用，按当前 PARA 约定和
+“每件工作一个盒子”的决定改写；有未定取舍的列进 README 待定。每个 PR 只迁一两节。
 
 ## 已知的坑
 

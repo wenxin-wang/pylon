@@ -40,12 +40,19 @@ clone。直接复制 linked worktree 会保留外置 `.git` 引用；目录复�
 证明行为安全。下一步在实现时先用一台测试机验证身份映射、规则部署、PAM 接入与 sudo
 缓存、手机审批和连续调用；本轮只更新设计，没有修改主机规则、实测 SSH 提权或部署。
 
-Guix store 打包保留为独立实验，见 [#53](https://github.com/wenxin-wang/pylon/pull/53)，
-不作为 v2 当前实现或验收的前置；不再要求人先跑通该实验才能继续盒子工作。
+Guix store 打包保留为独立实验，见 [#53](https://github.com/wenxin-wang/pylon/pull/53)和
+[12/01 核对记录](store-artifact-review-20261201.md)。
+12/02 人关闭命令沙箱后，[真实构建实测](store-artifact-measure-20261202.md)的 7 项检查
+通过，覆盖 daemon 核实的 GC roots、21 项依赖闭包、删除源码导出后的空环境执行与
+调用者环境干扰；3 项本地检查和未登记链接的反例也通过。修正了旧脚本从客户端文件系统
+枚举 root 而漏报的问题。真实盒子与宿主分别执行、独立重构建和来源认证仍未验证。
+不作为 v2 当前实现或验收的前置；本次补齐证据后不继续扩展实验。
 虚拟机方案已按人的要求暂缓，当前继续按容器原型推进，不作为本轮讨论或验收的前置。
 
-uraj 里已做完的原型和实测（11/15）见 README 的“文档”一节，结论在
-[box-design](box-design.md)。
+uraj 的 11/15 原型已验证 Guix profile rootfs、嵌套 Podman、网络、reflink，以及不用 root
+动态调整挂载和设备授权；KVM 仍要求主机用户在 `kvm` 组。路线 C 已用桌面 app 验证盒内
+workspace、终端、文件和 diff，创建 agent 尚未验证；正式实现尚未开始。记录入口见
+[README 的文档一节](README.md#文档)，设计结论在 [box-design](box-design.md)。
 
 1. 迁设计并讨论：把 uraj 的 [v2 README][uraj-v2] 按节迁进 [box-design](box-design.md)，
    一节一个 PR，迁到哪节就讨论哪节。进行中。已迁：盒子怎么起、网络、文件怎么进盒子、
@@ -56,8 +63,9 @@ uraj 里已做完的原型和实测（11/15）见 README 的“文档”一节�
    [审批通道和 sudo](box-design.md#审批通道和-sudo)。
    生命周期的请求与确认摘要仍待定，见 [README 待定](README.md#待定)。
    app 残留连接已定第一版手动清理，桌面和手机交互留到第 3 步实测。
-   第 1 步接着讨论 [README 待定](README.md#待定)：近期验收范围、请求管理细节、能力与参数
-   授权；SSH＋sudo 接入和审计存储结合原型细化。可先做第 2 步的盒子边界盘点，虚拟机暂缓。
+   第 1 步接着讨论 [README 待定](README.md#待定)：近期验收范围、生命周期确认摘要和
+   请求管理细节；SSH＋sudo 接入和审计存储结合原型细化。正式实现前确认领域归属、标准、
+   级别和 skills 的影响范围。可先做第 2 步的盒子边界盘点，虚拟机暂缓。
    已知的坑见 [step-1-handoff](step-1-handoff.md)。
 2. 盒子边界清单：列出 v1 agent 容器的挂载、synthetic HOME、凭据和设备，逐项决定在盒子里
    怎么实现。

@@ -12,7 +12,16 @@ sources:
   - https://guix.gnu.org/manual/en/html_node/Substitute-Authentication.html
   - https://guix.gnu.org/manual/en/html_node/Invoking-guix-daemon.html
   - https://guix.gnu.org/manual/en/html_node/Invoking-guix-challenge.html
-checked: 2026-12-01
+  - https://codeberg.org/guix/guix/src/commit/64d4de2a920445e5992f020e56490f5fcbdbba7c/guix/gexp.scm
+  - https://codeberg.org/guix/guix/src/commit/64d4de2a920445e5992f020e56490f5fcbdbba7c/guix/scripts/build.scm
+  - https://guix.gnu.org/manual/en/html_node/Invoking-guix-gc.html
+  - https://docs.python.org/3/using/cmdline.html#cmdoption-I
+  - https://www.sudo.ws/docs/man/1.9.14/sudoers.man.pdf
+  - https://man.openbsd.org/sshd
+  - https://codeberg.org/guix/guix/src/commit/a22ac73df32103f8fd217937ff370b0cb0472e8b/guix/scripts/gc.scm
+  - https://codeberg.org/guix/guix/src/commit/a22ac73df32103f8fd217937ff370b0cb0472e8b/guix/store/roots.scm
+  - https://codeberg.org/guix/guix/src/commit/a22ac73df32103f8fd217937ff370b0cb0472e8b/guix/remote-procedures.scm
+checked: 2026-12-02
 ---
 
 # WebAuthn 请求签名与通知中转
@@ -70,6 +79,41 @@ Guix 手册的 Substitute Authentication、Invoking guix-daemon 与 Invoking gui
 接受替代品的路径。它仍不能说明程序在任意主机状态下的行为。运行时配置、可加载代码、
 文件系统与服务状态需要另外定义边界；记录命令与返回码不等于记录全部输入或副作用。
 
+Guix 1.5.0-6.64d4de2 的 `local-file` 将显式本地输入导入 store，`computed-file` 表示由
+gexp 构建的产物。`guix build --derivations --root=FILE` 为派生登记 root，普通构建的
+`--root` 则保留产物；两种分支都调用 `register-root`。`guix gc --requisites` 查询运行时
+引用闭包。此处核对了已安装的 Guix 源码与随附手册。比较派生身份和重构建后比较产物
+字节，是两项不同检查。
+
+Guix `a22ac73` 的 `guix gc --list-roots` 在客户端枚举 gcroots 和 profiles 目录；只挂载
+daemon socket 而看不到主机 gcroots 目录时，可能漏掉已登记的 root。`(guix store)` 的
+`find-roots` 则查询 daemon，返回 root／target 对。核验时精确匹配二者，普通链接的存在
+不等于已登记。源码核对与真实 daemon 实测一致：已登记 root 可以查到，指向同一产物的
+未登记链接不在结果中。该查询可能清理失效的间接 root 链接；无需为核验执行 store GC。
+
+[Python 的 `-I`][python-isolated] 忽略 `PYTHON*` 环境变量，并将脚本目录和用户
+site-packages 排除出模块搜索路径。设计含义（推论）：store 中的 Python 入口可使用
+绝对解释器路径和 `-I`，再显式加入自身不可变模块目录；外部工具也要使用确定路径。
+这样减少对调用者环境的依赖，不会自动限制程序能访问的文件、设备或网络。
+
+## sudo 缓存与授权期限
+
+sudoers 官方手册区分身份验证缓存的 `timestamp_timeout` 与缓存粒度 `timestamp_type`；
+缓存可按终端、父进程或用户共享，不能假定一次批准自然对应一个盒子或一条 SSH 连接。
+手册的 Security Notes 也指出，获准程序可启动其他程序，`sudo ALL` 能取得 root shell。
+
+设计含义（推论）：审批后端自定义的截止时间与撤销，必须覆盖目标机实际的 sudo 检查
+路径，不能被另一层身份验证缓存绕过；到期不等于已取得的 root 权限、进程和系统改动
+自动消失。“仅用于排错”在授予通用 root 权限时是工作约定，不是 sudo 能强制的语义边界。
+sudo 调用日志也不自动完整记录该程序后续启动的全部动作。
+
+## SSH 的执行位置
+
+OpenSSH 的 `sshd(8)` 说明，认证后由服务端运行登录用户的 shell 或指定命令，命令通过
+该用户的登录 shell 执行；客户端取得服务端程序的退出状态。SSH 登录本身不等于 root。
+设计含义（推论）：同一执行通道也可指向客户端所在机器上的 sshd；在其登录会话里调用
+sudo 时，提权发生在 sshd 所在系统，仍须通过该系统的 sudo 策略和身份验证。
+
 [verify]: https://www.w3.org/TR/webauthn-3/#sctn-verifying-assertion
 [injection]: https://www.w3.org/TR/webauthn-3/#sctn-code-injection
 [fragment]: https://www.rfc-editor.org/rfc/rfc3986#section-3.5
@@ -77,3 +121,4 @@ Guix 手册的 Substitute Authentication、Invoking guix-daemon 与 Invoking gui
 [polkit]: https://www.freedesktop.org/software/polkit/docs/latest/polkit.8.html
 [archive]: https://git-scm.com/docs/git-archive
 [gexp]: https://codeberg.org/guix/guix/src/commit/b5a4d619c848bd00cbeec9d27d045112636881aa/guix/gexp.scm#L692-L717
+[python-isolated]: https://docs.python.org/3/using/cmdline.html#cmdoption-I
