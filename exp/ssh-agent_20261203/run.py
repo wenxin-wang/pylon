@@ -40,7 +40,7 @@ class Probe:
         self.report["checks"].append(name)
         self.save()
 
-    def command(self, tool, *args, agent=None, success=True):
+    def command(self, tool, *args, agent=None, success=True, input_text=None):
         self.sequence += 1
         prefix = self.output / f"{self.sequence:02d}-{tool}"
         argv = [self.tools[tool], *map(str, args)]
@@ -48,15 +48,19 @@ class Probe:
         if agent:
             env["SSH_AUTH_SOCK"] = str(agent)
         (prefix.with_suffix(".command.json")).write_text(json.dumps(argv) + "\n")
+        if input_text is not None:
+            prefix.with_suffix(".stdin").write_text(input_text)
         # No controlling terminal or inherited askpass may prompt for a password.
         # All generated keys are unencrypted and get explicit filenames.
         with prefix.with_suffix(".stdout").open("w") as out, \
                 prefix.with_suffix(".stderr").open("w") as err:
-            result = subprocess.run(argv, env=env, stdin=subprocess.DEVNULL,
+            stream = {"stdin": subprocess.DEVNULL} if input_text is None else {
+                "input": input_text.encode()}
+            result = subprocess.run(argv, env=env, **stream,
                                     stdout=out, stderr=err, timeout=10,
                                     start_new_session=True)
         prefix.with_suffix(".status").write_text(str(result.returncode) + "\n")
-        if (result.returncode == 0) != success:
+        if success is not None and (result.returncode == 0) != success:
             raise RuntimeError(f"unexpected exit {result.returncode}: see {prefix}.*")
         return subprocess.CompletedProcess(
             argv, result.returncode, prefix.with_suffix(".stdout").read_text(),
