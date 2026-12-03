@@ -105,8 +105,8 @@ coding agent 与它运行的任意脚本已经相互隔离。额度 key 的方�
 - 正常增量更新保留进程和 socket。进程重建后可重载宿主 key，自加 key 由其持有者重加；
   接入原型把只含该盒 socket 的目录只读挂入，信任资料也按专用目录只读挂入，使目录内
   的 socket 重建和文件原子替换可达。只读挂载不限制 socket 的 key 管理协议。
-  namespace 下的挂载行为已有[实测](home-ssh-box-measure-20261203.md)，既定 rootless
-  Podman 后端与加密 key 解锁仍待验证。
+  [主机实测](home-ssh-box-host-measure-20261203.md)已在 rootless Podman 中验证这些挂载
+  行为与清理；实际加密 key 解锁仍待接入。
 - 到期或移除 key 针对新签名；不能据此声称已关闭 SSH 会话或撤销目标机已取得的权限。
 
 [先前的行为实测](ssh-agent-measure-20261203.md)保留作底层行为证据，其中推导的全量
