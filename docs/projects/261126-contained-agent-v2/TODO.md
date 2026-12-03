@@ -81,7 +81,7 @@ workspace、终端、文件和 diff，创建 agent 尚未验证；正式实现�
    12/03 人认可 [#61](https://github.com/wenxin-wang/pylon/pull/61) 中的推荐方向，见
    [已定处理方式](box-boundary-design.md#已定的处理方式)：每盒持久 HOME、只提供获准
    全局指令、先验证专用 SSH agent；PAT 仅给需要上游贡献且获准的盒子，浏览器登录按
-   实际任务确定。初始化清单和实际 SSH 接入仍需细化；没有新增实际部署授权。
+   实际任务确定。正式初始化内容和真实管理目标的 SSH 接入仍需细化；没有新增实际部署授权。
    仍需列明可取公开贡献 PAT 的盒子；它不能沿用安装令牌的每盒仓库范围和一小时有效期。
    12/03 [专用 SSH agent 实测](ssh-agent-measure-20261203.md)的 13 项检查通过：临时
    密钥验证不同 socket 的身份选择、客户端增删身份、同进程清空重载、部分加载失败后
@@ -92,8 +92,19 @@ workspace、终端、文件和 diff，创建 agent 尚未验证；正式实现�
    “宿主 A＋agent X → 宿主 B＋agent X”、约束替换、缺文件、加载与撤销失败、中断重试、
    更新串行及进程重建；原有 13 项行为检查也通过。宿主只管理自己投放的 key，新增失败
    保留其他有效 key，撤销或管理状态无法核实时停止专用 agent。代码仍在 `exp/`，没有正式
-   `box-manager` 或部署。下一项交付是结合初始化清单做最小盒子原型：接持久 HOME 和
-   SSH socket，验证配置、信任跨重建保留及真实 SSH 认证；宿主解锁和挂载刷新另验。
+   `box-manager` 或部署。
+   12/03 [HOME 与 SSH 挂载实测](home-ssh-box-measure-20261203.md)：最小原型在 bubblewrap
+   的独立 mount/PID namespace 中通过 21 项检查，包含独立 HOME、配置和 SQLite 数据跨
+   rootfs 重建、受约束 key 的真实 SSH 认证、增量更新保留自加 key、信任文件原子替换与
+   socket 重建。初始化清单见[边界设计](box-boundary-design.md#最小原型的初始化清单)。
+   [#63](https://github.com/wenxin-wang/pylon/pull/63) 的[最终主机实测](home-ssh-box-host-measure-20261203.md)
+   已由人在普通主机终端跑通：rootless Podman 的 21 项检查与最终清理全部通过，两次失败
+   遗留目录也已清掉。残留清单确认 Podman 退出时会重建调用人所有的存储锁目录，采用
+   “映射内删除、Podman 退出后再删控制文件”的处理有效。SSH 工具选择、清理失败报告和
+   退出时重建目录的 3 项本地回归也通过；先前故障与记录由最终实测链接保留。
+   下一项交付是接入真实 Codex 新 session，验证信任、配置和 hooks 跨重建保留。
+   合成信任数据不算 Codex 验收；加密 key 解锁、首次配置与凭据投放、嵌套 Podman 和
+   网络限制仍未验证。
    一并讨论[同盒内不同 session 怎样复用构建缓存](README.md#待定)，用真实构建验证效果。
 3. agent 进盒子：按路线 C 在盒子里起 agent。必验项见
    [box-design 的“实测和第 3 步的验收”](box-design.md#实测和第-3-步的验收)，包括直接监听

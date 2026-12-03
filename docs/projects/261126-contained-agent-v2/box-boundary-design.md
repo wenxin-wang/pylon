@@ -103,12 +103,15 @@ coding agent 与它运行的任意脚本已经相互隔离。额度 key 的方�
   批准清单更新。管理记录是控制端状态，不是原生接口强制的所有权边界；盒内客户端不受
   此锁约束，仍能增删 key，身份列表也不能读回完整约束以证明它们没有变化。
 - 正常增量更新保留进程和 socket。进程重建后可重载宿主 key，自加 key 由其持有者重加；
-  真实盒子的 socket 挂载刷新、主机信任资料更新和加密 key 解锁仍待接入验证。
+  接入原型把只含该盒 socket 的目录只读挂入，信任资料也按专用目录只读挂入，使目录内
+  的 socket 重建和文件原子替换可达。只读挂载不限制 socket 的 key 管理协议。
+  [主机实测](home-ssh-box-host-measure-20261203.md)已在 rootless Podman 中验证这些挂载
+  行为与清理；实际加密 key 解锁仍待接入。
 - 到期或移除 key 针对新签名；不能据此声称已关闭 SSH 会话或撤销目标机已取得的权限。
 
 [先前的行为实测](ssh-agent-measure-20261203.md)保留作底层行为证据，其中推导的全量
-重载与所有加载失败均停止的处理，已由上述增量方案替代。两次实验均未验证真实盒子
-隔离或目标机登录。
+重载与所有加载失败均停止的处理，已由上述增量方案替代。两次底层实验均未验证盒子
+隔离或目标机登录；后续挂载原型的验证范围与限制见下文。
 
 ### 公开贡献 PAT
 
@@ -139,6 +142,56 @@ coding agent 与它运行的任意脚本已经相互隔离。额度 key 的方�
 
 这些检查补充[第 3 步已有验收](box-design.md#实测和第-3-步的验收)，不替代近期范围的
 确认，也不授权修改主机配置、部署或重启服务。
+
+### 最小原型的初始化清单
+
+这份清单只定义临时测试输入，正式的配置、认证文件启用名单仍需随真实任务确定。
+实现位于 [`exp/home-ssh-box_20261203/`](../../../exp/home-ssh-box_20261203/)，
+结论和证据在 [TODO](TODO.md)。`podman` 后端沿用既定方向；显式选择的 `bwrap` 后端
+只验证挂载与凭据，不是新的盒子运行方案。
+
+| 输入 | 初始化与挂载 |
+|---|---|
+| HOME | 每盒新建空目录，以当前普通用户运行，挂到该用户原有 HOME 的绝对路径；重建 rootfs 时沿用它。不复制宿主 HOME |
+| 配置与数据库 | 由测试 worker 在盒内生成合成信任配置与 SQLite 数据，作为重建保留的样本；没有导入真实 Codex 配置或认证 |
+| 软件与 rootfs | 只读挂 `/gnu/store`，使用当前 Python、OpenSSH 等 store 程序；rootfs 只提供测试用户、shell 与挂载点；`/tmp` 每次新建 |
+| SSH socket | 盒外起每盒专用 ssh-agent，只读挂仅含该盒 socket 的目录到 `/run/box-agent`；管理清单与宿主 key 不在此目录 |
+| 主机信任 | 挂测试专用目录到 `/run/box-trust`，包含生成的测试主机公钥和客户端公钥；不开自动信任，不挂宿主 `~/.ssh` |
+| 客户端自加 key | 盒内生成于自己的 HOME，供验证增量更新保留和 ssh-agent 重建后重加；与宿主管理记录分开 |
+| SSH 目标 | 当前用户临时启动的回环 sshd，只接受生成的测试 key，强制返回固定内容；测试共享回环网络，不接实际管理目标或 sudo |
+
+脚本退出时停止自己的进程、移除临时 HOME 与生成的 key，保留输出目录中的命令日志与
+报告。Podman 使用单独的临时 storage/runroot；不使用或清理人的现有容器。
+OpenSSH 工具从 `ssh-keygen` 所属的同一包取得，不调用登录 PATH 中的个人 SSH 包装脚本；
+也可用 `--openssh PACKAGE` 指定完整包。Podman 在自己的 user namespace 中用绝对路径的
+`rm` 清理整个临时目录，覆盖 rootfs 与 storage。等 Podman 退出后，再由外层清理它在
+关闭存储时重新生成的普通用户控制文件；残留清单保存在 `cleanup-residuals.jsonl`。
+实验检查和清理分别记录，全部成功才报告通过。失败日志和遗留目录路径保存在输出目录中。
+这个原型不加载 agent-policy、不分发 skills，也不实现 Guix daemon 接入、嵌套 Podman、
+网络规则和 Paseo。完整盒子的这些责任仍按既定设计接入。
+
+### 在主机终端重跑原型
+
+需要人协助的是主机上的 Podman 实测。agent 已跑过的 `bwrap` 局部实验不用人重复，旧
+实测记录里的“当前同类 namespace 环境”不是另一个待办，也不要求人进入 agent 的容器。
+
+从本分支的仓库根目录，在普通 Guix 主机终端执行，无需 sudo：
+
+```sh
+guix shell podman openssh python coreutils -- \
+  python3 exp/home-ssh-box_20261203/run.py \
+    --backend podman --output out/home-ssh-box-podman-retry
+```
+
+输出目录须不存在。退出后看终端 JSON 的 `status`；完整报告在该目录的 `report.json`，
+其中 `checks_status` 是实验结果，`cleanup.status` 是清理结果。出现失败时由 agent 读取
+同一工作区的日志排查，不要求人逐个复制日志。
+
+如果此前失败遗留了 `/tmp/pylon-box-*`，可在上面命令末尾加
+`--cleanup-previous /tmp/pylon-box-实际目录名`，先清掉指定的旧实验再运行新的实验。
+可重复该选项指定多个旧目录。只接受当前用户所有、位于临时目录下且包含原型 rootfs，
+或仅剩 `storage`/`runroot` 的私有目录；不扫描或清理其他临时目录。
+前提仍是主机上已有可用 rootless Podman；脚本不改主机规则。
 
 ## 参考
 

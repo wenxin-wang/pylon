@@ -261,6 +261,9 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   失败、到期和 socket 重建；真实盒子与目标机接入另验。
 - [SSH 密钥增量更新实测](ssh-agent-incremental-measure-20261203.md)：只增删宿主投放的
   key，保留自加 key，以及失败和中断重试的处理。
+- [HOME 与 SSH 主机实测](home-ssh-box-host-measure-20261203.md)：真实 rootless Podman 的
+  21 项检查、旧目录恢复和最终清理通过；链接此前 namespace 实测与两次排错记录。
+  重跑方式见[主机运行入口](box-boundary-design.md#在主机终端重跑原型)。
 - uraj 里的记录（11/15，写完不改）：
   - [box-prototype-design-20261115][box-prototype]：Guix rootfs 的盒子原型方案和实测。
   - [paseo-route-design-20261115][route-design]：Paseo 接盒子的路线 A、B、C 调研和建议。
