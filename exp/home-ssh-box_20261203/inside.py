@@ -12,7 +12,7 @@ def request(message):
     home = Path.home()
     if message["action"] == "run":
         result = subprocess.run(message["argv"], text=True, capture_output=True,
-                                stdin=subprocess.DEVNULL, timeout=15)
+                                stdin=subprocess.DEVNULL, timeout=message.get("timeout", 15))
         return {"returncode": result.returncode, "stdout": result.stdout,
                 "stderr": result.stderr}
     if message["action"] == "inspect":
