@@ -3,31 +3,34 @@
 ## 目标
 
 建立基于 Guix profile 的环境组合方式，让 contained-agent-v2 和以后的其他系统服务
-可以复用：软件独立安装、更新和回滚，宿主按需提供账号、权限和服务启动入口。
+可以复用：按实际更新范围选择独立 Guix Home 或独立 profile，宿主按需提供账号、
+权限和服务启动入口。
 
 ## 预期结果
 
 ### 近期：新用户的裸运行 agent 环境
 
 在一台由 uraj 管理的 Guix System 主机上，新建普通用户，从没有个人配置的 HOME
-开始，安装包含 Codex CLI 和 Paseo 的独立 profile。两者直接以该用户运行，不经过
-contained-agent、Guix 应用容器或 Paseo broker。这里的“裸运行”指没有额外容器封装，
+开始，独立部署精简 Guix Home，由它的软件 profile 提供 Codex CLI 和 Paseo，
+不将该 Home 嵌入 System。两者直接以该用户运行，不经过 contained-agent、Guix
+应用容器或 Paseo broker。这里的“裸运行”指没有额外容器封装，
 不要求关闭 Codex 自身的权限检查。
 
 验收标准：
 
-- 从固定的 channel 提交、包定义和 manifest 安装 profile，能够查出实际运行的版本。
+- 从固定的 channel 提交、包定义和 Home 声明部署环境，能够查出软件版本和 Home 代际。
   不依赖已有用户的 Home、dotfiles 或全局 shell 环境。
 - 通过显式入口手动启动 Paseo，连接客户端并创建一个 Codex session，完成一次真实的
   文件编辑和命令执行；重启 Paseo 后，身份、配置和会话状态仍在该用户自己的 HOME。
   登录或凭据由该用户单独配置，不复制现有用户的身份。
-- 单独更新、回滚 profile，并显式切换服务版本；这两项操作不要求 system/Home
-  reconfigure，不改动现有用户的 agent 服务和状态。
+- 单独更新、回滚该用户的 Home，并显式切换服务版本；允许执行该用户自己的 Home
+  reconfigure，不要求 system reconfigure 或其他用户环境的 reconfigure，
+  不改动现有用户的 agent 服务和状态。
 - 判断 uraj 能否只按用户名和启动路径接入自动启动；方便则验证无需登录的启动，
   否则保留可复现的手动启动和停止方式，并记录不接入的具体原因。自动启动不阻塞
   这个用例可用。
 
-范围：先跑通这一份 profile 和一个服务，得到可用于下一种服务的组合约定；
+范围：先跑通这一份精简 Home 和一个服务，得到可用于下一种服务的组合约定；
 不先造通用服务管理器，不要求 contained-agent-v2 已实现，不在本阶段迁移全部
 System/Home、桌面环境或验证 NVIDIA transformation。
 
@@ -39,11 +42,13 @@ System/Home、桌面环境或验证 NVIDIA transformation。
 
 [v2 部署设计](../261126-contained-agent-v2/box-design.md#包和用户服务的部署)已经
 区分软件 profile、用户服务和宿主条件。这一问题还适用于其他服务，放在独立项目里
-验证；v2 只保留自己的隔离要求和接入需求。
+验证。通用设计允许 Home 管理的软件 profile 和 Home 外的独立 profile，按实际
+更新范围选择；v2 保留自己的部署形态、隔离要求和接入需求。
 
 [uraj-migration](../261119-uraj-migration/README.md)原先按模块迁入 pylon 组织工作。
-本项目先验证另一条路径：宿主仍由 uraj 管理，新增环境独立安装；宿主配置无需 import
-pylon 的包或 Home 定义，也能调用环境的启动入口。公开部分只记录可复用约定，具体
+本项目先验证独立更新的路径：宿主仍由 uraj 管理，新增用户环境用独立 Home 部署；
+宿主配置无需 import pylon 的包或 Home 定义，也能调用环境的启动入口。
+公开部分只记录可复用约定，具体
 主机、账号映射、网络和凭据配置留在部署侧。
 
 本项目尚无已登记的负责领域，不修改现有领域表、标准或影响范围。形成长期维护的
@@ -54,7 +59,7 @@ pylon 的包或 Home 定义，也能调用环境的启动入口。公开部分�
 
 - **自动启动接入。** A：System Shepherd 以目标用户运行 profile 的入口，不要求登录，
   需要一次宿主配置变更；B：先手动启动，没有宿主服务改动，但重启后需要人操作。
-  建议先完成手动路径，再以最小宿主改动验证 A；若需要带入原有 Home/broker 等整套
+  建议先完成手动路径，再以最小宿主改动验证 A；若需要带入已有用户的 Home/broker 等整套
   依赖就保留 B。用户 Shepherd 仍可用于以后已有登录会话的用例。
 - **包定义的落点。** A：首例加载固定 uraj 的包模块，较少迁移工作，但保留旧 channel
   的求值依赖；B：先整理所需包到 pylon，边界更清楚，但会延后首例。建议先检查 A 的
@@ -63,11 +68,14 @@ pylon 的包或 Home 定义，也能调用环境的启动入口。公开部分�
 ## 决定
 
 - 12/03：环境组合独立成项目，供 contained-agent-v2 和未来其他系统服务复用。
-- 12/03：以新增普通用户、干净 HOME、Codex CLI 和 Paseo 的裸运行 profile 开始；
-  uraj 接自动启动方便就接，否则先手动拉起。
+- 12/03：首例用独立于 System 的精简 Guix Home，从新普通用户的干净 HOME 开始，
+  提供裸运行的 Codex CLI 和 Paseo；uraj 接自动启动方便就接，否则先手动拉起。
+- 12/03：通用组合设计与首例设计分开；首例允许更新自己的 Home，不要求额外拆出
+  应用 profile。以后确有单独更新与回滚需求时，再拆独立 profile。
 - 12/03：软件独立部署不要求宿主配置依赖 pylon；宿主继续负责账号和权限等系统条件。
 
 ## 文档
 
 - [TODO](TODO.md)：进度和验收证据。
-- [profile-design](profile-design.md)：首例的组合边界、启动接口和验证方案。
+- [profile-design](profile-design.md)：通用组合边界和部署单位的选择。
+- [codex-paseo-design](codex-paseo-design.md)：精简 Home 首例的包候选清单、启动与验证方案。

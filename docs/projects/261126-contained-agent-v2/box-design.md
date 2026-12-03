@@ -42,7 +42,8 @@ UID 的镜像，盒子里访问发布的端口是透明的。
 
 可复用的 profile、启动入口与宿主配置组合方式由
 [guix-profile-composition](../261203-guix-profile-composition/README.md)项目验证；
-该项目先跑新用户的裸运行 Codex/Paseo 首例。这里保留 v2 特有的部署与隔离要求。
+该项目先用新用户的精简 Home 部署裸运行 Codex/Paseo，验证独立更新与宿主接入。
+这里保留 v2 特有的部署与隔离要求。
 
 12/01 人确认：v2 先用独立 Guix profile 提供软件，配合用户级 Shepherd 服务运行，
 不以 uraj 的 system/Home 配置或其他模块迁进 pylon 为前提。软件部署和宿主配置分开：
