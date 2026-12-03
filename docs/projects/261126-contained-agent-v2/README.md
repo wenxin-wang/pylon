@@ -161,7 +161,8 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
 
 - 12/03：认可[盒子环境的推荐方向](box-boundary-design.md#已定的处理方式)：每盒独立
   持久 HOME、只提供获准全局指令、先验证每盒专用 SSH agent；公开贡献 PAT 只给明确
-  需要且获准的盒子，浏览器登录按近期真实任务决定是否接入。
+  需要且获准的盒子，浏览器登录按近期真实任务决定是否接入。SSH 按宿主管理的公钥
+  增量更新，保留 agent 自加的其他 key，见[SSH 凭据](box-boundary-design.md#ssh-凭据)。
 - 12/01：当前通过 SSH＋sudo 管理宿主和远端，静态配置由各主机分发，临时操作授权由
   共用审批后端管理；先在一台测试机验证，当前不另做通用特权代理，见
   [审批通道和 sudo](box-design.md#审批通道和-sudo)。Guix 任务打包保留为独立实验。
@@ -250,6 +251,10 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
 - [box-design](box-design.md)：盒子的设计和理由。
 - [盒子边界清单](box-boundary-design.md)：v1 挂载、HOME、凭据与设备如何对应到 v2，
   已定边界、待定方案及接入验证。
+- [专用 SSH agent 实测](ssh-agent-measure-20261203.md)：临时密钥下的身份选择、刷新
+  失败、到期和 socket 重建；真实盒子与目标机接入另验。
+- [SSH 密钥增量更新实测](ssh-agent-incremental-measure-20261203.md)：只增删宿主投放的
+  key，保留自加 key，以及失败和中断重试的处理。
 - uraj 里的记录（11/15，写完不改）：
   - [box-prototype-design-20261115][box-prototype]：Guix rootfs 的盒子原型方案和实测。
   - [paseo-route-design-20261115][route-design]：Paseo 接盒子的路线 A、B、C 调研和建议。
