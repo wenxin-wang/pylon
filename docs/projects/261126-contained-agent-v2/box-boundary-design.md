@@ -164,8 +164,9 @@ coding agent 与它运行的任意脚本已经相互隔离。额度 key 的方�
 报告。Podman 使用单独的临时 storage/runroot；不使用或清理人的现有容器。
 OpenSSH 工具从 `ssh-keygen` 所属的同一包取得，不调用登录 PATH 中的个人 SSH 包装脚本；
 也可用 `--openssh PACKAGE` 指定完整包。Podman 在自己的 user namespace 中用绝对路径的
-`rm` 清理整个临时目录，覆盖 rootfs 与 storage；实验检查和清理分别记录，全部成功才
-报告通过。失败日志和遗留目录路径保存在输出目录中。
+`rm` 清理整个临时目录，覆盖 rootfs 与 storage。等 Podman 退出后，再由外层清理它在
+关闭存储时重新生成的普通用户控制文件；残留清单保存在 `cleanup-residuals.jsonl`。
+实验检查和清理分别记录，全部成功才报告通过。失败日志和遗留目录路径保存在输出目录中。
 这个原型不加载 agent-policy、不分发 skills，也不实现 Guix daemon 接入、嵌套 Podman、
 网络规则和 Paseo。完整盒子的这些责任仍按既定设计接入。
 
@@ -188,8 +189,9 @@ guix shell podman openssh python coreutils -- \
 
 如果此前失败遗留了 `/tmp/pylon-box-*`，可在上面命令末尾加
 `--cleanup-previous /tmp/pylon-box-实际目录名`，先清掉指定的旧实验再运行新的实验。
-只接受当前用户所有、位于临时目录下且包含原型 rootfs 的私有目录；不扫描或清理其他
-临时目录。前提仍是主机上已有可用 rootless Podman；脚本不改主机规则。
+可重复该选项指定多个旧目录。只接受当前用户所有、位于临时目录下且包含原型 rootfs，
+或仅剩 `storage`/`runroot` 的私有目录；不扫描或清理其他临时目录。
+前提仍是主机上已有可用 rootless Podman；脚本不改主机规则。
 
 ## 参考
 

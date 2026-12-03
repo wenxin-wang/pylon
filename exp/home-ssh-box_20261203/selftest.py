@@ -1,4 +1,4 @@
-"""Regressions for a login PATH's ssh wrapper and failures during final cleanup."""
+"""Regressions for SSH wrappers, failed cleanup and engine shutdown recreation."""
 
 import argparse
 import contextlib
@@ -54,7 +54,35 @@ def main():
         assert report["checks_status"] == "passed" and report["cleanup"]["status"] == "failed"
         assert "fixture denial" in (failure_output / "cleanup-failure.log").read_text()
         shutil.rmtree(report["cleanup"]["temporary_directory"])
-    print(json.dumps({"status": "passed", "regressions": 2,
+
+        # Model the external engine lifecycle: it executes the real rm child,
+        # then its own shutdown recreates a storage lock. An exit status of zero
+        # from the child does not mean the directory stays deleted.
+        engine = fixtures / "engine.py"
+        engine.write_text('''import pathlib, subprocess, sys
+root = pathlib.Path(sys.argv[1])
+args = sys.argv[2:]
+if args[0] == "unshare":
+    result = subprocess.run(args[1:])
+    (root / "storage").mkdir(parents=True)
+    (root / "storage/shutdown.lock").touch()
+    raise SystemExit(result.returncode)
+''')
+        directory = Path(tempfile.mkdtemp(prefix="pylon-box-"))
+        # The earlier failed attempt already removed rootfs. Recovery must accept
+        # this private storage-only remainder, not demand a rootfs marker again.
+        (directory / "storage").mkdir()
+        (directory / "storage/fixture").write_text("disposable data")
+        engine_output = output / "engine-shutdown"
+        engine_output.mkdir()
+        probe = run.Probe(engine_output, directory, "bwrap", None)
+        with patch.object(probe, "podman_command",
+                          return_value=[sys.executable, str(engine), str(directory)]):
+            probe.recover_previous(directory)
+        assert not directory.exists(), "engine shutdown left temporary files behind"
+        residual = json.loads((engine_output / "cleanup-residuals.jsonl").read_text())
+        assert any(item["path"] == "storage/shutdown.lock" for item in residual["entries"])
+    print(json.dumps({"status": "passed", "regressions": 3,
                       "namespace_checks": 21, "output": str(output)}))
 
 

@@ -241,8 +241,8 @@ class Probe:
             if not json.loads(info.stdout)["host"]["security"]["rootless"]:
                 raise RuntimeError("run as an ordinary host user, not root")
             self.podman_ready = True
-            if self.previous is not None:
-                self.recover_previous()
+            for previous in self.previous or ():
+                self.recover_previous(previous)
         key_a, public_a = self.key("host-a")
         key_b, public_b = self.key("host-b")
         host_key, host_public = self.key("server")
@@ -397,10 +397,24 @@ class Probe:
         self.command(podman + ["rm", "--all", "--force"])
         self.command(podman + ["unshare", self.tools["rm"], "-rf", "--", str(root)])
         if root.exists():
-            raise RuntimeError(f"temporary directory remains after cleanup: {root}")
+            # Podman shuts its storage engine down AFTER the child exits; taking
+            # its storage locks may recreate user-owned directories we just
+            # removed. Now the engine is gone, remove those final control files.
+            # Retain an inventory if the host still cannot delete them.
+            entries = []
+            for path in sorted(root.rglob("*")):
+                if len(entries) == 40:
+                    break
+                metadata = path.lstat()
+                entries.append({"path": str(path.relative_to(root)),
+                                "uid": metadata.st_uid, "gid": metadata.st_gid,
+                                "mode": oct(metadata.st_mode & 0o7777)})
+            with (self.output / "cleanup-residuals.jsonl").open("a") as log:
+                log.write(json.dumps({"root": str(root), "entries": entries}) + "\n")
+            shutil.rmtree(root)
 
-    def recover_previous(self):
-        root = self.previous.absolute()
+    def recover_previous(self, previous):
+        root = previous.absolute()
         if (root.is_symlink() or root.parent != Path(tempfile.gettempdir()).resolve()
                 or not root.name.startswith("pylon-box-")):
             raise ValueError("cleanup requires an explicit pylon-box-* directory under the temp directory")
@@ -410,10 +424,13 @@ class Probe:
             metadata = root.stat()
             if metadata.st_uid != os.getuid() or metadata.st_mode & 0o077:
                 raise ValueError("cleanup requires a private temporary directory owned by this user")
-            if not any(root.glob("rootfs-*")):
+            # An earlier mapped deletion may already have removed rootfs, leaving
+            # only the engine's user-owned storage files from its shutdown.
+            names = {path.name for path in root.iterdir()}
+            if not any(root.glob("rootfs-*")) and not names <= {"storage", "runroot"}:
                 raise ValueError("cleanup target is not a previous Podman fixture")
             self.remove_podman_directory(root)
-        self.report["recovered_previous"] = str(root)
+        self.report.setdefault("recovered_previous", []).append(str(root))
         self.save()
 
     def close(self):
@@ -437,11 +454,11 @@ def main():
     parser.add_argument("--podman", default=shutil.which("podman"))
     parser.add_argument("--openssh", type=Path,
                         help="OpenSSH package/profile directory; defaults to ssh-keygen's package")
-    parser.add_argument("--cleanup-previous", type=Path,
-                        help="remove a specific previous disposable Podman fixture before retrying")
+    parser.add_argument("--cleanup-previous", type=Path, action="append", default=[],
+                        help="remove a previous disposable Podman fixture before retrying; repeatable")
     parser.add_argument("--output", type=Path, required=True, help="new log/report directory")
     args = parser.parse_args()
-    if args.cleanup_previous is not None and args.backend != "podman":
+    if args.cleanup_previous and args.backend != "podman":
         parser.error("--cleanup-previous requires --backend podman")
     output = args.output.resolve()
     output.mkdir(mode=0o700, parents=True, exist_ok=False)

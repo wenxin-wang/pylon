@@ -4,6 +4,9 @@ category: agents
 sources:
   - https://docs.podman.io/en/latest/markdown/podman-exec.1.html
   - https://docs.podman.io/en/latest/markdown/podman-unshare.1.html
+  - https://github.com/containers/podman/blob/v6.1.4/cmd/podman/root.go
+  - https://github.com/containers/podman/blob/v6.1.4/vendor/go.podman.io/storage/store.go
+  - https://github.com/containers/podman/blob/v6.1.4/vendor/go.podman.io/storage/pkg/lockfile/lockfile.go
 checked: 2026-12-03
 ---
 
@@ -34,3 +37,8 @@ Checked against the official exec manual; not run in a live container.
   absolute path and check the exit status.
 - This is a local Podman command, unavailable with the remote client. It does not
   grant host root permissions.
+- In 6.1.4, the engine shuts down after the unshare child returns. Storage shutdown
+  takes graph/layer locks, and opening a lock may recreate a deleted parent
+  directory. Removing a live engine's storage from its child is therefore not a
+  guarantee that it stays absent when the command exits. Wait for engine exit,
+  then remove remaining caller-owned control files and check the final result.
