@@ -1,7 +1,7 @@
 """Probe persistent HOME and SSH mounts with disposable keys and a loopback sshd.
 
 Choose --backend explicitly: podman is the host-side prototype; bwrap checks only
-the mount/credential fixture inside an existing single-UID sandbox. Neither mode
+the mount/credential fixture. Neither mode
 implements v2's networking, nested Podman, policy approval or coding-agent setup.
 """
 
@@ -25,10 +25,27 @@ from sync_keys import Key, KeySync, public_key
 
 
 class Probe:
-    def __init__(self, output, root, backend, podman):
+    def __init__(self, output, root, backend, podman, openssh=None, previous=None):
         self.output, self.root, self.backend = output, root, backend
+        self.previous = previous
+        self.podman_ready = False
         self.tools = {}
-        for name in ("ssh", "sshd", "ssh-keygen", "ssh-agent", "ssh-add", "sh"):
+        # A login PATH may put a personal ssh script ahead of OpenSSH. Use one
+        # complete suite, anchored on ssh-keygen, rather than executing that script
+        # with its missing interpreter, utilities and host configuration in the box.
+        anchor = shutil.which("ssh-keygen")
+        if openssh is None and anchor is None:
+            raise RuntimeError("OpenSSH missing; use a Guix shell with openssh")
+        suite = Path(openssh) if openssh else Path(anchor).resolve().parent.parent
+        for name in ("ssh", "sshd", "ssh-keygen", "ssh-agent", "ssh-add"):
+            path = suite / ("sbin" if name == "sshd" else "bin") / name
+            if not path.is_file() or not os.access(path, os.X_OK):
+                raise RuntimeError(f"incomplete OpenSSH suite: {path}; use --openssh PACKAGE")
+            with path.open("rb") as stream:
+                if stream.read(4) != b"\x7fELF":
+                    raise RuntimeError(f"expected a Linux OpenSSH binary, got {path}")
+            self.tools[name] = str(path.resolve())
+        for name in ("sh", "rm"):
             executable = shutil.which(name)
             if executable is None:
                 raise RuntimeError(f"required tool missing: {name}")
@@ -47,6 +64,7 @@ class Probe:
         self.processes, self.logs, self.boxes = [], [], []
         self.sequence = 0
         self.report = {"status": "running", "backend": backend, "checks": [],
+                       "tools": self.tools,
                        "scope": "disposable HOME/SSH fixture; shared loopback network"}
         self.save()
 
@@ -218,12 +236,13 @@ class Probe:
             "ssh": self.command([self.tools["ssh"], "-V"]).stderr.strip(),
             "runtime": self.command([self.runtime, "--version"]).stdout.strip()}
         if self.backend == "podman":
-            self.podman = [self.runtime, "--root", str(self.root / "storage"),
-                           "--runroot", str(self.root / "runroot"),
-                           "--storage-driver=vfs", "--cgroup-manager=cgroupfs"]
+            self.podman = self.podman_command(self.root)
             info = self.command(self.podman + ["info", "--format=json"])
             if not json.loads(info.stdout)["host"]["security"]["rootless"]:
                 raise RuntimeError("run as an ordinary host user, not root")
+            self.podman_ready = True
+            if self.previous is not None:
+                self.recover_previous()
         key_a, public_a = self.key("host-a")
         key_b, public_b = self.key("host-b")
         host_key, host_public = self.key("server")
@@ -365,53 +384,94 @@ class Probe:
         self.close_box(rebuilt)
         self.close_box(second)
 
+    def podman_command(self, root):
+        return [self.runtime, "--root", str(root / "storage"),
+                "--runroot", str(root / "runroot"),
+                "--storage-driver=vfs", "--cgroup-manager=cgroupfs"]
+
+    def remove_podman_directory(self, root):
+        podman = self.podman_command(root)
+        # Both the storage and rootfs may contain subordinate-ID-owned files.
+        # Use the same user mapping to delete the whole fixture, with an absolute
+        # rm path: the intentionally minimal PATH is not a complete host shell.
+        self.command(podman + ["rm", "--all", "--force"])
+        self.command(podman + ["unshare", self.tools["rm"], "-rf", "--", str(root)])
+        if root.exists():
+            raise RuntimeError(f"temporary directory remains after cleanup: {root}")
+
+    def recover_previous(self):
+        root = self.previous.absolute()
+        if (root.is_symlink() or root.parent != Path(tempfile.gettempdir()).resolve()
+                or not root.name.startswith("pylon-box-")):
+            raise ValueError("cleanup requires an explicit pylon-box-* directory under the temp directory")
+        if self.output.is_relative_to(root):
+            raise ValueError("cleanup target must not contain this run's output logs")
+        if root.exists():
+            metadata = root.stat()
+            if metadata.st_uid != os.getuid() or metadata.st_mode & 0o077:
+                raise ValueError("cleanup requires a private temporary directory owned by this user")
+            if not any(root.glob("rootfs-*")):
+                raise ValueError("cleanup target is not a previous Podman fixture")
+            self.remove_podman_directory(root)
+        self.report["recovered_previous"] = str(root)
+        self.save()
+
     def close(self):
-        for process in reversed(self.processes):
-            self.stop(process)
-        if self.backend == "podman" and hasattr(self, "podman"):
-            # Only this run's private storage, not a global prune.
-            self.command(self.podman + ["rm", "--all", "--force"], success=None)
-            self.command(self.podman + ["unshare", "rm", "-rf",
-                                      str(self.root / "storage")], success=None)
-        for process in self.boxes:
-            for stream in (process.stdin, process.stdout):
-                if not stream.closed:
-                    stream.close()
-        for log in self.logs:
-            log.close()
+        try:
+            for process in reversed(self.processes):
+                self.stop(process)
+            if self.podman_ready:
+                self.remove_podman_directory(self.root)
+        finally:
+            for process in self.boxes:
+                for stream in (process.stdin, process.stdout):
+                    if not stream.closed:
+                        stream.close()
+            for log in self.logs:
+                log.close()
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--backend", choices=("podman", "bwrap"), required=True)
     parser.add_argument("--podman", default=shutil.which("podman"))
+    parser.add_argument("--openssh", type=Path,
+                        help="OpenSSH package/profile directory; defaults to ssh-keygen's package")
+    parser.add_argument("--cleanup-previous", type=Path,
+                        help="remove a specific previous disposable Podman fixture before retrying")
     parser.add_argument("--output", type=Path, required=True, help="new log/report directory")
     args = parser.parse_args()
+    if args.cleanup_previous is not None and args.backend != "podman":
+        parser.error("--cleanup-previous requires --backend podman")
     output = args.output.resolve()
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     report_path = output / "report.json"
-    report_path.write_text(json.dumps({"status": "failed", "backend": args.backend,
-                                      "checks": []}) + "\n")
-    with tempfile.TemporaryDirectory(prefix="pylon-box-") as temporary:
-        probe = None
+    report = {"status": "running", "backend": args.backend, "checks": []}
+    report_path.write_text(json.dumps(report) + "\n")
+    temporary = Path(tempfile.mkdtemp(prefix="pylon-box-"))
+    probe = None
+    passed = False
+    try:
+        probe = Probe(output, temporary, args.backend, args.podman,
+                      args.openssh, args.cleanup_previous)
+        report = probe.report
+        probe.run()
+        passed = True
+    except Exception:
+        (output / "failure.log").write_text(traceback.format_exc())
+    finally:
+        report["checks_status"] = "passed" if passed else "failed"
         try:
-            probe = Probe(output, Path(temporary), args.backend, args.podman)
-            probe.run()
-            probe.report["status"] = "passed"
+            if probe:
+                probe.close()
+            if temporary.exists():
+                shutil.rmtree(temporary)
+            report["cleanup"] = {"status": "passed"}
         except Exception:
-            (output / "failure.log").write_text(traceback.format_exc())
-            if probe:
-                probe.report["status"] = "failed"
-        finally:
-            if probe:
-                try:
-                    probe.close()
-                except Exception:
-                    (output / "cleanup-failure.log").write_text(traceback.format_exc())
-                    probe.report["status"] = "failed"
-                finally:
-                    probe.save()
-    report = json.loads(report_path.read_text())
+            (output / "cleanup-failure.log").write_text(traceback.format_exc())
+            report["cleanup"] = {"status": "failed", "temporary_directory": str(temporary)}
+        report["status"] = "passed" if passed and report["cleanup"]["status"] == "passed" else "failed"
+        report_path.write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps({"status": report["status"], "checks": len(report.get("checks", [])),
                       "report": str(output / "report.json")}))
     return 0 if report["status"] == "passed" else 1

@@ -97,10 +97,13 @@ workspace、终端、文件和 diff，创建 agent 尚未验证；正式实现�
    的独立 mount/PID namespace 中通过 21 项检查，包含独立 HOME、配置和 SQLite 数据跨
    rootfs 重建、受约束 key 的真实 SSH 认证、增量更新保留自加 key、信任文件原子替换与
    socket 重建。初始化清单见[边界设计](box-boundary-design.md#最小原型的初始化清单)。
-   同一脚本已有显式 `podman` 后端，但本会话的 Podman 在 `info` 阶段报
-   `Error determining cgroups mode`，未创建盒子；不能以 namespace 实测替代既定 rootless
-   Podman 的验证。下一项交付是在普通主机终端按记录运行 Podman 后端，修正实际接入问题，
-   再用真实 Codex 新 session 验证信任及 hooks。合成信任数据不算 Codex 验收；加密 key
+   随后人从主机终端运行 Podman，21 项检查全部通过，但临时 rootfs 清理报权限错误；
+   [接入排错记录](home-ssh-box-debug-20261203.md)确认遗漏 `rm` 和整个 rootfs 的映射内
+   清理，旧报告错误地提前写成通过。另修复了直接运行时误选个人 SSH 包装脚本的问题。
+   修正后，错误 SSH 包装脚本抢先的 PATH 下 21 项检查通过；清理失败也能给出完整失败
+   报告。下一项交付是按[主机运行入口](box-boundary-design.md#在主机终端重跑原型)再跑
+   Podman，确认清理也通过，再用真实 Codex 新 session 验证信任及 hooks。
+   合成信任数据不算 Codex 验收；加密 key
    解锁、首次配置与凭据投放、嵌套 Podman 和网络限制仍未验证。
    一并讨论[同盒内不同 session 怎样复用构建缓存](README.md#待定)，用真实构建验证效果。
 3. agent 进盒子：按路线 C 在盒子里起 agent。必验项见

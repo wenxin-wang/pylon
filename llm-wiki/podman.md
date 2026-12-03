@@ -1,12 +1,15 @@
 ---
-description: Podman exec user, working directory, terminal and process lifetime semantics
+description: Podman exec semantics and rootless file cleanup with podman unshare
 category: agents
 sources:
   - https://docs.podman.io/en/latest/markdown/podman-exec.1.html
-checked: 2026-12-01
+  - https://docs.podman.io/en/latest/markdown/podman-unshare.1.html
+checked: 2026-12-03
 ---
 
-# Podman exec
+# Podman
+
+## exec
 
 Checked against the official exec manual; not run in a live container.
 
@@ -20,3 +23,14 @@ Checked against the official exec manual; not run in a live container.
 - Use `-it` for an interactive terminal. For piped input use `-i`: `-t` combines
   stdout/stderr and can disrupt pipes. The process's exit status is returned, with
   reserved errors for Podman, an uninvokable command and a missing command.
+
+## Cleaning up rootless files
+
+- `podman unshare COMMAND` runs with the invoking user's subordinate UID/GID ranges
+  mapped. The official manual recommends it for clearing container-related data;
+  ordinary host processes may be unable to remove files owned by those mapped IDs.
+- `unshare` returns the command's exit status; 127 means the executable could not
+  be found. With a deliberately reduced PATH, pass the cleanup executable by its
+  absolute path and check the exit status.
+- This is a local Podman command, unavailable with the remote client. It does not
+  grant host root permissions.

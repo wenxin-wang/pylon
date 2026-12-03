@@ -162,8 +162,34 @@ coding agent 与它运行的任意脚本已经相互隔离。额度 key 的方�
 
 脚本退出时停止自己的进程、移除临时 HOME 与生成的 key，保留输出目录中的命令日志与
 报告。Podman 使用单独的临时 storage/runroot；不使用或清理人的现有容器。
+OpenSSH 工具从 `ssh-keygen` 所属的同一包取得，不调用登录 PATH 中的个人 SSH 包装脚本；
+也可用 `--openssh PACKAGE` 指定完整包。Podman 在自己的 user namespace 中用绝对路径的
+`rm` 清理整个临时目录，覆盖 rootfs 与 storage；实验检查和清理分别记录，全部成功才
+报告通过。失败日志和遗留目录路径保存在输出目录中。
 这个原型不加载 agent-policy、不分发 skills，也不实现 Guix daemon 接入、嵌套 Podman、
 网络规则和 Paseo。完整盒子的这些责任仍按既定设计接入。
+
+### 在主机终端重跑原型
+
+需要人协助的是主机上的 Podman 实测。agent 已跑过的 `bwrap` 局部实验不用人重复，旧
+实测记录里的“当前同类 namespace 环境”不是另一个待办，也不要求人进入 agent 的容器。
+
+从本分支的仓库根目录，在普通 Guix 主机终端执行，无需 sudo：
+
+```sh
+guix shell podman openssh python coreutils -- \
+  python3 exp/home-ssh-box_20261203/run.py \
+    --backend podman --output out/home-ssh-box-podman-retry
+```
+
+输出目录须不存在。退出后看终端 JSON 的 `status`；完整报告在该目录的 `report.json`，
+其中 `checks_status` 是实验结果，`cleanup.status` 是清理结果。出现失败时由 agent 读取
+同一工作区的日志排查，不要求人逐个复制日志。
+
+如果此前失败遗留了 `/tmp/pylon-box-*`，可在上面命令末尾加
+`--cleanup-previous /tmp/pylon-box-实际目录名`，先清掉指定的旧实验再运行新的实验。
+只接受当前用户所有、位于临时目录下且包含原型 rootfs 的私有目录；不扫描或清理其他
+临时目录。前提仍是主机上已有可用 rootless Podman；脚本不改主机规则。
 
 ## 参考
 
