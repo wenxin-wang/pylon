@@ -250,6 +250,8 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
 - [box-design](box-design.md)：盒子的设计和理由。
 - [盒子边界清单](box-boundary-design.md)：v1 挂载、HOME、凭据与设备如何对应到 v2，
   已定边界、待定方案及接入验证。
+- [专用 SSH agent 实测](ssh-agent-measure-20261203.md)：临时密钥下的身份选择、刷新
+  失败、到期和 socket 重建；真实盒子与目标机接入另验。
 - uraj 里的记录（11/15，写完不改）：
   - [box-prototype-design-20261115][box-prototype]：Guix rootfs 的盒子原型方案和实测。
   - [paseo-route-design-20261115][route-design]：Paseo 接盒子的路线 A、B、C 调研和建议。
