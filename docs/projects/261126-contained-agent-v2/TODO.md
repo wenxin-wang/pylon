@@ -92,8 +92,16 @@ workspace、终端、文件和 diff，创建 agent 尚未验证；正式实现�
    “宿主 A＋agent X → 宿主 B＋agent X”、约束替换、缺文件、加载与撤销失败、中断重试、
    更新串行及进程重建；原有 13 项行为检查也通过。宿主只管理自己投放的 key，新增失败
    保留其他有效 key，撤销或管理状态无法核实时停止专用 agent。代码仍在 `exp/`，没有正式
-   `box-manager` 或部署。下一项交付是结合初始化清单做最小盒子原型：接持久 HOME 和
-   SSH socket，验证配置、信任跨重建保留及真实 SSH 认证；宿主解锁和挂载刷新另验。
+   `box-manager` 或部署。
+   12/03 [HOME 与 SSH 挂载实测](home-ssh-box-measure-20261203.md)：最小原型在 bubblewrap
+   的独立 mount/PID namespace 中通过 21 项检查，包含独立 HOME、配置和 SQLite 数据跨
+   rootfs 重建、受约束 key 的真实 SSH 认证、增量更新保留自加 key、信任文件原子替换与
+   socket 重建。初始化清单见[边界设计](box-boundary-design.md#最小原型的初始化清单)。
+   同一脚本已有显式 `podman` 后端，但本会话的 Podman 在 `info` 阶段报
+   `Error determining cgroups mode`，未创建盒子；不能以 namespace 实测替代既定 rootless
+   Podman 的验证。下一项交付是在普通主机终端按记录运行 Podman 后端，修正实际接入问题，
+   再用真实 Codex 新 session 验证信任及 hooks。合成信任数据不算 Codex 验收；加密 key
+   解锁、首次配置与凭据投放、嵌套 Podman 和网络限制仍未验证。
    一并讨论[同盒内不同 session 怎样复用构建缓存](README.md#待定)，用真实构建验证效果。
 3. agent 进盒子：按路线 C 在盒子里起 agent。必验项见
    [box-design 的“实测和第 3 步的验收”](box-design.md#实测和第-3-步的验收)，包括直接监听
