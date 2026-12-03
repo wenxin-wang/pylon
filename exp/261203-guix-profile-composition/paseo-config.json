@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "daemon": {
+    "relay": {"enabled": false}
+  },
+  "features": {
+    "dictation": {"enabled": false},
+    "voiceMode": {"enabled": false}
+  }
+}

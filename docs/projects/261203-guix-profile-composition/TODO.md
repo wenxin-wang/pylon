@@ -1,6 +1,6 @@
 # guix-profile-composition 进度
 
-状态：进行中：已确定精简 Home 首例，下一步检查包依赖并制作最小 Home 声明。
+状态：进行中：精简 Home 原型已通过构建与临时 HOME 检查，下一步准备目标用户部署。
 
 当前结果：[新用户的裸运行 agent 环境](README.md#近期新用户的裸运行-agent-环境)。
 
@@ -11,11 +11,17 @@
    定义，原 Paseo 服务绑定 Home、broker 和容器，不能直接复用为本例。System Shepherd
    可指定用户、工作目录和环境变量；只引用启动路径能否满足实机运行尚未验证。
    12/03 人确认首例采用独立于 System 的精简 Home，分开通用与首例设计，并列出
-   待验证的辅助工具候选；不再把“无需该用户自己的 Home reconfigure”作为验收条件。
-2. 制作最小 Home：检查固定 uraj 包模块带入的 channel 与构建依赖，核对首例包清单
-   中的候选工具，确定必要的包和来源提交，产出 Home 声明、channel 锁定及必要的
-   前台启动入口。先构建、再在临时 HOME 验证版本、依赖路径和 Codex 的发现方式，
-   不带入个人配置或凭据。
+   待验证的辅助工具候选；不再把“无需该用户自己的 Home reconfigure”作为验收条件，
+   修订见 PR [#65](https://github.com/wenxin-wang/pylon/pull/65)。
+2. ~~制作最小 Home。~~ PR [#67](https://github.com/wenxin-wang/pylon/pull/67)，原型放在
+   [项目工作目录](../../../exp/261203-guix-profile-composition/)，用固定 uraj 提交的
+   三个包模块和八个 channel 构建；六个用户包之外，给 Paseo 继承包补上提供 `ps` 的
+   `procps` 传播依赖。临时 HOME 中验证了 CLI 版本、Code Mode helper、环境与证书
+   路径、Git 初始化、缺失 Home 失败、Codex provider 可用且解析到所选代际、terminal
+   worker 启动、可写配置保留及 SIGTERM 正常退出。未复制登录或个人配置；关闭语音
+   模型下载。复现见[原型用法](prototype-guide.md)，证据与限制见
+   [构建检查记录](home-prototype-measure-20261203.md)。channel 集合尚未裁剪，也未
+   从空缓存重建全部依赖；下一步在部署侧准备账号与 Home 部署入口。
 3. 跑通目标用户：在部署侧准备普通账号和专属 HOME，独立部署该 Home，手动启动 Paseo，
    单独完成配对和 Codex 登录，取得真实 session 与重启后状态保留的证据。公开记录
    只写可复用结论，不带入主机配置或身份材料。
@@ -28,5 +34,5 @@
    reconfigure，分别记录操作范围和耗时，不预设加速幅度。
    对照近期验收汇总证据，把可复用约定交给 v2；其他服务的推广另定阶段。
 
-目前的证据只有文档与源码核对，尚未构建本例、创建用户、部署该 Home、连接客户端
-或部署服务；近期结果尚未达到。
+本地原型验证不代表目标用户已可用。尚未创建目标账号或激活该 Home，没有客户端
+配对、真实 Codex 编辑、无登录启动、更新与回滚的实机证据；近期结果尚未达到。

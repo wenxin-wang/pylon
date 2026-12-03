@@ -39,6 +39,9 @@ sources:
   - https://github.com/getpaseo/paseo/blob/v0.18.1/packages/app/src/desktop/browser/proxy/internal/use-host-browser-proxy.ts
   - https://github.com/getpaseo/paseo/blob/v0.18.1/docs/service-proxy.md
   - https://github.com/getpaseo/paseo/blob/v0.18.1/packages/server/src/server/agent/providers/codex-app-server-agent.ts#L2829-L2851
+  - https://github.com/getpaseo/paseo/blob/v0.15.4/packages/server/src/terminal/terminal-worker-processes.ts
+  - https://github.com/getpaseo/paseo/blob/v0.15.4/packages/server/src/terminal/terminal-worker-process.ts
+  - https://github.com/getpaseo/paseo/blob/v0.15.4/packages/server/src/server/speech/speech-config-resolver.ts
   - https://github.com/getpaseo/paseo/blob/v0.15.4/docs/permissions.md#L32-L55
   - https://github.com/getpaseo/paseo/blob/v0.15.4/packages/server/src/server/agent/tools/paseo-tools.ts#L873-L893
   - https://github.com/getpaseo/paseo/blob/v0.15.4/packages/server/src/server/agent/tools/paseo-tools.ts#L1589-L1660
@@ -51,7 +54,7 @@ sources:
   - https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/paseo/daemon-guide.md
   - https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/contained-agent/container-guide.md
   - https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/paseo-connected-hosts-review-20261115.md
-checked: 2026-12-01
+checked: 2026-12-03
 ---
 
 # Paseo
@@ -291,3 +294,23 @@ Checked docs and source at v0.18.1 on 2026-12-01; not tested on a device.
   path to copy, put it in a normal message before the request, not in the permission
   text.
 - This is app source at v0.15.4 and v0.17.3, not tested on a device.
+
+## Starting with a minimal environment
+
+Checked source and exercised a clean-HOME daemon at v0.15.4 on 2026-12-03;
+these findings were not rechecked on newer releases.
+
+- The terminal worker invokes `ps` to inspect process identity
+  ([process table](https://github.com/getpaseo/paseo/blob/v0.15.4/packages/server/src/terminal/terminal-worker-processes.ts),
+  [startup check](https://github.com/getpaseo/paseo/blob/v0.15.4/packages/server/src/terminal/terminal-worker-process.ts)).
+  Without it, the daemon still runs but reports terminals unavailable. Supplying
+  Linux procps resolved the observed `spawn ps ENOENT`; daemon readiness alone
+  therefore does not establish that terminals work.
+- Dictation defaults to enabled and local speech; voice mode defaults to disabled
+  ([resolver](https://github.com/getpaseo/paseo/blob/v0.15.4/packages/server/src/server/speech/speech-config-resolver.ts)).
+  A fresh daemon attempted a background model download. Explicitly setting
+  `features.dictation.enabled` and `features.voiceMode.enabled` to false prevented
+  that download in the test. Disabling relay alone does not disable speech.
+- A fresh provider snapshot can still say `loading` after the socket exists.
+  Wait for the requested provider and check its diagnostic's resolved path and
+  version; a successful CLI `--version` check is insufficient.

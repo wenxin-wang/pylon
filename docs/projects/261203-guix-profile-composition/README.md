@@ -78,4 +78,8 @@ System/Home、桌面环境或验证 NVIDIA transformation。
 
 - [TODO](TODO.md)：进度和验收证据。
 - [profile-design](profile-design.md)：通用组合边界和部署单位的选择。
-- [codex-paseo-design](codex-paseo-design.md)：精简 Home 首例的包候选清单、启动与验证方案。
+- [codex-paseo-design](codex-paseo-design.md)：精简 Home 首例的软件、启动与验证方案。
+- [prototype-guide](prototype-guide.md)：构建并在临时 HOME 检查原型，不激活用户环境。
+
+原型工作目录：[exp/261203-guix-profile-composition](../../../exp/261203-guix-profile-composition/)。
+它用于验证首例；转成长期维护的实现前，仍需确定负责领域和级别。
