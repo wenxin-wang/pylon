@@ -40,6 +40,10 @@ UID 的镜像，盒子里访问发布的端口是透明的。
 
 ## 包和用户服务的部署
 
+可复用的 profile、启动入口与宿主配置组合方式由
+[guix-profile-composition](../261203-guix-profile-composition/README.md)项目验证；
+该项目先跑新用户的裸运行 Codex/Paseo 首例。这里保留 v2 特有的部署与隔离要求。
+
 12/01 人确认：v2 先用独立 Guix profile 提供软件，配合用户级 Shepherd 服务运行，
 不以 uraj 的 system/Home 配置或其他模块迁进 pylon 为前提。软件部署和宿主配置分开：
 
@@ -50,24 +54,23 @@ UID 的镜像，盒子里访问发布的端口是透明的。
 | 用户服务 | pylon 提供管理程序、策略同步定时器等的 Shepherd 定义；profile 分发程序和定义，另由用户 Shepherd 加载、启动 |
 | 宿主条件 | 主机 Guix daemon、subordinate ID、主机上具备特权的 `newuidmap/newgidmap`、cgroup 委托、设备访问及防火墙配置，由宿主配置提供；profile 不能授予这些权限 |
 
-profile 固定所用的 channel 提交，可独立于主机系统选择包版本。pylon 尚未成为正式
-Guix channel 时，可以用 `-L src/guix` 加载包定义、用 `guix package -m … -p …`
-创建 profile。需要沿用 uraj 包定义时复用固定版本，不能因此把整个 system/Home
-作为部署依赖，也不复制同一份共用实现。
+profile 固定所用的 channel 与包定义提交，可独立于主机系统选择包版本。
+安装可以先加载本地模块，不以 pylon 成为正式 Guix channel 为前提。需要沿用 uraj
+包定义时复用固定版本，不把整个 system/Home 作为部署依赖，不复制共用实现。
 
 初期在主机终端显式加载、启动用户服务；Shepherd 支持 `herd load root …` 加载服务
 定义。自动启动以后接入宿主已有的登录或启动流程，不为 v2 另行激活一套覆盖现有 HOME
 的 Guix Home 配置。主机 Paseo daemon 仍保留已定的 Guix 容器边界，不能因换成 profile
 部署而直接运行在宿主环境中。
 
-profile 管的是软件环境，不是安全边界；进程、挂载、网络和凭据的隔离仍由盒子实现。
-profile 更新或回滚不自动重启服务、不回滚盒子数据。管理服务加载哪个版本、何时切换
-运行中的盒子，须显式安排，不能在 profile 更新后自动打断 agent。
+profile 更新或回滚不自动重启服务、不回滚盒子数据。管理服务加载哪个版本、何时
+切换运行中的盒子须显式安排，不能在 profile 更新后自动打断 agent。
+进程、挂载、网络和凭据的隔离仍由盒子实现；独立裸运行首例不改变 v2 的安全边界。
 
 v1 在 v2 稳定前照常运行。v2 的服务名、可变状态和 Podman 存储须与 v1 区分，避免
 新版 Podman 改写 v1 的状态；同一主机用户下的并存和 namespace 行为仍须实测。
-独立 profile 可以减少日常更新所涉及的软件范围，但不保证加速；如果 system/Home
-仍引用并构建这些 profile，其求值和构建依赖仍在 reconfigure 中。
+通用的启动、版本与 GC 保留建议见
+[环境组合设计](../261203-guix-profile-composition/profile-design.md)，不能代替 v2 实测。
 
 还没实现或验证：正式包和服务入口、完整 channel 锁定、Podman 辅助程序路径、GC root、
 现有宿主条件和 v1 并存。第 3 步从主机终端验证独立安装、加载、起停及版本切换，

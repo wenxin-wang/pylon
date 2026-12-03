@@ -52,7 +52,7 @@
 | 术语 | 含义 |
 |---|---|
 | pylon | 本仓库，公开的 workshop |
-| uraj | `wenxin-wang/uraj`，pylon 的前身，模块逐个迁到 pylon 后退役 |
+| uraj | `wenxin-wang/uraj`，pylon 的前身；模块的迁移边界与退役安排由 uraj-migration 项目梳理 |
 | garden | `wenxin-wang/garden`，人的公开笔记和主页（原名 pylon） |
 | sketchpad | `wenxin-wang/sketchpad`，重新开始的个人作品仓库；原名 khalis，旧内容保留在 `khalis-deprecated` 分支 |
 
@@ -97,3 +97,4 @@
 | 术语 | 含义 |
 |---|---|
 | Guix profile（profile） | 一组 Guix 软件包组成的环境，有独立的代际和回滚入口；提供软件和搜索路径，本身不启动服务，也不提供进程或权限隔离 |
+| 环境组合（environment composition） | 用独立 Guix profile、程序启动入口和宿主配置组合出可运行的环境；分别管理软件版本、服务生命周期和宿主权限，不要求它们进入同一次 System/Home reconfigure |

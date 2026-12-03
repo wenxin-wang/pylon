@@ -6,7 +6,7 @@ sources:
   - https://www.gnu.org/software/shepherd/manual/shepherd.pdf
   - https://guix.gnu.org/manual/devel/en/guix.pdf
   - https://gitlab.com/nonguix/nonguix/-/raw/master/README.org
-checked: 2026-12-01
+checked: 2026-12-03
 ---
 
 # Guix profiles and service deployment
@@ -24,6 +24,14 @@ Shepherd can load service definitions with `herd load root FILE` and start them
 separately; `root` here names Shepherd's control service, not the Unix account.
 Use the user's Shepherd for user services. Automatic startup needs an entry in the
 supervisor's startup configuration or another login/boot mechanism.
+
+The Shepherd manual's `make-forkexec-constructor` accepts `#:user`, `#:group`,
+`#:directory` and `#:environment-variables`. A system Shepherd can therefore launch
+a foreground program as an existing unprivileged account without that account
+logging in or running a separate Home Shepherd. Accounts and host permissions
+still need to be provisioned separately. Inference: a host service that stores only
+a runtime profile path need not depend on that profile's package derivation; verify
+startup ordering, missing-profile errors and generation retention on the target.
 
 Profile rollback does not roll back mutable service data or replace running
 processes. Keep the generations used by running services rooted against GC and
