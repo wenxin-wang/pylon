@@ -13,6 +13,10 @@
    [TODO](projects/261126-contained-agent-v2/TODO.md)。身份与权限涉及的
    [agent-policy 第 2 步](projects/261120-agent-policy/TODO.md)随 v2 一起推进。
 
+12/03 人指定以[新用户的 Codex/Paseo profile](projects/261203-guix-profile-composition/README.md#近期新用户的裸运行-agent-环境)
+启动环境组合项目，先验证独立软件环境与宿主服务的接入。这个有界首例可先于 v2 的
+正式实现推进，不等 uraj 整体迁移；不把其他系统服务的全面改组提前到 v2 之前。
+
 ## 待安排的预期结果
 
 - **Paseo Workspace 展示。** 人希望能按主题看工作和完成提示；目前按路径聚类，提示
@@ -24,8 +28,8 @@
 
 ## 已有的暂缓安排
 
-- [uraj-migration](projects/261119-uraj-migration/TODO.md)：先迁 contained-agent-v2，
-  其他模块对应领域的级别和迁移顺序以后再定。
+- [uraj-migration](projects/261119-uraj-migration/TODO.md)：整仓迁移继续暂缓；v2 与
+  profile 环境组合分别推进自己的结果，其余模块的去向、领域级别和顺序以后再定。
 - [agent-policy 的权限策略](projects/261120-agent-policy/TODO.md)：与 v2 一起做，
   不给 v1 另加一套策略来源。
 

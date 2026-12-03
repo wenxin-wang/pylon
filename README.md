@@ -20,7 +20,7 @@ material belongs in Resources; inactive material worth keeping goes in Archives.
 Active work is listed in the [project index](docs/projects/README.md), with its
 agreed order in [priorities](docs/priorities.md).
 
-Code from uraj moves over one module at a time, see
+Migration boundaries and work carried over from uraj are tracked in
 [uraj-migration](docs/projects/261119-uraj-migration/README.md).
 
 | Area | Level | Standard to maintain | Depends on | Entry |

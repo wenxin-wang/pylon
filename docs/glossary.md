@@ -52,7 +52,7 @@
 | 术语 | 含义 |
 |---|---|
 | pylon | 本仓库，公开的 workshop |
-| uraj | `wenxin-wang/uraj`，pylon 的前身，模块逐个迁到 pylon 后退役 |
+| uraj | `wenxin-wang/uraj`，pylon 的前身；模块的迁移边界与退役安排由 uraj-migration 项目梳理 |
 | garden | `wenxin-wang/garden`，人的公开笔记和主页（原名 pylon） |
 | sketchpad | `wenxin-wang/sketchpad`，重新开始的个人作品仓库；原名 khalis，旧内容保留在 `khalis-deprecated` 分支 |
 
@@ -91,3 +91,10 @@
 | 代码托管平台（forge） | 托管 Git 仓库，并提供 issue、PR、账号权限等协作功能的平台，如 GitHub、GitLab、Forgejo |
 | 本地接收仓库（local receiving repository） | 接收盒子所推分支的本地 Git 仓库，由独立服务管理；盒子不能直接改它的配置、hooks 或其他盒子的引用 |
 | 代码发布服务（code publishing service） | 持有远端代码写凭据，按策略把本地指定提交推到远端工作分支并创建或更新 PR 的受限程序 |
+
+## Guix
+
+| 术语 | 含义 |
+|---|---|
+| Guix profile（profile） | 一组 Guix 软件包组成的环境，有独立的代际和回滚入口；提供软件和搜索路径，本身不启动服务，也不提供进程或权限隔离 |
+| 环境组合（environment composition） | 用独立 Guix profile、程序启动入口和宿主配置组合出可运行的环境；分别管理软件版本、服务生命周期和宿主权限，不要求它们进入同一次 System/Home reconfigure |

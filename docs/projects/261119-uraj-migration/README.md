@@ -2,8 +2,18 @@
 
 ## 目标
 
-uraj 的模块一个一个迁到 pylon，迁完 uraj 退役。迁来的代码按长期维护责任登记在 pylon
-的领域表上。迁完之后，人能讲出每一行负责什么、维持什么标准，并理解到相应级别要求的程度。
+按实际维护责任梳理 uraj 的迁移边界，让人能理解每一部分负责什么、维持什么标准。
+迁入 pylon 的代码按长期维护责任登记在领域表上，达到相应级别的理解要求；
+其余模块的去向和 uraj 的最终退役条件继续讨论，不预设整仓定义都搬进 pylon。
+
+## 预期结果
+
+### 近期
+
+迁移工作先取得两个具体能力：[contained-agent-v2](../261126-contained-agent-v2/README.md)
+提供日常盒子；[profile 环境组合](../261203-guix-profile-composition/README.md)
+先用一个新用户的裸运行 Codex/Paseo 环境，验证软件与宿主配置分开更新的组织方式。
+各自的验收标准与证据留在对应项目，本项目维护迁移边界，不重复维护它们的进度。
 
 ## 背景
 
@@ -18,12 +28,15 @@ Guile、Guix、Python 四种语言，人已经看不懂了。原因不是缺了�
 - 能管：agent 迁移，附一份影响范围说明，人只看这一份。
 - 能用：agent 批量迁移，人只确认没有更高级别的领域依赖这些实现。
 
-过渡期 pylon 和 uraj 是两个 Guix channel，部署仍然走 uraj，直到对应部分迁完。
+过渡期现有宿主配置仍由 uraj 维护；新增环境可用固定来源的独立 profile 安装。
+宿主通过运行时路径接入服务的方案在环境组合项目验证，不要求宿主配置 import pylon，
+也不以 pylon 先成为正式 Guix channel 为前提。
 
 ## 待定
 
-- **各模块对应领域的范围和级别。** 以下按现有模块列出 agent 的级别猜测，尚未确定
-  它们是否分别成为领域，请改：
+- **各模块的去向、领域范围和级别。** pylon 是否进一步聚焦 agent 环境、其余定义
+  由哪里维护，仍需明确；通用程度本身不足以决定迁入。以下保留按原有模块提出的级别
+  猜测，只供实际选中模块时讨论，不是迁入清单，也未确定它们是否分别成为领域：
   - 能讲：contained-agent、restricted-network、secrets。它们是“人能不能信任
     agent”的边界。
   - 能管：paseo、guix（主机和部署）、openclaw、new-api。
@@ -31,11 +44,13 @@ Guile、Guix、Python 四种语言，人已经看不懂了。原因不是缺了�
   - emacs：天天用，可能是能管。
   - 级别顺着依赖传：例如 `container/seccomp.py` 被 contained-agent 用，就是能讲，
     即使 openclaw 也用它。
-- **pylon 什么时候成为 Guix channel、怎么和 uraj 互相依赖。** 等第一个模块迁进来再定。
+- **pylon 是否需要成为 Guix channel。** 可以先用固定提交和本地模块安装 profile，
+  宿主仅调用启动路径；正式 channel 可方便分发，但需要维护接口和版本。先从首例
+  验证实际需要，不预设仓库之间的配置依赖。
 
 ## 决定
 
-- 11/19：pylon 接替 uraj；首要目标是人看得懂。
+- 12/03：迁移先明确实际边界，不以 uraj 全部定义迁入 pylon 为前提；首要目标仍是人看得懂。
 - 11/19：理解分三级（能用、能管、能讲），级别顺着依赖往下传；共用代码不复制。
 - 11/19：主力语言 C/C++、Python；Guile 只用在 Guix 必须的地方，保持能看懂；
   新语言要人点头。
@@ -43,6 +58,8 @@ Guile、Guix、Python 四种语言，人已经看不懂了。原因不是缺了�
 - 11/24：迁一个模块的 PR 在本项目的 TODO 里写明它来自 uraj 的哪个 commit。pylon 的
   git 里没有 uraj 的历史，这一行和模块落在同一个提交里，追溯来源靠它。
 - 11/26：第一个迁 contained-agent-v2，作为单独的项目，见 [contained-agent-v2](../261126-contained-agent-v2/README.md)。
+- 12/03：可复用的 profile 环境组合另开[项目](../261203-guix-profile-composition/README.md)，
+  先跑新用户的 Codex/Paseo 首例，不等待 v2 或其余模块迁完。
 
 ## 文档
 
