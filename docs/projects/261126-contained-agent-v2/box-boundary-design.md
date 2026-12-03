@@ -207,7 +207,7 @@ guix shell podman openssh python coreutils -- \
 - 原生 Codex 程序由 `--codex` 显式指定，不能传人的包装脚本。本地模型端点只返回
   固定文本；这个初始化不包含远端认证、模型推理或生产入口的自动信任方案。
 
-主机复跑命令和输入版本见[实测记录](codex-home-measure-20261203.md#复跑与日志)。
+主机复跑命令和输入版本见[主机实测记录](codex-home-host-measure-20261203.md#输入与执行)。
 正式接入仍需明确首次配置、登录与人信任项目和 hook 的流程；保存项目路径的信任不能
 替代精确 hook 内容的信任，hook 改动后须重新审阅。
 
