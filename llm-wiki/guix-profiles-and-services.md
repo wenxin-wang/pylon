@@ -22,8 +22,9 @@ A profile supplies programs and search paths, not process isolation or permissio
 boundaries. Installing a package does not apply a Guix System/Home service graph.
 Shepherd can load service definitions with `herd load root FILE` and start them
 separately; `root` here names Shepherd's control service, not the Unix account.
-Use the user's Shepherd for user services. Automatic startup needs an entry in the
-supervisor's startup configuration or another login/boot mechanism.
+User services can use a user Shepherd or a system Shepherd that changes to the
+target account. Automatic startup needs an entry in the supervisor's startup
+configuration or another login/boot mechanism.
 
 The Shepherd manual's `make-forkexec-constructor` accepts `#:user`, `#:group`,
 `#:directory` and `#:environment-variables`. A system Shepherd can therefore launch
@@ -43,6 +44,20 @@ Guix System builds a generation from an operating-system declaration and its
 service dependencies. `guix-home-service-type` embeds Home activation into that
 graph; it is optional. Guix Home can instead be deployed independently. Separate
 profile package updates can also be used on Guix System.
+
+Guix Home includes a software profile at `~/.guix-home/profile`, plus environment,
+configuration files and optional user services. An independently deployed Home
+already separates that user's update from System; additional profiles are useful
+when smaller package groups need separate update and rollback cycles. Using Home
+does not itself require the whole System to be reconfigured.
+
+`guix home reconfigure` applies the declared Home and its activation. The manual
+says it starts declared Shepherd services that are not running and arranges for
+running services to use the new definition on their next stop/restart. Thus the
+package-only activation model does not apply to every Home deployment.
+`home-shepherd-service-type` starts the user Shepherd on first login by default;
+that is distinct from boot without a login. These details were checked in the
+Guix `90d978c` manual and `gnu/home/services/shepherd.scm`.
 
 Inference: smaller independent update inputs can avoid evaluating, transforming,
 building profile metadata for, or activating unrelated environments. They do not

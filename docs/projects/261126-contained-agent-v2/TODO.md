@@ -10,8 +10,8 @@
 12/01 已定[包和用户服务的部署](box-design.md#包和用户服务的部署)：v2 用独立
 Guix profile 和用户 Shepherd 服务运行，不等 uraj 的 system/Home 或其他模块迁移。
 12/03 可复用的部署组织方式独立为
-[guix-profile-composition](../261203-guix-profile-composition/README.md)，从新用户的裸运行
-Codex/Paseo 首例验证，进度见其 [TODO](../261203-guix-profile-composition/TODO.md)。
+[guix-profile-composition](../261203-guix-profile-composition/README.md)，从新用户的精简
+Home 部署裸运行 Codex/Paseo 首例验证，进度见其 [TODO](../261203-guix-profile-composition/TODO.md)。
 v2 的正式入口、版本切换、v1 并存与隔离仍待第 3 步验证。
 
 12/01 范围取舍：先接受现有 GitHub 方案的残余风险，保留已定保护；集中代码发布、分支

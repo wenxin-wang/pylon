@@ -97,4 +97,5 @@
 | 术语 | 含义 |
 |---|---|
 | Guix profile（profile） | 一组 Guix 软件包组成的环境，有独立的代际和回滚入口；提供软件和搜索路径，本身不启动服务，也不提供进程或权限隔离 |
-| 环境组合（environment composition） | 用独立 Guix profile、程序启动入口和宿主配置组合出可运行的环境；分别管理软件版本、服务生命周期和宿主权限，不要求它们进入同一次 System/Home reconfigure |
+| Guix Home | 声明和部署一个用户的软件 profile、环境变量、配置文件和用户服务的 Guix 工具；可以独立部署，也可以嵌入 Guix System |
+| 环境组合（environment composition） | 用 Guix profile、程序启动入口和宿主配置组合出可运行的环境；profile 可以由 Guix Home 管理或单独安装，按实际更新范围划分部署单位 |

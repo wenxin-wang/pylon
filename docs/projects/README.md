@@ -12,5 +12,5 @@
 | [reflection](261122-reflection/README.md) | 定期回顾 agent 的历史工作，将值得保留的结论提交给人审阅 | [TODO](261122-reflection/TODO.md) |
 | [agent-collaboration](261130-agent-collaboration/README.md) | 明确 agent 如何分工、交接和审查结果 | [TODO](261130-agent-collaboration/TODO.md) |
 | [sketchpad-migration](261130-sketchpad-migration/README.md) | 与人审阅旧内容和 PR，保留仍有用的部分 | [TODO](261130-sketchpad-migration/TODO.md) |
-| [guix-profile-composition](261203-guix-profile-composition/README.md) | 以新用户的 Codex/Paseo profile 验证可供 v2 和其他服务复用的环境组合方式 | [TODO](261203-guix-profile-composition/TODO.md) |
+| [guix-profile-composition](261203-guix-profile-composition/README.md) | 以新用户的精简 Home 验证可供 v2 和其他服务复用的环境组合方式 | [TODO](261203-guix-profile-composition/TODO.md) |
 | [uraj-migration](261119-uraj-migration/README.md) | 梳理 uraj 的迁移边界，按所需能力逐项迁移 | [TODO](261119-uraj-migration/TODO.md) |
