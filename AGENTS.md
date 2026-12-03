@@ -35,25 +35,18 @@ disagree, this file wins.
 - Guile only where Guix requires it (packages, services, system and Home configs).
   Put logic in Python or C where possible, and keep Guile code readable for the
   human: plain, few macros, nothing clever.
-- Any other language needs approval. To try one, put it in a "use" area or under
-  `exp/`.
+- Experimental code under `exp/` may use any programming language. Outside `exp/`,
+  other languages need approval; trials belong in a "use" area.
 
 ## Layout
 
-Follows https://trop.in/blog/a-sane-directory-structure-for-software-projects.
+Use the workshop skill's default layout, with these pylon-specific details:
 
-| Directory | Contents |
-|---|---|
-| `src/<lang>/pylon/...` | Code. `<lang>` is `c`, `python`, `guile`, or `guix` |
-| `test/<lang>/pylon/...` | Tests, mirroring the `src` paths |
-| `bin/` | Thin entry points: parse arguments, call into `src` |
-| `env/` | Deployment configs |
-| `exp/<name>_<yyyymmdd>/` | One-off scripts and experiments; `src` and `env` never reference them |
-| `vendor/` | Third-party code and submodules, never modified |
-| `docs/` | Area entries and guides, projects, human-facing resources, and archives |
-| `llm-wiki/` | Agent-facing external knowledge resources, see the workshop skill |
-| `.claude/`, `.codex/` | Hooks for Claude Code and Codex (the llm-wiki index); Claude Code's local files ignored |
-| `out/`, `tmp/` | Run outputs, not in git |
+- The code namespace is `pylon`: `src/<lang>/pylon/...`, with tests mirroring it at
+  `test/<lang>/pylon/...`. `<lang>` is `c`, `python`, `guile`, or `guix`.
+- Existing `exp/<name>_<yyyymmdd>/` directories keep their names.
+- `.claude/` and `.codex/` hold tool hooks (the llm-wiki index); Claude Code's local
+  files are ignored.
 
 ## pylon-specific
 
