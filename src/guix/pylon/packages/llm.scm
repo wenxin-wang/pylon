@@ -1,5 +1,5 @@
 ;;; Copyright (c) 2026 Wenxin Wang.  SPDX-License-Identifier: MIT
-;;; See license-mit.txt in this directory for the permission notice.
+;;; See LICENSE at the repository root for the permission notice.
 
 (define-module (pylon packages llm)
   #:use-module (gnu packages linux)

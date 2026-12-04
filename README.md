@@ -9,6 +9,8 @@ pylon will gradually replace [uraj](https://github.com/wenxin-wang/uraj). Rules 
 agents are in [AGENTS.md](AGENTS.md); changing the area table below needs the
 human's approval.
 
+Pylon is licensed under [MIT](LICENSE).
+
 ## Areas
 
 The human should be able to explain every row in their own words.

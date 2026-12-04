@@ -56,6 +56,9 @@ Use the workshop skill's default layout, with these pylon-specific details:
   table. For workshop-wide changes without an area, use `docs`, `env`, `layout`,
   or `exp`. Link related projects and other affected areas in the body.
 - Don't link to or mention private material outside the repo: this repo is public.
+- Pylon is licensed under MIT; see `LICENSE`.
+- Discuss licensing choices, including a separate license notice for migrated code,
+  with the human before deciding. Apply already approved licensing without asking again.
 
 ## Must
 
