@@ -1,0 +1,68 @@
+# guix-packages
+
+领域：guix-packages（[领域表](../README.md#areas)）。
+
+维护 Pylon 使用的 Guix 包定义及必要构建 helper。维护标准：固定软件版本、来源哈希
+和 Guix/Nonguix channel 提交；包可独立构建，更新附相应运行检查与限制。软件包
+自身需要的运行依赖由包定义携带，使用方选择软件与需要的工具。
+
+范围是 `src/guix/pylon/packages/` 的包与 helper、`env/guix/channels-lock.scm`
+的构建环境。包运行时的账号、凭据、联网、服务和应用状态由使用方负责；主机
+System/Home 部署与服务接入仍在相应项目推进。
+
+级别：能管（operate）。本领域的操作范围是包的获取、构建、更新与重建旧版本。
+
+## 构建与使用
+
+在 Pylon 根目录运行：
+
+```sh
+guix time-machine -C env/guix/channels-lock.scm -- build -L src/guix \
+  -e '(@ (pylon packages llm) codex)' \
+  -e '(@ (pylon packages llm) paseo)'
+```
+
+这条命令构建两个包，返回 store 路径。Home 用 `(pylon packages llm)` 选择
+`codex`、`paseo`，求值时加 `-L src/guix`。当前只支持 x86_64-linux，Pylon 尚未
+声明为供其他 channel 自动加载的正式 Guix channel。
+
+Codex 固定官方静态发行包与匹配的 Code Mode helper；Paseo 重打包官方 deb。
+Nonguix 提供 Chromium 二进制构建系统，Pylon helper 保留同目录动态库的查找路径，
+避免把包内部的 `LD_LIBRARY_PATH`、PATH 前缀传给 agent 子进程。Paseo 的 `procps`
+传播依赖提供 terminal worker 使用的 `ps`。
+
+## 更新与检查
+
+改动包版本时同步所有来源哈希；Codex 主程序和 Code Mode helper 一起更新。
+更换 Guix/Nonguix 提交时更新锁文件，并在锁定环境重新构建、运行使用方检查。
+Paseo 更新需覆盖 CLI、provider 发现和 terminal worker；桌面 GUI 的验证单独记录。
+
+更新 PR 写明软件版本、channel 提交、实际通过的检查及未覆盖的用法。首个使用方的
+运行检查与证据见 [guix-profile-composition 的 TODO](projects/261203-guix-profile-composition/TODO.md)。
+
+## 影响范围
+
+- **权限与写入。** Guile 模块以调用者身份求值，实际构建由已有 Guix daemon 处理，
+  需要当前用户能访问 daemon。daemon 管理 store 和构建目录，调用者会更新自己的
+  Guix channel/编译缓存；命令本身不需要 sudo。当前包定义与 helper 只生成软件产物，
+  没有账号创建、Home 激活、宿主配置写入或服务启停入口。
+- **数据与秘密。** 包输入是公开源代码或发行包、哈希与构建声明；store 内容可被本机
+  其他用户读取，凭据和个人配置不能作为输入。Guix 保存构建日志，项目检查脚本另将
+  日志与结果留在指定输出目录；使用方运行软件时产生的身份和应用数据由使用方管理。
+- **构建下载。** Guix 获取锁定的 Guix/Nonguix Git 提交、官方发行包及 daemon 已配置
+  的 substitutes。这里记录的是下载来源、认证和内容校验，不涉及主机网络配置、
+  端口监听或服务联网规则。下载失败时保留错误，恢复网络后重试同一锁定命令；版本或
+  哈希不符时先核对所选发行包，再审阅定义修改，保持来源与校验一致。
+- **构建失败与旧版本。** 构建命令失败不会切换已部署的 Home 或运行中的服务。
+  停止本次操作可中断构建命令；修正构建定义后重试。需要旧软件时，从之前审核通过的
+  Pylon 提交及其锁文件重新构建。已部署环境的版本切换、进程代际保留和应用数据恢复
+  按使用方的规则处理。
+- **回收。** 构建结果占用共享 store 空间，检查脚本可另建 GC root。使用方负责保留
+  仍在使用的代际，并在释放相应 root 前确认进程已停止使用它；本领域不自动执行
+  全局 GC。
+
+## 项目
+
+- [guix-profile-composition](projects/261203-guix-profile-composition/README.md)：首个
+  使用方，Home 声明和运行检查仍在项目工作目录。
+- [uraj-migration](projects/261119-uraj-migration/README.md)：包与 helper 的来源和迁移边界。

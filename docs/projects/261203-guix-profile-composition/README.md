@@ -52,17 +52,13 @@ System/Home、桌面环境或验证 NVIDIA transformation。
 主机、账号映射、网络和凭据配置留在部署侧。
 
 首例所需的 Codex、Paseo 包定义及必要 helper 迁入 pylon 的
-`src/guix/pylon/packages/`；Home 声明和验证脚本仍在项目工作目录验证。
-长期包维护的领域与级别另行登记。pylon 是否进一步收窄定位、uraj 其余模块的最终
-去向，不由这个首例替人决定。
+`src/guix/pylon/packages/`，由 [guix-packages](../../guix-packages.md) 领域按 operate
+级别维护，负责包的获取、构建、更新与重建旧版本。Home 声明和验证脚本仍在项目
+工作目录验证，主机部署与服务接入在本项目推进。pylon 是否进一步收窄定位、uraj
+其余模块的最终去向，不由这个首例替人决定。
 
 ## 待定
 
-- **包维护领域与级别。** 建议登记 `guix-packages`，范围限于包定义和必要构建 helper，
-  标准是固定来源、可构建、有验证与更新说明。A：`use`，人了解用途和构建、更新、回退
-  方法；B：`operate`，另外维护权限、数据、网络和失败恢复的影响范围说明。建议 A，
-  当前维护对象是软件包，主机部署与服务接入仍由本项目单独验证；以后出现更高级别的
-  实现依赖时，再按依赖提高级别。
 - **自动启动接入。** A：System Shepherd 以目标用户运行 profile 的入口，不要求登录，
   需要一次宿主配置变更；B：先手动启动，没有宿主服务改动，但重启后需要人操作。
   建议先完成手动路径，再以最小宿主改动验证 A；若需要带入已有用户的 Home/broker 等整套
@@ -77,7 +73,8 @@ System/Home、桌面环境或验证 NVIDIA transformation。
   应用 profile。以后确有单独更新与回滚需求时，再拆独立 profile。
 - 12/03：软件独立部署不要求宿主配置依赖 pylon；宿主继续负责账号和权限等系统条件。
 - 12/04：从首例开始在 pylon 维护所需 Guix 包定义和构建 helper，不再 import uraj
-  的 LLM 包模块；迁移来源和验证记录留在项目 TODO。
+  的 LLM 包模块，登记为 [guix-packages](../../guix-packages.md)（operate）；包维护
+  的影响范围限于获取、构建、更新与重建旧版本，来源和验证记录留在项目 TODO。
 
 ## 文档
 

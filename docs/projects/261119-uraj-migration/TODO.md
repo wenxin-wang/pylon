@@ -11,5 +11,7 @@
    12/04 人要求从该首例开始迁入需要的 Guix 包代码；首批为 Codex、Paseo 与
    Chromium wrapper helper，来源是 uraj `1e434fd433fb872225f2d20cca9df174ff278d77`。
    迁入位置为 `src/guix/pylon/packages/`，不保留对 uraj 模块的求值依赖；验证与后续
-   部署进度统一见环境组合项目 TODO。
+   部署进度统一见环境组合项目 TODO。人已确认领域为
+   [guix-packages](../../guix-packages.md)，级别 operate，影响范围限于包的获取、构建、
+   更新与重建旧版本；主机部署与服务接入仍单独推进。
 2. 迁第一个模块：contained-agent-v2，作为单独的项目做，见 [contained-agent-v2](../261126-contained-agent-v2/README.md)。

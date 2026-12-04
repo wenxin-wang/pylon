@@ -32,7 +32,9 @@ Guile、Guix、Python 四种语言，人已经看不懂了。原因不是缺了�
 宿主通过运行时路径接入服务的方案在环境组合项目验证，不要求宿主配置 import pylon，
 也不以 pylon 先成为正式 Guix channel 为前提。
 首例需要的 Codex、Paseo 包定义和构建 helper 从 uraj 的 LLM 模块迁入 pylon 维护，
-来源与验收仍记在环境组合项目的 TODO；其他包与服务按实际使用另定迁移范围。
+由 [guix-packages](../../guix-packages.md) 领域按 operate 级别维护。该领域负责包的
+获取、构建、更新与重建旧版本；来源与验收仍记在环境组合项目的 TODO，其他包与
+服务按实际使用另定迁移范围。
 
 ## 待定
 
@@ -63,7 +65,8 @@ Guile、Guix、Python 四种语言，人已经看不懂了。原因不是缺了�
 - 12/03：可复用的 profile 环境组合另开[项目](../261203-guix-profile-composition/README.md)，
   先跑新用户的 Codex/Paseo 首例，不等待 v2 或其余模块迁完。
 - 12/04：从 profile 首例开始在 pylon 维护 Guix 包定义，不继续 import uraj 的 LLM
-  包模块；首批维护 Codex、Paseo 及必要 helper。
+  包模块；首批维护 Codex、Paseo 及必要 helper，归属
+  [guix-packages](../../guix-packages.md)（operate）。
 
 ## 文档
 

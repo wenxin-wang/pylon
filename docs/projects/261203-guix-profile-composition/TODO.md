@@ -1,7 +1,7 @@
 # guix-profile-composition 进度
 
-状态：等待人：[确认包维护领域与级别](README.md#待定)。包模块迁移和两个 channel
-环境的构建、临时 HOME 检查已通过，之后继续准备目标用户部署。
+状态：进行中：包模块已按 guix-packages / operate 登记，两个 channel 环境的构建与
+临时 HOME 检查已通过，下一步准备目标用户部署。
 
 当前结果：[新用户的裸运行 agent 环境](README.md#近期新用户的裸运行-agent-环境)。
 
@@ -24,13 +24,16 @@
    [构建检查记录](home-prototype-measure-20261203.md)。channel 集合尚未裁剪，也未
    从空缓存重建全部依赖。12/04 人要求正式维护首例所需包，现行用法改为下一步的
    pylon 自有模块，初版记录保留为当时证据。
-3. 迁入并登记 Guix 包维护：Codex、Paseo 和 Chromium wrapper helper 来自公开 uraj
+3. ~~迁入并登记 Guix 包维护。~~ PR [#67](https://github.com/wenxin-wang/pylon/pull/67)。
+   Codex、Paseo 和 Chromium wrapper helper 来自公开 uraj
    `1e434fd433fb872225f2d20cca9df174ff278d77`，迁入 `src/guix/pylon/packages/`；
    迁移与验证见 [包模块检查记录](pylon-packages-measure-20261204.md)。Codex 在 pylon
    直接固定发行包与 Code Mode helper，Paseo 自身声明 `procps` 传播依赖；只需
    `env/guix/channels-lock.scm` 的 Guix、Nonguix 两个 channel。
    Home 直接 import `(pylon packages llm)`，验证脚本不再接收 uraj checkout 或导出
-   uraj 模块。构建与原有临时 HOME 检查通过；正式领域和级别待人确认，再继续部署。
+   uraj 模块。构建与原有临时 HOME 检查通过。12/04 人确认
+   [guix-packages / operate](../../guix-packages.md)，影响范围限于包的获取、构建、更新
+   与重建旧版本；主机部署和服务接入继续在本项目验证。
 4. 跑通目标用户：在部署侧准备普通账号和专属 HOME，独立部署该 Home，手动启动 Paseo，
    单独完成配对和 Codex 登录，取得真实 session 与重启后状态保留的证据。公开记录
    只写可复用结论，不带入主机配置或身份材料。
