@@ -54,9 +54,29 @@ def check(generation, output, report):
     assert details["environment"]["CODEX_HOME"] == str(home / ".codex")
     codex = Path(details["programs"]["codex"])
     assert (codex.parent / "codex-code-mode-host").is_file()
-    report["codex"] = invoke("codex-version", "codex", "--version")
+    invoke("launcher-no-config", "shell", "--noprofile", "--norc", "-c", ":")
+    assert not (home / ".paseo").exists()
+    assert not (home / ".codex").exists()
+    assert not (generation / "files/.config/pylon/paseo-example.json").exists()
     report["paseo"] = invoke("paseo-version", "paseo", "--version")
-    assert "0.163.0" in report["codex"]
+    assert not (home / ".paseo").exists()
+
+    # This fixture belongs only to the disposable test, not to the Home or launcher.
+    # Disable optional speech downloads without installing an application policy.
+    config_path = home / ".paseo/config.json"
+    config_path.parent.mkdir(mode=0o700)
+    config = {"version": 1, "daemon": {"relay": {"enabled": False}},
+              "features": {"dictation": {"enabled": False},
+                           "voiceMode": {"enabled": False}},
+              "worktrees": {"root": str(home / "custom-worktrees")}}
+    config_path.write_text(json.dumps(config))
+    config_path.chmod(0o600)
+    fixture_bytes = config_path.read_bytes()
+    invoke("launcher-existing-config", "shell", "--noprofile", "--norc", "-c", ":")
+    assert config_path.read_bytes() == fixture_bytes
+
+    report["codex"] = invoke("codex-version", "codex", "--version")
+    assert "0.174.0" in report["codex"]
     assert "0.19.1" in report["paseo"]
     invoke("git", "shell", "--noprofile", "--norc", "-c", "git init --quiet workspace")
 
@@ -67,12 +87,11 @@ def check(generation, output, report):
     (output / "missing-home.log").write_text(failed.stdout + failed.stderr)
     assert failed.returncode != 0 and ".guix-home" in failed.stderr
     report["checks"] = ["explicit environment despite poisoned caller variables",
+                        "shell and Paseo version entry create no Paseo directory or configuration",
+                        "Home installs no Paseo configuration template",
+                        "launcher leaves existing configuration bytes unchanged",
                         "both pinned CLI versions and Code Mode helper present",
                         "git init in temporary HOME", "missing Home fails"]
-    config_path = home / ".paseo/config.json"
-    config = json.loads(config_path.read_text())
-    config["worktrees"] = {"root": str(home / "custom-worktrees")}
-    config_path.write_text(json.dumps(config))
 
     # No pairing, login or agent turn: only a private Unix socket and no relay.
     socket_path = home / "paseo.sock"
@@ -154,7 +173,7 @@ def main():
             raise ValueError("Guix channels differ from lock; rerun with --time-machine")
         report["channels"] = locked
         inputs = [*MODULES.rglob("*.scm"), CHANNEL_LOCK]
-        inputs += [HERE / name for name in ("home.scm", "paseo-home.py", "paseo-config.json")]
+        inputs += [HERE / name for name in ("home.scm", "paseo-home.py", "run.py")]
         report["inputs"] = {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
                             for path in sorted(inputs)}
         generation = Path(run([*guix, "home", "build", "-L", str(MODULES), str(HERE / "home.scm")],

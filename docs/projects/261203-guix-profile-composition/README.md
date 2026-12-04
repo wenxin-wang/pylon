@@ -75,6 +75,8 @@ System/Home、桌面环境或验证 NVIDIA transformation。
 - 12/04：从首例开始在 pylon 维护所需 Guix 包定义和构建 helper，不再 import uraj
   的 LLM 包模块，登记为 [guix-packages](../../guix-packages.md)（operate）；包维护
   的影响范围限于获取、构建、更新与重建旧版本，来源和验证记录留在项目 TODO。
+- 12/04：本轮先移除 Paseo 配置模板和启动时初始化配置的逻辑，配置管理另行设计；
+  临时检查使用测试脚本自己准备的配置。
 
 ## 文档
 

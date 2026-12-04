@@ -9,7 +9,7 @@ Paseo。通用组合边界见 [profile-design](profile-design.md)，验收与进
 ## 软件与配置
 
 软件装进 Home 管理的 `~/.guix-home/profile`，首例不额外创建另一份应用 profile。
-Home 声明负责所选包、运行环境和必要的非秘密配置；它不加载现有用户的 Home，
+Home 声明负责所选包和运行入口；本轮暂不管理 Paseo 配置。它不加载现有用户的 Home，
 不继承原有的 contained-agent、Guix 应用容器或 Paseo broker 启动链。
 Codex 自身的权限检查不因去掉额外容器封装而关闭。
 
@@ -34,11 +34,10 @@ Paseo 的 terminal worker 还需要 `ps`，由包定义的 `procps` 传播依赖
 
 Home 从没有个人配置的 HOME 开始部署，运行后会产生应用自己的状态。Paseo 身份、
 可变配置和会话，以及 Codex 登录，由该用户单独持有；Home 不把这些材料导入 store。
-应用会写的配置文件保持可写，必要时由 Home 提供非秘密模板，不用只读 store 链接
-替代整个可变配置文件。
-原型把非秘密模板放在 `.config/pylon/paseo-example.json`，首次调用 Paseo 时才复制到
-可写的 `.paseo/config.json`，已有文件不覆盖。模板关闭 relay、听写和语音模式；
-这些功能按实际部署需要配置，避免仅启动本例就下载语音模型。
+应用会写的配置文件保持可写，不用只读 store 链接替代整个可变配置文件。
+本轮不提供 Paseo 配置模板，也不在启动入口中创建或改写 `.paseo/config.json`；
+配置管理留待重新设计。应用自行创建其运行状态，已有配置由应用和用户管理。
+临时检查所需的语音关闭配置由测试脚本在临时 HOME 中准备，不安装进 Home。
 
 ## 手动启动与宿主接入
 
@@ -55,7 +54,7 @@ Home 代际；程序缺失时报错，不借用已有用户或系统环境里的
 
 自动启动建议由 uraj 的 System Shepherd 以该普通用户运行同一入口。宿主只记录
 账号、运行时路径和起停规则，不把该 Home 的声明或软件派生嵌进 System。
-Home 在本例负责软件和配置；若接入 System Shepherd，不再同时用 Home Shepherd
+Home 在本例负责软件和运行入口；若接入 System Shepherd，不再同时用 Home Shepherd
 管理 Paseo。Guix Home 默认的登录启动机制不能单独保证无登录的开机运行。
 
 创建账号和添加宿主服务仍需一次 System 配置变更。Home 须先由独立部署入口装好，

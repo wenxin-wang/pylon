@@ -75,16 +75,9 @@ def main():
             }, indent=2))
             return
         program = programs["bash" if options.program == "shell" else options.program]
-        for name in ("PASEO_HOME", "CODEX_HOME"):
-            Path(environment[name]).mkdir(mode=0o700, exist_ok=True)
-        if options.program == "paseo":
-            config = Path(environment["PASEO_HOME"]) / "config.json"
-            if not config.exists():
-                template = generation / "files/.config/pylon/paseo-example.json"
-                # Seed mutable configuration once; subsequent launches preserve it.
-                with config.open("x") as destination:
-                    destination.write(template.read_text())
-                config.chmod(0o600)
+        if options.program in ("codex", "paseo"):
+            # Codex requires an explicitly selected CODEX_HOME to already exist.
+            Path(environment["CODEX_HOME"]).mkdir(mode=0o700, exist_ok=True)
         os.chdir(home)
         os.execve(program, [str(program), *options.args], environment)
     except (OSError, ValueError) as error:

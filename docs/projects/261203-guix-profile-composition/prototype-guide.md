@@ -44,6 +44,7 @@ Guix 的 channel 名称与提交是否完全匹配锁文件；不匹配就停止
 
 - 在调用者 PATH、应用状态路径均不可用时，检查 Home 代际、程序、证书路径和两个 CLI 版本。
 - 检查 Codex 的 Code Mode helper、临时仓库创建，以及缺少 Home 时明确失败。
+- 检查入口不创建 Paseo 目录或配置、Home 不安装 Paseo 模板，入口不改动已有配置内容。
 - 以独立 HOME、私有 Unix socket 和关闭 relay 的配置启动临时 Paseo，等待 Codex
   provider 可用、terminal worker 启动，并通过 provider diagnostic 核对 Codex 路径。
 - 发送 SIGTERM 并确认正常退出；不配对、不登录，也不发起 agent turn。
@@ -79,8 +80,12 @@ tail -n 30 /tmp/pylon-home-check/daemon.log
 明确 PATH、shell、证书、XDG 目录、Paseo 与 Codex 状态路径，不继承调用者的
 应用状态路径或凭据变量。`shell` 子命令用同一环境执行 Bash。
 
-首次调用 Paseo 会将 Home 内的非秘密模板复制为可写的 `.paseo/config.json`，
-后续不覆盖已有配置。模板默认关闭 relay、听写和语音模式；要启用时修改运行时配置。
+入口不创建 Paseo 目录，也不生成或改写 `.paseo/config.json`；Home 不提供 Paseo 配置模板。
+启动 Codex 或 Paseo 前只准备空的 `CODEX_HOME` 目录，因为新版 Codex 要求显式指定的
+目录已存在。实际运行采用应用默认值或用户已有配置，不再由模板默认关闭听写；
+配置管理留待重新设计。
+只有 `run.py` 在临时 HOME 中写入测试配置，关闭 relay、听写和语音模式，并放入
+用于检查保留行为的设置；这份配置不会安装到用户环境。
 Home 本身不声明 Paseo 的 Shepherd 服务；自动启动接入仍由项目后续步骤验证。
 
 临时检查不覆盖目标账号的 Home 激活、真实 Codex 编辑、客户端配对、无登录启动，

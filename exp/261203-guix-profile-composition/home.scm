@@ -22,6 +22,4 @@
  (services
   (list
    (simple-service 'paseo-entry home-files-service-type
-                   `((".local/bin/paseo-home" ,paseo-home)
-                     (".config/pylon/paseo-example.json"
-                      ,(local-file "paseo-config.json")))))))
+                   `((".local/bin/paseo-home" ,paseo-home))))))

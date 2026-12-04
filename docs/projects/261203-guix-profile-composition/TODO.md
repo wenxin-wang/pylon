@@ -1,7 +1,8 @@
 # guix-profile-composition 进度
 
-状态：进行中：包模块已按 guix-packages / operate 登记；Paseo 0.19.1 与更新后的
-Guix/Nonguix 配对环境构建及临时 HOME 检查通过，下一步准备目标用户部署。
+状态：进行中：包模块已按 guix-packages / operate 登记；Codex 0.174.0、Paseo 0.19.1
+及配对环境的构建与临时 HOME 检查通过。已移除 Paseo 配置初始化，配置管理另行设计；
+下一步准备目标用户部署。
 
 当前结果：[新用户的裸运行 agent 环境](README.md#近期新用户的裸运行-agent-环境)。
 
@@ -39,6 +40,10 @@ Guix/Nonguix 配对环境构建及临时 HOME 检查通过，下一步准备目�
    Paseo，继续维护本地包。独立包构建、Home 构建及原有运行检查全部通过，见
    [更新检查记录](paseo-update-measure-20261204.md)。这仍是部署前的构建与运行验证，
    不代表已完成第 6 步的实机更新与回滚。
+   同日继续按人要求将 Codex 与匹配 helper 更新到 0.174.0，并移除 Paseo 配置模板和
+   入口的首次复制逻辑；测试脚本自己准备临时配置。入口只保留新版 Codex 必需的空
+   `CODEX_HOME` 目录准备，不创建 Paseo 配置。构建、无配置写入检查和原有运行检查
+   通过，见 [Codex 更新检查记录](codex-update-measure-20261204.md)。
 4. 跑通目标用户：在部署侧准备普通账号和专属 HOME，独立部署该 Home，手动启动 Paseo，
    单独完成配对和 Codex 登录，取得真实 session 与重启后状态保留的证据。公开记录
    只写可复用结论，不带入主机配置或身份材料。
