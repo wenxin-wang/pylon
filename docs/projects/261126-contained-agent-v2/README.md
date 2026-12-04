@@ -15,9 +15,8 @@ v2 做好之前，uraj 里的 contained-agent（v1）照常用，不为 v2 改�
 
 做 v2 时还要做到（来自其他项目，做完一条就在这里和来源项目里都划掉）：
 
-- Codex 的项目信任（或整个 `~/.codex`）在盒子重建后还在，再新开 Codex session 验证
-  pylon 的 `.codex/config.toml`：开工和压缩后都拿到 llm-wiki 索引。v1 退出时丢掉配置
-  修改，项目没被信任，hook 不加载。
+- ~~Codex 的项目信任跨盒子重建保留，新 session 启动和压缩后都收到 pylon 的
+  llm-wiki 索引。~~ 临时入口已完成原型验收，证据与正式接入的下一项见 [TODO](TODO.md)。
 - 能由定时器启动盒子里的 session，跑反思（[reflection](../261122-reflection/README.md)
   第 4 步）。
 - 可读写地挂载宿主的 `~/.local/state/agents/`，session 笔记才能在盒子重建后留下来
@@ -273,6 +272,8 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   0.174.0 后，`/proc` 子挂载下的沙箱与拒绝检查，以及主机复跑命令。
 - [命令沙箱主机回归](proc-sandbox-host-measure-20261204.md)：63 项 Podman 检查、
   pylon 同会话恢复后的新索引和真实沙箱工具调用，以及退出清理。
+- [首次使用后续主机实测](first-use-followup-host-measure-20261204.md)：独立网络检查、
+  sketchpad 原会话恢复，以及临时阈值下真实自动压缩后的 pylon 索引与工具调用。
 - [同盒多仓库主机实测](home-layout-host-measure-20261204.md)：sketchpad 与 pylon 两仓库
   沿用宿主路径、修改跨重建和宿主来源独立等 59 项离线检查及清理；链接 namespace 记录。
 - [家目录初始化主机实测](home-init-host-measure-20261204.md)：此前单仓库版本在

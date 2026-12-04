@@ -141,8 +141,8 @@ guix shell podman openssh python coreutils git bubblewrap ripgrep findutils -- \
 `bwrap` 仅供 agent 做离线局部检查。显式 `--network` 才在 Podman 中用 pasta 提供网络，
 并只读挂系统 CA bundle，默认 `/etc/ssl/certs/ca-certificates.crt`；该路径不存在或需要
 专用 CA 时显式加 `--ca-bundle FILE`。这条临时路径还没有 v2 的目的地址限制，不是完整盒子边界。
-真实登录和 TUI 的主机 Podman 证据见 [TODO](TODO.md)；下面独立网络检查入口的
-主机 pasta 报告仍待补齐。
+真实登录和 TUI 的主机 Podman 证据见 [TODO](TODO.md)。独立网络检查入口已通过
+认证与模型端点的[主机 pasta 实测](first-use-followup-host-measure-20261204.md#主机运行与清理)。
 
 ## 登录前的网络检查
 
@@ -169,7 +169,8 @@ HTTPS URL。需要专用 CA 则和 `enter` 一样传
 DNS/TLS 成功只说明该主机的连接与证书检查通过；认证和真实模型 turn 分别验收。
 
 [本地检查记录](network-check-measure-20261204.md)覆盖临时证书的正反例、入口超时清理
-及原有离线回归；主机 pasta 另跑以上命令。
+及原有离线回归；[主机实测](first-use-followup-host-measure-20261204.md)另覆盖真实
+认证与模型端点，两次均退出 0、清理通过。
 
 ## 真实首次使用的下一轮
 
@@ -185,7 +186,13 @@ DNS/TLS 成功只说明该主机的连接与证书检查通过；认证和真实
    在 pylon 的 `/hooks` 审阅并信任索引 hook，然后新开 session 检查 hook 生效。
 4. 做一项小任务，退出后再进入：先 `-- login status`，再新开 session 和
    `-- resume --last`，核对登录、信任和记录保留。每次进入已经替换了 rootfs。
-   自动压缩另留真实上下文触发的证据；本次没有用手动压缩代替它。
+   自动压缩另留真实上下文触发的证据，不用手动压缩代替。
+
+上述临时入口已完成两仓库恢复及 pylon 自动压缩后索引的
+[主机验证](first-use-followup-host-measure-20261204.md#pylon-自动压缩与索引)。自动压缩
+仅本次 CLI 设 `-c model_auto_compact_token_limit=24000`，真实原会话在新 turn 开始时
+触发 `PreTurn` 压缩，随后索引重新注入、工具调用成功；持久配置未改。复跑按实际上下文
+选择临时阈值，不把这个结果推广成默认阈值或 turn 中途压缩的验收。
 
 这轮的小任务先做只读检查：在 sketchpad 读项目入口并找出系统配置所在目录；在 pylon
 读 `README.md` 与 `.codex/config.toml`，核对领域和实际收到的 llm-wiki 索引。各完成一个
