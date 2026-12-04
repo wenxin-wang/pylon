@@ -261,6 +261,8 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
 - [家目录初始化](home-init-design.md)：首次配置、指令与凭据清单，临时初始化/进入入口，
   以及真实登录与人的首次信任流程；工作目录在
   [`exp/261126-contained-agent-v2/`](../../../exp/261126-contained-agent-v2/)。
+- [登录前网络检查](network-check-measure-20261204.md)：无凭据的 DNS/TCP/TLS 检查入口，
+  本地证书正反例、超时清理和离线回归；主机 pasta 与真实登录另验。
 - [同盒多仓库主机实测](home-layout-host-measure-20261204.md)：sketchpad 与 pylon 两仓库
   沿用宿主路径、修改跨重建和宿主来源独立等 59 项离线检查及清理；链接 namespace 记录。
 - [家目录初始化主机实测](home-init-host-measure-20261204.md)：此前单仓库版本在

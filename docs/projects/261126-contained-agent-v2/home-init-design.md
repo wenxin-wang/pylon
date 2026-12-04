@@ -128,21 +128,55 @@ guix shell podman openssh python coreutils git -- \
 `bwrap` 仅供 agent 做离线局部检查。显式 `--network` 才在 Podman 中用 pasta 提供网络，
 并只读挂系统 CA bundle，默认 `/etc/ssl/certs/ca-certificates.crt`；该路径不存在或需要
 专用 CA 时显式加 `--ca-bundle FILE`。这条临时路径还没有 v2 的目的地址限制，不是完整盒子边界。
-它的 DNS、TLS、真实登录和 TUI 在主机 Podman 中仍需实测。
+主机 Podman 的 DNS、TLS、真实登录和 TUI 证据仍待本轮补齐。
+
+## 登录前的网络检查
+
+`check-network` 复用同一份 HOME、pasta 和只读 CA 挂载，用隔离的 Python 检查名称解析、
+TCP 连接、证书链与主机名。它不读取认证文件，不发送 HTTP 请求或模型请求。URL 只用于
+选择主机和端口，路径不请求；只接受没有用户信息、query 和 fragment 的 HTTPS URL。
+
+```sh
+guix shell podman openssh python coreutils git -- \
+  python3 exp/261126-contained-agent-v2/home_init.py \
+    --state out/box-first-use check-network \
+    --codex "$box_test_codex" \
+    --url https://auth.openai.com
+```
+
+设备码登录先检查 `https://auth.openai.com`，ChatGPT 模型连接另查 `https://chatgpt.com`；
+使用 OpenAI API key 时另查 `https://api.openai.com`。检查网关时换成所选 provider 的
+HTTPS URL。需要专用 CA 则和 `enter` 一样传
+`--ca-bundle FILE`。成功输出的 `dns`、`tcp`、`tls` 均为 `true`，退出 0；失败只报告完成
+到哪层及异常类，不输出服务响应或凭据。工作进程最多运行 40 秒，超时后停止并清理。
+
+结果另存于这次 `STATE/runs/entry-*/report.json` 的 `network_check`，超时则记为
+`timed_out`；清理结果仍在 `cleanup`。交互登录和 TUI 的输出不写入这些报告。
+DNS/TLS 成功只说明该主机的连接与证书检查通过；认证和真实模型 turn 分别验收。
+
+[本地检查记录](network-check-measure-20261204.md)覆盖临时证书的正反例、入口超时清理
+及原有离线回归；主机 pasta 另跑以上命令。
 
 ## 真实首次使用的下一轮
 
-1. 先确认实际用 ChatGPT 登录还是特定 API 网关；若用网关，只导入明确选择的非秘密
-   provider 配置。需要通过 OpenAI 认证时设 `requires_openai_auth = true`。
-2. 人在测试目录对应的盒内登录，例如在上面的 `enter` 命令中加 `--network`，末尾换成
-   `-- login --device-auth`。API key 登录可用 `login --with-api-key` 的 stdin 路径，
-   key 不作为命令参数或测试日志内容。使用哪项真实凭据由人明确选择。
+1. 12/04 人选择本轮先用 ChatGPT 设备码登录。使用默认 provider，不导入宿主认证或
+   网关配置。先按上节检查认证与模型端点的网络；选择其他 provider 时另选非秘密配置，
+   使用 OpenAI 认证的 provider 设 `requires_openai_auth = true`。
+2. 人在测试目录对应的盒内登录：在上面的 `enter` 命令中加 `--network`，末尾换成
+   `-- login --device-auth`，在浏览器完成设备码确认。按 OpenAI Docs，需要先在 ChatGPT
+   安全设置或 Workspace 权限中启用设备码登录。本轮不使用 API key；其他 API key 实验
+   可走 `login --with-api-key` 的 stdin 路径，key 不作为命令参数或测试日志内容。
 3. 同样加 `--network`、不传 Codex 子命令进入 TUI。先从 sketchpad 开始，再用
    `--directory "$HOME/src/pylon"` 进入 pylon；人分别确认实际项目路径的信任。
    在 pylon 的 `/hooks` 审阅并信任索引 hook，然后新开 session 检查 hook 生效。
 4. 做一项小任务，退出后再进入：先 `-- login status`，再新开 session 和
    `-- resume --last`，核对登录、信任和记录保留。每次进入已经替换了 rootfs。
    自动压缩另留真实上下文触发的证据；本次没有用手动压缩代替它。
+
+这轮的小任务先做只读检查：在 sketchpad 读项目入口并找出系统配置所在目录；在 pylon
+读 `README.md` 与 `.codex/config.toml`，核对领域和实际收到的 llm-wiki 索引。各完成一个
+真实模型 turn，记录 session 标识；恢复时沿用同一标识核对上下文。两个仓库的信任提示、
+pylon 的 hook 审阅和浏览器登录由人操作，不通过配置接口代写信任。
 
 文件认证会使同用户脚本读到本盒 `auth.json`。去掉环境变量仍不满足 agent 自用 key 与
 脚本额度 key 的隔离要求；其通用机制继续待定。这一轮先取得首次使用的具体证据，
@@ -157,3 +191,6 @@ guix shell podman openssh python coreutils git -- \
 - [Config basics](https://learn.chatgpt.com/docs/config-file/config-basic)：用户配置和 trusted
   项目配置的层次。
 - [Hooks](https://learn.chatgpt.com/docs/hooks)：项目与精确 hook 定义分别信任，CLI `/hooks`。
+- [Connect to a gateway](https://learn.chatgpt.com/docs/enterprise/connect-to-a-gateway)：
+  ChatGPT 凭据的上游模型端点为 `https://chatgpt.com/backend-api/codex`；端点的 TLS
+  检查不代替真实模型请求。

@@ -134,9 +134,13 @@ workspace、终端、文件和 diff，创建 agent 尚未验证；正式实现�
    新版的[多仓库主机实测](home-layout-host-measure-20261204.md)也由人在普通主机终端
    跑通：rootless Podman 的 59 项检查全部通过，两阶段各 18、19 项盒内断言与总报告
    一致，stderr 均为空，两代运行环境和最终合成状态的清理通过。
-   新版多仓库入口的离线主机验证完成；下一项按明确选择的真实认证方式接登录和人的首次
-   信任，同时验证 pasta 的 DNS/TLS 与主机 TUI；此前 agent 容器的 cgroup 预检失败保留
-   在旧记录。
+   新版多仓库入口的离线主机验证完成。12/04 人选择本轮先用 ChatGPT 设备码登录，
+   沿用[初始化设计](home-init-design.md#真实首次使用的下一轮)接人的首次信任与恢复。
+   已准备 sketchpad 与 pylon 的同盒独立 clone 和 workshop skill，未导入宿主认证或写入
+   项目与 hook 信任；设备码登录仍待人在主机终端执行。
+   [登录前网络检查](network-check-measure-20261204.md)已补临时入口，15 项本地证书与
+   参数检查、2 项超时检查和原有 59 项 namespace 回归通过；主机 pasta 的 DNS/TLS、
+   真实登录和 TUI 仍待实测，此前 agent 容器的 cgroup 预检失败保留在旧记录。
    人在 TUI 首次信任、正式配置与凭据投放、自动压缩、加密 key 解锁、嵌套 Podman 和网络
    限制仍未验证；不把本地固定模型的结果记为这些项目的完成证据。
    一并讨论[同盒内不同 session 怎样复用构建缓存](README.md#待定)，用真实构建验证效果。

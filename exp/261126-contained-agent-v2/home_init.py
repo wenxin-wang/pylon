@@ -186,7 +186,8 @@ def prepare(state, repositories, *, preferences=None, skills=(), config=None):
 
 
 def enter(state, backend, binary, arguments, *, podman=None, network=False,
-          terminal=False, program=None, notes=None, capture=False, ca_bundle=None, directory=None):
+          terminal=False, program=None, notes=None, capture=False, ca_bundle=None, directory=None,
+          timeout=None, network_check=False):
     metadata = json.loads((state / "fixture.json").read_text())
     if state.stat().st_uid != os.getuid() or state.stat().st_mode & 0o077:
         raise ValueError("expected this user's private fixture directory")
@@ -208,6 +209,10 @@ def enter(state, backend, binary, arguments, *, podman=None, network=False,
         probe = None
         try:
             probe = Probe(output, root, backend, podman)
+            probe.report.update(network="pasta" if network else "none",
+                scope="credential-free DNS/TCP/TLS; no HTTP or login" if network_check
+                      else "foreground first-use HOME entry")
+            probe.save()
             # The reused fixture cleans only its temporary runtime. rm does not
             # follow this symlink into the persistent HOME.
             (root / "home-a").symlink_to(state / "home", target_is_directory=True)
@@ -253,12 +258,25 @@ def enter(state, backend, binary, arguments, *, podman=None, network=False,
             process = subprocess.Popen(argv, env=probe.env, text=True,
                 stdout=subprocess.PIPE if capture else None, stderr=subprocess.PIPE if capture else None)
             probe.processes.append(process)
-            stdout, stderr = process.communicate()
+            try:
+                stdout, stderr = process.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                probe.report.update(status="timed_out", network="pasta" if network else "none")
+                probe.save()
+                raise RuntimeError(f"entry exceeded {timeout} seconds; see {output / 'report.json'}") from None
             result = subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
             probe.report.update(status="exited", exit_code=result.returncode,
                                 network="pasta" if network else "none")
+            if network_check:
+                # Only check-network opts in; never record interactive Codex I/O.
+                probe.report["network_check"] = json.loads(stdout) if stdout else {"status": "worker failed"}
             probe.save()
             return result
+        except Exception as error:
+            if probe and probe.report["status"] != "timed_out":
+                probe.report.update(status="failed", error=type(error).__name__)
+                probe.save()
+            raise
         finally:
             try:
                 if probe:
@@ -295,6 +313,11 @@ def main():
     run.add_argument("--notes", type=Path, help="explicit read/write shared session-notes directory")
     run.add_argument("--directory", type=Path, help="box working directory; default: first selected repository")
     run.add_argument("arguments", nargs=argparse.REMAINDER, help="native Codex arguments after --")
+    network = commands.add_parser("check-network", help="credential-free DNS/TCP/TLS check in Podman pasta")
+    network.add_argument("--codex", type=Path, required=True)
+    network.add_argument("--podman", default=shutil.which("podman"))
+    network.add_argument("--ca-bundle", type=Path)
+    network.add_argument("--url", required=True, help="HTTPS service URL; no credentials, query or fragment")
     args = parser.parse_args()
     state = args.state.resolve()
     try:
@@ -308,6 +331,23 @@ def main():
             prepare(state, args.repository, preferences=args.preferences, skills=skills, config=args.codex_config)
             print(json.dumps({"state": str(state), "status": "initialized"}))
             return 0
+        if args.action == "check-network":
+            url = urlsplit(args.url)
+            if (url.scheme != "https" or not url.hostname or url.username is not None
+                    or url.password is not None or url.query or url.fragment):
+                raise ValueError("network check requires HTTPS without credentials, query or fragment")
+            port = url.port if url.port is not None else 443
+            if not 1 <= port <= 65535:
+                raise ValueError("Port out of range 1-65535")
+            os.umask(0o077)
+            source = Path(__file__).with_name("check_network.py").read_text()
+            result = enter(state, "podman", args.codex,
+                ["-I", "-c", source, url.hostname, str(port)],
+                program=Path(sys.executable), podman=args.podman,
+                network=True, ca_bundle=args.ca_bundle, capture=True, timeout=40, network_check=True)
+            sys.stdout.write(result.stdout)
+            sys.stderr.write(result.stderr)
+            return result.returncode
         arguments = args.arguments
         if arguments[:1] == ["--"]:
             arguments = arguments[1:]
