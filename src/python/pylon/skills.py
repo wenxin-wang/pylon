@@ -12,8 +12,9 @@ A skill that needs hooks declares them in its hooks.json; they are merged
 into Claude Code's user settings, every variant of them. Codex is not served
 yet.
 
-Skills used by one workshop only live in that repo (.claude/skills/,
-.agents/skills/), which the tools read on their own; they are not installed.
+Skills used by one workshop only live in that repo's .claude/skills/, with
+.agents/skills symlinked to it. Tools read the checked-out branch directly;
+these skills are not installed globally.
 """
 
 import json

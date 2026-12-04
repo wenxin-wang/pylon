@@ -1,6 +1,6 @@
 ---
 description: GNU cp reflinks and Git local clone hardlinks, independence and copied state
-category: agents
+category: files
 sources:
   - https://www.gnu.org/software/coreutils/manual/coreutils.html#cp-invocation
   - https://git-scm.com/docs/git-clone

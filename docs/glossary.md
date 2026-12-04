@@ -21,7 +21,7 @@
 | 归档（archives） | 项目、领域、资源中不再活跃但仍值得保留的材料，放在 `docs/archive/`，供查考 |
 | skill | 给 agent 的一份说明，一个目录，里面有 `SKILL.md` |
 | 全局 skill（global skill） | 所有 session 都能用的 skill，来自一个或多个策略仓库的 `skills/<name>/`，由 skills 模块装给各工具。现在只有 agent-policy 一个 |
-| 项目 skill（project skill） | 只在某个仓库里用的 skill，放在那个仓库的 `.claude/skills/`、`.agents/skills/`，工具自己会读，不用安装 |
+| 项目 skill（project skill） | 只在某个仓库里用的 skill，内容放在 `.claude/skills/<name>/`，`.agents/skills` 是指向 `.claude/skills` 的符号链接；工具从当前检出的分支读取，不用全局安装 |
 | llm-wiki | workshop 下供 agent 查阅的外部知识资源集合，放在 `llm-wiki/`；文档只在文末参考一节引用，所依赖的结论写在文档正文中；`src/`、`env/` 不引用它 |
 | 反思（reflection） | agent 定期回顾一段时间里的工作，把值得留下的东西整理成 PR 交给人审，由定时器触发 |
 | recap | agent 每天（日 recap）或每周（周 recap）把人做过的工作总结给人读；不是 PR，和反思读同一批会话记录。还没做，见 reflection 项目第 6 步 |
@@ -60,6 +60,8 @@
 
 | 术语 | 含义 |
 |---|---|
+| 分类（category） | llm-wiki 索引按页面可复用的知识主题分组时使用的名字，每页一个；优先沿用已有且合适的分类，不按某次工作的用途分类 |
+| 文件与副本（files） | llm-wiki 的知识主题分类，收录文件复制、链接与副本独立性，包括 Git 本地 clone 的文件与对象共享行为 |
 | 标签（tag） | 附在资料上的标记，供检索或组合浏览；一份资料可以有多个标签 |
 | 受控词表（controlled vocabulary） | 在一个检索范围内维护的一组标签及其定义，统一同义词、语言和词形 |
 

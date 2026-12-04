@@ -1,6 +1,6 @@
 # workshop-design 进度
 
-状态：已结束（11/21），已归档。
+状态：已完成（11/21），已归档。
 
 1. ~~skill 怎么装~~ 已完成。skills 模块，全局 skill 和偏好来自策略仓库；PR #5。
 2. ~~拆约定~~ 已完成。通用部分是策略仓库的 workshop skill（agent-policy PR #2），
