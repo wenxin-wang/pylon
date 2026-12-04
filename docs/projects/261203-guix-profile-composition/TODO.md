@@ -53,6 +53,16 @@
 4. 跑通目标用户：在部署侧准备普通账号和专属 HOME，独立部署该 Home，手动启动 Paseo，
    单独完成配对和 Codex 登录，取得真实 session 与重启后状态保留的证据。公开记录
    只写可复用结论，不带入主机配置或身份材料。
+   部署前步骤已整理为[目标用户部署与验收](target-user-guide.md)。12/04 复核 #67
+   合入提交 `635c218` 已包含 Codex 与 helper 0.174.0，无需重复升级；官方发行说明
+   还列出了 sandbox 路径检查、恢复会话权限和 `codex exec` 审批策略修复，见
+   [官方 changelog](https://learn.chatgpt.com/docs/changelog)。
+   在未修改包与 Home 输入的情况下重跑锁定原型检查，报告为 `passed`，Home 为
+   `/gnu/store/5cbsqm4vznchvyn6nsl68w6qvnc44s74-home`；确认 CLI 为 Codex 0.174.0、
+   Paseo 0.19.1，provider、运行依赖、配置保留和 SIGTERM 退出检查继续通过。
+   指南命令已对照锁定 Guix Home 及已构建软件的 `--help`，未执行 Home 激活、登录、
+   配对或真实 agent turn。人已确定本机作实验、部署到目标主机；下一步由部署侧
+   准备新账号及 SSH 访问，再以目标用户部署并验收，具体部署参数不进入公开记录。
 5. 验证宿主接入：优先试 System Shepherd 以目标用户执行稳定启动路径，不引用
    Home 或软件的派生；验证无登录启动、停止和 Home 尚未部署时的错误。若不方便，
    说明原因并交付手动路径。只用一个 Shepherd 管理 Paseo，记录是否触发了无关包

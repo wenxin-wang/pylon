@@ -84,6 +84,7 @@ System/Home、桌面环境或验证 NVIDIA transformation。
 - [profile-design](profile-design.md)：通用组合边界和部署单位的选择。
 - [codex-paseo-design](codex-paseo-design.md)：精简 Home 首例的软件、启动与验证方案。
 - [prototype-guide](prototype-guide.md)：构建并在临时 HOME 检查原型，不激活用户环境。
+- [target-user-guide](target-user-guide.md)：目标用户的部署、真实 session、重启与后续更新回滚验收步骤。
 
 原型工作目录：[exp/261203-guix-profile-composition](../../../exp/261203-guix-profile-composition/)。
 它使用 pylon 的包模块验证首例；长期包定义不依赖实验目录。

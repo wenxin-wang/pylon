@@ -68,6 +68,9 @@ tail -n 30 /tmp/pylon-home-check/daemon.log
 
 ## 目标用户的入口
 
+从原型进入实机验证时，按[目标用户部署与验收](target-user-guide.md)固定输入、部署并
+取得真实 session 与重启证据；目标主机和账号由部署侧选择，Home 激活需单独授权。
+
 实际部署该 Home 后，入口为 `~/.local/bin/paseo-home`：
 
 ```sh
