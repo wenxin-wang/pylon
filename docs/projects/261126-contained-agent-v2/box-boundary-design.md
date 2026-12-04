@@ -16,7 +16,7 @@ v1 来源固定为 uraj `1e434fd433fb872225f2d20cca9df174ff278d77`，核对通�
 | 仓库和 Git 数据 | 工作树与宿主公共 Git 目录可写，`config`、hooks 和 worktree 管理文件叠加只读；[`git-mounts`][v1-git] | **已定：** clone 出独立仓库，盒内 `.git` 可写，主机不在其上运行 Git；不搬 v1 那套共享 Git 目录的保护挂载，见[文件怎么进盒子](box-design.md#文件怎么进盒子) |
 | HOME | 主目录由容器构造；部分 agent 目录用临时 overlay，退出丢失，其中特定路径写回宿主；[spec 说明][v1-spec-guide] | **已定：** 每盒独立的持久合成 HOME，沿用宿主路径，同盒 session 共用；配置和信任跨重建保留，见[HOME 的持久化](#home-的持久化) |
 | 主机参考目录 | 公共只读清单含 `~/src`、`~/.llm-wiki`、`~/.gitconfig.local`，存在才挂；[公共 specs][v1-common] | **已定：** HOME 只放声明过的东西，主机目录走共享路径授权。目录只读仍可泄露内容；不由“路径相同”自动继承 v1 公共清单 |
-| 全局偏好和 skills | 只读挂 `~/.agents`、`~/.local/share/agent-policies`；Codex、Pi 又对 skills 加临时 overlay；[公共 specs][v1-common]、[Codex/Pi specs][v1-codex] | **已定：** 只提供获准偏好、skills 及其需要的文件，由盒外更新；主机保留生效策略检出，见[全局指令的提供方式](#全局指令的提供方式) |
+| 全局偏好和 skills | 只读挂 `~/.agents`、`~/.local/share/agent-policies`；Codex、Pi 又对 skills 加临时 overlay；[公共 specs][v1-common]、[Codex/Pi specs][v1-codex] | **已定：** 只提供获准偏好、skills 及其需要的文件，由盒外更新；主机保留生效策略检出，见[agent 策略的提供方式](#agent-策略的提供方式) |
 | 旧全局记忆 | `~/.llm-memory` 实际用 `share`，是可写挂载；注释却写只读，不能只按注释判断；[公共 specs][v1-common] | **已定：** 不默认搬入这条旧挂载。[reflection](../261122-reflection/reflection-design.md)已采用偏好、文档和 wiki 保存结论；确有共享数据需求再列授权 |
 | session 笔记 | 公共 specs 未列 `~/.local/state/agents/`；项目附加挂载另算；[公共 specs][v1-common] | **已定：** 此宿主目录可读写挂入，见[项目要求](README.md#目标)。它是共享数据，重建保留；删除盒子不能删除宿主原件，也不能把它宣称为每盒私有状态 |
 | Paseo 状态与附件 | 公共清单只读挂主机 `~/.cache/paseo-tmp`、`~/.paseo/uploads`，其他 Paseo 状态不提供；[公共 specs][v1-common] | **已定：** 每盒独立 daemon、`$PASEO_HOME` 和附件目录，保留会话、worktree、`server-id`，只给本盒 socket；connected hosts 的图片和文件路径在原型实测 |
@@ -70,10 +70,10 @@ coding agent 与它运行的任意脚本已经相互隔离。额度 key 的方�
 - 每盒独立的持久 HOME，同盒 session 共用；配置、信任、插件和状态跨重建保留，盒子
   专属数据随回收站恢复。它与长期盒子和同盒不设防一致，也减少逐工具维护持久文件清单。
 - HOME 沿用宿主路径，内容由盒内数据和获准挂载组成；不直接共享宿主 HOME 或所有认证
-  文件。首次配置、指令和凭据的接入清单见[家目录初始化](home-init-design.md)，正式磁盘
+  文件。首次配置、agent 策略和凭据的接入清单见[家目录初始化](home-init-design.md)，正式磁盘
   路径与真实凭据仍在接入时明确。
 
-### 全局指令的提供方式
+### agent 策略的提供方式
 
 - 只提供获准偏好、skills 及它们实际需要的文件；解析现有链接，保留工具使用的路径，
   由盒外更新，核对分发清单和链接完整性。
@@ -211,7 +211,7 @@ guix shell podman openssh python coreutils -- \
 主机复跑命令和输入版本见[主机实测记录](codex-home-host-measure-20261203.md#输入与执行)。
 正式接入仍需明确首次配置、登录与人信任项目和 hook 的流程；保存项目路径的信任不能
 替代精确 hook 内容的信任，hook 改动后须重新审阅。
-下一轮使用[家目录初始化入口](home-init-design.md#临时入口)提供明确选定的指令与初始
+下一轮使用[家目录初始化入口](home-init-design.md#临时入口)提供明确选定的 agent 策略与初始
 配置；该入口不写项目或 hook 信任，真实登录与人的首次信任仍按该设计另验。
 
 ## 参考

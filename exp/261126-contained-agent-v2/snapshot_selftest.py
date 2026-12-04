@@ -15,7 +15,7 @@ import traceback
 from unittest.mock import patch
 
 from home_init import enter, native, prepare
-from instruction_snapshots import current_generation, locked, prune, publish
+from agent_policy_snapshots import current_generation, locked, prune, publish
 
 
 def main():
@@ -86,7 +86,7 @@ def main():
 
             initialized = cli("cli-init", "init", "--repository", repository, "--preferences", first[1],
                 "--skill", f"approved-fixture={first[0]}", "--codex-config", seed,
-                "--instruction-snapshots", "--source-revision", "synthetic-one")
+                "--agent-policy-snapshots", "--source-revision", "synthetic-one")
             check("CLI creates the opt-in snapshot layout", initialized["status"] == "initialized"
                   and json.loads((state / "fixture.json").read_text())["format"] == 3)
             original = current_generation(state / "instructions")
@@ -126,7 +126,7 @@ def main():
                         check("pruning refuses a running fixture entry", True)
                     else:
                         check("pruning refuses a running fixture entry", False)
-                    published = cli("cli-update", "update-instructions", "--preferences", second[1],
+                    published = cli("cli-update", "update-agent-policy", "--preferences", second[1],
                         "--skill", f"approved-fixture={second[0]}",
                         "--source-revision", "synthetic-two")["generation"]
                     check("publisher selects the new generation", current_generation(state / "instructions") == published
@@ -158,7 +158,7 @@ def main():
                           not list(state.glob(".instruction-building-*")))
                 finally:
                     link.unlink()
-            with patch("instruction_snapshots.os.replace", side_effect=OSError("synthetic interrupted publication")):
+            with patch("agent_policy_snapshots.os.replace", side_effect=OSError("synthetic interrupted publication")):
                 refused("failure before current replacement retains the old generation", update)
             check("failed replacement removes the temporary current link",
                   not list((state / "instructions").glob(".current-*")))
@@ -187,7 +187,7 @@ def main():
             (abandoned / "partial").write_text("synthetic interrupted export\n")
             dangling = state / "instructions" / (".current-" + "b" * 32)
             dangling.symlink_to("versions/" + "c" * 32)
-            removed = cli("cli-prune", "prune-instructions")["removed"]
+            removed = cli("cli-prune", "prune-agent-policy")["removed"]
             check("stopped fixture pruning retains only the selected complete version", bool(removed)
                   and len(list((state / "instructions/versions").iterdir())) == 1)
             check("pruning removes abandoned partial export and pointer entries",
@@ -195,7 +195,7 @@ def main():
             checks.extend(worker(state, "rebuilt"))
             other = output / "other"
             prepare(other, [repository], preferences=second[1], skills=[("approved-fixture", second[0])],
-                    config=seed, instruction_snapshots=True)
+                    config=seed, agent_policy_snapshots=True)
             checks.extend(worker(other, "other"))
             legacy = output / "legacy"
             prepare(legacy, [repository])

@@ -35,13 +35,21 @@
 及内联 bearer token 等不能从 seed 导入。该限制控制导入字段，不证明人选的文件没有秘密。
 已有 HOME 再执行初始化会报错；配置升级不能通过再次导入 seed 完成。
 
-## 指令怎样提供
+## agent 策略怎样提供
+
+全局偏好和 skills 统称 **agent 策略（agent policy）**，包含 skill 所需的脚本、hook
+定义和资源；按本盒获准清单导出的完整文件版本称为 **agent 策略快照（agent policy
+snapshot）**，见[术语表](../../glossary.md)。它与盒外执行的盒子策略分开，不包含登录凭据。
 
 `STATE/instructions` 只包含显式选定的偏好和 skills，整体只读挂到
 `/run/box-instructions`，HOME 中的标准入口链接到这里。不挂来源仓库、源检出的父目录
 或整个宿主 `.agents`。选定 skill 内的相对/绝对内部链接转换后仍可解析，指向所选目录外
 的链接、断链和特殊文件会拒绝，失败初始化移除自己的半成品；`.git` 与 `__pycache__`
 不导出。正文里引用的外部文件仍须逐 skill 盘点，不能只靠链接检查声称依赖已经齐全。
+
+磁盘目录 `instructions`、锁文件 `instructions.lock`、暂存前缀 `.instruction-building-`
+和挂载路径 `/run/box-instructions` 保留原名，以兼容已有 HOME 的入口链接及中断后的清理。
+术语、模块与命令使用 agent policy；本轮不迁移持久路径或改写已有 HOME。
 
 默认临时布局把整个 `~/.agents/skills` 和 `~/.claude/skills` 链接到只读快照。
 新建时显式选择的[固定清单快照原型](#固定清单快照原型)改为可写目录内逐个链接，
@@ -59,7 +67,7 @@
 
 ## 正式接入提议
 
-先沿用已定的每盒持久 HOME、盒外分发获准指令、GitHub App 和专用 SSH agent，
+先沿用已定的每盒持久 HOME、盒外分发获准 agent 策略、GitHub App 和专用 SSH agent，
 把临时入口中仍由调用人手工准备的内容接到 `box-manager`。下面是设计提议，
 用于审阅接入边界；它不表示正式入口、来源批准检查或凭据服务已经可用。
 
@@ -90,7 +98,7 @@ hook 定义改变须重新审阅，见 OpenAI Docs 的 [Hooks](https://learn.cha
 初始化不从宿主或另一盒复制信任、登录和整份工具配置，MCP、权限和凭据 helper 等
 也不由 seed 自动继承。
 
-全局指令建议仍走既有来源同步流程：按
+agent 策略建议仍走既有来源同步流程：按
 [生效前检查](box-design.md#生效前检查)验证来源提交，再从该提交导出本盒获准文件。
 导出记录来源提交、文件清单和内容摘要，不带来源 Git 历史；重用现有导出检查，补查
 skill 正文引用的外部依赖。当前 `pylon-skills` 只有来源快进与宿主安装，批准检查和
@@ -104,12 +112,12 @@ skill 正文引用的外部依赖。当前 `pylon-skills` 只有来源快进与�
 授权缩小时须同步移除各快照中不再获准的内容；清理失败报告残留，不能只切换 `current`
 就宣称完成撤销。撤销仍受已打开文件描述符的限制。
 这一机制保证发布前快照完整，不保证执行中的脚本或分次读文件的进程始终看到同一版。
-旧 session 已加载的指令也不会自动消失；新 session、恢复和压缩后的加载分别留证据，
+旧 session 已加载的偏好和 skill 内容也不会自动消失；新 session、恢复和压缩后的加载分别留证据，
 需要重新读取配置的进程按工具实际行为处理，不为更新自动打断所有 session。
 
 用户可写设置的显式迁移建议单独执行：先停下会写同一文件的进程，备份、检查差异，
 再以临时文件和改名替换写入。遇到未知字段或本地改动不猜合并结果；失败恢复原文件。
-这与只读指令的快照更新分开，登录文件和数据库不进入通用配置迁移。
+这与只读 agent 策略的快照更新分开，登录文件和数据库不进入通用配置迁移。
 
 ### 盒内添加 skill 与临时软件
 
@@ -214,7 +222,7 @@ GitHub 安装、SSH 目标与登录会话验证。原始报告留在 git 外，�
 | 场景 | 要保留的证据 |
 |---|---|
 | 首次初始化与重建 | 只导入允许初值；盒内修改配置后重建保留；全新 HOME 由人确认信任，同盒重建与恢复保留；新项目路径与变更 hook 另验；未选宿主配置不可见 |
-| 指令更新与失败恢复 | 两个文件一起变更的快照发布、半成品不发布、坏链接拒绝、清理失败报告；下一次加载确实收到新内容，已有 HOME 和用户文件没有被覆盖 |
+| agent 策略更新与失败恢复 | 两个文件一起变更的快照发布、半成品不发布、坏链接拒绝、清理失败报告；下一次加载确实收到新内容，已有 HOME 和用户文件没有被覆盖 |
 | 本盒安装 skill 与软件 | 盒内新增 skill 并调用依赖程序，记录安装后刷新或重启要求；宿主更新不覆盖本地目录，同名冲突报告；重建后保留，另一盒不可见；临时 binary 的执行与卸载另验 |
 | Git 与 gh 选凭据 | 两个账号/安装及不同来源按仓库取正确身份，helper 与 gh 一致；区分上游 fetch 与 fork push；未知仓库、来源歧义、自报其他盒子、空授权均拒绝；写操作不因重试重复发生 |
 | 权限申请用途 | 没有开发仓库授权仍能提 issue，代码读取、push 和策略 PR 被拒；人的策略批准通过检查后才启用新增范围 |
@@ -256,7 +264,7 @@ Guix 客户端缓存先使用本盒持久 HOME 中的路径，不共享宿主整
 
 下面只保留会改变接入范围的选择；前文的流程均为建议，具体部署值在部署侧选择：
 
-- **指令发布方式。** A：先构造完整快照，再切换稳定挂载内的链接；B：在已挂载目录里
+- **agent 策略发布方式。** A：先构造完整快照，再切换稳定挂载内的链接；B：在已挂载目录里
   逐文件替换。建议 A，可避免把半成品作为新版本发布，代价是要管理旧快照的回收。
   B 的实现较少，但多文件更新中断时可能留下混合版本。已有 HOME 和信任保留的决定
   继续沿用；运行中加载与旧快照清理按上面的验证计划核对。
@@ -276,19 +284,19 @@ Guix 客户端缓存先使用本盒持久 HOME 中的路径，不共享宿主整
 ## 固定清单快照原型
 
 这是 `exp/` 中的有界接入实验，只验证同一导出清单内的内容更新。新建时加
-`--instruction-snapshots` 得到格式 3；不加仍为格式 2。`enter` 同时支持两者，
+`--agent-policy-snapshots` 得到格式 3；不加仍为格式 2。`enter` 同时支持两者，
 更新命令拒绝旧格式，避免改动已登录 HOME。以下使用全新的测试目录和明确选定的来源：
 
 ```sh
 python3 exp/261126-contained-agent-v2/home_init.py \
-  --state out/box-snapshots init --instruction-snapshots \
+  --state out/box-snapshots init --agent-policy-snapshots \
   --repository "$HOME/src/pylon" \
   --preferences out/selected-preferences.md \
   --skill workshop="$HOME/.agents/skills/workshop" \
   --source-revision selected-input-revision
 
 python3 exp/261126-contained-agent-v2/home_init.py \
-  --state out/box-snapshots update-instructions \
+  --state out/box-snapshots update-agent-policy \
   --preferences out/selected-preferences.md \
   --skill workshop="$HOME/.agents/skills/workshop" \
   --source-revision next-selected-input-revision
@@ -312,7 +320,7 @@ python3 exp/261126-contained-agent-v2/home_init.py \
 
 ```sh
 python3 exp/261126-contained-agent-v2/home_init.py \
-  --state out/box-snapshots prune-instructions
+  --state out/box-snapshots prune-agent-policy
 ```
 
 清理保留当前版本，移除旧版本、遗留 staging 和临时选择链接；入口运行中会拒绝。
@@ -387,7 +395,7 @@ guix shell podman openssh python coreutils git bubblewrap ripgrep findutils -- \
 修改分别提交、提 PR。临时入口直接使用这些 clone；正式 session 的 worktree 仍按
 [既有设计](box-design.md#文件怎么进盒子)交给盒内 Paseo，本轮不启动 Paseo。
 
-每次进入新建并清理自己的 rootfs 和 Podman storage/runroot，HOME 与指令快照留存。
+每次进入新建并清理自己的 rootfs 和 Podman storage/runroot，HOME 与 agent 策略快照留存。
 一次只允许一个入口进程；这不是同盒多 session 并发的验收。退出状态原样返回；
 `STATE/runs/entry-*/report.json` 记录运行和清理结果，清理失败同时写出临时目录。
 恢复这类 `/tmp/pylon-box-*` 遗留可使用原 HOME/SSH 实验的
@@ -472,7 +480,7 @@ pylon 的 hook 审阅和浏览器登录由人操作，不通过配置接口代�
 
 文件认证会使同用户脚本读到本盒 `auth.json`。去掉环境变量仍不满足 agent 自用 key 与
 脚本额度 key 的隔离要求；其通用机制继续待定。这一轮先取得首次使用的具体证据，
-再把配置、凭据和指令分发接入正式入口。
+再把配置、凭据和 agent 策略分发接入正式入口。
 
 ## 参考
 

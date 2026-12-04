@@ -67,9 +67,9 @@ def run(binary, phase, hidden, sketchpad, pylon):
     try:
         preferences.write_text("attempted box write")
     except OSError as error:
-        check("instruction mount rejects box writes", error.errno == errno.EROFS)
+        check("agent policy mount rejects box writes", error.errno == errno.EROFS)
     else:
-        check("instruction mount rejects box writes", False)
+        check("agent policy mount rejects box writes", False)
     index = subprocess.run([sys.executable, str(home / ".agents/skills/workshop/scripts/llm_wiki_index.py")],
                            cwd=pylon, text=True, capture_output=True, check=True)
     check("canonical workshop path runs the real index script", "llm-wiki index:" in index.stdout)
@@ -100,7 +100,7 @@ def run(binary, phase, hidden, sketchpad, pylon):
         skills = {row["name"]: row for row in data["skills"]}
         check("real Codex discovers only selected user skills", not data["errors"]
               and "workshop" in skills and "approved-fixture" in skills and "not-selected" not in skills)
-        check("real Codex sees current instruction snapshot", skills["approved-fixture"]["description"] == f"fixture {phase}")
+        check("real Codex sees current agent policy snapshot", skills["approved-fixture"]["description"] == f"fixture {phase}")
         check("init does not trust project hooks", client.hooks() == [])
     finally:
         client.close()

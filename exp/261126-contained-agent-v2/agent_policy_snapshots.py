@@ -1,4 +1,4 @@
-"""Fixed-selection instruction publishing experiment; no source approval checks."""
+"""Fixed-selection agent policy publishing experiment; no source approval checks."""
 
 from contextlib import contextmanager
 import fcntl
@@ -11,6 +11,7 @@ import shutil
 import uuid
 
 
+# Keep persisted paths compatible with HOME links created by the earlier prototype.
 MOUNT = Path("/run/box-instructions")
 
 
@@ -69,13 +70,13 @@ def locked(path):
         yield
 
 
-def build(instructions, skills, preferences, revision):
+def build(policy, skills, preferences, revision):
     """Only complete snapshots become candidates for current."""
     generation = uuid.uuid4().hex
-    versions = instructions / "versions"
-    # The stable instructions directory is already mounted into running entries.
+    versions = policy / "versions"
+    # The stable agent policy directory is already mounted into running entries.
     # Build beside it so even enumeration cannot expose a half-copied snapshot.
-    staging = instructions.parent / f".instruction-building-{generation}"
+    staging = policy.parent / f".instruction-building-{generation}"
     staging.mkdir()
     try:
         (staging / "skills").mkdir()
@@ -106,26 +107,26 @@ def build(instructions, skills, preferences, revision):
     return generation
 
 
-def select(instructions, generation):
-    temporary = instructions / f".current-{uuid.uuid4().hex}"
+def select(policy, generation):
+    temporary = policy / f".current-{uuid.uuid4().hex}"
     try:
         temporary.symlink_to(f"versions/{generation}")
-        os.replace(temporary, instructions / "current")
+        os.replace(temporary, policy / "current")
     finally:
         temporary.unlink(missing_ok=True)
 
 
 def initialize(state, skills, preferences, revision):
-    instructions = state / "instructions"
-    (instructions / "versions").mkdir(parents=True)
+    policy = state / "instructions"
+    (policy / "versions").mkdir(parents=True)
     (state / "instructions.lock").touch(mode=0o600)
-    generation = build(instructions, skills, preferences, revision)
+    generation = build(policy, skills, preferences, revision)
     home = state / "home"
     for directory in (".agents/skills", ".claude/skills"):
         (home / directory).mkdir(mode=0o700)
     for path, target in entries(skills, preferences is not None).items():
         (home / path).symlink_to(target)
-    select(instructions, generation)
+    select(policy, generation)
 
 
 def metadata(state):
@@ -133,15 +134,15 @@ def metadata(state):
         raise ValueError("expected this user's private fixture directory")
     data = json.loads((state / "fixture.json").read_text())
     if data["format"] != 3:
-        raise ValueError("snapshot operations require a new init --instruction-snapshots state; existing data is preserved")
+        raise ValueError("snapshot operations require a new init --agent-policy-snapshots state; existing data is preserved")
     return data
 
 
-def current_generation(instructions):
-    target = os.readlink(instructions / "current")
+def current_generation(policy):
+    target = os.readlink(policy / "current")
     if not re.fullmatch(r"versions/[0-9a-f]{32}", target):
         raise ValueError("unexpected current snapshot target")
-    if not (instructions / target).is_dir():
+    if not (policy / target).is_dir():
         raise ValueError("current snapshot is missing")
     return Path(target).name
 

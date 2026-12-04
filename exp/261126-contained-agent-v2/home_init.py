@@ -1,7 +1,7 @@
 """Prepare an explicit first-use HOME and enter it through the disposable fixture.
 
 This is project working material, not box-manager. Each entry gets a new rootfs;
-only STATE/home and the explicitly selected instruction snapshot survive.
+only STATE/home and the explicitly selected agent policy snapshot survive.
 """
 
 import argparse
@@ -18,7 +18,7 @@ import tempfile
 import tomllib
 from urllib.parse import urlsplit
 
-from instruction_snapshots import copy_skill, selected_skills
+from agent_policy_snapshots import copy_skill, selected_skills
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "home-ssh-box_20261203"))
 from run import Probe
@@ -86,7 +86,7 @@ def home_path(path):
 
 
 def prepare(state, repositories, *, preferences=None, skills=(), config=None,
-            instruction_snapshots=False, source_revision="unverified"):
+            agent_policy_snapshots=False, source_revision="unverified"):
     seed = config_seed(config)
     owner_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
     targets = [home_path(path) for path in repositories]
@@ -109,16 +109,16 @@ def prepare(state, repositories, *, preferences=None, skills=(), config=None,
             (home / relative).mkdir(mode=0o700, parents=True, exist_ok=True)
         (home / ".codex/config.toml").write_text(seed)
         (home / ".codex/config.toml").chmod(0o600)
-        if instruction_snapshots:
-            from instruction_snapshots import initialize
+        if agent_policy_snapshots:
+            from agent_policy_snapshots import initialize
             initialize(state, selected, preferences, source_revision)
         else:
-            instructions = state / "instructions"
-            (instructions / "skills").mkdir(parents=True)
+            policy = state / "instructions"
+            (policy / "skills").mkdir(parents=True)
             for name, source in selected.items():
-                copy_skill(source, instructions / "skills" / name)
+                copy_skill(source, policy / "skills" / name)
             if preferences:
-                shutil.copyfile(preferences.resolve(strict=True), instructions / "preferences.md")
+                shutil.copyfile(preferences.resolve(strict=True), policy / "preferences.md")
                 for relative in (".codex/AGENTS.md", ".claude/CLAUDE.md"):
                     (home / relative).symlink_to("/run/box-instructions/preferences.md")
             for relative in (".agents/skills", ".claude/skills"):
@@ -151,7 +151,7 @@ def prepare(state, repositories, *, preferences=None, skills=(), config=None,
                 run_git("-C", destination, "remote", "set-url", "origin", url)
             else:
                 run_git("-C", destination, "remote", "remove", "origin")
-        (state / "fixture.json").write_text(json.dumps({"format": 3 if instruction_snapshots else 2,
+        (state / "fixture.json").write_text(json.dumps({"format": 3 if agent_policy_snapshots else 2,
             "repositories": list(map(str, targets)),
             "skills": sorted(selected), "preferences": bool(preferences)}) + "\n")
         (state / "runs").mkdir(mode=0o700)
@@ -289,14 +289,14 @@ def main():
     init.add_argument("--preferences", type=Path)
     init.add_argument("--skill", action="append", default=[], metavar="NAME=DIRECTORY")
     init.add_argument("--codex-config", type=Path)
-    init.add_argument("--instruction-snapshots", action="store_true",
+    init.add_argument("--agent-policy-snapshots", action="store_true",
                       help="opt into fixed-selection snapshots and writable skills directories")
     init.add_argument("--source-revision", default="unverified", help="provenance label; no approval check")
-    update = commands.add_parser("update-instructions", help="publish a complete snapshot of the same exports")
+    update = commands.add_parser("update-agent-policy", help="publish a complete snapshot of the same exports")
     update.add_argument("--preferences", type=Path)
     update.add_argument("--skill", action="append", default=[], metavar="NAME=DIRECTORY")
     update.add_argument("--source-revision", default="unverified")
-    commands.add_parser("prune-instructions", help="remove old snapshots while no fixture entry is running")
+    commands.add_parser("prune-agent-policy", help="remove old snapshots while no fixture entry is running")
     run = commands.add_parser("enter")
     run.add_argument("--backend", choices=("bwrap", "podman"), required=True)
     run.add_argument("--codex", type=Path, required=True)
@@ -314,7 +314,7 @@ def main():
     args = parser.parse_args()
     state = args.state.resolve()
     try:
-        if args.action in ("init", "update-instructions"):
+        if args.action in ("init", "update-agent-policy"):
             skills = []
             for value in args.skill:
                 name, separator, path = value.partition("=")
@@ -323,15 +323,15 @@ def main():
                 skills.append((name, Path(path)))
             if args.action == "init":
                 prepare(state, args.repository, preferences=args.preferences, skills=skills, config=args.codex_config,
-                        instruction_snapshots=args.instruction_snapshots, source_revision=args.source_revision)
+                        agent_policy_snapshots=args.agent_policy_snapshots, source_revision=args.source_revision)
                 print(json.dumps({"state": str(state), "status": "initialized"}))
             else:
-                from instruction_snapshots import publish
+                from agent_policy_snapshots import publish
                 generation = publish(state, skills, args.preferences, args.source_revision)
                 print(json.dumps({"state": str(state), "status": "published", "generation": generation}))
             return 0
-        if args.action == "prune-instructions":
-            from instruction_snapshots import prune
+        if args.action == "prune-agent-policy":
+            from agent_policy_snapshots import prune
             print(json.dumps({"state": str(state), "status": "pruned", "removed": prune(state)}))
             return 0
         if args.action == "check-network":
