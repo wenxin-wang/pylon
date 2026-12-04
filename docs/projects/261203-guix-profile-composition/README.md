@@ -59,10 +59,10 @@ System/Home、桌面环境或验证 NVIDIA transformation。
 
 ## 待定
 
-- **自动启动接入。** A：System Shepherd 以目标用户运行 profile 的入口，不要求登录，
-  需要一次宿主配置变更；B：先手动启动，没有宿主服务改动，但重启后需要人操作。
-  建议先完成手动路径，再以最小宿主改动验证 A；若需要带入已有用户的 Home/broker 等整套
-  依赖就保留 B。用户 Shepherd 仍可用于以后已有登录会话的用例。
+- **跨主机的服务归属。** 人不希望同一个服务在交互主机随用户 Shepherd 启动、在其他
+  主机又由 System Shepherd 启动；统一的用户 Shepherd 常驻机制、桌面登录与退出的
+  配合留待以后讨论。常驻用户 Shepherd、交互桌面只锁屏而不登出是人提出的候选，
+  尚未选定。本轮只验证独立服务账号的 System Shepherd 接入，不推广到交互主机。
 
 ## 决定
 
@@ -78,6 +78,8 @@ System/Home、桌面环境或验证 NVIDIA transformation。
 - 12/04：本轮先移除 Paseo 配置模板和启动时初始化配置的逻辑，配置管理另行设计；
   临时检查使用测试脚本自己准备的配置。
 - 12/04：目标用户连接可用后，先继续真实 session 验收，再加入 agent-browser 浏览器工作流。
+- 12/04：首例的独立服务账号不会用于交互主机，人授权以 System Shepherd 接入开机启动；
+  软件仍通过独立 Home 管理。跨主机统一服务归属和桌面会话的取舍留待以后讨论。
 
 ## 文档
 
@@ -86,6 +88,7 @@ System/Home、桌面环境或验证 NVIDIA transformation。
 - [codex-paseo-design](codex-paseo-design.md)：精简 Home 首例的软件、启动与验证方案。
 - [prototype-guide](prototype-guide.md)：构建并在临时 HOME 检查原型，不激活用户环境。
 - [target-user-guide](target-user-guide.md)：目标用户的部署、真实 session、重启与后续更新回滚验收步骤。
+- [system-start-guide](system-start-guide.md)：独立服务账号由系统 Shepherd 接管启动与维护。
 - [browser-guide](browser-guide.md)：可选浏览器 Home、独立任务、登录快照和 dashboard。
 
 原型工作目录：[exp/261203-guix-profile-composition](../../../exp/261203-guix-profile-composition/)。
