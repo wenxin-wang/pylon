@@ -178,7 +178,8 @@ workspace、终端、文件和 diff，创建 agent 尚未验证；正式实现�
    按所有者区分首次初值、盒内状态和盒外指令；Git helper 与 gh 逐次按仓库取凭据，
    SSH 和 Codex 沿用专用 agent 与本盒登录的方向；列出失败、续期、撤销和并发验证。
    缓存建议首例为 pylon 锁定的精简 Home 构建，对比两 session、两 worktree 的派生、
-   实际复用与耗时，另核对重建和 GC root。新流程是提议，尚未实现或取得新运行证据。
+   实际复用与耗时，另核对重建和 GC root。设计见
+   [#74](https://github.com/wenxin-wang/pylon/pull/74)；新流程是提议，尚未实现或取得新运行证据。
    下一项：确认[实现前的选择](home-init-design.md#实现前需确定的选择)，再做有界接入
    实验；真实安装、SSH 目标、署名与公开贡献盒子清单由人选择。token 刷新另验，
    不用读取登录文件替代；默认阈值和 turn 中途自动压缩未由本轮覆盖。
