@@ -1,8 +1,8 @@
 # guix-profile-composition 进度
 
-状态：进行中：包模块已按 guix-packages / operate 登记；Codex 0.174.0、Paseo 0.19.1
-及配对环境的构建与临时 HOME 检查通过。已移除 Paseo 配置初始化，配置管理另行设计；
-下一步准备目标用户部署。
+状态：等待人完成[目标用户独立登录和客户端连接](target-user-guide.md#单独登录并手动启动)。
+Codex 0.174.0、Paseo 0.19.1 的精简 Home 已独立部署，手动 daemon、provider 和
+独立 TLS relay 客户端检查通过；真实 session、重启后状态保留与更新回滚仍待验收。
 
 当前结果：[新用户的裸运行 agent 环境](README.md#近期新用户的裸运行-agent-环境)。
 
@@ -60,9 +60,22 @@
    在未修改包与 Home 输入的情况下重跑锁定原型检查，报告为 `passed`，Home 为
    `/gnu/store/5cbsqm4vznchvyn6nsl68w6qvnc44s74-home`；确认 CLI 为 Codex 0.174.0、
    Paseo 0.19.1，provider、运行依赖、配置保留和 SIGTERM 退出检查继续通过。
-   指南命令已对照锁定 Guix Home 及已构建软件的 `--help`，未执行 Home 激活、登录、
-   配对或真实 agent turn。人已确定本机作实验、部署到目标主机；下一步由部署侧
-   准备新账号及 SSH 访问，再以目标用户部署并验收，具体部署参数不进入公开记录。
+   指南命令已对照锁定 Guix Home 及已构建软件的 `--help`，见 PR
+   [#70](https://github.com/wenxin-wang/pylon/pull/70)。
+   同日目标账号和 SSH 就绪后，以普通用户从 `635c218` 和同一锁文件完成独立
+   `home build`、`home reconfigure`；Home 为第 1 代，与上述本机产物路径一致，
+   两个 CLI 版本也一致。首次 channel 获取的 Git 索引耗时较长，复用本机已有的
+   公开源码 Git 缓存后继续执行；Guix、Nonguix 的提交签名校验正常通过，未关闭认证。
+   channel 环境准备好后，Home 构建（含已配置 substitutes 的查询与下载）109 秒，
+   激活 6 秒；计时使用已有缓存和 substitutes，首次 channel 环境准备另计。
+   手动启动前登记运行代际的额外 GC root；daemon 使用独立 loopback 监听，Codex
+   provider 解析到所选 Home 的程序，`ps`、`unshare`、`findmnt` 均从该 profile
+   解析并成功执行。部署侧单独准备可变应用配置，启动前后配置字节一致；状态目录
+   权限为 0700、配置为 0600。一个使用独立客户端状态的 CLI 通过指定的 TLS relay
+   读到了该 daemon。既有用户的 Paseo PID、启动时间与监听仍在；目标主机的操作
+   只涉及该用户的 Home。端点、身份、配对材料和完整日志只留在部署侧。
+   专用空 Git 验收仓库已创建；尚未取得独立登录、图形客户端配对和真实 agent turn
+   的证据。
 5. 验证宿主接入：优先试 System Shepherd 以目标用户执行稳定启动路径，不引用
    Home 或软件的派生；验证无登录启动、停止和 Home 尚未部署时的错误。若不方便，
    说明原因并交付手动路径。只用一个 Shepherd 管理 Paseo，记录是否触发了无关包
@@ -72,5 +85,5 @@
    reconfigure，分别记录操作范围和耗时，不预设加速幅度。
    对照近期验收汇总证据，把可复用约定交给 v2；其他服务的推广另定阶段。
 
-本地原型验证不代表目标用户已可用。尚未创建目标账号或激活该 Home，没有客户端
-配对、真实 Codex 编辑、无登录启动、更新与回滚的实机证据；近期结果尚未达到。
+目标 Home 已部署，daemon 与独立 relay CLI 客户端可用。尚无图形客户端配对、真实
+Codex 编辑、重启后会话保留、无登录启动、更新与回滚的实机证据；近期结果尚未达到。
