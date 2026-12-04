@@ -26,7 +26,8 @@ Codex 自身的权限检查不因去掉额外容器封装而关闭。
 共享库、包内解释器和 helper 由对应包定义携带，不逐项抄进 Home 的包列表。
 首例使用 pylon 的 `(pylon packages llm)`，Codex 和 Paseo 的版本、来源和构建方式
 都在本仓库维护，不 import uraj 的模块，也不继承 PantherX 或 Shikanox 的包。
-Codex 带有匹配版本的 Code Mode helper，Paseo CLI 使用包内的 Electron，不另装 Node。
+Codex 带有匹配版本的 Code Mode helper，并传播 workspace sandbox 运行时需要的
+`bubblewrap`；Paseo CLI 使用包内的 Electron，不另装 Node。
 Paseo 的 terminal worker 需要 `ps`，桌面 sandbox probe 需要 `unshare`、`findmnt`，
 由包定义的 `procps`、`util-linux` 传播依赖通过所选 profile 的 PATH 提供；Home
 直接选择该包，不再另写继承包修补这个运行依赖。

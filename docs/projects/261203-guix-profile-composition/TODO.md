@@ -1,8 +1,9 @@
 # guix-profile-composition 进度
 
-状态：等待人完成[目标用户独立登录和客户端连接](target-user-guide.md#单独登录并手动启动)。
-Codex 0.174.0、Paseo 0.19.1 的精简 Home 已独立部署，手动 daemon、provider 和
-独立 TLS relay 客户端检查通过；真实 session、重启后状态保留与更新回滚仍待验收。
+状态：进行中。
+目标用户已独立登录，人已报告客户端可用；真实编辑、命令执行和 Paseo 重启后的
+原会话续写通过。实测补齐 Codex 的 `bubblewrap` 依赖，默认 workspace sandbox
+执行通过；继续验证独立维护，并按人要求加入可选浏览器环境。
 
 当前结果：[新用户的裸运行 agent 环境](README.md#近期新用户的裸运行-agent-环境)。
 
@@ -50,7 +51,7 @@ Codex 0.174.0、Paseo 0.19.1 的精简 Home 已独立部署，手动 daemon、pr
    本代际 profile 解析并成功执行；构建产物保留上游 `unshare`、`findmnt` 调用。
    Codex provider、terminal worker、配置保留及 SIGTERM 退出检查继续通过；GUI
    sandbox 的实际行为仍未验证。复现见[原型用法](prototype-guide.md)。
-4. 跑通目标用户：在部署侧准备普通账号和专属 HOME，独立部署该 Home，手动启动 Paseo，
+4. ~~跑通目标用户。~~ 在部署侧准备普通账号和专属 HOME，独立部署该 Home，手动启动 Paseo，
    单独完成配对和 Codex 登录，取得真实 session 与重启后状态保留的证据。公开记录
    只写可复用结论，不带入主机配置或身份材料。
    部署前步骤已整理为[目标用户部署与验收](target-user-guide.md)。12/04 复核 #67
@@ -74,8 +75,19 @@ Codex 0.174.0、Paseo 0.19.1 的精简 Home 已独立部署，手动 daemon、pr
    权限为 0700、配置为 0600。一个使用独立客户端状态的 CLI 通过指定的 TLS relay
    读到了该 daemon。既有用户的 Paseo PID、启动时间与监听仍在；目标主机的操作
    只涉及该用户的 Home。端点、身份、配对材料和完整日志只留在部署侧。
-   专用空 Git 验收仓库已创建；尚未取得独立登录、图形客户端配对和真实 agent turn
-   的证据。
+   同日人完成目标用户独立登录并报告客户端可用。通过 Paseo CLI 在专用空 Git 仓库
+   创建真实 Codex session，写入 `hello-pylon` 加换行，实际执行 `cat`、
+   `git status --short` 和 `codex --version`；核对文件字节和工具退出码。Paseo 重启后
+   在原 session 追加 `continued`，文件、登录和会话保留。
+   首次命令因缺少 `bubblewrap` 经单次审批在 sandbox 外执行，不能据此断言默认
+   sandbox 可用。已把 `bubblewrap` 声明为 Codex 的传播依赖，锁定 Home 构建及
+   原型运行检查通过，新增 `bwrap` 路径和版本检查；产物为
+   `/gnu/store/gsw6im9cf5hw2gfg5p0kxi0fhjbqvr5m-home`。以目标用户激活后，先给独立
+   验收 turn 显式选择新 profile PATH，成功在默认 workspace sandbox 写入并读取
+   `sandbox.txt`、执行 `bwrap --version`，没有审批或提权。等其他 session 空闲后
+   完整停止并通过新入口启动 Paseo；provider 指向新代际，身份、配置和登录文件的
+   SHA-256 一致，原会话再次在默认 sandbox 读取验收文件并执行 `bwrap --version`。
+   完整工具记录和身份材料仅留部署侧，见 PR [#70](https://github.com/wenxin-wang/pylon/pull/70)。
 5. 验证宿主接入：优先试 System Shepherd 以目标用户执行稳定启动路径，不引用
    Home 或软件的派生；验证无登录启动、停止和 Home 尚未部署时的错误。若不方便，
    说明原因并交付手动路径。只用一个 Shepherd 管理 Paseo，记录是否触发了无关包
@@ -85,5 +97,5 @@ Codex 0.174.0、Paseo 0.19.1 的精简 Home 已独立部署，手动 daemon、pr
    reconfigure，分别记录操作范围和耗时，不预设加速幅度。
    对照近期验收汇总证据，把可复用约定交给 v2；其他服务的推广另定阶段。
 
-目标 Home 已部署，daemon 与独立 relay CLI 客户端可用。尚无图形客户端配对、真实
-Codex 编辑、重启后会话保留、无登录启动、更新与回滚的实机证据；近期结果尚未达到。
+目标 Home、真实 Codex 操作和重启后续接已通过；图形客户端可用由人报告，未自动化
+操作图形客户端。宿主自动启动和完整更新回滚仍待处理，近期结果尚未达到。

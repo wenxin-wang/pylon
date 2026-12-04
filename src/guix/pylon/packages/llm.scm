@@ -3,6 +3,7 @@
 
 (define-module (pylon packages llm)
   #:use-module (gnu packages linux)
+  #:use-module (gnu packages virtualization)
   #:use-module (guix build-system copy)
   #:use-module (guix download)
   #:use-module (guix gexp)
@@ -56,6 +57,8 @@
                 (install-file host bin)
                 (rename-file (string-append bin "/" host)
                              (string-append bin "/codex-code-mode-host"))))))))
+    ;; The Linux workspace sandbox invokes bwrap through the runtime PATH.
+    (propagated-inputs (list bubblewrap))
     (home-page "https://github.com/openai/codex")
     (synopsis "Command-line coding agent")
     (description

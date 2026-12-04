@@ -26,7 +26,8 @@ guix time-machine -C env/guix/channels-lock.scm -- build -L src/guix \
 `codex`、`paseo`，求值时加 `-L src/guix`。当前只支持 x86_64-linux，Pylon 尚未
 声明为供其他 channel 自动加载的正式 Guix channel。
 
-Codex 固定官方静态发行包与匹配的 Code Mode helper；Paseo 重打包官方 deb。
+Codex 固定官方静态发行包与匹配的 Code Mode helper，并传播 Linux workspace sandbox
+需要通过 PATH 调用的 `bubblewrap`；Paseo 重打包官方 deb。
 Nonguix 提供 Chromium 二进制构建系统，Pylon helper 保留同目录动态库的查找路径，
 避免把包内部的 `LD_LIBRARY_PATH`、PATH 前缀传给 agent 子进程。Paseo 通过传播依赖
 提供运行命令：`procps` 提供 terminal worker 使用的 `ps`，`util-linux` 提供桌面
