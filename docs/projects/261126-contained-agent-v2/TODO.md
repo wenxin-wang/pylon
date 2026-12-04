@@ -150,10 +150,17 @@ workspace、终端、文件和 diff，创建 agent 尚未验证；正式实现�
    项目信任和 session，两个 clone 均无工作区改动。会话发现入口未暴露 `bwrap`、`rg`
    和 `find`，已补已安装原生工具的 PATH；新增两代真实 Codex 命令沙箱正反例后，
    63 项离线 namespace 检查通过。新版 63 项和命令沙箱仍待主机 Podman 实测。
-   下一项：人在 pylon TUI 审阅项目路径和 `/hooks` 的索引 hook，退出后新开 session
-   核对索引和只读模型任务，再分别核对两仓库的 TUI resume。
-   pylon 首次信任、正式配置与凭据投放、自动压缩、加密 key 解锁、嵌套 Podman 和网络
-   限制仍未验证；不把本地固定模型的结果记为这些项目的完成证据。
+   [pylon TUI 主机实测](pylon-tui-host-measure-20261204.md)：人完成项目与 hook 首次
+   信任，新会话实际收到索引并完成只读模型 turn；下一代 rootfs 的 TUI 恢复同一
+   thread 和历史，三次主机运行退出 0、清理通过。另一次离线 rootfs 确认登录、两仓库
+   信任、hook 信任与 session 均保留，两个 clone 无工作区改动。不过工具调用仍因
+   `/proc` 挂载失败而需要额外审批；本地六次对照确认外层 `/proc` 子挂载能触发相同
+   错误。没有放宽外层容器边界，新版 63 项仍不能算作主机验证通过。
+   本轮首次使用工作见 [#69](https://github.com/wenxin-wang/pylon/pull/69)。
+   下一项：修复现有边界下的命令沙箱兼容性，补 63 项主机 Podman 检查和真实工具
+   turn；再核对 sketchpad 的 TUI resume、恢复后新 turn 的索引及真实自动压缩。
+   正式配置与凭据投放、加密 key 解锁、嵌套 Podman 和网络限制仍未验证；不把本地
+   固定模型的结果记为这些项目的完成证据。
    一并讨论[同盒内不同 session 怎样复用构建缓存](README.md#待定)，用真实构建验证效果。
 3. agent 进盒子：按路线 C 在盒子里起 agent。必验项见
    [box-design 的“实测和第 3 步的验收”](box-design.md#实测和第-3-步的验收)，包括直接监听

@@ -93,6 +93,11 @@ Codex ELF，不接受人的宿主包装脚本。以下路径是本次验证的 0
 所选路径记在 entry 报告的 `entry_tools` 中。缺少 `bwrap` 时，登录和 TUI 仍可能启动，
 但模型执行沙箱命令会失败，不能只凭 TUI 能启动判定可用。
 
+原生工具齐全后，主机 Podman 内仍实际出现 `Can't mount proc on /proc`，只读任务
+需要额外审批；外层 `/proc` 子挂载可在本地触发同一故障，见
+[pylon TUI 实测](pylon-tui-host-measure-20261204.md)。这项兼容性仍待修复，不能把
+bwrap 后端的检查结果当作主机 Podman 的命令沙箱可用证明。
+
 ```sh
 box_test_codex=/gnu/store/vhjy7nhr00h8pvkmixyfizdss0rf9w8h-codex-0.163.0/bin/codex
 

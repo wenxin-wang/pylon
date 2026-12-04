@@ -267,6 +267,8 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   登录后的退出与清理核对，以及新建离线 rootfs 的登录状态读取；TUI 信任与模型调用另验。
 - [首次 TUI 与命令沙箱工具实测](first-tui-host-measure-20261204.md)：真实模型会话、
   项目信任保留，以及补齐命令沙箱和查找工具后的离线回归；pylon hook 与 resume 另验。
+- [pylon TUI 主机实测](pylon-tui-host-measure-20261204.md)：项目与 hook 首次信任、
+  真实索引注入、会话恢复和清理；另记录 Podman 内命令沙箱的 `/proc` 故障与本地对照。
 - [同盒多仓库主机实测](home-layout-host-measure-20261204.md)：sketchpad 与 pylon 两仓库
   沿用宿主路径、修改跨重建和宿主来源独立等 59 项离线检查及清理；链接 namespace 记录。
 - [家目录初始化主机实测](home-init-host-measure-20261204.md)：此前单仓库版本在
