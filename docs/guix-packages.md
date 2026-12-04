@@ -6,11 +6,13 @@
 和 Guix/Nonguix channel 提交；包可独立构建，更新附相应运行检查与限制。软件包
 自身需要的运行依赖由包定义携带，使用方选择软件与需要的工具。
 
-范围是 `src/guix/pylon/packages/` 的包与 helper、`env/guix/channels-lock.scm`
+范围是 `src/guix/pylon/packages/` 的包与 helper、随浏览器包交付的
+`src/python/pylon/browser_profile.py`，以及 `env/guix/channels-lock.scm`
 的构建环境。包运行时的账号、凭据、联网、服务和应用状态由使用方负责；主机
 System/Home 部署与服务接入仍在相应项目推进。
 
-级别：能管（operate）。本领域的操作范围是包的获取、构建、更新与重建旧版本。
+级别：能管（operate）。本领域维护包的获取、构建、更新、重建旧版本及附带的浏览器
+运行工具；部署选择和凭据仍由使用方管理。
 
 ## 构建与使用
 
@@ -35,11 +37,29 @@ sandbox probe 使用的 `unshare`、`findmnt`；不逐处改写上游脚本的�
 需将所选 profile 的 `bin` 加入 PATH，Home 入口会明确设置；直接执行 store 中的
 Paseo 入口仍需调用者准备 PATH。新增命令依赖按包声明。
 
+可选浏览器包位于 `(pylon packages browser)`：`agent-browser` 固定上游 0.45.0
+静态发行包和对应 skills；`browser-profile` 包含本仓库维护的
+`src/python/pylon/browser_profile.py`、私有 Cage/Wayland 显示入口和字体配置。
+Chromium 156.0.8078.47、Cage 0.3.1、Mesa 26.2.6 和字体版本随同一 channel
+锁文件固定。独立构建：
+
+```sh
+guix time-machine -C env/guix/channels-lock.scm -- build -L src/guix \
+  -e '(@ (pylon packages browser) agent-browser)' \
+  -e '(@ (pylon packages browser) browser-profile)'
+```
+
+包本身不启动浏览器或发布登录。可选 Home、登录快照和 dashboard 的运行步骤见
+[浏览器用法](projects/261203-guix-profile-composition/browser-guide.md)。
+
 ## 更新与检查
 
 改动包版本时同步所有来源哈希；Codex 主程序和 Code Mode helper 一起更新。
 更换 Guix/Nonguix 提交时更新锁文件，并在锁定环境重新构建、运行使用方检查。
 Paseo 更新需覆盖 CLI、provider 发现和 terminal worker；桌面 GUI 的验证单独记录。
+浏览器更新需保留 `agent-browser skills get core` 的版本配套、dashboard 清理启动
+默认值的修复，以及实际页面、截图、WebGL、dashboard 画面流和任务清理检查；
+仅有 HTTP 成功或 session 列表不能证明 dashboard 能显示页面。
 
 可用 [guix-pull-ready](https://github.com/whhone/guix-pull-ready) 选择 Guix/Nonguix
 配对候选，再用完整 Home 或 manifest 查看构建计划并实际构建。它会跳过 CI 未收录的
@@ -53,10 +73,16 @@ Paseo 更新需覆盖 CLI、provider 发现和 terminal worker；桌面 GUI 的�
 - **权限与写入。** Guile 模块以调用者身份求值，实际构建由已有 Guix daemon 处理，
   需要当前用户能访问 daemon。daemon 管理 store 和构建目录，调用者会更新自己的
   Guix channel/编译缓存；命令本身不需要 sudo。当前包定义与 helper 只生成软件产物，
-  没有账号创建、Home 激活、宿主配置写入或服务启停入口。
+  没有账号创建、Home 激活或宿主配置写入入口。随包安装的 `browser-profile`
+  在被调用时以当前用户运行浏览器、管理任务和登录快照；不会在构建时启动它们。
 - **数据与秘密。** 包输入是公开源代码或发行包、哈希与构建声明；store 内容可被本机
   其他用户读取，凭据和个人配置不能作为输入。Guix 保存构建日志，项目检查脚本另将
   日志与结果留在指定输出目录；使用方运行软件时产生的身份和应用数据由使用方管理。
+- **浏览器运行。** `browser-profile` 默认写 `~/.local/state/agent-browser`，任务副本
+  可能包含登录 cookies，普通用户进程之间没有额外隔离；`finish` 关闭浏览器并删除
+  该任务，快照不随任务变更。人执行 `login`/`publish` 管理持久身份。浏览器可联网，
+  私有显示按可用设备使用 GPU 或软件渲染；dashboard 按需监听 loopback，不能公开
+  代理。停止 dashboard 不停止任务浏览器。具体操作与清理见上面的浏览器用法。
 - **构建下载。** Guix 获取锁定的 Guix/Nonguix Git 提交、官方发行包及 daemon 已配置
   的 substitutes。这里记录的是下载来源、认证和内容校验，不涉及主机网络配置、
   端口监听或服务联网规则。下载失败时保留错误，恢复网络后重试同一锁定命令；版本或

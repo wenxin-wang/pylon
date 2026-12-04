@@ -34,6 +34,10 @@ Paseo 的 terminal worker 需要 `ps`，桌面 sandbox probe 需要 `unshare`、
 其他开发工具按真实任务增加；旧环境的 broker、凭据代理和进程工具不自动成为本例
 的依赖。
 
+可选 `browser-home.scm` 复用这个 Home，增加 agent-browser、管理任务和登录快照的
+`browser-profile`、私有显示及运行 skill；原精简 Home 不带入浏览器闭包。版本固定、
+使用与数据边界见[浏览器用法](browser-guide.md)。这项扩展不为普通用户增加容器隔离。
+
 Home 从没有个人配置的 HOME 开始部署，运行后会产生应用自己的状态。Paseo 身份、
 可变配置和会话，以及 Codex 登录，由该用户单独持有；Home 不把这些材料导入 store。
 应用会写的配置文件保持可写，不用只读 store 链接替代整个可变配置文件。

@@ -99,3 +99,11 @@
 | Guix profile（profile） | 一组 Guix 软件包组成的环境，有独立的代际和回滚入口；提供软件和搜索路径，本身不启动服务，也不提供进程或权限隔离 |
 | Guix Home | 声明和部署一个用户的软件 profile、环境变量、配置文件和用户服务的 Guix 工具；可以独立部署，也可以嵌入 Guix System |
 | 环境组合（environment composition） | 用 Guix profile、程序启动入口和宿主配置组合出可运行的环境；profile 可以由 Guix Home 管理或单独安装，按实际更新范围划分部署单位 |
+
+## 浏览器
+
+| 术语 | 含义 |
+|---|---|
+| agent-browser | 通过 Chromium DevTools 协议操作网页、提供页面快照和交互 dashboard 的上游 CLI |
+| browser-profile | 管理浏览器登录身份、登录快照和独立任务副本的 Python 工具；本例的 Guix 包还提供 Chromium 私有显示入口 |
+| 浏览器登录快照（browser login snapshot） | 人将浏览器身份发布后得到的副本；新任务从它复制 profile，任务里的变更不回写快照 |

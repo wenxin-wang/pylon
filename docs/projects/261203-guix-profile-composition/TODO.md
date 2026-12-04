@@ -1,9 +1,11 @@
 # guix-profile-composition 进度
 
 状态：进行中。
-目标用户已独立登录，人已报告客户端可用；真实编辑、命令执行和 Paseo 重启后的
-原会话续写通过。实测补齐 Codex 的 `bubblewrap` 依赖，默认 workspace sandbox
-执行通过；继续验证独立维护，并按人要求加入可选浏览器环境。
+目标用户已独立登录，人已报告客户端可用；真实编辑、命令执行、Paseo 重启和
+Home 回滚后的原会话续接通过。默认 workspace sandbox 运行依赖已补齐；可选浏览器
+Home 已更新到 agent-browser 0.45.0，目标机页面、截图、GPU、dashboard 真实帧和
+任务清理通过；人已报告客户端使用可用，多余 GC root 已清理，旧验收材料已归档。
+宿主自动启动待定。
 
 当前结果：[新用户的裸运行 agent 环境](README.md#近期新用户的裸运行-agent-环境)。
 
@@ -96,6 +98,73 @@
    GC 保留、状态不被回滚及现有服务不受影响；验证无需 system 或其他用户环境的
    reconfigure，分别记录操作范围和耗时，不预设加速幅度。
    对照近期验收汇总证据，把可复用约定交给 v2；其他服务的推广另定阶段。
+   12/04 按人要求加入可选浏览器 Home，作为不同软件闭包的实机更新用例，见 PR
+   [#71](https://github.com/wenxin-wang/pylon/pull/71)。
+   agent-browser 0.38.2 的包、`browser-profile` Python 工具、私有显示与字体配置及
+   生命周期测试，迁自公开 uraj `1e434fd433fb872225f2d20cca9df174ff278d77`；
+   改为 pylon 路径，允许未发布快照时创建空任务，保留 dashboard 清理启动默认值的
+   修复。运行 skill 改述普通用户的持久状态与人操作的登录发布，未引入任何既有身份。
+   包独立构建、浏览器 Home 构建、10 项生命周期测试和 skill 格式检查通过。
+   最终 Home 为 `/gnu/store/mg3dj8q44ks0v1mq0p7p267cnr65xrb5-home`。
+   [browser-check.py](../../../exp/261203-guix-profile-composition/browser-check.py)
+   在本机和目标主机的独立临时 HOME 均通过公开页面、交互快照、PNG 截图、WebGL、
+   dashboard session 与实际画面帧检查，清理均通过。目标主机渲染器为 Intel Vulkan，
+   实际帧 48696 字节；本机为 AMD Vulkan。没有测试网站登录或发布真实快照。
+   目标用户从精简版第 2 代更新到浏览器版，登记运行 GC root，等 session 空闲后
+   显式切换服务；通过 worker 环境确认运行代际。再切回第 2 代并重新启动，浏览器
+   命令和 skill 撤下，Codex 的 `bwrap` 仍可用；在原 session 中实际读取未改变的
+   `acceptance.txt` 并执行 `bwrap --version`，退出码为 0。随后重新部署并显式切换到
+   最终浏览器 Home。以上只执行目标用户的 Home 操作，没有 System reconfigure。
+   最终一次构建 8 秒、激活 7 秒，回滚激活 2 秒（UTC 时钟计时，分辨率 1 秒，使用
+   已有缓存与 substitutes）；这些数值不包含服务停启、模型 turn 或第一次冷构建。
+   身份、配置和登录文件 SHA-256 在浏览器切换前后一致；完整日志仅留部署侧。
+   新建真实 Codex session 后，自动发现安装的浏览器 skill，完成空任务创建、
+   `https://example.com` 导航、交互快照、PNG 截图及 `finish`。默认 workspace sandbox
+   对浏览器状态目录只读，逐条具体命令审批后执行，未切到 Full Access。复核 PNG
+   文件头、任务目录已删除、未创建持久身份或快照；最终 Codex 登录仍有效，Paseo
+   worker 使用最终 Home，relay 已重新连接。
+   同日 #70 合入后，按人要求将 #71 改基于 `main`，agent-browser 从 0.38.2 更新至
+   [最新稳定版 0.45.0](https://github.com/vercel-labs/agent-browser/releases/tag/v0.45.0)。
+   源码标签为 `f0a98351ec920bd826b22c98dacf8414f04b9832`，同步更新源码 NAR
+   与静态发行包哈希；下载后二进制 SHA-256 为
+   `2f546d64dcf5faca94b8b98effa78233ffe25de1d7b78c8392ac444e6e9858b3`，
+   与官方 release asset digest 一致。`--version` 为 0.45.0，`skills get core`
+   与该标签的 `skill-data/core/SKILL.md` 字节一致。独立包、浏览器 Home 构建通过，
+   新 Home 为 `/gnu/store/rvqza5rnb9qxv6yhsxhg8cklgnrgmghr-home`。
+   10 项生命周期测试通过；本机独立临时 HOME 的公开页面、快照、PNG、AMD Vulkan、
+   dashboard 48702 字节实际帧和清理检查通过。检查脚本新增 `/api/exec` 读取任务的
+   临时 sessionStorage 标记，结果保留，CLI 报告复用浏览器、未重新启动；继续保留
+   dashboard 清理启动默认值的修复。没有使用真实身份或发布登录快照。
+   同时核对浏览器栈：现有 Guix `75f5915` 已提供 Chromium 156.0.8078.47、Cage
+   0.3.1、Mesa 26.2.6；Guix 当前 master 的 Chromium 包版本也为 156.0.8078.47，
+   guix-pull-ready 对浏览器栈的查询仍返回现有 Guix/Nonguix 提交，故本轮不改锁文件。
+   [上游 Chromium](https://github.com/ungoogled-software/ungoogled-chromium/releases/tag/158.0.8127.107-1)
+   已有 158.0.8127.107，但不等于 Guix 已提供相应构建。
+   上述版本更新检查发生在部署前；先前实机更新、回滚和真实 Codex session 证据
+   对应 0.38.2，后续部署记录见下。
+   随后按人授权，将目标用户已有的干净检出迁至 `~/src/pylon`，固定到 `c62489d`。
+   正式部署记录、手动启动输出和 GC root 放在 `~/.local/state/pylon/`；旧的顶层
+   Home 配置移入其归档目录，字节与部署前备份一致。目标机从该检出构建同一
+   `/gnu/store/rvqza5rnb9qxv6yhsxhg8cklgnrgmghr-home`，独立临时 HOME 的页面、
+   快照、PNG、Intel Vulkan、dashboard 48696 字节实际帧、API 页面状态保留和
+   清理检查通过。等 session 空闲后激活第 4 代，完整停止原 Paseo，再通过部署侧
+   手动入口启动；worker 环境确认使用新 Home，CLI 为 agent-browser 0.45.0。
+   原 4 个 session 保留，Codex provider 可用、登录有效；配对身份、Codex 登录与
+   应用配置文件哈希不变。Paseo 每次启动会重新生成本地 `local-credential`，它不属于
+   上述长期身份保留检查；已核对安装包的 `writeLocalCredential` 实现与启动调用。
+   其他用户的 4 个 Paseo 进程 PID 和启动时间未变。原验收目录中 4 个 GC root
+   当时保持原路径和目标，新增部署保留也未清理，按人要求先等客户端测试完成。
+   部署侧 README 保存实际启动、停止、日志和回滚到第 3 代的命令。没有新增系统
+   服务、修改应用配置、复制其他用户凭据或执行 System reconfigure；本轮未再次
+   回滚或发起真实模型 turn，客户端和模型使用留给人测试。
+   随后人报告已经使用且可用。核对目标账号没有使用旧 Home 的进程，没有验收目录
+   的 cwd 或输出日志引用，当前 session 也不再引用验收工作目录后，删除原验收目录
+   的 4 个额外 GC root 和正式目录的 2 个重复保留，只留下当前运行 Home 的 root。
+   两个旧验收目录及旧指针文件迁入部署侧 `archive/`，保留私有材料和清理明细。
+   Paseo PID、worker PID、当前 session、登录及配置不变；Guix Home 的代际链接
+   未删除，仍可回滚到第 3 代，没有执行全局 GC。
 
-目标 Home、真实 Codex 操作和重启后续接已通过；图形客户端可用由人报告，未自动化
-操作图形客户端。宿主自动启动和完整更新回滚仍待处理，近期结果尚未达到。
+目标 Home、真实 Codex 操作、重启及 Home 更新回滚通过；图形客户端可用由人报告，
+未自动化操作图形客户端。自动启动仍未接入：现有 uraj Paseo 服务绑定原用户 Home、
+broker 和容器，不能直接复用于普通用户首例；本轮保留已验证的手动启动入口，未另写
+System 服务。待明确宿主接入取舍并整理给 v2 的组合约定后，再对照近期结果收尾。

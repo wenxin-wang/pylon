@@ -77,6 +77,7 @@ System/Home、桌面环境或验证 NVIDIA transformation。
   的影响范围限于获取、构建、更新与重建旧版本，来源和验证记录留在项目 TODO。
 - 12/04：本轮先移除 Paseo 配置模板和启动时初始化配置的逻辑，配置管理另行设计；
   临时检查使用测试脚本自己准备的配置。
+- 12/04：目标用户连接可用后，先继续真实 session 验收，再加入 agent-browser 浏览器工作流。
 
 ## 文档
 
@@ -85,6 +86,7 @@ System/Home、桌面环境或验证 NVIDIA transformation。
 - [codex-paseo-design](codex-paseo-design.md)：精简 Home 首例的软件、启动与验证方案。
 - [prototype-guide](prototype-guide.md)：构建并在临时 HOME 检查原型，不激活用户环境。
 - [target-user-guide](target-user-guide.md)：目标用户的部署、真实 session、重启与后续更新回滚验收步骤。
+- [browser-guide](browser-guide.md)：可选浏览器 Home、独立任务、登录快照和 dashboard。
 
 原型工作目录：[exp/261203-guix-profile-composition](../../../exp/261203-guix-profile-composition/)。
 它使用 pylon 的包模块验证首例；长期包定义不依赖实验目录。
