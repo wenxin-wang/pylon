@@ -137,7 +137,9 @@ class Probe:
             raise AssertionError("fixture key pair mismatch")
         return path, public
 
-    def box(self, name, generation, agent, trust):
+    def box_command(self, name, generation, agent, trust, *, extra_mounts=(),
+                    environment=None, network="host"):
+        """Build the fixture launcher; callers can also attach a foreground CLI."""
         home = self.root / f"home-{name}"
         home.mkdir(mode=0o700, exist_ok=True)
         skeleton = self.root / f"rootfs-{name}-{generation}"
@@ -150,17 +152,29 @@ class Probe:
         (skeleton / "etc/group").write_text(f"fixture:x:{os.getgid()}:\n")
         (skeleton / "bin/sh").symlink_to(self.tools["sh"])
         mounts = [(Path("/gnu/store"), "/gnu/store", True),
-                  (home, str(self.home), False),
+                  (home.resolve(), str(self.home), False),
                   (agent.parent, "/run/box-agent", True),
                   (trust, "/run/box-trust", True),
                   (Path(__file__).resolve().parent, "/probe", True)]
+        mounts.extend(extra_mounts)
+        for source, target, _ in extra_mounts:
+            destination = skeleton / str(target).lstrip("/")
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            if Path(source).is_dir():
+                destination.mkdir(exist_ok=True)
+            else:
+                destination.touch()
         env = {**self.env, "HOME": str(self.home),
-               "SSH_AUTH_SOCK": "/run/box-agent/agent.sock"}
+               "SSH_AUTH_SOCK": "/run/box-agent/agent.sock", **(environment or {})}
         if self.backend == "bwrap":
             argv = [self.runtime, "--die-with-parent", "--new-session", "--unshare-user",
                     "--unshare-pid", "--unshare-ipc", "--unshare-uts",
                     "--ro-bind", str(skeleton), "/", "--proc", "/proc", "--dev", "/dev",
                     "--tmpfs", "/tmp", "--tmpfs", "/run", "--clearenv"]
+            if network == "none":
+                argv += ["--unshare-net"]
+            elif network != "host":
+                raise ValueError("bwrap fixture supports only none or host network")
             for source, target, readonly in mounts:
                 argv += ["--ro-bind" if readonly else "--bind", str(source), target]
             for key, value in env.items():
@@ -172,7 +186,7 @@ class Probe:
             argv = self.podman + ["run", "--rm", "-i", "--name",
                     f"pylon-home-ssh-{self.root.name}-{name}-{generation}",
                     "--userns=keep-id", f"--user={os.getuid()}:{os.getgid()}",
-                    "--network=host", "--cgroups=disabled", "--read-only",
+                    f"--network={network}", "--cgroups=disabled", "--read-only",
                     "--cap-drop=ALL", "--security-opt=no-new-privileges",
                     "--tmpfs=/tmp:rw,mode=1777", "--tmpfs=/run:rw,mode=755"]
             for source, target, readonly in mounts:
@@ -180,6 +194,10 @@ class Probe:
             for key, value in env.items():
                 argv += ["--env", f"{key}={value}"]
             argv += ["--workdir", str(self.home), "--rootfs", str(skeleton)]
+        return argv
+
+    def box(self, name, generation, agent, trust):
+        argv = self.box_command(name, generation, agent, trust)
         argv += [self.python, "-I", "/probe/inside.py"]
         log = (self.output / f"box-{name}-{generation}.log").open("w")
         self.logs.append(log)
