@@ -121,8 +121,9 @@ guix shell podman openssh python coreutils git -- \
 ```
 
 复跑时使用新的 `--output` 目录。新版多仓库入口的
-[59 项离线 namespace 检查](home-layout-measure-20261204.md)已通过，主机 Podman 待复跑；
-此前单仓库版本的主机证据见 [TODO](TODO.md)。
+[59 项离线 namespace 检查](home-layout-measure-20261204.md)及同组
+[主机 Podman 检查](home-layout-host-measure-20261204.md)均已通过，包含两代运行环境的
+清理。进度与下一项见 [TODO](TODO.md)。
 
 `bwrap` 仅供 agent 做离线局部检查。显式 `--network` 才在 Podman 中用 pasta 提供网络，
 并只读挂系统 CA bundle，默认 `/etc/ssl/certs/ca-certificates.crt`；该路径不存在或需要

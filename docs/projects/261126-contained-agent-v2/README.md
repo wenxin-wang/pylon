@@ -261,8 +261,11 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
 - [家目录初始化](home-init-design.md)：首次配置、指令与凭据清单，临时初始化/进入入口，
   以及真实登录与人的首次信任流程；工作目录在
   [`exp/261126-contained-agent-v2/`](../../../exp/261126-contained-agent-v2/)。
-- [家目录初始化主机实测](home-init-host-measure-20261204.md)：rootless Podman 下的离线
-  指令导出、真实 Codex 发现与合成认证跨重建检查；链接先前 namespace 与 TUI 登录界面记录。
+- [同盒多仓库主机实测](home-layout-host-measure-20261204.md)：sketchpad 与 pylon 两仓库
+  沿用宿主路径、修改跨重建和宿主来源独立等 59 项离线检查及清理；链接 namespace 记录。
+- [家目录初始化主机实测](home-init-host-measure-20261204.md)：此前单仓库版本在
+  rootless Podman 下的离线指令导出、真实 Codex 发现与合成认证跨重建检查；链接先前
+  namespace 与 TUI 登录界面记录。
 - [专用 SSH agent 实测](ssh-agent-measure-20261203.md)：临时密钥下的身份选择、刷新
   失败、到期和 socket 重建；真实盒子与目标机接入另验。
 - [SSH 密钥增量更新实测](ssh-agent-incremental-measure-20261203.md)：只增删宿主投放的
