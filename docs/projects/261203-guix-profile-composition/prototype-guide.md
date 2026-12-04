@@ -11,6 +11,16 @@
 依赖锁文件位于 [`env/guix/channels-lock.scm`](../../../env/guix/channels-lock.scm)。
 只需当前 pylon 检出，无需 uraj clone 或模块路径。
 
+只查看这份 Home 的包构建计划时，先运行：
+
+```sh
+guix time-machine -C env/guix/channels-lock.scm -- \
+  home build --dry-run -L src/guix exp/261203-guix-profile-composition/home.scm
+```
+
+检查哪些派生仍需本地构建；命令成功不代表全部软件已有 substitutes。channel
+选择工具未收录的本地包，也必须以这份 Home 的实际构建为准。
+
 在 pylon 根目录运行：
 
 ```sh

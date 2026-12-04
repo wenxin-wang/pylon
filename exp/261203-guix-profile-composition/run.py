@@ -57,7 +57,7 @@ def check(generation, output, report):
     report["codex"] = invoke("codex-version", "codex", "--version")
     report["paseo"] = invoke("paseo-version", "paseo", "--version")
     assert "0.163.0" in report["codex"]
-    assert "0.15.4" in report["paseo"]
+    assert "0.19.1" in report["paseo"]
     invoke("git", "shell", "--noprofile", "--norc", "-c", "git init --quiet workspace")
 
     missing = output / "missing-home"

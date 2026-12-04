@@ -69,7 +69,7 @@ This package installs the upstream static executable and matching Code Mode host
 (define-public paseo
   (package
     (name "paseo")
-    (version "0.15.4")
+    (version "0.19.1")
     (source
      (origin
        (method url-fetch)
@@ -77,7 +77,7 @@ This package installs the upstream static executable and matching Code Mode host
              "https://github.com/getpaseo/paseo/releases/download/v" version
              "/Paseo-" version "-amd64.deb"))
        (sha256
-        (base32 "0k8rrp56k35d5pxiqbf2xxhswgmw8wycc01f9chbzkjn6199nqxv"))))
+        (base32 "16yjr462m8g3zzqav51vid9w640a471n6myp3ahdra2sy5w0w91p"))))
     (build-system chromium-binary-build-system)
     (arguments
      (list

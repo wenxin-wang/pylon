@@ -1,8 +1,10 @@
+;; Selected with guix-pull-ready on 2026-12-04; paired checkouts verified at
+;; https://cuirass.nonguix.org/eval/14166 .  Local packages still need building.
 (list (channel
        (name 'guix)
-       (url "https://mirror.nju.edu.cn/git/guix.git")
+       (url "https://codeberg.org/guix/guix.git")
        (branch "master")
-       (commit "a22ac73df32103f8fd217937ff370b0cb0472e8b")
+       (commit "75f5915409a6343ce3d0803d2d469fe3b7aad2ff")
        (introduction
         (make-channel-introduction
          "9edb3f66fd807b096b48283debdcddccfea34bad"
@@ -12,7 +14,7 @@
        (name 'nonguix)
        (url "https://gitlab.com/nonguix/nonguix")
        (branch "master")
-       (commit "47c20df59dd9f27c9154ef20a81d383a19d4ad7f")
+       (commit "c34986e6b23c50844cf7153596322a1e89714640")
        (introduction
         (make-channel-introduction
          "897c1a470da759236cc11798f4e0a5f7d4d59fbc"

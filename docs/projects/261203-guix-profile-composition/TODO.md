@@ -1,7 +1,7 @@
 # guix-profile-composition 进度
 
-状态：进行中：包模块已按 guix-packages / operate 登记，两个 channel 环境的构建与
-临时 HOME 检查已通过，下一步准备目标用户部署。
+状态：进行中：包模块已按 guix-packages / operate 登记；Paseo 0.19.1 与更新后的
+Guix/Nonguix 配对环境构建及临时 HOME 检查通过，下一步准备目标用户部署。
 
 当前结果：[新用户的裸运行 agent 环境](README.md#近期新用户的裸运行-agent-环境)。
 
@@ -34,6 +34,11 @@
    uraj 模块。构建与原有临时 HOME 检查通过。12/04 人确认
    [guix-packages / operate](../../guix-packages.md)，影响范围限于包的获取、构建、更新
    与重建旧版本；主机部署和服务接入继续在本项目验证。
+   同日按人要求更新 channel 锁文件与 Paseo：采用 guix-pull-ready 返回并与 Nonguix CI
+   核对的 Guix `75f5915`、Nonguix `c34986e`，Paseo 更新到 0.19.1；Toys 暂未搜到
+   Paseo，继续维护本地包。独立包构建、Home 构建及原有运行检查全部通过，见
+   [更新检查记录](paseo-update-measure-20261204.md)。这仍是部署前的构建与运行验证，
+   不代表已完成第 6 步的实机更新与回滚。
 4. 跑通目标用户：在部署侧准备普通账号和专属 HOME，独立部署该 Home，手动启动 Paseo，
    单独完成配对和 Codex 登录，取得真实 session 与重启后状态保留的证据。公开记录
    只写可复用结论，不带入主机配置或身份材料。

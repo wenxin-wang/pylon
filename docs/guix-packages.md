@@ -37,6 +37,10 @@ Nonguix 提供 Chromium 二进制构建系统，Pylon helper 保留同目录动�
 更换 Guix/Nonguix 提交时更新锁文件，并在锁定环境重新构建、运行使用方检查。
 Paseo 更新需覆盖 CLI、provider 发现和 terminal worker；桌面 GUI 的验证单独记录。
 
+可用 [guix-pull-ready](https://github.com/whhone/guix-pull-ready) 选择 Guix/Nonguix
+配对候选，再用完整 Home 或 manifest 查看构建计划并实际构建。它会跳过 CI 未收录的
+本地包，不能据此认为 Codex、Paseo 或全部依赖已有 substitutes。
+
 更新 PR 写明软件版本、channel 提交、实际通过的检查及未覆盖的用法。首个使用方的
 运行检查与证据见 [guix-profile-composition 的 TODO](projects/261203-guix-profile-composition/TODO.md)。
 
@@ -66,3 +70,7 @@ Paseo 更新需覆盖 CLI、provider 发现和 terminal worker；桌面 GUI 的�
 - [guix-profile-composition](projects/261203-guix-profile-composition/README.md)：首个
   使用方，Home 声明和运行检查仍在项目工作目录。
 - [uraj-migration](projects/261119-uraj-migration/README.md)：包与 helper 的来源和迁移边界。
+
+## References
+
+- [Channel 查询与替代品就绪检查](../llm-wiki/guix-substitute-readiness.md)
