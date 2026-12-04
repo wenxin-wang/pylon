@@ -39,6 +39,29 @@ guix time-machine -C env/guix/channels-lock.scm -- home reconfigure -L src/guix 
 新建 Codex session 才能可靠发现新 skill 和工具。回滚到精简 Home 时同样需要显式
 切换服务；浏览器任务应先完成或停止。Home 回滚不删除浏览器身份、快照或任务数据。
 
+## 日常维护的文件
+
+源码统一放在 `~/src/pylon`，固定到部署所用提交；仓库内不放日志、身份或配对材料。
+Home 声明是该检出中的 `exp/261203-guix-profile-composition/browser-home.scm`，
+`~/.local/bin/paseo-home` 是 Home 安装的运行入口。
+
+部署侧的记录放在 `~/.local/state/pylon/`：
+
+- `deployments/`：每次部署的源码提交、channel、Home 代际、构建与检查日志。
+- `current`：指向当前部署记录；实际运行代际还需与 Home 和 worker 环境核对。
+- `gc-roots/`：显式登记的代际保留；不能只移动 symlink 而不更新 Guix 的登记路径。
+- `paseo-launch.log`：手动启动的输出；Paseo 自身日志仍在 `~/.paseo/`。
+- `archive/`：迁出家目录顶层、仍需保留的旧配置。
+- `README.md`：部署侧填写的实际启动、停止、状态、回滚命令与当前选用的部署记录。
+
+监听设置和启动脚本留在部署侧。Home 激活不会重启 Paseo；完整停止后，从新 Home
+启动才能切换运行环境，`daemon restart` 会保留 supervisor 的原启动环境。
+
+`pylon-acceptance-workspace/` 只用于验收；`pylon-acceptance.*/` 保存当时的记录，
+都不是日常工作目录。已有部署迁出这些目录时，先把新的运行日志和 GC root 放到
+正式位置，核对旧进程及其子进程退出。若人要求先测试再清理，保留原验收目录和
+GC root，等人确认后再处理；其中可能含配对材料，不能提交到公开仓库。
+
 ## 浏览和登录
 
 Paseo 启动的 agent 已使用所选 profile 的 PATH。人在 SSH 终端中可先进入同一环境：

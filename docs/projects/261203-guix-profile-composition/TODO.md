@@ -3,8 +3,8 @@
 状态：进行中。
 目标用户已独立登录，人已报告客户端可用；真实编辑、命令执行、Paseo 重启和
 Home 回滚后的原会话续接通过。默认 workspace sandbox 运行依赖已补齐；可选浏览器
-Home 初版已部署，页面、截图、GPU、dashboard 真实帧和任务清理通过；agent-browser
-0.45.0 更新已在临时 HOME 验证，尚未部署。宿主自动启动待定。
+Home 已更新到 agent-browser 0.45.0，目标机页面、截图、GPU、dashboard 真实帧和
+任务清理通过；目录和运行记录已整理，待人客户端测试后清理旧 GC root。宿主自动启动待定。
 
 当前结果：[新用户的裸运行 agent 环境](README.md#近期新用户的裸运行-agent-环境)。
 
@@ -139,8 +139,23 @@ Home 初版已部署，页面、截图、GPU、dashboard 真实帧和任务清�
    guix-pull-ready 对浏览器栈的查询仍返回现有 Guix/Nonguix 提交，故本轮不改锁文件。
    [上游 Chromium](https://github.com/ungoogled-software/ungoogled-chromium/releases/tag/158.0.8127.107-1)
    已有 158.0.8127.107，但不等于 Guix 已提供相应构建。
-   本次更新只构建和运行临时检查，未激活目标用户 Home 或切换 Paseo；先前实机
-   更新、回滚和真实 Codex session 证据对应 0.38.2，尚未在 0.45.0 重跑。
+   上述版本更新检查发生在部署前；先前实机更新、回滚和真实 Codex session 证据
+   对应 0.38.2，后续部署记录见下。
+   随后按人授权，将目标用户已有的干净检出迁至 `~/src/pylon`，固定到 `c62489d`。
+   正式部署记录、手动启动输出和 GC root 放在 `~/.local/state/pylon/`；旧的顶层
+   Home 配置移入其归档目录，字节与部署前备份一致。目标机从该检出构建同一
+   `/gnu/store/rvqza5rnb9qxv6yhsxhg8cklgnrgmghr-home`，独立临时 HOME 的页面、
+   快照、PNG、Intel Vulkan、dashboard 48696 字节实际帧、API 页面状态保留和
+   清理检查通过。等 session 空闲后激活第 4 代，完整停止原 Paseo，再通过部署侧
+   手动入口启动；worker 环境确认使用新 Home，CLI 为 agent-browser 0.45.0。
+   原 4 个 session 保留，Codex provider 可用、登录有效；配对身份、Codex 登录与
+   应用配置文件哈希不变。Paseo 每次启动会重新生成本地 `local-credential`，它不属于
+   上述长期身份保留检查；已核对安装包的 `writeLocalCredential` 实现与启动调用。
+   其他用户的 4 个 Paseo 进程 PID 和启动时间未变。原验收目录中 4 个 GC root
+   保持原路径和目标，新增部署保留也未清理；按人要求，等其客户端测试完成后再处理。
+   部署侧 README 保存实际启动、停止、日志和回滚到第 3 代的命令。没有新增系统
+   服务、修改应用配置、复制其他用户凭据或执行 System reconfigure；本轮未再次
+   回滚或发起真实模型 turn，客户端和模型使用留给人测试。
 
 目标 Home、真实 Codex 操作、重启及 Home 更新回滚通过；图形客户端可用由人报告，
 未自动化操作图形客户端。自动启动仍未接入：现有 uraj Paseo 服务绑定原用户 Home、
