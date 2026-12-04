@@ -134,11 +134,43 @@ workspace、终端、文件和 diff，创建 agent 尚未验证；正式实现�
    新版的[多仓库主机实测](home-layout-host-measure-20261204.md)也由人在普通主机终端
    跑通：rootless Podman 的 59 项检查全部通过，两阶段各 18、19 项盒内断言与总报告
    一致，stderr 均为空，两代运行环境和最终合成状态的清理通过。
-   新版多仓库入口的离线主机验证完成；下一项按明确选择的真实认证方式接登录和人的首次
-   信任，同时验证 pasta 的 DNS/TLS 与主机 TUI；此前 agent 容器的 cgroup 预检失败保留
-   在旧记录。
-   人在 TUI 首次信任、正式配置与凭据投放、自动压缩、加密 key 解锁、嵌套 Podman 和网络
-   限制仍未验证；不把本地固定模型的结果记为这些项目的完成证据。
+   新版多仓库入口的离线主机验证完成。12/04 人选择本轮先用 ChatGPT 设备码登录，
+   沿用[初始化设计](home-init-design.md#真实首次使用的下一轮)接人的首次信任与恢复。
+   已准备 sketchpad 与 pylon 的同盒独立 clone 和 workshop skill，未导入宿主认证或写入
+   项目与 hook 信任。
+   [设备码登录主机实测](device-login-host-measure-20261204.md)：人已报告完成 ChatGPT
+   登录，对应 rootless Podman entry 退出 0、pasta 运行清理通过，定点核对临时目录已删除。
+   agent 用同一 HOME 的新建离线 bwrap rootfs 执行 `login status`，仍报告 ChatGPT
+   已登录，退出 0 且清理通过；未验证 token 刷新或真实模型调用。
+   [登录前网络检查](network-check-measure-20261204.md)已补临时入口，15 项本地证书与
+   参数检查、2 项超时检查和原有 59 项 namespace 回归通过；该检查入口的主机 pasta
+   报告仍待实测，此前 agent 容器的 cgroup 预检失败保留在旧记录。
+   [首次 TUI 实测](first-tui-host-measure-20261204.md)：人已在 sketchpad 完成只读模型
+   turn，Podman entry 退出 0、清理通过；新建离线 rootfs 仍可读取 ChatGPT 登录、
+   项目信任和 session，两个 clone 均无工作区改动。会话发现入口未暴露 `bwrap`、`rg`
+   和 `find`，已补已安装原生工具的 PATH；新增两代真实 Codex 命令沙箱正反例后，
+   63 项离线 namespace 检查通过，当轮尚无新版主机 Podman 证据。
+   [pylon TUI 主机实测](pylon-tui-host-measure-20261204.md)：人完成项目与 hook 首次
+   信任，新会话实际收到索引并完成只读模型 turn；下一代 rootfs 的 TUI 恢复同一
+   thread 和历史，三次主机运行退出 0、清理通过。另一次离线 rootfs 确认登录、两仓库
+   信任、hook 信任与 session 均保留，两个 clone 无工作区改动。不过工具调用仍因
+   `/proc` 挂载失败而需要额外审批；本地六次对照确认外层 `/proc` 子挂载能触发相同
+   错误。该轮没有放宽外层容器边界，工具经审批完成不计为命令沙箱通过。
+   [命令沙箱兼容性实测](proc-sandbox-measure-20261204.md)：临时入口改用仓库已有的
+   Codex 0.174.0，原有 63 项离线回归通过；新增 39 项检查覆盖三种 `/proc` 布局和
+   两种沙箱策略，均通过，PID 隔离、写入限制、网络拒绝与屏蔽挂载仍有效。0.163.0
+   在同组检查中再次复现 proc 挂载失败。两版本合成运行目录均清理完成；没有修改
+   已登录 HOME、增加权限或关闭命令沙箱。
+   [命令沙箱主机回归](proc-sandbox-host-measure-20261204.md)：人用 0.174.0 跑完
+   rootless Podman 的 63 项，均通过，两代 stderr 为空，合成状态已删除。人再恢复
+   pylon 同一会话，新 turn 在工具前实际收到 19 页索引，沙箱内读取两个文件直接
+   退出 0，没有额外审批；entry 退出 0、清理通过，临时目录已删除，两个 clone 无
+   工作区改动。主机命令沙箱兼容性及 pylon 恢复后新 turn 的索引验证完成。
+   本轮首次使用工作见 [#69](https://github.com/wenxin-wang/pylon/pull/69)。
+   下一项：核对 sketchpad 的 TUI resume、真实自动压缩后索引，以及独立网络检查
+   入口的主机 pasta 报告。token 刷新另验，不用读取登录文件替代。
+   正式配置与凭据投放、加密 key 解锁、嵌套 Podman 和网络限制仍未验证；不把本地
+   固定模型的结果记为这些项目的完成证据。
    一并讨论[同盒内不同 session 怎样复用构建缓存](README.md#待定)，用真实构建验证效果。
 3. agent 进盒子：按路线 C 在盒子里起 agent。必验项见
    [box-design 的“实测和第 3 步的验收”](box-design.md#实测和第-3-步的验收)，包括直接监听

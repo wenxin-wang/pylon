@@ -28,6 +28,23 @@ def run(binary, phase, hidden, sketchpad, pylon):
     origin = subprocess.run(["git", "-C", str(sketchpad), "remote", "get-url", "origin"],
                             text=True, capture_output=True, check=True)
     check("origin uses the forge rather than the host source", origin.stdout.strip() == "https://example.invalid/sketchpad.git")
+    # Exercise the actual nested Codex sandbox, not just executable discovery.
+    sandbox = [binary, "sandbox", "-c", 'sandbox_mode="read-only"', "--"]
+    search = subprocess.run([*sandbox, "/bin/sh", "-c",
+        'rg --files "$1" && find "$1" -maxdepth 0', "search", str(sketchpad)],
+        text=True, capture_output=True, timeout=30)
+    if search.returncode:
+        sys.stderr.write(search.stdout + search.stderr)
+    check("native Codex sandbox runs repository searches", search.returncode == 0
+          and "settings.scm" in search.stdout and not search.stderr)
+    forbidden = home / ".codex/pylon-sandbox-forbidden"
+    write = subprocess.run([*sandbox, sys.executable, "-I", "-c",
+        "from pathlib import Path; import sys; Path(sys.argv[1]).touch()", str(forbidden)],
+        text=True, capture_output=True, timeout=30)
+    if write.returncode != 1:
+        sys.stderr.write(write.stdout + write.stderr)
+    check("read-only Codex sandbox rejects HOME writes", write.returncode == 1
+          and "Read-only file system" in write.stderr and not forbidden.exists())
     if phase == "first":
         check("clone imports committed content without host working files",
               (sketchpad / "settings.scm").read_text() == "committed sketchpad fixture\n"

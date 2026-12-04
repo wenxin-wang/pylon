@@ -23,7 +23,7 @@
 | Git 配置 | 明确盒内身份和所需 helper；不继承人的全局凭据配置 | clone 时不加载宿主全局 Git 配置；保留来源的远端 `origin`，没有远端时移除临时本地 `origin`；身份和凭据 helper 尚未初始化 |
 | SSH | 专用 agent、获准身份和主机信任资料；宿主管理 key 用已定增量规则更新 | 每次进入只有空的专用 agent，无真实 key 和目标。真实管理目标仍待接入 |
 | session 笔记 | 按已定要求可读写挂入宿主的 `~/.local/state/agents/`，是共享数据 | 可显式 `--notes DIRECTORY`；离线检查只使用生成的共享目录 |
-| Paseo、Guix、Podman 与缓存 | 保留各盒状态；软件及启动环境接环境组合项目，缓存与 GC root 另验 | 当前入口只提供 Codex、Python、Git、shell 和 OpenSSH 等实验工具；不启动 Paseo、不接 Guix daemon 或嵌套 Podman |
+| Paseo、Guix、Podman 与缓存 | 保留各盒状态；软件及启动环境接环境组合项目，缓存与 GC root 另验 | 当前入口提供 Codex、Python、Git、shell 和 OpenSSH 等实验工具；显式暴露调用环境中已安装的原生 `bwrap`、`rg` 与 `find`。不启动 Paseo、不接 Guix daemon 或嵌套 Podman |
 | GitHub 凭据、浏览器登录、其他秘密 | 依既定授权逐项投放；公开贡献 PAT 仍须列获准盒子 | 此入口不投放这些数据，也不继承宿主 provider key、代理和其他环境变量 |
 
 初始 Codex 配置只接受字符串形式的 `model`、`model_provider`、
@@ -85,14 +85,26 @@ clone 失败会移除本次初始化的半成品。来源中的未提交、未�
 
 若要提供初始模型配置，加 `--codex-config FILE`；提供全局偏好则加
 `--preferences FILE`。不自动复制宿主 Codex 配置或认证。入口需要 Guix store 中的原生
-Codex ELF，不接受人的宿主包装脚本。以下路径是本次验证的 0.163.0；在其他机器上用
-已安装原生程序的路径。它缺少共享 daemon 所需的完整本地包布局，TUI 首次启动曾报错；
-临时入口因此固定加 `--no-daemon`，使用前台运行路径，适用于新开、resume 和 login。
+Codex ELF，不接受人的宿主包装脚本。以下路径是本次验证的 0.174.0；在其他机器上用
+已安装原生程序的路径。此前 0.163.0 缺少共享 daemon 所需的完整本地包布局，TUI 首次
+启动曾报错；临时入口保留 `--no-daemon`，使用前台运行路径，适用于新开、resume 和
+login。0.174.0 的真实 TUI 恢复与新 turn 已通过，daemon 路径仍另验。
+原生 Codex 自己的 Linux 命令沙箱还需要 `bwrap`；下面的 Guix shell 同时提供它及仓库
+查找工具。入口只从调用环境选择这些原生程序的 store 目录，不继承宿主整个 PATH；
+所选路径记在 entry 报告的 `entry_tools` 中。缺少 `bwrap` 时，登录和 TUI 仍可能启动，
+但模型执行沙箱命令会失败，不能只凭 TUI 能启动判定可用。
+
+旧的 0.163.0 在主机 Podman 内出现 `Can't mount proc on /proc`，只读任务需要额外
+审批；外层 `/proc` 子挂载可在本地触发同一故障。改用仓库已有的 0.174.0 后，三种
+挂载布局、两种命令沙箱策略的 39 项本地检查通过，PID 隔离、写入拒绝和网络拒绝仍
+有效，见[命令沙箱兼容性实测](proc-sandbox-measure-20261204.md)。随后
+[主机回归](proc-sandbox-host-measure-20261204.md)通过 63 项 Podman 检查，pylon
+恢复后的真实沙箱工具调用直接成功。这里切换传给临时入口的程序路径，沿用已登录 HOME。
 
 ```sh
-box_test_codex=/gnu/store/vhjy7nhr00h8pvkmixyfizdss0rf9w8h-codex-0.163.0/bin/codex
+box_test_codex=/gnu/store/y0zkj0y2qq81w38x34j87a7jybm1fjk3-codex-0.174.0/bin/codex
 
-guix shell podman openssh python coreutils git -- \
+guix shell podman openssh python coreutils git bubblewrap ripgrep findutils -- \
   python3 exp/261126-contained-agent-v2/home_init.py \
     --state out/box-first-use enter --backend podman \
     --directory "$HOME/src/sketchpad" \
@@ -114,35 +126,71 @@ guix shell podman openssh python coreutils git -- \
 默认网络关闭。离线初始化检查只需：
 
 ```sh
-guix shell podman openssh python coreutils git -- \
+guix shell podman openssh python coreutils git bubblewrap ripgrep findutils -- \
   python3 exp/261126-contained-agent-v2/selftest.py \
     --backend podman --codex "$box_test_codex" \
     --output out/home-init-sketchpad-pylon-host
 ```
 
-复跑时使用新的 `--output` 目录。新版多仓库入口的
+复跑时使用新的 `--output` 目录。此前多仓库入口的
 [59 项离线 namespace 检查](home-layout-measure-20261204.md)及同组
-[主机 Podman 检查](home-layout-host-measure-20261204.md)均已通过，包含两代运行环境的
-清理。进度与下一项见 [TODO](TODO.md)。
+[主机 Podman 检查](home-layout-host-measure-20261204.md)均已通过；增加真实命令沙箱
+后的 63 项在 0.174.0 下通过离线 bwrap 和[主机 Podman 回归](proc-sandbox-host-measure-20261204.md)。
+各轮均包含两代运行环境的清理。进度与下一项见 [TODO](TODO.md)。
 
 `bwrap` 仅供 agent 做离线局部检查。显式 `--network` 才在 Podman 中用 pasta 提供网络，
 并只读挂系统 CA bundle，默认 `/etc/ssl/certs/ca-certificates.crt`；该路径不存在或需要
 专用 CA 时显式加 `--ca-bundle FILE`。这条临时路径还没有 v2 的目的地址限制，不是完整盒子边界。
-它的 DNS、TLS、真实登录和 TUI 在主机 Podman 中仍需实测。
+真实登录和 TUI 的主机 Podman 证据见 [TODO](TODO.md)；下面独立网络检查入口的
+主机 pasta 报告仍待补齐。
+
+## 登录前的网络检查
+
+`check-network` 复用同一份 HOME、pasta 和只读 CA 挂载，用隔离的 Python 检查名称解析、
+TCP 连接、证书链与主机名。它不读取认证文件，不发送 HTTP 请求或模型请求。URL 只用于
+选择主机和端口，路径不请求；只接受没有用户信息、query 和 fragment 的 HTTPS URL。
+
+```sh
+guix shell podman openssh python coreutils git bubblewrap ripgrep findutils -- \
+  python3 exp/261126-contained-agent-v2/home_init.py \
+    --state out/box-first-use check-network \
+    --codex "$box_test_codex" \
+    --url https://auth.openai.com
+```
+
+设备码登录先检查 `https://auth.openai.com`，ChatGPT 模型连接另查 `https://chatgpt.com`；
+使用 OpenAI API key 时另查 `https://api.openai.com`。检查网关时换成所选 provider 的
+HTTPS URL。需要专用 CA 则和 `enter` 一样传
+`--ca-bundle FILE`。成功输出的 `dns`、`tcp`、`tls` 均为 `true`，退出 0；失败只报告完成
+到哪层及异常类，不输出服务响应或凭据。工作进程最多运行 40 秒，超时后停止并清理。
+
+结果另存于这次 `STATE/runs/entry-*/report.json` 的 `network_check`，超时则记为
+`timed_out`；清理结果仍在 `cleanup`。交互登录和 TUI 的输出不写入这些报告。
+DNS/TLS 成功只说明该主机的连接与证书检查通过；认证和真实模型 turn 分别验收。
+
+[本地检查记录](network-check-measure-20261204.md)覆盖临时证书的正反例、入口超时清理
+及原有离线回归；主机 pasta 另跑以上命令。
 
 ## 真实首次使用的下一轮
 
-1. 先确认实际用 ChatGPT 登录还是特定 API 网关；若用网关，只导入明确选择的非秘密
-   provider 配置。需要通过 OpenAI 认证时设 `requires_openai_auth = true`。
-2. 人在测试目录对应的盒内登录，例如在上面的 `enter` 命令中加 `--network`，末尾换成
-   `-- login --device-auth`。API key 登录可用 `login --with-api-key` 的 stdin 路径，
-   key 不作为命令参数或测试日志内容。使用哪项真实凭据由人明确选择。
+1. 12/04 人选择本轮先用 ChatGPT 设备码登录。使用默认 provider，不导入宿主认证或
+   网关配置。先按上节检查认证与模型端点的网络；选择其他 provider 时另选非秘密配置，
+   使用 OpenAI 认证的 provider 设 `requires_openai_auth = true`。
+2. 人在测试目录对应的盒内登录：在上面的 `enter` 命令中加 `--network`，末尾换成
+   `-- login --device-auth`，在浏览器完成设备码确认。按 OpenAI Docs，需要先在 ChatGPT
+   安全设置或 Workspace 权限中启用设备码登录。本轮不使用 API key；其他 API key 实验
+   可走 `login --with-api-key` 的 stdin 路径，key 不作为命令参数或测试日志内容。
 3. 同样加 `--network`、不传 Codex 子命令进入 TUI。先从 sketchpad 开始，再用
    `--directory "$HOME/src/pylon"` 进入 pylon；人分别确认实际项目路径的信任。
    在 pylon 的 `/hooks` 审阅并信任索引 hook，然后新开 session 检查 hook 生效。
 4. 做一项小任务，退出后再进入：先 `-- login status`，再新开 session 和
    `-- resume --last`，核对登录、信任和记录保留。每次进入已经替换了 rootfs。
    自动压缩另留真实上下文触发的证据；本次没有用手动压缩代替它。
+
+这轮的小任务先做只读检查：在 sketchpad 读项目入口并找出系统配置所在目录；在 pylon
+读 `README.md` 与 `.codex/config.toml`，核对领域和实际收到的 llm-wiki 索引。各完成一个
+真实模型 turn，记录 session 标识；恢复时沿用同一标识核对上下文。两个仓库的信任提示、
+pylon 的 hook 审阅和浏览器登录由人操作，不通过配置接口代写信任。
 
 文件认证会使同用户脚本读到本盒 `auth.json`。去掉环境变量仍不满足 agent 自用 key 与
 脚本额度 key 的隔离要求；其通用机制继续待定。这一轮先取得首次使用的具体证据，
@@ -157,3 +205,6 @@ guix shell podman openssh python coreutils git -- \
 - [Config basics](https://learn.chatgpt.com/docs/config-file/config-basic)：用户配置和 trusted
   项目配置的层次。
 - [Hooks](https://learn.chatgpt.com/docs/hooks)：项目与精确 hook 定义分别信任，CLI `/hooks`。
+- [Connect to a gateway](https://learn.chatgpt.com/docs/enterprise/connect-to-a-gateway)：
+  ChatGPT 凭据的上游模型端点为 `https://chatgpt.com/backend-api/codex`；端点的 TLS
+  检查不代替真实模型请求。
