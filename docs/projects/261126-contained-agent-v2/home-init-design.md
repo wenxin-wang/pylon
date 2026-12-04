@@ -15,11 +15,11 @@
 | 对象 | 初始化、所有者与更新 | 临时入口的覆盖 |
 |---|---|---|
 | 合成 HOME | 每盒新建，0700；同盒配置和数据持续保留。重建 rootfs 不重置 HOME | `STATE/home` 挂到人的家目录路径；每次进入创建新 rootfs |
-| Codex 用户配置 | 只给明确选择的初始配置；以后由 Codex 和人在盒内修改，重建时不覆盖 | 默认启用 hooks、使用文件认证存储；可选导入模型和 provider 配置，字段限制见下文 |
+| Codex 用户配置 | 首次导入明确选择的非秘密初值；以后由 Codex 和人在盒内修改，重建时不覆盖 | 默认启用 hooks、使用文件认证存储；可选导入模型和 provider 配置，字段限制见下文 |
 | 全局偏好 | 从获准来源导出所需文件，盒外更新；两个工具保持原有入口路径 | 显式 `--preferences FILE`，链接到 `.codex/AGENTS.md` 和 `.claude/CLAUDE.md` |
 | 全局 skills | 每个 skill 明确列出，导出其所需文件，不带无关检出和 Git 历史；来源更新继续经过盒外批准 | 显式 `--skill NAME=DIRECTORY`，复制选定目录，只读挂载；两工具的 skills 链接均可解析 |
 | 项目 | 按已有仓库来源设计 clone，只带已提交内容，沿用宿主目录布局；一盒可放多个仓库 | 重复传入本地 `--repository PATH`，以 `--no-hardlinks --dissociate` clone 到盒内相同绝对路径；本例同盒放 sketchpad 与 pylon |
-| 项目信任、hook 信任 | 由人在首次使用时分别确认；Codex 保存进本盒用户配置 | 初始化不写任何信任，也不传 bypass；人通过 TUI 和 `/hooks` 审阅 |
+| 项目信任、hook 信任 | 全新 HOME 中由人首次分别确认；同盒重启、重建和恢复会话保留 | 初始化不写任何信任，也不传 bypass；人通过 TUI 和 `/hooks` 审阅 |
 | Codex 登录 | 首次在本盒内完成；认证状态随 HOME 保留 | 可执行原生 `login`。文件存储用于这个临时实验，不据此决定全部 provider 的秘密投放方式 |
 | Git 配置 | 明确盒内身份和所需 helper；不继承人的全局凭据配置 | clone 时不加载宿主全局 Git 配置；保留来源的远端 `origin`，没有远端时移除临时本地 `origin`；身份和凭据 helper 尚未初始化 |
 | SSH | 专用 agent、获准身份和主机信任资料；宿主管理 key 用已定增量规则更新 | 每次进入只有空的专用 agent，无真实 key 和目标。真实管理目标仍待接入 |
@@ -42,6 +42,10 @@
 或整个宿主 `.agents`。选定 skill 内的相对/绝对内部链接转换后仍可解析，指向所选目录外
 的链接、断链和特殊文件会拒绝，失败初始化移除自己的半成品；`.git` 与 `__pycache__`
 不导出。正文里引用的外部文件仍须逐 skill 盘点，不能只靠链接检查声称依赖已经齐全。
+
+当前临时入口把整个 `~/.agents/skills` 和 `~/.claude/skills` 链接到只读快照，尚未提供
+用户级直接安装的位置。正式接入改为可写目录内逐个链接获准 skill，见
+[盒内添加 skill 与临时软件](#盒内添加-skill-与临时软件)；本次设计不修改临时入口。
 
 临时入口不验证来源仓库的批准状态，也不运行 `pylon-skills update`；调用者要先选定
 获准输入。正式接入继续复用 [skills](../../skills.md) 的来源与更新流程，再增加每盒的
@@ -67,6 +71,7 @@
 | 模型、provider 等非秘密初值 | 建盒时由人明确选择，初始化程序按允许字段导入 | 只在首次创建写入；以后由人在盒内或工具自己的设置入口修改，不因重建、软件升级或模板更新而重置 |
 | 项目信任、hook 信任、登录、session 数据 | 人确认后由工具保存到本盒 HOME | 管理程序保留文件，不合并或代写信任；hook 定义改变后由人重新审阅 |
 | 全局偏好与 skills | 宿主从通过生效前检查的来源导出 | 盒内入口指向只读快照；更新失败保留上一份完整快照并报告 |
+| 本盒自行添加的 skills 与软件 | 人或 agent 在本盒 HOME 内安装和更新 | 保留可写安装位置，重建保留；宿主分发不覆盖，也不自动提升为全局来源 |
 | 仓库内配置与项目 skills | 各仓库自己的提交与 PR | 与仓库代码一起更新；不混入宿主全局配置模板 |
 | Git 的 `user.name`、`user.email` | 人选择盒内默认署名，初始化程序写入 | 仓库可设自己的署名；建议启用 [`user.useConfigOnly`](https://git-scm.com/docs/git-config#Documentation/git-config.txt-useruseConfigOnly)，缺失就报错，不猜宿主身份 |
 | Git helper、凭据 socket 路径与 SSH 信任资料 | 管理程序按当前盒子授权提供 | 与可修改的用户设置分开保存；入口被替换或占用时报告冲突，不覆盖用户文件 |
@@ -77,6 +82,12 @@ Codex 的项目配置可覆盖用户默认值，CLI 也可作本次覆盖；因�
 默认设置，盒子权限仍由外层挂载、网络与凭据服务执行。OpenAI Docs 的
 [配置说明](https://learn.chatgpt.com/docs/config-file/config-basic)确认了这些层次及
 项目需要先受信任；正式入口要用所选 CLI 版本核对实际解析结果。
+
+“首次”按 HOME 区分：全新盒子从未确认信任，需要人审阅；同盒重启、重建 rootfs 和
+恢复会话沿用 HOME，不重复初始化。换到新项目路径是否提示，以所选版本行为为准；
+hook 定义改变须重新审阅，见 OpenAI Docs 的 [Hooks](https://learn.chatgpt.com/docs/hooks)。
+初始化不从宿主或另一盒复制信任、登录和整份工具配置，MCP、权限和凭据 helper 等
+也不由 seed 自动继承。
 
 全局指令建议仍走既有来源同步流程：按
 [生效前检查](box-design.md#生效前检查)验证来源提交，再从该提交导出本盒获准文件。
@@ -99,6 +110,30 @@ skill 正文引用的外部依赖。当前 `pylon-skills` 只有来源快进与�
 再以临时文件和改名替换写入。遇到未知字段或本地改动不猜合并结果；失败恢复原文件。
 这与只读指令的快照更新分开，登录文件和数据库不进入通用配置迁移。
 
+### 盒内添加 skill 与临时软件
+
+建议 `~/.agents/skills/` 与 `~/.claude/skills/` 都保留为本盒可写目录。宿主为每个获准
+skill 建单独的链接，目标是 `/run/box-instructions/current/skills/<name>`；盒内自行
+添加的 skill 则放在目录内，随 HOME 保留。分发程序记录自己管理的链接，只更新这些
+入口；路径被本地目录或其他链接占用时报告冲突，不覆盖。本地安装也须避开已有路径
+和 skill 名称，不依赖同名 skill 的加载顺序。项目 skill 继续按 workshop 约定随仓库
+放在 `.claude/skills/`，由 `.agents/skills` 链接供 Codex 读取。
+本盒新增的用户级 skill 如需两个工具共用，由本盒在另一工具入口加链接，不经宿主分发。
+
+OpenAI Docs 的 [Build skills](https://learn.chatgpt.com/docs/build-skills)确认了 Codex 的
+用户、仓库目录和逐 skill 链接支持，并说明会自动发现变动，未显示时重启 Codex。
+选用的 0.174.0 和 Claude Code 仍须各自验证发现、调用与运行中刷新；“目录可写”
+不能替代工具实际加载的证据。由现有整目录链接迁移时，先核对入口和备份，再改为逐项
+链接，不递归删除入口内的内容。
+
+skill 所需的 binary、解释器和库要另行提供，并让实际执行进程的 PATH 或显式程序
+路径能找到它们。优先沿用已定的盒内 Guix profile；Guix 尚未收录的软件，允许先把
+兼容的 binary 或其他用户级安装放在本盒 HOME 中试用，不要求先完成正式打包。
+安装说明应给出依赖、入口与卸载方式；实际能否运行须验证解释器、动态库及所需设备。
+运行中进程不会因修改启动配置就取得新的 PATH，必要时使用显式路径或重启相应进程。
+这些操作仍在已有挂载、网络、设备和凭据授权内，不授予宿主安装或服务管理权限。
+当前临时入口没有接 Guix daemon 或嵌套 Podman，这两条安装路径仍需接入实测。
+
 ### 凭据的取得、续期与撤销
 
 先把 Git 署名与远端操作身份分开：commit 的 author/committer 是可修改的元数据；
@@ -115,10 +150,31 @@ GitHub 上是谁 push、提 PR、review，取决于请求使用的凭据。署�
 | provider 自用 key 与脚本额度 key | 仍需选择真正的隔离机制，再验证两个 key 同时存在时的选择 | 去掉环境变量或换成 helper，不足以证明同用户脚本无法读取；额度耗尽按既有要求报告并停止 |
 
 GitHub 的服务端判断继续以挂入哪个盒子的 socket 为准；请求里自报盒子名不构成身份。
-建议每次取开发凭据先规范化目标 `owner/repo`，核对当前生效授权，选择对应 installation，
-本次只签发目标仓库及所需权限。显式填写仓库与权限两个参数，拒绝空开发清单和未知目标。
+建议宿主保存“托管主机、远端仓库、操作用途 → 凭据来源”的映射，盒子策略另列本盒
+可取用的范围。映射只引用来源标识，不写 token 或私钥；由盒外管理，不靠项目目录名
+或盒内指定的来源跳过授权。以 GitHub 为首例：
+
+| 目标 | 凭据来源与边界 |
+|---|---|
+| 自有个人仓库 | 已定的 App 在个人账号下的安装，操作仍使用 Bot 身份 |
+| 组织私有仓库 | 该组织下获准的安装；同一个 App 可以对应不同安装 |
+| 对方指定身份的私有项目 | 预留单独接入获准 App、PAT 或 SSH 身份；须明确来源与授权，不自动复用公开贡献 PAT |
+
+前两项沿用已有 App 方向；第三项是扩展提议，具体来源、映射字段和私有项目身份要求
+在接入该任务时确定，未据此新增凭据授权。多个 App 时来源须同时标识 App 和安装；
+PAT 由宿主保管与替换；SSH 走专用 agent，不作为 HTTPS helper 的 token 返回。
+一个仓库同一用途映射到多个来源时先报告歧义，避免靠逐个尝试凭据选择身份。
+
+每次取开发凭据先规范化目标主机及 `owner/repo`，核对当前生效授权，选择对应来源，
+拒绝空开发清单和未知目标。App 来源每次只签发目标仓库及所需权限，显式填写仓库与
+权限两个参数；交给盒子的 PAT 则仍有其原本范围，来源映射不会把它变成逐仓库令牌。
 [GitHub 签发文档](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app)
 确认省略限制会继承安装的相应范围，安装令牌一小时到期。
+
+App 续期由宿主服务完成：Git/gh 下一次调用取用前重新检查授权；令牌已到期时，宿主
+用 App 私钥重新签发，盒内不需要人每小时登录，也不保存私钥或 refresh token。
+宿主不可达、App 安装失效或授权已撤销时报告失败；PAT 到期则由持有者在盒外替换，
+不能套用 App 的重新签发流程。已运行命令中的到期处理见下面的 gh 限制。
 
 客户端建议这样接：
 
@@ -126,6 +182,8 @@ GitHub 的服务端判断继续以挂入哪个盒子的 socket 为准；请求�
   以区分仓库，清空继承的 helper 后选用本盒 helper。按请求目标向 socket 取令牌；不写进
   remote URL、`.git-credentials` 或全局配置。Git 的
   [helper 文档](https://git-scm.com/docs/gitcredentials)说明了路径匹配和清空 helper 列表的行为。
+  fetch 与 push 按各自实际远端选择；上游与 fork 不同、设置了 push URL 或存在多个
+  remote 时分别解析，不把当前 worktree 的一个默认身份套给所有访问。
 - **gh**：建议由入口在每次调用前解析目标仓库和用途，取本次令牌，只传给子进程的
   `GH_TOKEN`；固定预定主机，无法明确目标的调用先报错，权限申请走独立用途。
   [gh 环境说明](https://cli.github.com/manual/gh_help_environment)确认环境 token 优先于
@@ -154,9 +212,10 @@ GitHub 安装、SSH 目标与登录会话验证。原始报告留在 git 外，�
 
 | 场景 | 要保留的证据 |
 |---|---|
-| 首次初始化与重建 | 只导入允许初值；盒内修改配置后重建仍保留；未选宿主配置不可见；信任仍由人确认 |
+| 首次初始化与重建 | 只导入允许初值；盒内修改配置后重建保留；全新 HOME 由人确认信任，同盒重建与恢复保留；新项目路径与变更 hook 另验；未选宿主配置不可见 |
 | 指令更新与失败恢复 | 两个文件一起变更的快照发布、半成品不发布、坏链接拒绝、清理失败报告；下一次加载确实收到新内容，已有 HOME 和用户文件没有被覆盖 |
-| Git 与 gh 选凭据 | 两个账号/安装下按仓库取得正确身份；未知仓库、自报其他盒子、空授权均被拒；Git helper 与 gh 的操作身份一致，写操作不因重试重复发生 |
+| 本盒安装 skill 与软件 | 盒内新增 skill 并调用依赖程序，记录安装后刷新或重启要求；宿主更新不覆盖本地目录，同名冲突报告；重建后保留，另一盒不可见；临时 binary 的执行与卸载另验 |
+| Git 与 gh 选凭据 | 两个账号/安装及不同来源按仓库取正确身份，helper 与 gh 一致；区分上游 fetch 与 fork push；未知仓库、来源歧义、自报其他盒子、空授权均拒绝；写操作不因重试重复发生 |
 | 权限申请用途 | 没有开发仓库授权仍能提 issue，代码读取、push 和策略 PR 被拒；人的策略批准通过检查后才启用新增范围 |
 | 到期、撤销与断网 | 本地模拟到期和重试，真实 App 令牌到期后重新取用；撤销后的新请求拒绝，旧令牌的残留另记；不静默回退到其他身份 |
 | SSH 与 Codex | 临时加密 key 的解锁失败、增量撤销和 socket 重建；真实目标认证另验；Codex 用真实刷新事件加成功模型请求证明续期 |
@@ -376,6 +435,7 @@ pylon 的 hook 审阅和浏览器登录由人操作，不通过配置接口代�
 - [Config basics](https://learn.chatgpt.com/docs/config-file/config-basic)：用户配置和 trusted
   项目配置的层次。
 - [Hooks](https://learn.chatgpt.com/docs/hooks)：项目与精确 hook 定义分别信任，CLI `/hooks`。
+- [Build skills](https://learn.chatgpt.com/docs/build-skills)：用户和仓库目录、链接与变动发现。
 - [Connect to a gateway](https://learn.chatgpt.com/docs/enterprise/connect-to-a-gateway)：
   ChatGPT 凭据的上游模型端点为 `https://chatgpt.com/backend-api/codex`；端点的 TLS
   检查不代替真实模型请求。
