@@ -28,7 +28,7 @@
 (define-public agent-browser
   (package
     (name "agent-browser")
-    (version "0.38.2")
+    (version "0.45.0")
     (source
      (origin
        (method git-fetch)
@@ -37,7 +37,7 @@
              (commit (string-append "v" version))))
        (file-name (git-file-name name version))
        (sha256
-        (base32 "0l9jnxqyc4zdkvsinxa9c571hldmr4jkllrdhnycpa8q6fyi1liw"))))
+        (base32 "06mfpa557n8kj0hvl4xsxj0i4vybm7fiilkwdvaw1lsj09slcb99"))))
     (build-system copy-build-system)
     (arguments
      (let ((binary
@@ -48,7 +48,7 @@
                     (package-version this-package)
                     "/agent-browser-linux-musl-x64"))
               (sha256
-               (base32 "0xg6k2wwrhh30c9f17s4zhmm197baaj22r9sv5h9ihfg9lplcgcr")))))
+               (base32 "1csqk1p4wi5cja1qrdypw5fy5zrkhakzz3mrp2acmypmvij6sm1g")))))
        (list
         #:install-plan
         #~'(("skills" "share/agent-browser/")
@@ -68,7 +68,7 @@
                     (lambda (port)
                       (format port "#!~a
 # Dashboard API commands reuse sessions without supplying their --profile.
-# Launch defaults would make 0.38.2 reopen those browsers without the profile.
+# Keep launch defaults out of commands targeting an existing browser.
 if [ \"${1-}\" = dashboard ]; then
   unset AGENT_BROWSER_HEADED AGENT_BROWSER_EXECUTABLE_PATH AGENT_BROWSER_ARGS
 else

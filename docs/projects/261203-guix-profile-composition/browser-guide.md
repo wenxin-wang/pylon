@@ -3,7 +3,7 @@
 领域：[guix-packages](../../guix-packages.md)。Home 部署和应用运行在
 [guix-profile-composition](README.md) 项目验证，证据只记在 [TODO](TODO.md)。
 
-`browser-home.scm` 在精简 Home 上增加 agent-browser 0.38.2、`browser-profile`
+`browser-home.scm` 在精简 Home 上增加 agent-browser 0.45.0、`browser-profile`
 和 `~/.agents/skills/agent-browser/SKILL.md`；原 `home.scm` 仍可独立使用。
 软件来自固定 channel、上游哈希和本仓库声明，不下载 Chrome for Testing，
 不导入其他用户的浏览器身份。
@@ -22,7 +22,8 @@ python3 -m unittest discover -s test/python/pylon -p test_browser_profile.py
 ```
 
 输出目录必须不存在；检查只访问 `https://example.com`，不使用登录快照。
-`report.json` 记录渲染器、真实帧大小和清理结果，失败输出留在编号日志。
+`report.json` 记录渲染器、真实帧大小、dashboard 命令是否保留页面状态和清理结果，
+失败输出留在编号日志及 `dashboard-exec.json`。
 运行浏览器需要联网及用户 namespace；命令 sandbox 可能隐藏 GPU 或阻止联网，
 不能据其失败判断宿主情况。检查应在获准运行浏览器的环境中执行。
 

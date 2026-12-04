@@ -37,10 +37,11 @@ sandbox probe 使用的 `unshare`、`findmnt`；不逐处改写上游脚本的�
 需将所选 profile 的 `bin` 加入 PATH，Home 入口会明确设置；直接执行 store 中的
 Paseo 入口仍需调用者准备 PATH。新增命令依赖按包声明。
 
-可选浏览器包位于 `(pylon packages browser)`：`agent-browser` 固定上游 0.38.2
+可选浏览器包位于 `(pylon packages browser)`：`agent-browser` 固定上游 0.45.0
 静态发行包和对应 skills；`browser-profile` 包含本仓库维护的
 `src/python/pylon/browser_profile.py`、私有 Cage/Wayland 显示入口和字体配置。
-Chromium、Cage、Mesa 和字体版本随同一 channel 锁文件固定。独立构建：
+Chromium 156.0.8078.47、Cage 0.3.1、Mesa 26.2.6 和字体版本随同一 channel
+锁文件固定。独立构建：
 
 ```sh
 guix time-machine -C env/guix/channels-lock.scm -- build -L src/guix \

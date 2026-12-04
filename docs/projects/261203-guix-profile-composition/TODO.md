@@ -3,7 +3,8 @@
 状态：进行中。
 目标用户已独立登录，人已报告客户端可用；真实编辑、命令执行、Paseo 重启和
 Home 回滚后的原会话续接通过。默认 workspace sandbox 运行依赖已补齐；可选浏览器
-Home 已部署，页面、截图、GPU、dashboard 真实帧和任务清理通过。宿主自动启动待定。
+Home 初版已部署，页面、截图、GPU、dashboard 真实帧和任务清理通过；agent-browser
+0.45.0 更新已在临时 HOME 验证，尚未部署。宿主自动启动待定。
 
 当前结果：[新用户的裸运行 agent 环境](README.md#近期新用户的裸运行-agent-环境)。
 
@@ -121,6 +122,25 @@ Home 已部署，页面、截图、GPU、dashboard 真实帧和任务清理通�
    对浏览器状态目录只读，逐条具体命令审批后执行，未切到 Full Access。复核 PNG
    文件头、任务目录已删除、未创建持久身份或快照；最终 Codex 登录仍有效，Paseo
    worker 使用最终 Home，relay 已重新连接。
+   同日 #70 合入后，按人要求将 #71 改基于 `main`，agent-browser 从 0.38.2 更新至
+   [最新稳定版 0.45.0](https://github.com/vercel-labs/agent-browser/releases/tag/v0.45.0)。
+   源码标签为 `f0a98351ec920bd826b22c98dacf8414f04b9832`，同步更新源码 NAR
+   与静态发行包哈希；下载后二进制 SHA-256 为
+   `2f546d64dcf5faca94b8b98effa78233ffe25de1d7b78c8392ac444e6e9858b3`，
+   与官方 release asset digest 一致。`--version` 为 0.45.0，`skills get core`
+   与该标签的 `skill-data/core/SKILL.md` 字节一致。独立包、浏览器 Home 构建通过，
+   新 Home 为 `/gnu/store/rvqza5rnb9qxv6yhsxhg8cklgnrgmghr-home`。
+   10 项生命周期测试通过；本机独立临时 HOME 的公开页面、快照、PNG、AMD Vulkan、
+   dashboard 48702 字节实际帧和清理检查通过。检查脚本新增 `/api/exec` 读取任务的
+   临时 sessionStorage 标记，结果保留，CLI 报告复用浏览器、未重新启动；继续保留
+   dashboard 清理启动默认值的修复。没有使用真实身份或发布登录快照。
+   同时核对浏览器栈：现有 Guix `75f5915` 已提供 Chromium 156.0.8078.47、Cage
+   0.3.1、Mesa 26.2.6；Guix 当前 master 的 Chromium 包版本也为 156.0.8078.47，
+   guix-pull-ready 对浏览器栈的查询仍返回现有 Guix/Nonguix 提交，故本轮不改锁文件。
+   [上游 Chromium](https://github.com/ungoogled-software/ungoogled-chromium/releases/tag/158.0.8127.107-1)
+   已有 158.0.8127.107，但不等于 Guix 已提供相应构建。
+   本次更新只构建和运行临时检查，未激活目标用户 Home 或切换 Paseo；先前实机
+   更新、回滚和真实 Codex session 证据对应 0.38.2，尚未在 0.45.0 重跑。
 
 目标 Home、真实 Codex 操作、重启及 Home 更新回滚通过；图形客户端可用由人报告，
 未自动化操作图形客户端。自动启动仍未接入：现有 uraj Paseo 服务绑定原用户 Home、

@@ -120,6 +120,10 @@ def main():
         run("run", task, "set", "viewport", *map(str, graphics["viewport"]))
         run("run", task, "screenshot", str(output / "page.png"))
         assert (output / "page.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+        # A dashboard command supplies the session, without its launch profile.
+        # Keep a disposable marker to detect a relaunch that loses page state.
+        run("run", task, "eval",
+            f"sessionStorage.setItem('pylon-browser-check', {json.dumps(task)})")
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
             port = probe.getsockname()[1]
@@ -139,6 +143,22 @@ def main():
                     raise
                 time.sleep(0.2)
         report["frameBytes"] = receive_frame(port, session["port"])
+        request = urllib.request.Request(
+            origin + "/api/exec",
+            data=json.dumps({"args": [
+                "--session", "task-" + task, "eval",
+                "sessionStorage.getItem('pylon-browser-check')",
+            ]}).encode(),
+            headers={"Origin": origin, "Content-Type": "application/json"})
+        with urllib.request.urlopen(request, timeout=30) as response:
+            executed = json.load(response)
+        (output / "dashboard-exec.json").write_text(
+            json.dumps(executed, indent=2) + "\n")
+        assert executed["success"], "dashboard command failed"
+        result = json.loads(executed["stdout"])
+        assert result["success"] and result["data"]["result"] == task, (
+            "dashboard command lost the task's page state")
+        report["dashboardState"] = "preserved"
         report["result"] = "passed"
     finally:
         try:
