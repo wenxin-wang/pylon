@@ -96,7 +96,8 @@ Home 已部署，页面、截图、GPU、dashboard 真实帧和任务清理通�
    GC 保留、状态不被回滚及现有服务不受影响；验证无需 system 或其他用户环境的
    reconfigure，分别记录操作范围和耗时，不预设加速幅度。
    对照近期验收汇总证据，把可复用约定交给 v2；其他服务的推广另定阶段。
-   12/04 按人要求加入可选浏览器 Home，作为不同软件闭包的实机更新用例。
+   12/04 按人要求加入可选浏览器 Home，作为不同软件闭包的实机更新用例，见 PR
+   [#71](https://github.com/wenxin-wang/pylon/pull/71)。
    agent-browser 0.38.2 的包、`browser-profile` Python 工具、私有显示与字体配置及
    生命周期测试，迁自公开 uraj `1e434fd433fb872225f2d20cca9df174ff278d77`；
    改为 pylon 路径，允许未发布快照时创建空任务，保留 dashboard 清理启动默认值的
