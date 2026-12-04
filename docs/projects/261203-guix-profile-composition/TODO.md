@@ -1,9 +1,9 @@
 # guix-profile-composition 进度
 
 状态：进行中。
-目标用户已独立登录，人已报告客户端可用；真实编辑、命令执行和 Paseo 重启后的
-原会话续写通过。实测补齐 Codex 的 `bubblewrap` 依赖，默认 workspace sandbox
-执行通过；继续验证独立维护，并按人要求加入可选浏览器环境。
+目标用户已独立登录，人已报告客户端可用；真实编辑、命令执行、Paseo 重启和
+Home 回滚后的原会话续接通过。默认 workspace sandbox 运行依赖已补齐；可选浏览器
+Home 已部署，页面、截图、GPU、dashboard 真实帧和任务清理通过。宿主自动启动待定。
 
 当前结果：[新用户的裸运行 agent 环境](README.md#近期新用户的裸运行-agent-环境)。
 
@@ -96,6 +96,32 @@
    GC 保留、状态不被回滚及现有服务不受影响；验证无需 system 或其他用户环境的
    reconfigure，分别记录操作范围和耗时，不预设加速幅度。
    对照近期验收汇总证据，把可复用约定交给 v2；其他服务的推广另定阶段。
+   12/04 按人要求加入可选浏览器 Home，作为不同软件闭包的实机更新用例。
+   agent-browser 0.38.2 的包、`browser-profile` Python 工具、私有显示与字体配置及
+   生命周期测试，迁自公开 uraj `1e434fd433fb872225f2d20cca9df174ff278d77`；
+   改为 pylon 路径，允许未发布快照时创建空任务，保留 dashboard 清理启动默认值的
+   修复。运行 skill 改述普通用户的持久状态与人操作的登录发布，未引入任何既有身份。
+   包独立构建、浏览器 Home 构建、10 项生命周期测试和 skill 格式检查通过。
+   最终 Home 为 `/gnu/store/mg3dj8q44ks0v1mq0p7p267cnr65xrb5-home`。
+   [browser-check.py](../../../exp/261203-guix-profile-composition/browser-check.py)
+   在本机和目标主机的独立临时 HOME 均通过公开页面、交互快照、PNG 截图、WebGL、
+   dashboard session 与实际画面帧检查，清理均通过。目标主机渲染器为 Intel Vulkan，
+   实际帧 48696 字节；本机为 AMD Vulkan。没有测试网站登录或发布真实快照。
+   目标用户从精简版第 2 代更新到浏览器版，登记运行 GC root，等 session 空闲后
+   显式切换服务；通过 worker 环境确认运行代际。再切回第 2 代并重新启动，浏览器
+   命令和 skill 撤下，Codex 的 `bwrap` 仍可用；在原 session 中实际读取未改变的
+   `acceptance.txt` 并执行 `bwrap --version`，退出码为 0。随后重新部署并显式切换到
+   最终浏览器 Home。以上只执行目标用户的 Home 操作，没有 System reconfigure。
+   最终一次构建 8 秒、激活 7 秒，回滚激活 2 秒（UTC 时钟计时，分辨率 1 秒，使用
+   已有缓存与 substitutes）；这些数值不包含服务停启、模型 turn 或第一次冷构建。
+   身份、配置和登录文件 SHA-256 在浏览器切换前后一致；完整日志仅留部署侧。
+   新建真实 Codex session 后，自动发现安装的浏览器 skill，完成空任务创建、
+   `https://example.com` 导航、交互快照、PNG 截图及 `finish`。默认 workspace sandbox
+   对浏览器状态目录只读，逐条具体命令审批后执行，未切到 Full Access。复核 PNG
+   文件头、任务目录已删除、未创建持久身份或快照；最终 Codex 登录仍有效，Paseo
+   worker 使用最终 Home，relay 已重新连接。
 
-目标 Home、真实 Codex 操作和重启后续接已通过；图形客户端可用由人报告，未自动化
-操作图形客户端。宿主自动启动和完整更新回滚仍待处理，近期结果尚未达到。
+目标 Home、真实 Codex 操作、重启及 Home 更新回滚通过；图形客户端可用由人报告，
+未自动化操作图形客户端。自动启动仍未接入：现有 uraj Paseo 服务绑定原用户 Home、
+broker 和容器，不能直接复用于普通用户首例；本轮保留已验证的手动启动入口，未另写
+System 服务。待明确宿主接入取舍并整理给 v2 的组合约定后，再对照近期结果收尾。
