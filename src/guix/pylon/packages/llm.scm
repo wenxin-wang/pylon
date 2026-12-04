@@ -1,6 +1,5 @@
-;;; Portions adapted from uraj 1e434fd433fb872225f2d20cca9df174ff278d77.
 ;;; Copyright (c) 2026 Wenxin Wang.  SPDX-License-Identifier: MIT
-;;; See uraj-license.txt in this directory for the permission notice.
+;;; See license-mit.txt in this directory for the permission notice.
 
 (define-module (pylon packages llm)
   #:use-module (gnu packages linux)

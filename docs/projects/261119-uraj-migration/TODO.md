@@ -14,4 +14,7 @@
    部署进度统一见环境组合项目 TODO。人已确认领域为
    [guix-packages](../../guix-packages.md)，级别 operate，影响范围限于包的获取、构建、
    更新与重建旧版本；主机部署与服务接入仍单独推进。
+   按人要求，迁入代码的 MIT 许可声明使用通用文件名
+   [license-mit.txt](../../../src/guix/pylon/packages/license-mit.txt)，保留版权和许可原文；
+   代码头只注明版权与许可，旧仓库和源提交统一在本迁移记录中保留。
 2. 迁第一个模块：contained-agent-v2，作为单独的项目做，见 [contained-agent-v2](../261126-contained-agent-v2/README.md)。
