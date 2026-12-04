@@ -137,10 +137,16 @@ workspace、终端、文件和 diff，创建 agent 尚未验证；正式实现�
    新版多仓库入口的离线主机验证完成。12/04 人选择本轮先用 ChatGPT 设备码登录，
    沿用[初始化设计](home-init-design.md#真实首次使用的下一轮)接人的首次信任与恢复。
    已准备 sketchpad 与 pylon 的同盒独立 clone 和 workshop skill，未导入宿主认证或写入
-   项目与 hook 信任；设备码登录仍待人在主机终端执行。
+   项目与 hook 信任。
+   [设备码登录主机实测](device-login-host-measure-20261204.md)：人已报告完成 ChatGPT
+   登录，对应 rootless Podman entry 退出 0、pasta 运行清理通过，定点核对临时目录已删除。
+   agent 用同一 HOME 的新建离线 bwrap rootfs 执行 `login status`，仍报告 ChatGPT
+   已登录，退出 0 且清理通过；未验证 token 刷新或真实模型调用。
    [登录前网络检查](network-check-measure-20261204.md)已补临时入口，15 项本地证书与
-   参数检查、2 项超时检查和原有 59 项 namespace 回归通过；主机 pasta 的 DNS/TLS、
-   真实登录和 TUI 仍待实测，此前 agent 容器的 cgroup 预检失败保留在旧记录。
+   参数检查、2 项超时检查和原有 59 项 namespace 回归通过；新增检查的主机 pasta 报告、
+   模型端网络和 TUI 仍待实测，此前 agent 容器的 cgroup 预检失败保留在旧记录。
+   下一项：人在 sketchpad、pylon 的 TUI 分别审阅项目信任，在 pylon 的 `/hooks` 审阅
+   索引 hook，完成两个仓库的只读模型任务后核对新开和 resume。
    人在 TUI 首次信任、正式配置与凭据投放、自动压缩、加密 key 解锁、嵌套 Podman 和网络
    限制仍未验证；不把本地固定模型的结果记为这些项目的完成证据。
    一并讨论[同盒内不同 session 怎样复用构建缓存](README.md#待定)，用真实构建验证效果。
