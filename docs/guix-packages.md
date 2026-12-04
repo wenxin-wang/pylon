@@ -28,8 +28,11 @@ guix time-machine -C env/guix/channels-lock.scm -- build -L src/guix \
 
 Codex 固定官方静态发行包与匹配的 Code Mode helper；Paseo 重打包官方 deb。
 Nonguix 提供 Chromium 二进制构建系统，Pylon helper 保留同目录动态库的查找路径，
-避免把包内部的 `LD_LIBRARY_PATH`、PATH 前缀传给 agent 子进程。Paseo 的 `procps`
-传播依赖提供 terminal worker 使用的 `ps`。
+避免把包内部的 `LD_LIBRARY_PATH`、PATH 前缀传给 agent 子进程。Paseo 通过传播依赖
+提供运行命令：`procps` 提供 terminal worker 使用的 `ps`，`util-linux` 提供桌面
+sandbox probe 使用的 `unshare`、`findmnt`；不逐处改写上游脚本的命令调用。运行时
+需将所选 profile 的 `bin` 加入 PATH，Home 入口会明确设置；直接执行 store 中的
+Paseo 入口仍需调用者准备 PATH。新增命令依赖按包声明。
 
 ## 更新与检查
 

@@ -43,6 +43,7 @@ Guix 的 channel 名称与提交是否完全匹配锁文件；不匹配就停止
 检查包含：
 
 - 在调用者 PATH、应用状态路径均不可用时，检查 Home 代际、程序、证书路径和两个 CLI 版本。
+- 在 Home 入口设置的 PATH 中解析并运行 `ps`、`unshare`、`findmnt`，确认传播依赖可用。
 - 检查 Codex 的 Code Mode helper、临时仓库创建，以及缺少 Home 时明确失败。
 - 检查入口不创建 Paseo 目录或配置、Home 不安装 Paseo 模板，入口不改动已有配置内容。
 - 以独立 HOME、私有 Unix socket 和关闭 relay 的配置启动临时 Paseo，等待 Codex

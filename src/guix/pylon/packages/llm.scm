@@ -106,15 +106,6 @@ This package installs the upstream static executable and matching Code Mode host
       #:phases
       (isolate-chromium-wrapper-environment
        #~(modify-phases %standard-phases
-           (add-after 'patchelf 'patch-sandbox-probe
-             (lambda* (#:key inputs #:allow-other-keys)
-               ;; The wrapper does not prefix PATH with util-linux.
-               (substitute* "opt/Paseo/Paseo"
-                 (("\\$\\((unshare|findmnt) " _ command)
-                  (string-append
-                   "$("
-                   (search-input-file inputs (string-append "bin/" command))
-                   " ")))))
            (add-after 'patchelf 'restore-origin-runpath
              (lambda _
                ;; Keep Electron and speech libraries next to their dependencies.
@@ -139,9 +130,9 @@ This package installs the upstream static executable and matching Code Mode host
                           (string-append bin "/paseo-desktop"))
                  (symlink (string-append app "/resources/bin/paseo")
                           (string-append bin "/paseo")))))))))
-    (inputs (list util-linux))
-    ;; The daemon's terminal worker discovers process identity with ps.
-    (propagated-inputs (list procps))
+    ;; Runtime commands are provided by the selected profile's PATH: ps for the
+    ;; terminal worker, and unshare/findmnt for the desktop sandbox probe.
+    (propagated-inputs (list procps util-linux))
     (supported-systems '("x86_64-linux"))
     (home-page "https://paseo.sh")
     (synopsis "Desktop interface and local daemon for coding agents")

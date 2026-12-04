@@ -44,6 +44,12 @@
    入口的首次复制逻辑；测试脚本自己准备临时配置。入口只保留新版 Codex 必需的空
    `CODEX_HOME` 目录准备，不创建 Paseo 配置。构建、无配置写入检查和原有运行检查
    通过，见 [Codex 更新检查记录](codex-update-measure-20261204.md)。
+   同日按人确认，将 `util-linux` 与 `procps` 一起声明为传播依赖，删除
+   `patch-sandbox-probe`，不再逐处改写上游命令调用；运行时启用所选 profile 的 PATH。
+   包独立构建与临时 HOME 检查通过，新增检查确认 `ps`、`unshare`、`findmnt` 均从
+   本代际 profile 解析并成功执行；构建产物保留上游 `unshare`、`findmnt` 调用。
+   Codex provider、terminal worker、配置保留及 SIGTERM 退出检查继续通过；GUI
+   sandbox 的实际行为仍未验证。复现见[原型用法](prototype-guide.md)。
 4. 跑通目标用户：在部署侧准备普通账号和专属 HOME，独立部署该 Home，手动启动 Paseo，
    单独完成配对和 Codex 登录，取得真实 session 与重启后状态保留的证据。公开记录
    只写可复用结论，不带入主机配置或身份材料。

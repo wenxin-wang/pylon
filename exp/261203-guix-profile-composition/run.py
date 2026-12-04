@@ -54,6 +54,11 @@ def check(generation, output, report):
     assert details["environment"]["CODEX_HOME"] == str(home / ".codex")
     codex = Path(details["programs"]["codex"])
     assert (codex.parent / "codex-code-mode-host").is_file()
+    runtime_tools = invoke("runtime-tools", "shell", "--noprofile", "--norc", "-ec",
+                           "command -v ps unshare findmnt; "
+                           "ps --version; unshare --version; findmnt --version")
+    assert runtime_tools.splitlines()[:3] == [
+        str(generation / "profile/bin" / name) for name in ("ps", "unshare", "findmnt")]
     invoke("launcher-no-config", "shell", "--noprofile", "--norc", "-c", ":")
     assert not (home / ".paseo").exists()
     assert not (home / ".codex").exists()
@@ -87,6 +92,7 @@ def check(generation, output, report):
     (output / "missing-home.log").write_text(failed.stdout + failed.stderr)
     assert failed.returncode != 0 and ".guix-home" in failed.stderr
     report["checks"] = ["explicit environment despite poisoned caller variables",
+                        "ps, unshare and findmnt resolve in the selected profile and execute",
                         "shell and Paseo version entry create no Paseo directory or configuration",
                         "Home installs no Paseo configuration template",
                         "launcher leaves existing configuration bytes unchanged",
