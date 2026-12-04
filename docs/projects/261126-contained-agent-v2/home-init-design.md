@@ -17,7 +17,7 @@
 | 合成 HOME | 每盒新建，0700；同盒配置和数据持续保留。重建 rootfs 不重置 HOME | `STATE/home` 挂到人的家目录路径；每次进入创建新 rootfs |
 | Codex 用户配置 | 首次导入明确选择的非秘密初值；以后由 Codex 和人在盒内修改，重建时不覆盖 | 默认启用 hooks、使用文件认证存储；可选导入模型和 provider 配置，字段限制见下文 |
 | 全局偏好 | 从获准来源导出所需文件，盒外更新；两个工具保持原有入口路径 | 显式 `--preferences FILE`，链接到 `.codex/AGENTS.md` 和 `.claude/CLAUDE.md` |
-| 全局 skills | 每个 skill 明确列出，导出其所需文件，不带无关检出和 Git 历史；来源更新继续经过盒外批准 | 显式 `--skill NAME=DIRECTORY`，复制选定目录，只读挂载；两工具的 skills 链接均可解析 |
+| 全局 skills | 每个 skill 明确列出，导出其所需文件，不带无关检出和 Git 历史；来源更新继续经过盒外批准 | 显式 `--skill NAME=DIRECTORY`，复制选定目录，只读挂载；默认整目录链接，快照原型逐 skill 链接 |
 | 项目 | 按已有仓库来源设计 clone，只带已提交内容，沿用宿主目录布局；一盒可放多个仓库 | 重复传入本地 `--repository PATH`，以 `--no-hardlinks --dissociate` clone 到盒内相同绝对路径；本例同盒放 sketchpad 与 pylon |
 | 项目信任、hook 信任 | 全新 HOME 中由人首次分别确认；同盒重启、重建和恢复会话保留 | 初始化不写任何信任，也不传 bypass；人通过 TUI 和 `/hooks` 审阅 |
 | Codex 登录 | 首次在本盒内完成；认证状态随 HOME 保留 | 可执行原生 `login`。文件存储用于这个临时实验，不据此决定全部 provider 的秘密投放方式 |
@@ -43,14 +43,15 @@
 的链接、断链和特殊文件会拒绝，失败初始化移除自己的半成品；`.git` 与 `__pycache__`
 不导出。正文里引用的外部文件仍须逐 skill 盘点，不能只靠链接检查声称依赖已经齐全。
 
-当前临时入口把整个 `~/.agents/skills` 和 `~/.claude/skills` 链接到只读快照，尚未提供
-用户级直接安装的位置。正式接入改为可写目录内逐个链接获准 skill，见
-[盒内添加 skill 与临时软件](#盒内添加-skill-与临时软件)；本次设计不修改临时入口。
+默认临时布局把整个 `~/.agents/skills` 和 `~/.claude/skills` 链接到只读快照。
+新建时显式选择的[固定清单快照原型](#固定清单快照原型)改为可写目录内逐个链接，
+供验证[盒内添加 skill 与临时软件](#盒内添加-skill-与临时软件)；已有 HOME 保留原布局。
 
 临时入口不验证来源仓库的批准状态，也不运行 `pylon-skills update`；调用者要先选定
 获准输入。正式接入继续复用 [skills](../../skills.md) 的来源与更新流程，再增加每盒的
-导出清单，不在本次实验中改宿主链接、hook 或来源检出。实验用盒外修改快照验证下一次
-进入可见更新；自动分发、更新事务和运行中刷新仍待实现。
+导出清单，不在本次实验中改宿主链接、hook 或来源检出。默认布局由盒外直接修改文件；
+固定清单原型先导出完整版本再切换 `current`，覆盖内容更新事务。自动分发、增撤导出项
+及工具自动刷新仍待接入；实测范围见 [TODO](TODO.md)。
 
 只读挂载保护提供的文件，同盒程序仍能改自己的 HOME 或替换入口链接。它不强制 agent
 遵守偏好，也不在同盒进程间隔离秘密。Codex 的 hook 信任针对 hook 定义，不能当成
@@ -271,6 +272,55 @@ Guix 客户端缓存先使用本盒持久 HOME 中的路径，不共享宿主整
   以及 skills 新增批准检查、每盒导出和对账的责任；此设计沿用现有
   [项目约束](README.md#目标)，没有替人登记新领域。provider key 隔离和真实认证目标
   仍需按任务确定，不能从这份流程设计推导出新的部署或凭据授权。
+
+## 固定清单快照原型
+
+这是 `exp/` 中的有界接入实验，只验证同一导出清单内的内容更新。新建时加
+`--instruction-snapshots` 得到格式 3；不加仍为格式 2。`enter` 同时支持两者，
+更新命令拒绝旧格式，避免改动已登录 HOME。以下使用全新的测试目录和明确选定的来源：
+
+```sh
+python3 exp/261126-contained-agent-v2/home_init.py \
+  --state out/box-snapshots init --instruction-snapshots \
+  --repository "$HOME/src/pylon" \
+  --preferences out/selected-preferences.md \
+  --skill workshop="$HOME/.agents/skills/workshop" \
+  --source-revision selected-input-revision
+
+python3 exp/261126-contained-agent-v2/home_init.py \
+  --state out/box-snapshots update-instructions \
+  --preferences out/selected-preferences.md \
+  --skill workshop="$HOME/.agents/skills/workshop" \
+  --source-revision next-selected-input-revision
+```
+
+两个来源路径都须事先存在，示例的 revision 是调用者提供的标识，不是批准检查。
+每次更新须给出全部相同名称的 skills，偏好文件的有无也不变。新增或撤销导出项会报错，
+不能用此入口宣称已经撤权。版本位于 `STATE/instructions/versions/<generation>`，
+`manifest.json` 保存 revision、文件摘要、权限和链接目标；检查复制后的内部链接可达，
+暂存目录在挂载父目录之外，完整导出后先移入版本目录，再用改名替换 `current`。
+清单不证明正文引用的外部文件、binary 已齐全，
+也不证明可变来源在复制期间没有改变。实际接入仍须从获准的固定来源导出。
+
+`~/.agents/skills/` 与 `~/.claude/skills/` 是可写目录，宿主只建初始化时选定的链接。
+盒内可添加其他 skill；需要两个工具共用时由盒内加链接。已有管理链接或父目录被替换，
+更新会报告冲突，保留旧版本和本地内容。新布局的 PATH 包含本盒 `~/.local/bin`，
+可将兼容程序装到这里；原型只验证过复制已有 Guix ELF，未证明任意外部 binary 可用。
+
+更新锁避免两个发布者相互覆盖；碰到运行中的发布者会报忙，调用者稍后重试。旧版本
+留到没有入口运行时显式清理：
+
+```sh
+python3 exp/261126-contained-agent-v2/home_init.py \
+  --state out/box-snapshots prune-instructions
+```
+
+清理保留当前版本，移除旧版本、遗留 staging 和临时选择链接；入口运行中会拒绝。
+锁只识别本实验的 `enter`，调用者仍须确保没有脱离入口的后台读取者。目录发布不提供
+进程固定版本、断电持久性或权限撤销保证。Codex 的运行中检查显式调用
+`skills/list(forceReload=true)`，未验证 TUI/Paseo 自动刷新、模型实际调用 skill 或
+Claude Code 加载。主机 Podman、来源批准、正式服务与领域归属仍待后续接入。
+测量与复跑命令见[快照原型实测](instruction-snapshots-measure-20261204.md)。
 
 ## 临时入口
 
