@@ -1,7 +1,10 @@
 ---
-description: Paseo behaviours: worktrees, file paths, fork, connected hosts, terminal activity, MCP/API auth
+description: Paseo pairing secrets, workspaces, session forks, connected hosts, auth and runtime needs
 category: agents
 sources:
+  - https://github.com/getpaseo/paseo/blob/v0.19.1/SECURITY.md#trust-model
+  - https://github.com/getpaseo/paseo/blob/v0.19.1/packages/server/src/server/daemon-keypair.ts
+  - https://github.com/getpaseo/paseo/blob/v0.19.1/packages/server/src/server/server-id.ts
   - https://github.com/getpaseo/paseo/releases/tag/v0.17.3
   - https://github.com/getpaseo/paseo/blob/v0.15.4/docs/development.md#L395-L408
   - https://github.com/getpaseo/paseo/pull/2848
@@ -72,6 +75,29 @@ rechecked in the v0.18.1 docs; discovery/removal was rechecked in its source on
 2026-12-01. Other sections were not rechecked for that version.
 What uraj does around Paseo
 (daemon container, broker, mounts) is in uraj's own docs, linked where needed.
+
+## Relay pairing links are secrets
+
+Checked the v0.19.1 [security model](https://github.com/getpaseo/paseo/blob/v0.19.1/SECURITY.md#trust-model)
+and identity-generation source on 2026-12-04.
+
+- Treat pairing URLs (`#offer=...`), relay connection URIs, QR codes and `paseo pair`
+  JSON output as secrets. Upstream says to treat the pairing link like a password:
+  it carries the daemon public key needed to establish a trusted relay connection.
+  The label "public key" does not make a live pairing payload safe to publish.
+- Do not paste live pairing material into chat, tool results, PRs or documentation.
+  Have the human retrieve it in their own terminal. Automation should redirect it
+  into a mode-0600 file inside a mode-0700 directory and report sanitized status.
+  Daemon diagnostics and logs can also contain relay URLs; filter them before output.
+- To invalidate an exposed identity, stop the owning daemon, retire both
+  `$PASEO_HOME/server-id` and `$PASEO_HOME/daemon-keypair.json`, then restart it.
+  The [server ID](https://github.com/getpaseo/paseo/blob/v0.19.1/packages/server/src/server/server-id.ts)
+  and [keypair](https://github.com/getpaseo/paseo/blob/v0.19.1/packages/server/src/server/daemon-keypair.ts)
+  are generated when absent. Preserve configuration, application data and provider
+  credentials. Replace the old identity in any deployment allowlist and verify its
+  rejection without printing either identity or the new pairing material.
+- Clients may show a host-identity-change warning after a reset; a daemon password,
+  when configured, remains an additional admission check.
 
 ## New worktrees from the app start from origin, not local main
 
