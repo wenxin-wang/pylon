@@ -143,8 +143,8 @@ workspace、终端、文件和 diff，创建 agent 尚未验证；正式实现�
    agent 用同一 HOME 的新建离线 bwrap rootfs 执行 `login status`，仍报告 ChatGPT
    已登录，退出 0 且清理通过；未验证 token 刷新或真实模型调用。
    [登录前网络检查](network-check-measure-20261204.md)已补临时入口，15 项本地证书与
-   参数检查、2 项超时检查和原有 59 项 namespace 回归通过；该检查入口的主机 pasta
-   报告仍待实测，此前 agent 容器的 cgroup 预检失败保留在旧记录。
+   参数检查、2 项超时检查和原有 59 项 namespace 回归通过；独立入口的主机 pasta
+   报告由下述后续实测补齐，此前 agent 容器的 cgroup 预检失败保留在旧记录。
    [首次 TUI 实测](first-tui-host-measure-20261204.md)：人已在 sketchpad 完成只读模型
    turn，Podman entry 退出 0、清理通过；新建离线 rootfs 仍可读取 ChatGPT 登录、
    项目信任和 session，两个 clone 均无工作区改动。会话发现入口未暴露 `bwrap`、`rg`
@@ -167,8 +167,15 @@ workspace、终端、文件和 diff，创建 agent 尚未验证；正式实现�
    退出 0，没有额外审批；entry 退出 0、清理通过，临时目录已删除，两个 clone 无
    工作区改动。主机命令沙箱兼容性及 pylon 恢复后新 turn 的索引验证完成。
    本轮首次使用工作见 [#69](https://github.com/wenxin-wang/pylon/pull/69)。
-   下一项：核对 sketchpad 的 TUI resume、真实自动压缩后索引，以及独立网络检查
-   入口的主机 pasta 报告。token 刷新另验，不用读取登录文件替代。
+   [首次使用后续主机实测](first-use-followup-host-measure-20261204.md)：人完成四次
+   rootless Podman 运行，均退出 0、清理通过，临时目录已删除。独立检查的认证与模型
+   端点 DNS/TCP/TLS 均通过；sketchpad 恢复原会话并直接完成沙箱只读任务。pylon
+   仅本次 CLI 临时设 24000 token 阈值，日志确认 `PreTurn` 自动压缩，随后实际注入
+   19 页索引，沙箱读取直接成功。两个 clone 无工作区改动，持久用户配置摘要未变。
+   Codex 的持久信任、启动/恢复与真实自动压缩后索引已完成原型验收；正式入口仍待接入。
+   本轮证据与收尾见 [#72](https://github.com/wenxin-wang/pylon/pull/72)。
+   下一项：细化正式配置与凭据接入，并选择真实构建验证共享缓存。token 刷新另验，
+   不用读取登录文件替代；默认阈值和 turn 中途自动压缩未由本轮覆盖。
    正式配置与凭据投放、加密 key 解锁、嵌套 Podman 和网络限制仍未验证；不把本地
    固定模型的结果记为这些项目的完成证据。
    一并讨论[同盒内不同 session 怎样复用构建缓存](README.md#待定)，用真实构建验证效果。
