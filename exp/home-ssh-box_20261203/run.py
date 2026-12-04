@@ -195,7 +195,7 @@ class Probe:
         process.stdin.flush()
         with selectors.DefaultSelector() as selector:
             selector.register(process.stdout, selectors.EVENT_READ)
-            if not selector.select(timeout=20):
+            if not selector.select(timeout=args.get("timeout", 15) + 5):
                 raise RuntimeError("box worker timed out")
         line = process.stdout.readline()
         if not line:

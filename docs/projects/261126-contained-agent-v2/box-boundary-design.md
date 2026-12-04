@@ -193,6 +193,24 @@ guix shell podman openssh python coreutils -- \
 或仅剩 `storage`/`runroot` 的私有目录；不扫描或清理其他临时目录。
 前提仍是主机上已有可用 rootless Podman；脚本不改主机规则。
 
+### Codex 新 session 的测试初始化
+
+[`exp/codex-home_20261203/`](../../../exp/codex-home_20261203/)沿用上述 rootfs、HOME
+挂载和清理，实现真实 Codex 客户端的有界接入测试；证据与下一步在 [TODO](TODO.md)。
+
+- 临时 HOME 只生成本地 `fixture` provider 配置，复制 pylon 的项目配置、wiki 页面和
+  获准 workshop 索引脚本。原项目配置不改，不导入宿主 Codex 配置或 auth。
+- 用 app-server 的配置接口在测试副本中分别保存项目和精确 hook hash 的信任；不使用
+  bypass。先检查未信任项目、只信任项目时都没有索引，再检查两层信任后的实际模型请求。
+- 启动新 session、手动压缩和恢复旧 session 时，修改测试页的随机标记，通过请求的
+  developer 上下文确认索引重新生成；同时检查真实 Codex SQLite 数据与另盒隔离。
+- 原生 Codex 程序由 `--codex` 显式指定，不能传人的包装脚本。本地模型端点只返回
+  固定文本；这个初始化不包含远端认证、模型推理或生产入口的自动信任方案。
+
+主机复跑命令和输入版本见[主机实测记录](codex-home-host-measure-20261203.md#输入与执行)。
+正式接入仍需明确首次配置、登录与人信任项目和 hook 的流程；保存项目路径的信任不能
+替代精确 hook 内容的信任，hook 改动后须重新审阅。
+
 ## 参考
 
 以下均为公开源码和文档的固定提交，不包含机器实际凭据或本地策略内容。

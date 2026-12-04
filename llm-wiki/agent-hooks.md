@@ -6,9 +6,10 @@ sources:
   - https://github.com/anthropics/claude-code/issues/16538
   - https://learn.chatgpt.com/docs/config-file/config-reference
   - https://learn.chatgpt.com/docs/hooks
+  - https://learn.chatgpt.com/docs/app-server
   - https://www.turboai.dev/docs/codex/hooks
   - https://codex.danielvaughan.com/2026/04/15/codex-cli-hooks-complete-guide-events-policy-patterns/
-checked: 2026-11-26
+checked: 2026-12-03
 ---
 
 # Agent hooks
@@ -54,3 +55,29 @@ checked: 2026-11-26
   startup log says so and project hooks are disabled. A sandbox that throws away
   config changes on exit loses the trust too.
 - Not supported with cloud orchestration.
+
+### Local client observations (0.163.0)
+
+On 2026-12-03, checked the official Hooks and App Server pages and exercised the
+installed 0.163.0 client against a deterministic local Responses endpoint. This
+check covers trust, SessionStart, manual compaction and resume; the other event
+details above retain their earlier source basis.
+
+- `hooks/list` reports the hook's `key`, `currentHash` and `trustStatus`. An
+  untrusted project has no project hooks in the list; trusting the project exposes
+  them as `untrusted`, and that alone does not run them.
+- In this version, hook trust is saved in the user's `config.toml` at
+  `hooks.state."<key>".trusted_hash`, separately from
+  `projects."<path>".trust_level`. `config/value/write` can persist these values;
+  it writes to the current `CODEX_HOME`, not the project config.
+- Keeping that config and the same project path across client restarts preserves
+  both trust layers. A changed command produces a different hash and `modified`
+  status, so a new session skips it until trusted again. Do not infer this from
+  the project trust flag alone or bypass hook trust in a persistence test.
+- Plain stdout from a trusted project SessionStart command reached the actual
+  request as developer context at startup, after manual compaction, and on resume.
+  Changing input data before each event distinguishes fresh execution from an
+  old index surviving in history. The model need not run the command itself.
+- A loopback Responses fixture can check these client behaviours without provider
+  credentials, model fees or assertions about model reasoning. It does not test
+  authentication, automatic compaction, or the quality of a generated summary.

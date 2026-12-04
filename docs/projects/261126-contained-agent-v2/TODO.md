@@ -102,9 +102,19 @@ workspace、终端、文件和 diff，创建 agent 尚未验证；正式实现�
    遗留目录也已清掉。残留清单确认 Podman 退出时会重建调用人所有的存储锁目录，采用
    “映射内删除、Podman 退出后再删控制文件”的处理有效。SSH 工具选择、清理失败报告和
    退出时重建目录的 3 项本地回归也通过；先前故障与记录由最终实测链接保留。
-   下一项交付是接入真实 Codex 新 session，验证信任、配置和 hooks 跨重建保留。
-   合成信任数据不算 Codex 验收；加密 key 解锁、首次配置与凭据投放、嵌套 Podman 和
-   网络限制仍未验证。
+   12/03 [Codex 跨重建实测](codex-home-measure-20261203.md)：真实 Codex 0.163.0 app-server
+   在 bubblewrap 中通过 52 项断言及清理，验证项目与精确 hook 的信任、配置、真实 SQLite
+   数据和 session 跨重建保留。新 session、手动压缩后与恢复旧 session 都向本地测试端点
+   发送了新生成的 wiki 索引；未信任项目、未信任 hook、改动后 hook 与独立 HOME 的反例
+   也通过。模型回复是固定的，不涉及远端模型或登录凭据。原 HOME/SSH 的 3 项回归及
+   21 项 namespace 检查仍通过。
+   [#66](https://github.com/wenxin-wang/pylon/pull/66) 的
+   [Codex 主机实测](codex-home-host-measure-20261203.md)已由人在普通主机终端跑通：
+   rootless Podman 的同一组 52 项断言、第一代 rootfs 删除和最终清理全部通过，9 次本地
+   模型请求及 4 次 hook 成功执行的日志均已核对。这项跨重建原型验证已完成。
+   下一项细化首次配置、获准全局指令与凭据投放清单，再接真实登录和人的首次信任流程。
+   人在 TUI 首次信任、正式配置与凭据投放、自动压缩、加密 key 解锁、嵌套 Podman 和网络
+   限制仍未验证；不把本地固定模型的结果记为这些项目的完成证据。
    一并讨论[同盒内不同 session 怎样复用构建缓存](README.md#待定)，用真实构建验证效果。
 3. agent 进盒子：按路线 C 在盒子里起 agent。必验项见
    [box-design 的“实测和第 3 步的验收”](box-design.md#实测和第-3-步的验收)，包括直接监听

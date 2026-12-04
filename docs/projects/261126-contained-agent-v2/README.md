@@ -261,6 +261,9 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   失败、到期和 socket 重建；真实盒子与目标机接入另验。
 - [SSH 密钥增量更新实测](ssh-agent-incremental-measure-20261203.md)：只增删宿主投放的
   key，保留自加 key，以及失败和中断重试的处理。
+- [Codex 跨重建主机实测](codex-home-host-measure-20261203.md)：rootless Podman 下真实
+  客户端的配置、信任、session 与索引上下文；链接先前 namespace 实测，模型端使用本地
+  固定回复。
 - [HOME 与 SSH 主机实测](home-ssh-box-host-measure-20261203.md)：真实 rootless Podman 的
   21 项检查、旧目录恢复和最终清理通过；链接此前 namespace 实测与两次排错记录。
   重跑方式见[主机运行入口](box-boundary-design.md#在主机终端重跑原型)。
