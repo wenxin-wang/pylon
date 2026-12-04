@@ -23,12 +23,15 @@ sources:
   - https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets
   - https://docs.github.com/en/rest/pulls/reviews#create-a-review-for-a-pull-request
   - https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners
-checked: 2026-12-01
+  - https://git-scm.com/docs/gitcredentials
+  - https://cli.github.com/manual/gh_help_environment
+checked: 2026-12-04
 ---
 
 # GitHub App installation tokens
 
-Issue-creation permissions were rechecked on 2026-12-01; the other checks below
+Token-generation restrictions and the Git/gh client mechanisms below were checked
+on 2026-12-04. Issue-creation permissions were rechecked on 2026-12-01; other checks
 remain from 2026-11-30. No live App integration test was run.
 
 ## Identity and scope
@@ -75,6 +78,26 @@ include the additional Workflows permission. Withholding it is not a
 [classic workflow scope](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/scopes-for-oauth-apps)
 has an exception for an identical workflow already present on another branch in the
 same repository; that is not a general path for proposing new workflow contents.
+
+## Git and gh credential selection
+
+Git normally omits the HTTP path when matching credentials through external
+helpers. `credential.useHttpPath = true` lets the helper distinguish repository
+paths on the same host. An empty `credential.helper` resets a previously configured
+helper list; helpers can then be added explicitly. See the
+[Git credential documentation](https://git-scm.com/docs/gitcredentials).
+
+`gh` accepts `GH_TOKEN` ahead of stored credentials; `GH_HOST` selects the host when
+not otherwise specified, and `GH_REPO` supplies a repository for commands that
+otherwise infer one from local Git state. See the
+[gh environment reference](https://cli.github.com/manual/gh_help_environment).
+
+Inference: a caller can resolve a target and obtain a fresh token before each gh
+invocation, instead of keeping one token in a long-lived parent environment. This
+does not refresh the token inside an already-running gh process or prove every gh
+subcommand uses the intended repository. Tokens in a child environment are still
+available to processes with sufficient access; helper/wrapper configuration is
+client convenience, while server-side issuance controls the granted scope.
 
 ## Revocation and branch protection
 
