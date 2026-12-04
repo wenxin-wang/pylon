@@ -88,7 +88,7 @@ clone 失败会移除本次初始化的半成品。来源中的未提交、未�
 Codex ELF，不接受人的宿主包装脚本。以下路径是本次验证的 0.174.0；在其他机器上用
 已安装原生程序的路径。此前 0.163.0 缺少共享 daemon 所需的完整本地包布局，TUI 首次
 启动曾报错；临时入口保留 `--no-daemon`，使用前台运行路径，适用于新开、resume 和
-login。新版的真实 TUI 与 daemon 路径分别验收。
+login。0.174.0 的真实 TUI 恢复与新 turn 已通过，daemon 路径仍另验。
 原生 Codex 自己的 Linux 命令沙箱还需要 `bwrap`；下面的 Guix shell 同时提供它及仓库
 查找工具。入口只从调用环境选择这些原生程序的 store 目录，不继承宿主整个 PATH；
 所选路径记在 entry 报告的 `entry_tools` 中。缺少 `bwrap` 时，登录和 TUI 仍可能启动，
@@ -97,8 +97,9 @@ login。新版的真实 TUI 与 daemon 路径分别验收。
 旧的 0.163.0 在主机 Podman 内出现 `Can't mount proc on /proc`，只读任务需要额外
 审批；外层 `/proc` 子挂载可在本地触发同一故障。改用仓库已有的 0.174.0 后，三种
 挂载布局、两种命令沙箱策略的 39 项本地检查通过，PID 隔离、写入拒绝和网络拒绝仍
-有效，见[命令沙箱兼容性实测](proc-sandbox-measure-20261204.md)。这里切换传给临时
-入口的程序路径，不修改已登录 HOME。主机 Podman 与真实工具 turn 仍须复跑。
+有效，见[命令沙箱兼容性实测](proc-sandbox-measure-20261204.md)。随后
+[主机回归](proc-sandbox-host-measure-20261204.md)通过 63 项 Podman 检查，pylon
+恢复后的真实沙箱工具调用直接成功。这里切换传给临时入口的程序路径，沿用已登录 HOME。
 
 ```sh
 box_test_codex=/gnu/store/y0zkj0y2qq81w38x34j87a7jybm1fjk3-codex-0.174.0/bin/codex
@@ -134,8 +135,8 @@ guix shell podman openssh python coreutils git bubblewrap ripgrep findutils -- \
 复跑时使用新的 `--output` 目录。此前多仓库入口的
 [59 项离线 namespace 检查](home-layout-measure-20261204.md)及同组
 [主机 Podman 检查](home-layout-host-measure-20261204.md)均已通过；增加真实命令沙箱
-后的 63 项在 0.174.0 下通过离线 bwrap 回归，主机 Podman 待补。各轮均包含两代运行
-环境的清理。进度与下一项见 [TODO](TODO.md)。
+后的 63 项在 0.174.0 下通过离线 bwrap 和[主机 Podman 回归](proc-sandbox-host-measure-20261204.md)。
+各轮均包含两代运行环境的清理。进度与下一项见 [TODO](TODO.md)。
 
 `bwrap` 仅供 agent 做离线局部检查。显式 `--network` 才在 Podman 中用 pasta 提供网络，
 并只读挂系统 CA bundle，默认 `/etc/ssl/certs/ca-certificates.crt`；该路径不存在或需要

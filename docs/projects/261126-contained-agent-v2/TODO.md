@@ -149,21 +149,26 @@ workspace、终端、文件和 diff，创建 agent 尚未验证；正式实现�
    turn，Podman entry 退出 0、清理通过；新建离线 rootfs 仍可读取 ChatGPT 登录、
    项目信任和 session，两个 clone 均无工作区改动。会话发现入口未暴露 `bwrap`、`rg`
    和 `find`，已补已安装原生工具的 PATH；新增两代真实 Codex 命令沙箱正反例后，
-   63 项离线 namespace 检查通过。新版 63 项和命令沙箱仍待主机 Podman 实测。
+   63 项离线 namespace 检查通过，当轮尚无新版主机 Podman 证据。
    [pylon TUI 主机实测](pylon-tui-host-measure-20261204.md)：人完成项目与 hook 首次
    信任，新会话实际收到索引并完成只读模型 turn；下一代 rootfs 的 TUI 恢复同一
    thread 和历史，三次主机运行退出 0、清理通过。另一次离线 rootfs 确认登录、两仓库
    信任、hook 信任与 session 均保留，两个 clone 无工作区改动。不过工具调用仍因
    `/proc` 挂载失败而需要额外审批；本地六次对照确认外层 `/proc` 子挂载能触发相同
-   错误。没有放宽外层容器边界，新版 63 项仍不能算作主机验证通过。
+   错误。该轮没有放宽外层容器边界，工具经审批完成不计为命令沙箱通过。
    [命令沙箱兼容性实测](proc-sandbox-measure-20261204.md)：临时入口改用仓库已有的
    Codex 0.174.0，原有 63 项离线回归通过；新增 39 项检查覆盖三种 `/proc` 布局和
    两种沙箱策略，均通过，PID 隔离、写入限制、网络拒绝与屏蔽挂载仍有效。0.163.0
    在同组检查中再次复现 proc 挂载失败。两版本合成运行目录均清理完成；没有修改
-   已登录 HOME、增加权限或关闭命令沙箱。主机结果仍待补齐。
+   已登录 HOME、增加权限或关闭命令沙箱。
+   [命令沙箱主机回归](proc-sandbox-host-measure-20261204.md)：人用 0.174.0 跑完
+   rootless Podman 的 63 项，均通过，两代 stderr 为空，合成状态已删除。人再恢复
+   pylon 同一会话，新 turn 在工具前实际收到 19 页索引，沙箱内读取两个文件直接
+   退出 0，没有额外审批；entry 退出 0、清理通过，临时目录已删除，两个 clone 无
+   工作区改动。主机命令沙箱兼容性及 pylon 恢复后新 turn 的索引验证完成。
    本轮首次使用工作见 [#69](https://github.com/wenxin-wang/pylon/pull/69)。
-   下一项：按兼容性实测中的命令，用 0.174.0 补 63 项主机 Podman 检查和真实工具
-   turn；再核对 sketchpad 的 TUI resume、恢复后新 turn 的索引及真实自动压缩。
+   下一项：核对 sketchpad 的 TUI resume、真实自动压缩后索引，以及独立网络检查
+   入口的主机 pasta 报告。token 刷新另验，不用读取登录文件替代。
    正式配置与凭据投放、加密 key 解锁、嵌套 Podman 和网络限制仍未验证；不把本地
    固定模型的结果记为这些项目的完成证据。
    一并讨论[同盒内不同 session 怎样复用构建缓存](README.md#待定)，用真实构建验证效果。
