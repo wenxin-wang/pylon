@@ -269,6 +269,8 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   项目信任保留，以及补齐命令沙箱和查找工具后的离线回归；pylon hook 与 resume 另验。
 - [pylon TUI 主机实测](pylon-tui-host-measure-20261204.md)：项目与 hook 首次信任、
   真实索引注入、会话恢复和清理；另记录 Podman 内命令沙箱的 `/proc` 故障与本地对照。
+- [命令沙箱兼容性实测](proc-sandbox-measure-20261204.md)：切换至仓库已有的 Codex
+  0.174.0 后，`/proc` 子挂载下的沙箱与拒绝检查；主机复跑命令和剩余验收。
 - [同盒多仓库主机实测](home-layout-host-measure-20261204.md)：sketchpad 与 pylon 两仓库
   沿用宿主路径、修改跨重建和宿主来源独立等 59 项离线检查及清理；链接 namespace 记录。
 - [家目录初始化主机实测](home-init-host-measure-20261204.md)：此前单仓库版本在

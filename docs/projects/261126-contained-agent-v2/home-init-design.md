@@ -85,21 +85,23 @@ clone 失败会移除本次初始化的半成品。来源中的未提交、未�
 
 若要提供初始模型配置，加 `--codex-config FILE`；提供全局偏好则加
 `--preferences FILE`。不自动复制宿主 Codex 配置或认证。入口需要 Guix store 中的原生
-Codex ELF，不接受人的宿主包装脚本。以下路径是本次验证的 0.163.0；在其他机器上用
-已安装原生程序的路径。它缺少共享 daemon 所需的完整本地包布局，TUI 首次启动曾报错；
-临时入口因此固定加 `--no-daemon`，使用前台运行路径，适用于新开、resume 和 login。
+Codex ELF，不接受人的宿主包装脚本。以下路径是本次验证的 0.174.0；在其他机器上用
+已安装原生程序的路径。此前 0.163.0 缺少共享 daemon 所需的完整本地包布局，TUI 首次
+启动曾报错；临时入口保留 `--no-daemon`，使用前台运行路径，适用于新开、resume 和
+login。新版的真实 TUI 与 daemon 路径分别验收。
 原生 Codex 自己的 Linux 命令沙箱还需要 `bwrap`；下面的 Guix shell 同时提供它及仓库
 查找工具。入口只从调用环境选择这些原生程序的 store 目录，不继承宿主整个 PATH；
 所选路径记在 entry 报告的 `entry_tools` 中。缺少 `bwrap` 时，登录和 TUI 仍可能启动，
 但模型执行沙箱命令会失败，不能只凭 TUI 能启动判定可用。
 
-原生工具齐全后，主机 Podman 内仍实际出现 `Can't mount proc on /proc`，只读任务
-需要额外审批；外层 `/proc` 子挂载可在本地触发同一故障，见
-[pylon TUI 实测](pylon-tui-host-measure-20261204.md)。这项兼容性仍待修复，不能把
-bwrap 后端的检查结果当作主机 Podman 的命令沙箱可用证明。
+旧的 0.163.0 在主机 Podman 内出现 `Can't mount proc on /proc`，只读任务需要额外
+审批；外层 `/proc` 子挂载可在本地触发同一故障。改用仓库已有的 0.174.0 后，三种
+挂载布局、两种命令沙箱策略的 39 项本地检查通过，PID 隔离、写入拒绝和网络拒绝仍
+有效，见[命令沙箱兼容性实测](proc-sandbox-measure-20261204.md)。这里切换传给临时
+入口的程序路径，不修改已登录 HOME。主机 Podman 与真实工具 turn 仍须复跑。
 
 ```sh
-box_test_codex=/gnu/store/vhjy7nhr00h8pvkmixyfizdss0rf9w8h-codex-0.163.0/bin/codex
+box_test_codex=/gnu/store/y0zkj0y2qq81w38x34j87a7jybm1fjk3-codex-0.174.0/bin/codex
 
 guix shell podman openssh python coreutils git bubblewrap ripgrep findutils -- \
   python3 exp/261126-contained-agent-v2/home_init.py \
@@ -129,10 +131,11 @@ guix shell podman openssh python coreutils git bubblewrap ripgrep findutils -- \
     --output out/home-init-sketchpad-pylon-host
 ```
 
-复跑时使用新的 `--output` 目录。新版多仓库入口的
+复跑时使用新的 `--output` 目录。此前多仓库入口的
 [59 项离线 namespace 检查](home-layout-measure-20261204.md)及同组
-[主机 Podman 检查](home-layout-host-measure-20261204.md)均已通过，包含两代运行环境的
-清理。进度与下一项见 [TODO](TODO.md)。
+[主机 Podman 检查](home-layout-host-measure-20261204.md)均已通过；增加真实命令沙箱
+后的 63 项在 0.174.0 下通过离线 bwrap 回归，主机 Podman 待补。各轮均包含两代运行
+环境的清理。进度与下一项见 [TODO](TODO.md)。
 
 `bwrap` 仅供 agent 做离线局部检查。显式 `--network` 才在 Podman 中用 pasta 提供网络，
 并只读挂系统 CA bundle，默认 `/etc/ssl/certs/ca-certificates.crt`；该路径不存在或需要
