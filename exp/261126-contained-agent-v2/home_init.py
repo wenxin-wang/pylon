@@ -9,6 +9,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import pwd
 import re
 import shutil
 import subprocess
@@ -95,8 +96,32 @@ def copy_skill(source, target):
     copy(source, target)
 
 
-def prepare(state, repository, *, preferences=None, skills=(), config=None):
+def home_path(path):
+    """Expand the owner's HOME, independently of the calling process's HOME."""
+    owner_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    value = str(path)
+    if value == "~" or value.startswith("~/"):
+        path = owner_home / value[2:]
+    elif value.startswith("~"):
+        raise ValueError("named-user HOME expansion is not supported")
+    path = Path(os.path.abspath(path))
+    if path == owner_home or not path.is_relative_to(owner_home):
+        raise ValueError("this fixture supports paths below the owner's HOME only")
+    return path
+
+
+def prepare(state, repositories, *, preferences=None, skills=(), config=None):
     seed = config_seed(config)
+    owner_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    targets = [home_path(path) for path in repositories]
+    if not targets:
+        raise ValueError("select at least one local repository")
+    reserved = [owner_home / name for name in
+                (".codex", ".claude", ".agents", ".config", ".cache", ".local/state/agents")]
+    for index, target in enumerate(targets):
+        if any(target.is_relative_to(other) or other.is_relative_to(target)
+               for other in reserved + targets[:index]):
+            raise ValueError("repository targets overlap each other or fixture configuration")
     selected = {}
     for name, source in skills:
         if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", name) or name in selected:
@@ -123,14 +148,35 @@ def prepare(state, repository, *, preferences=None, skills=(), config=None):
         for relative in (".agents/skills", ".claude/skills"):
             (home / relative).symlink_to("/run/box-instructions/skills")
         git = native(shutil.which("git"))
-        result = subprocess.run([str(git), "clone", "--no-hardlinks", "--dissociate",
-            "--", str(repository.resolve(strict=True)), str(home / "project")],
-            env={"PATH": str(git.parent), "HOME": str(home), "LC_ALL": "C",
-                 "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"},
-            capture_output=True, text=True, timeout=60)
-        if result.returncode:
-            raise RuntimeError(result.stderr)
-        (state / "fixture.json").write_text(json.dumps({"format": 1,
+        environment = {"PATH": str(git.parent), "HOME": str(home), "LC_ALL": "C",
+                       "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}
+
+        def run_git(*arguments, check=True):
+            result = subprocess.run([str(git), *map(str, arguments)], env=environment,
+                                    capture_output=True, text=True, timeout=60)
+            if check and result.returncode:
+                raise RuntimeError(result.stderr)
+            return result
+
+        for target in targets:
+            source = target.resolve(strict=True)
+            destination = home / target.relative_to(owner_home)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            run_git("clone", "--no-hardlinks", "--dissociate", "--", source, destination)
+            origin = run_git("-C", source, "config", "--get", "remote.origin.url", check=False)
+            if origin.returncode not in (0, 1):
+                raise RuntimeError(origin.stderr)
+            url = origin.stdout.strip()
+            # A host-local origin would refer to the clone itself at the same
+            # absolute path inside the box. Keep only a forge/SSH remote.
+            if re.match(r"^(?:https?|ssh|git)://", url) or (
+                    "://" not in url and not url.startswith("file:")
+                    and re.fullmatch(r"[^/:\s]+:[^:\s].*", url)):
+                run_git("-C", destination, "remote", "set-url", "origin", url)
+            else:
+                run_git("-C", destination, "remote", "remove", "origin")
+        (state / "fixture.json").write_text(json.dumps({"format": 2,
+            "repositories": list(map(str, targets)),
             "skills": sorted(selected), "preferences": bool(preferences)}) + "\n")
         (state / "runs").mkdir(mode=0o700)
         (state / "entry.lock").touch(mode=0o600)
@@ -140,11 +186,16 @@ def prepare(state, repository, *, preferences=None, skills=(), config=None):
 
 
 def enter(state, backend, binary, arguments, *, podman=None, network=False,
-          terminal=False, program=None, notes=None, capture=False, ca_bundle=None):
+          terminal=False, program=None, notes=None, capture=False, ca_bundle=None, directory=None):
     metadata = json.loads((state / "fixture.json").read_text())
-    if (metadata["format"] != 1 or state.stat().st_uid != os.getuid()
-            or state.stat().st_mode & 0o077):
+    if state.stat().st_uid != os.getuid() or state.stat().st_mode & 0o077:
         raise ValueError("expected this user's private fixture directory")
+    if metadata["format"] != 2:
+        raise ValueError("fixture layout changed; initialize a new --state directory; existing data is preserved")
+    repositories = [home_path(path) for path in metadata["repositories"]]
+    directory = home_path(directory) if directory is not None else repositories[0]
+    if not any(directory.is_relative_to(path) for path in repositories):
+        raise ValueError("--directory must be inside a selected repository")
     if network and backend != "podman":
         raise ValueError("external network is available only through the Podman fixture")
     binary = native(binary)
@@ -197,7 +248,8 @@ def enter(state, backend, binary, arguments, *, podman=None, network=False,
                 argv.insert(argv.index("run") + 1, "--tty")
             command = [str(native(program) if program else binary), *map(str, arguments)]
             # A fixed shell program changes cwd; user arguments remain argv data.
-            argv += [probe.tools["sh"], "-c", 'cd "$HOME/project" && exec "$@"', "entry", *command]
+            argv += [probe.tools["sh"], "-c", 'cd "$1" && shift && exec "$@"',
+                     "entry", str(directory), *command]
             process = subprocess.Popen(argv, env=probe.env, text=True,
                 stdout=subprocess.PIPE if capture else None, stderr=subprocess.PIPE if capture else None)
             probe.processes.append(process)
@@ -229,7 +281,8 @@ def main():
     parser.add_argument("--state", type=Path, required=True)
     commands = parser.add_subparsers(dest="action", required=True)
     init = commands.add_parser("init")
-    init.add_argument("--repository", type=Path, required=True, help="local committed repository")
+    init.add_argument("--repository", type=Path, action="append", required=True,
+                      help="local repository below HOME; repeat for multiple clones at their host paths")
     init.add_argument("--preferences", type=Path)
     init.add_argument("--skill", action="append", default=[], metavar="NAME=DIRECTORY")
     init.add_argument("--codex-config", type=Path)
@@ -240,6 +293,7 @@ def main():
     run.add_argument("--network", action="store_true", help="Podman pasta; no v2 destination rules yet")
     run.add_argument("--ca-bundle", type=Path, help="TLS CA bundle; default /etc/ssl/certs/ca-certificates.crt")
     run.add_argument("--notes", type=Path, help="explicit read/write shared session-notes directory")
+    run.add_argument("--directory", type=Path, help="box working directory; default: first selected repository")
     run.add_argument("arguments", nargs=argparse.REMAINDER, help="native Codex arguments after --")
     args = parser.parse_args()
     state = args.state.resolve()
@@ -262,6 +316,7 @@ def main():
         # Keep this foreground fixture on the supported direct CLI path.
         return enter(state, args.backend, args.codex, ["--no-daemon", *arguments], podman=args.podman,
                      network=args.network, notes=args.notes, ca_bundle=args.ca_bundle,
+                     directory=args.directory,
                      terminal=sys.stdin.isatty() and sys.stdout.isatty()).returncode
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         parser.exit(1, f"{error}\n")

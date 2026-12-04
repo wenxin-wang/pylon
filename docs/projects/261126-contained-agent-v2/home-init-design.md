@@ -6,7 +6,7 @@
 [盒子边界清单](box-boundary-design.md)，进度和证据见 [TODO](TODO.md)。
 
 本阶段产物是[项目工作目录](../../../exp/261126-contained-agent-v2/)中的临时入口，
-用于接续真实登录与人的首次信任。下表给出接入清单；正式存储路径、盒子策略字段和
+用于接续真实登录与人的首次信任。下表给出接入清单；正式宿主存储路径、盒子策略字段和
 分发接入还未确定，不据此新增领域或改变 skills 的安装行为。
 
 ## 首次提供什么
@@ -17,10 +17,10 @@
 | Codex 用户配置 | 只给明确选择的初始配置；以后由 Codex 和人在盒内修改，重建时不覆盖 | 默认启用 hooks、使用文件认证存储；可选导入模型和 provider 配置，字段限制见下文 |
 | 全局偏好 | 从获准来源导出所需文件，盒外更新；两个工具保持原有入口路径 | 显式 `--preferences FILE`，链接到 `.codex/AGENTS.md` 和 `.claude/CLAUDE.md` |
 | 全局 skills | 每个 skill 明确列出，导出其所需文件，不带无关检出和 Git 历史；来源更新继续经过盒外批准 | 显式 `--skill NAME=DIRECTORY`，复制选定目录，只读挂载；两工具的 skills 链接均可解析 |
-| 项目 | 按已有仓库来源设计 clone，只带已提交内容 | 显式本地 `--repository PATH`，`--no-hardlinks --dissociate` clone 到 `~/project` |
+| 项目 | 按已有仓库来源设计 clone，只带已提交内容，沿用宿主目录布局；一盒可放多个仓库 | 重复传入本地 `--repository PATH`，以 `--no-hardlinks --dissociate` clone 到盒内相同绝对路径；本例同盒放 sketchpad 与 pylon |
 | 项目信任、hook 信任 | 由人在首次使用时分别确认；Codex 保存进本盒用户配置 | 初始化不写任何信任，也不传 bypass；人通过 TUI 和 `/hooks` 审阅 |
 | Codex 登录 | 首次在本盒内完成；认证状态随 HOME 保留 | 可执行原生 `login`。文件存储用于这个临时实验，不据此决定全部 provider 的秘密投放方式 |
-| Git 配置 | 明确盒内身份和所需 helper；不继承人的全局凭据配置 | clone 时不加载宿主 Git 配置；身份和远端 helper 尚未初始化 |
+| Git 配置 | 明确盒内身份和所需 helper；不继承人的全局凭据配置 | clone 时不加载宿主全局 Git 配置；保留来源的远端 `origin`，没有远端时移除临时本地 `origin`；身份和凭据 helper 尚未初始化 |
 | SSH | 专用 agent、获准身份和主机信任资料；宿主管理 key 用已定增量规则更新 | 每次进入只有空的专用 agent，无真实 key 和目标。真实管理目标仍待接入 |
 | session 笔记 | 按已定要求可读写挂入宿主的 `~/.local/state/agents/`，是共享数据 | 可显式 `--notes DIRECTORY`；离线检查只使用生成的共享目录 |
 | Paseo、Guix、Podman 与缓存 | 保留各盒状态；软件及启动环境接环境组合项目，缓存与 GC root 另验 | 当前入口只提供 Codex、Python、Git、shell 和 OpenSSH 等实验工具；不启动 Paseo、不接 Guix daemon 或嵌套 Podman |
@@ -53,14 +53,35 @@
 
 ## 临时入口
 
-在仓库根目录执行。`STATE` 必须是新目录；其中以后可能有真实认证信息，不加入 git。
+本例是一项跨仓库任务：开发 sketchpad 中的系统配置，同时修改 pylon 中的共用实现。
+假设宿主的两份仓库分别位于 `~/src/sketchpad` 和 `~/src/pylon`，盒内沿用这两个路径：
+
+```text
+~/                         # 每盒独立、持久的合成 HOME
+├── src/
+│   ├── sketchpad/          # 独立 clone
+│   └── pylon/              # 独立 clone
+├── .codex/                # 本盒配置、登录与 session
+├── .claude/
+└── .agents/skills/         # 获准 skills 的入口
+```
+
+在 pylon 仓库根目录执行，按实际宿主路径替换下面的两个来源；不要求宿主仓库搬到
+`~/src/`。`STATE` 必须是新目录；其中以后可能有真实认证信息，不加入 git。
 这里只选择已安装的 workshop skill，其他偏好和 skills 由人按实际任务明确添加。
 
 ```sh
 python3 exp/261126-contained-agent-v2/home_init.py \
-  --state out/box-first-use init --repository . \
+  --state out/box-first-use init \
+  --repository "$HOME/src/sketchpad" \
+  --repository "$HOME/src/pylon" \
   --skill workshop="$HOME/.agents/skills/workshop"
 ```
+
+`--repository` 可重复，来源可用绝对路径、`~/...` 或相对当前目录的路径，目标固定为
+盒内同一绝对路径。这个临时入口只处理人的 HOME 下的本地仓库；远端 URL、自选目标和
+运行中添加仓库仍由后续正式入口接入。重复、嵌套或与工具配置重叠的目标会被拒绝；任一
+clone 失败会移除本次初始化的半成品。来源中的未提交、未跟踪文件不带入。
 
 若要提供初始模型配置，加 `--codex-config FILE`；提供全局偏好则加
 `--preferences FILE`。不自动复制宿主 Codex 配置或认证。入口需要 Guix store 中的原生
@@ -74,8 +95,14 @@ box_test_codex=/gnu/store/vhjy7nhr00h8pvkmixyfizdss0rf9w8h-codex-0.163.0/bin/cod
 guix shell podman openssh python coreutils git -- \
   python3 exp/261126-contained-agent-v2/home_init.py \
     --state out/box-first-use enter --backend podman \
+    --directory "$HOME/src/sketchpad" \
     --codex "$box_test_codex" -- --version
 ```
+
+`enter` 默认从第一个仓库（这里是 sketchpad）启动；把 `--directory` 换成
+`"$HOME/src/pylon"` 就从同盒的 pylon 启动，也可以选已加入仓库的子目录。两个仓库的
+修改分别提交、提 PR。临时入口直接使用这些 clone；正式 session 的 worktree 仍按
+[既有设计](box-design.md#文件怎么进盒子)交给盒内 Paseo，本轮不启动 Paseo。
 
 每次进入新建并清理自己的 rootfs 和 Podman storage/runroot，HOME 与指令快照留存。
 一次只允许一个入口进程；这不是同盒多 session 并发的验收。退出状态原样返回；
@@ -90,10 +117,12 @@ guix shell podman openssh python coreutils git -- \
 guix shell podman openssh python coreutils git -- \
   python3 exp/261126-contained-agent-v2/selftest.py \
     --backend podman --codex "$box_test_codex" \
-    --output out/home-init-podman-host
+    --output out/home-init-sketchpad-pylon-host
 ```
 
-复跑时使用新的 `--output` 目录；主机离线验证的证据见 [TODO](TODO.md)。
+复跑时使用新的 `--output` 目录。新版多仓库入口的
+[59 项离线 namespace 检查](home-layout-measure-20261204.md)已通过，主机 Podman 待复跑；
+此前单仓库版本的主机证据见 [TODO](TODO.md)。
 
 `bwrap` 仅供 agent 做离线局部检查。显式 `--network` 才在 Podman 中用 pasta 提供网络，
 并只读挂系统 CA bundle，默认 `/etc/ssl/certs/ca-certificates.crt`；该路径不存在或需要
@@ -107,8 +136,9 @@ guix shell podman openssh python coreutils git -- \
 2. 人在测试目录对应的盒内登录，例如在上面的 `enter` 命令中加 `--network`，末尾换成
    `-- login --device-auth`。API key 登录可用 `login --with-api-key` 的 stdin 路径，
    key 不作为命令参数或测试日志内容。使用哪项真实凭据由人明确选择。
-3. 同样加 `--network`、不传 Codex 子命令进入 TUI。人首次确认 `~/project` 的信任，
-   再在 `/hooks` 审阅并信任 pylon 的索引 hook，然后新开 session 检查 hook 生效。
+3. 同样加 `--network`、不传 Codex 子命令进入 TUI。先从 sketchpad 开始，再用
+   `--directory "$HOME/src/pylon"` 进入 pylon；人分别确认实际项目路径的信任。
+   在 pylon 的 `/hooks` 审阅并信任索引 hook，然后新开 session 检查 hook 生效。
 4. 做一项小任务，退出后再进入：先 `-- login status`，再新开 session 和
    `-- resume --last`，核对登录、信任和记录保留。每次进入已经替换了 rootfs。
    自动压缩另留真实上下文触发的证据；本次没有用手动压缩代替它。

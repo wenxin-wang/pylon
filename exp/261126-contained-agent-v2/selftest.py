@@ -6,12 +6,13 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 import traceback
 from unittest.mock import patch
 
-from home_init import config_seed, enter, prepare
+from home_init import config_seed, enter, native, prepare
 
 
 def main():
@@ -32,8 +33,31 @@ def main():
             raise AssertionError(name)
 
     try:
-        with tempfile.TemporaryDirectory(prefix="pylon-init-inputs-") as temporary:
+        with tempfile.TemporaryDirectory(prefix=".pylon-init-inputs-", dir=Path.home()) as temporary:
             inputs = Path(temporary)
+            git = native(shutil.which("git"))
+            git_environment = {"PATH": str(git.parent), "HOME": str(inputs), "LC_ALL": "C",
+                               "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}
+
+            def run_git(*arguments):
+                result = subprocess.run([str(git), *map(str, arguments)], env=git_environment,
+                                        capture_output=True, text=True, timeout=60)
+                if result.returncode:
+                    raise RuntimeError(f"git {arguments}: {result.returncode}\n{result.stdout}\n{result.stderr}")
+                return result
+
+            # Synthetic sketchpad source: no access to the real repository or
+            # system configuration. The pylon clone supplies the real wiki/hooks.
+            sketchpad = inputs / "src/sketchpad"
+            sketchpad.mkdir(parents=True)
+            run_git("init", "-b", "main", sketchpad)
+            (sketchpad / "settings.scm").write_text("committed sketchpad fixture\n")
+            run_git("-C", sketchpad, "add", "settings.scm")
+            run_git("-C", sketchpad, "-c", "user.name=Pylon fixture", "-c",
+                    "user.email=fixture@example.invalid", "commit", "-m", "Synthetic system config")
+            run_git("-C", sketchpad, "remote", "add", "origin", "https://example.invalid/sketchpad.git")
+            (sketchpad / "settings.scm").write_text("uncommitted host fixture\n")
+            (sketchpad / "host-only.txt").write_text("untracked host fixture\n")
             skill = inputs / "approved-fixture"
             skill.mkdir()
             (skill / "SKILL.md").write_text("---\nname: approved-fixture\ndescription: fixture first\n---\nFixture only.\n")
@@ -51,8 +75,40 @@ def main():
                 'base_url = "http://127.0.0.1:9/v1"\nwire_api = "responses"\n')
             state = output / "fixture"
             repository = Path(__file__).resolve().parents[2]
-            prepare(state, repository, preferences=preferences,
+            repositories = [sketchpad, repository]
+            prepare(state, repositories, preferences=preferences,
                     skills=[("approved-fixture", skill), ("workshop", args.workshop)], config=seed)
+            for label, url in (("local path", str(sketchpad)), ("file URL", sketchpad.as_uri()),
+                               ("missing origin", None)):
+                if url is None:
+                    run_git("-C", sketchpad, "remote", "remove", "origin")
+                else:
+                    run_git("-C", sketchpad, "remote", "set-url", "origin", url)
+                local_state = output / "local-origin"
+                prepare(local_state, [sketchpad])
+                clone = local_state / "home" / sketchpad.relative_to(Path.home())
+                check(f"{label} does not leave a self-referencing origin",
+                      run_git("-C", clone, "remote").stdout.strip() == "")
+                shutil.rmtree(local_state)
+            run_git("-C", sketchpad, "remote", "add", "origin", "https://example.invalid/sketchpad.git")
+            for label, paths in (
+                    ("duplicate targets", [sketchpad, sketchpad]),
+                    ("nested targets", [sketchpad, sketchpad / "nested"]),
+                    ("configuration target", [Path.home() / ".codex"]),
+                    ("outside-HOME target", [Path("/tmp/pylon-outside-home")])):
+                rejected = output / "rejected-paths"
+                try:
+                    prepare(rejected, paths)
+                except ValueError:
+                    check(f"refuses {label} without creating state", not rejected.exists())
+                else:
+                    check(f"refuses {label} without creating state", False)
+            try:
+                prepare(output / "partial", [sketchpad, inputs / "missing-repository"])
+            except FileNotFoundError:
+                check("second clone failure removes the entire partial HOME", not (output / "partial").exists())
+            else:
+                check("second clone failure removes the entire partial HOME", False)
             for label, source in (
                     ("project trust", '[projects."/tmp"]\ntrust_level="trusted"'),
                     ("hook trust", '[hooks.state.fixture]\ntrusted_hash="fake"'),
@@ -68,7 +124,7 @@ def main():
                     check(f"seed refuses {label}", False)
             (skill / "escape").symlink_to(hidden)
             try:
-                prepare(output / "rejected", repository, skills=[("fixture", skill)])
+                prepare(output / "rejected", repositories, skills=[("fixture", skill)])
             except ValueError:
                 check("external skill link fails without leaving partial HOME", not (output / "rejected").exists())
             else:
@@ -86,20 +142,32 @@ def main():
                 with patch.dict(os.environ, {name: "synthetic-host-only" for name in
                         ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GH_TOKEN", "HTTPS_PROXY", "CODEX_AUTH_TOKEN")}):
                     result = enter(state, args.backend, args.codex,
-                        ["-I", str(Path.home() / "check_home.py"), str(args.codex), phase, str(hidden)],
-                        podman=args.podman, program=Path(sys.executable), notes=shared_notes, capture=True)
+                        ["-I", str(Path.home() / "check_home.py"), str(args.codex), phase,
+                         str(hidden), str(sketchpad), str(repository)],
+                        podman=args.podman, program=Path(sys.executable), notes=shared_notes, capture=True,
+                        directory=repository if phase == "rebuilt" else None)
                 (output / f"{phase}.stdout").write_text(result.stdout)
                 (output / f"{phase}.stderr").write_text(result.stderr)
                 check(f"{phase}: inside checks finish successfully", result.returncode == 0)
                 checks.extend(json.loads(result.stdout))
             check("runtime cleanup retains shared notes", (shared_notes / "fixture.txt").read_text() == "explicit shared notes")
+            check("box edits leave both host sources unchanged",
+                  (sketchpad / "settings.scm").read_text() == "uncommitted host fixture\n"
+                  and (sketchpad / "host-only.txt").read_text() == "untracked host fixture\n"
+                  and not (repository / ".pylon-home-init-edit").exists())
+            try:
+                enter(state, args.backend, args.codex, [], directory=Path.home() / "unselected")
+            except ValueError:
+                check("entry refuses directories outside the selected repositories", True)
+            else:
+                check("entry refuses directories outside the selected repositories", False)
             reports = [json.loads(path.read_text()) for path in (state / "runs").glob("*/report.json")]
             check("both disposable runtimes finish cleanup", len(reports) == 2
                   and all(row.get("cleanup", {}).get("status") == "passed" for row in reports))
             config = state / "home/.codex/config.toml"
             before = hashlib.sha256(config.read_bytes()).hexdigest()
             try:
-                prepare(state, repository)
+                prepare(state, repositories)
             except FileExistsError:
                 check("repeat init refuses and preserves session-owned config", hashlib.sha256(config.read_bytes()).hexdigest() == before)
             else:

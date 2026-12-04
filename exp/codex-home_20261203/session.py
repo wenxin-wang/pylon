@@ -17,14 +17,15 @@ import uuid
 
 
 class Client:
-    def __init__(self, binary, directory, endpoint):
+    def __init__(self, binary, directory, endpoint, *, project=None):
+        self.project = Path(project) if project is not None else Path.home() / "project"
         self.sequence = 0
         self.incoming = queue.Queue()
         self.log = (directory / "rpc.jsonl").open("w")
         self.stderr = (directory / "stderr.log").open("w")
         self.process = subprocess.Popen(
             [binary, "-c", f'model_providers.fixture.base_url="{endpoint}"', "app-server"],
-            cwd=Path.home() / "project", stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            cwd=self.project, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=self.stderr, text=True)
         self.reader = threading.Thread(target=self.read, daemon=True)
         self.reader.start()
@@ -73,14 +74,14 @@ class Client:
                                                 "mergeStrategy": "replace"})
 
     def hooks(self):
-        result = self.call("hooks/list", {"cwds": [str(Path.home() / "project")]})
+        result = self.call("hooks/list", {"cwds": [str(self.project)]})
         entry = result["data"][0]
         if entry["errors"]:
             raise RuntimeError(entry["errors"])
         return entry["hooks"]
 
     def start(self):
-        return self.call("thread/start", {"cwd": str(Path.home() / "project"),
+        return self.call("thread/start", {"cwd": str(self.project),
                                          "approvalPolicy": "never", "sandbox": "read-only"})
 
     def turn(self, thread, text):

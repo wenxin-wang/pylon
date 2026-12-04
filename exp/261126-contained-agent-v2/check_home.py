@@ -11,8 +11,9 @@ sys.path.insert(0, str(Path.home()))
 from session_client import Client
 
 
-def run(binary, phase, hidden):
+def run(binary, phase, hidden, sketchpad, pylon):
     home = Path.home()
+    sketchpad, pylon = Path(sketchpad), Path(pylon)
     checks = []
 
     def check(name, condition):
@@ -20,6 +21,23 @@ def run(binary, phase, hidden):
         if not condition:
             raise AssertionError(name)
 
+    check("entry selects the requested repository", Path.cwd() == (sketchpad if phase == "first" else pylon))
+    check("both clones keep their host paths with independent Git directories",
+          all((path / ".git").is_dir() and not (path / ".git/objects/info/alternates").exists()
+              for path in (sketchpad, pylon)))
+    origin = subprocess.run(["git", "-C", str(sketchpad), "remote", "get-url", "origin"],
+                            text=True, capture_output=True, check=True)
+    check("origin uses the forge rather than the host source", origin.stdout.strip() == "https://example.invalid/sketchpad.git")
+    if phase == "first":
+        check("clone imports committed content without host working files",
+              (sketchpad / "settings.scm").read_text() == "committed sketchpad fixture\n"
+              and not (sketchpad / "host-only.txt").exists())
+        (sketchpad / "settings.scm").write_text("session sketchpad edit\n")
+        (pylon / ".pylon-home-init-edit").write_text("session pylon edit\n")
+    else:
+        check("edits in both repositories survive rootfs replacement",
+              (sketchpad / "settings.scm").read_text() == "session sketchpad edit\n"
+              and (pylon / ".pylon-home-init-edit").read_text() == "session pylon edit\n")
     check("host credential and proxy environment is absent", not any(name in os.environ for name in
         ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GH_TOKEN", "HTTPS_PROXY", "CODEX_AUTH_TOKEN")))
     check("host source and unselected material are absent", not Path(hidden).exists()
@@ -36,7 +54,7 @@ def run(binary, phase, hidden):
     else:
         check("instruction mount rejects box writes", False)
     index = subprocess.run([sys.executable, str(home / ".agents/skills/workshop/scripts/llm_wiki_index.py")],
-                           text=True, capture_output=True, check=True)
+                           cwd=pylon, text=True, capture_output=True, check=True)
     check("canonical workshop path runs the real index script", "llm-wiki index:" in index.stdout)
     check("each entry discards old tmp", not Path("/tmp/pylon-first-use-marker").exists())
     Path("/tmp/pylon-first-use-marker").touch()
@@ -56,12 +74,12 @@ def run(binary, phase, hidden):
     check("file auth is readable by same-user scripts", "sk-pylon-synthetic-not-a-real-key" in (home / ".codex/auth.json").read_text())
     directory = home / f"codex-check-{phase}"
     directory.mkdir()
-    client = Client(binary, directory, "http://127.0.0.1:9/v1")
+    client = Client(binary, directory, "http://127.0.0.1:9/v1", project=pylon)
     try:
         client.call("initialize", {"clientInfo": {"name": "pylon_home_init", "version": "1"},
             "capabilities": {"experimentalApi": True}})
         client.send({"method": "initialized"})
-        data = client.call("skills/list", {"cwds": [str(home / "project")], "forceReload": True})["data"][0]
+        data = client.call("skills/list", {"cwds": [str(pylon)], "forceReload": True})["data"][0]
         skills = {row["name"]: row for row in data["skills"]}
         check("real Codex discovers only selected user skills", not data["errors"]
               and "workshop" in skills and "approved-fixture" in skills and "not-selected" not in skills)
