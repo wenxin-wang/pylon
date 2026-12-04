@@ -24,9 +24,11 @@ Codex 自身的权限检查不因去掉额外容器封装而关闭。
 | `openssh` | 需要 SSH 访问仓库或其他主机时再加入，首例不默认引入 |
 
 共享库、包内解释器和 helper 由对应包定义携带，不逐项抄进 Home 的包列表。
-固定 uraj 包中的 Codex 带有匹配版本的 Code Mode helper，Paseo CLI 使用包内的
-Electron，不另装 Node。Paseo 的 terminal worker 还需要 `ps`；原型通过继承 Paseo 包、
-补充 `procps` 的传播依赖来提供它，不把漏声明的包依赖变成人的工具选择。
+首例使用 pylon 的 `(pylon packages llm)`，Codex 和 Paseo 的版本、来源和构建方式
+都在本仓库维护，不 import uraj 的模块，也不继承 PantherX 或 Shikanox 的包。
+Codex 带有匹配版本的 Code Mode helper，Paseo CLI 使用包内的 Electron，不另装 Node。
+Paseo 的 terminal worker 还需要 `ps`，由包定义的 `procps` 传播依赖提供；Home
+直接选择该包，不再另写继承包修补这个运行依赖。
 其他开发工具按真实任务增加；旧环境的 broker、凭据代理和进程工具不自动成为本例
 的依赖。
 

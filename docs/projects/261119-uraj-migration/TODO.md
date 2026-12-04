@@ -8,4 +8,8 @@
    12/03 将可复用部署方式独立为
    [guix-profile-composition](../261203-guix-profile-composition/README.md)，首例及证据见其
    [TODO](../261203-guix-profile-composition/TODO.md)；PR [#54](https://github.com/wenxin-wang/pylon/pull/54)。
+   12/04 人要求从该首例开始迁入需要的 Guix 包代码；首批为 Codex、Paseo 与
+   Chromium wrapper helper，来源是 uraj `1e434fd433fb872225f2d20cca9df174ff278d77`。
+   迁入位置为 `src/guix/pylon/packages/`，不保留对 uraj 模块的求值依赖；验证与后续
+   部署进度统一见环境组合项目 TODO。
 2. 迁第一个模块：contained-agent-v2，作为单独的项目做，见 [contained-agent-v2](../261126-contained-agent-v2/README.md)。

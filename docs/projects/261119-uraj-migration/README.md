@@ -31,6 +31,8 @@ Guile、Guix、Python 四种语言，人已经看不懂了。原因不是缺了�
 过渡期现有宿主配置仍由 uraj 维护；新增环境按更新范围用独立 Home 或独立 profile 部署。
 宿主通过运行时路径接入服务的方案在环境组合项目验证，不要求宿主配置 import pylon，
 也不以 pylon 先成为正式 Guix channel 为前提。
+首例需要的 Codex、Paseo 包定义和构建 helper 从 uraj 的 LLM 模块迁入 pylon 维护，
+来源与验收仍记在环境组合项目的 TODO；其他包与服务按实际使用另定迁移范围。
 
 ## 待定
 
@@ -60,6 +62,8 @@ Guile、Guix、Python 四种语言，人已经看不懂了。原因不是缺了�
 - 11/26：第一个迁 contained-agent-v2，作为单独的项目，见 [contained-agent-v2](../261126-contained-agent-v2/README.md)。
 - 12/03：可复用的 profile 环境组合另开[项目](../261203-guix-profile-composition/README.md)，
   先跑新用户的 Codex/Paseo 首例，不等待 v2 或其余模块迁完。
+- 12/04：从 profile 首例开始在 pylon 维护 Guix 包定义，不继续 import uraj 的 LLM
+  包模块；首批维护 Codex、Paseo 及必要 helper。
 
 ## 文档
 

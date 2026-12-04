@@ -6,25 +6,26 @@
 
 ## 构建并检查
 
-需要 x86_64-linux、可访问的 Guix daemon、Git 和 Python 3。包定义来自公开 uraj
-提交 `1e434fd433fb872225f2d20cca9df174ff278d77`；准备一个包含该提交的 clone，
-下文以 `/path/to/uraj` 表示。脚本只用 `git show` 导出三个固定的包模块，
-不依赖 clone 的当前分支、工作区修改或用户配置，不修改这个 clone。
+需要 x86_64-linux、可访问的 Guix daemon 和 Python 3。包定义位于
+[`src/guix/pylon/packages/llm.scm`](../../../src/guix/pylon/packages/llm.scm)，
+依赖锁文件位于 [`env/guix/channels-lock.scm`](../../../env/guix/channels-lock.scm)。
+只需当前 pylon 检出，无需 uraj clone 或模块路径。
 
 在 pylon 根目录运行：
 
 ```sh
 python3 exp/261203-guix-profile-composition/run.py \
-  --uraj-source /path/to/uraj \
+  --time-machine \
   --output /tmp/pylon-home-check
 ```
 
 `--output` 必须是新目录，路径保持较短，供私有 Unix socket 使用。脚本先检查当前
-Guix 的 channel 名称与提交是否完全匹配实验中的 `channels-lock.scm`；不匹配就停止。
-需要获取锁定环境时，加 `--time-machine`，由 Guix 下载并验证固定 channel。
-锁文件沿用固定 uraj 提交的八个 channel，尚未裁剪为最小 channel 集合。
+Guix 的 channel 名称与提交是否完全匹配锁文件；不匹配就停止。上面的
+`--time-machine` 由 Guix 获取并验证固定 channel；当前 Guix 已完全匹配时可省略。
+锁文件只声明 Guix、Nonguix；不加载 PantherX、Shikanox 等其他包集合。
 
-脚本依次导出模块、执行 `guix home build`、把构建结果登记成输出目录下的
+脚本记录 pylon 包模块、Home 声明及锁文件的 SHA-256，再执行 `guix home build`，
+把构建结果登记成输出目录下的
 `generation` GC root，再以临时 HOME 运行检查。不执行 `guix home reconfigure`，
 也不启动 Home 的激活脚本。临时 `.guix-home` 只是指向构建结果的测试链接；
 测试直接调用构建结果里的入口，不代表 Home 已部署。

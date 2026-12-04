@@ -1,6 +1,7 @@
 # guix-profile-composition 进度
 
-状态：进行中：精简 Home 原型已通过构建与临时 HOME 检查，下一步准备目标用户部署。
+状态：等待人：[确认包维护领域与级别](README.md#待定)。包模块迁移和两个 channel
+环境的构建、临时 HOME 检查已通过，之后继续准备目标用户部署。
 
 当前结果：[新用户的裸运行 agent 环境](README.md#近期新用户的裸运行-agent-环境)。
 
@@ -21,15 +22,23 @@
    worker 启动、可写配置保留及 SIGTERM 正常退出。未复制登录或个人配置；关闭语音
    模型下载。复现见[原型用法](prototype-guide.md)，证据与限制见
    [构建检查记录](home-prototype-measure-20261203.md)。channel 集合尚未裁剪，也未
-   从空缓存重建全部依赖；下一步在部署侧准备账号与 Home 部署入口。
-3. 跑通目标用户：在部署侧准备普通账号和专属 HOME，独立部署该 Home，手动启动 Paseo，
+   从空缓存重建全部依赖。12/04 人要求正式维护首例所需包，现行用法改为下一步的
+   pylon 自有模块，初版记录保留为当时证据。
+3. 迁入并登记 Guix 包维护：Codex、Paseo 和 Chromium wrapper helper 来自公开 uraj
+   `1e434fd433fb872225f2d20cca9df174ff278d77`，迁入 `src/guix/pylon/packages/`；
+   迁移与验证见 [包模块检查记录](pylon-packages-measure-20261204.md)。Codex 在 pylon
+   直接固定发行包与 Code Mode helper，Paseo 自身声明 `procps` 传播依赖；只需
+   `env/guix/channels-lock.scm` 的 Guix、Nonguix 两个 channel。
+   Home 直接 import `(pylon packages llm)`，验证脚本不再接收 uraj checkout 或导出
+   uraj 模块。构建与原有临时 HOME 检查通过；正式领域和级别待人确认，再继续部署。
+4. 跑通目标用户：在部署侧准备普通账号和专属 HOME，独立部署该 Home，手动启动 Paseo，
    单独完成配对和 Codex 登录，取得真实 session 与重启后状态保留的证据。公开记录
    只写可复用结论，不带入主机配置或身份材料。
-4. 验证宿主接入：优先试 System Shepherd 以目标用户执行稳定启动路径，不引用
+5. 验证宿主接入：优先试 System Shepherd 以目标用户执行稳定启动路径，不引用
    Home 或软件的派生；验证无登录启动、停止和 Home 尚未部署时的错误。若不方便，
    说明原因并交付手动路径。只用一个 Shepherd 管理 Paseo，记录是否触发了无关包
    求值或其他用户 Home 的激活。
-5. 验证独立维护并收尾：更新、回滚该用户自己的 Home，显式切换服务，确认进程代际的
+6. 验证独立维护并收尾：更新、回滚该用户自己的 Home，显式切换服务，确认进程代际的
    GC 保留、状态不被回滚及现有服务不受影响；验证无需 system 或其他用户环境的
    reconfigure，分别记录操作范围和耗时，不预设加速幅度。
    对照近期验收汇总证据，把可复用约定交给 v2；其他服务的推广另定阶段。

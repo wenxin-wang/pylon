@@ -13,12 +13,9 @@ import time
 
 
 HERE = Path(__file__).resolve().parent
-URAJ_COMMIT = "1e434fd433fb872225f2d20cca9df174ff278d77"
-URAJ_MODULES = (
-    "src/guix/uraj/packages/llm.scm",
-    "src/guix/uraj/packages/chromium-binary.scm",
-    "src/guile/uraj/utils/file/path.scm",
-)
+ROOT = HERE.parents[1]
+MODULES = ROOT / "src/guix"
+CHANNEL_LOCK = ROOT / "env/guix/channels-lock.scm"
 
 
 def channel_commits(text):
@@ -138,8 +135,6 @@ def check(generation, output, report):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--uraj-source", type=Path, required=True,
-                        help="Git repository containing the pinned public uraj commit")
     parser.add_argument("--output", type=Path, required=True, help="new output directory")
     parser.add_argument("--time-machine", action="store_true",
                         help="obtain the locked Guix instead of verifying the current one")
@@ -148,31 +143,21 @@ def main():
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     guix = ["guix"]
     if options.time_machine:
-        guix += ["time-machine", "-C", str(HERE / "channels-lock.scm"), "--"]
+        guix += ["time-machine", "-C", str(CHANNEL_LOCK), "--"]
     started = time.monotonic()
-    report = {"urajCommit": URAJ_COMMIT, "result": "incomplete"}
+    report = {"source": "pylon", "result": "incomplete"}
     try:
         described = run([*guix, "describe", "--format=channels"], output / "channels.log",
                         timeout=3600)
-        locked = channel_commits((HERE / "channels-lock.scm").read_text())
+        locked = channel_commits(CHANNEL_LOCK.read_text())
         if not locked or channel_commits(described) != locked:
             raise ValueError("Guix channels differ from lock; rerun with --time-machine")
         report["channels"] = locked
-        source = output / "uraj"
-        hashes = {}
-        # Export committed modules, so a dirty checkout cannot change this build.
-        for name in URAJ_MODULES:
-            data = subprocess.check_output(["git", "-C", str(options.uraj_source),
-                                            "show", f"{URAJ_COMMIT}:{name}"])
-            path = source / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(data)
-            hashes[name] = hashlib.sha256(data).hexdigest()
-        for name in ("home.scm", "paseo-home.py", "channels-lock.scm", "paseo-config.json"):
-            hashes[name] = hashlib.sha256((HERE / name).read_bytes()).hexdigest()
-        report["inputs"] = hashes
-        generation = Path(run([*guix, "home", "build", "-L", str(source / "src/guix"),
-                               "-L", str(source / "src/guile"), str(HERE / "home.scm")],
+        inputs = [*MODULES.rglob("*.scm"), CHANNEL_LOCK]
+        inputs += [HERE / name for name in ("home.scm", "paseo-home.py", "paseo-config.json")]
+        report["inputs"] = {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
+                            for path in sorted(inputs)}
+        generation = Path(run([*guix, "home", "build", "-L", str(MODULES), str(HERE / "home.scm")],
                               output / "build.log", timeout=3600))
         if generation.parent != Path("/gnu/store") or not generation.is_dir():
             raise ValueError("guix home build did not return a store directory")

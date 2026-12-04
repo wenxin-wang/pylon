@@ -2,21 +2,12 @@
              (gnu home services)
              (gnu packages base)
              (gnu packages bash)
-             (gnu packages linux)
              (gnu packages nss)
              (gnu packages python)
              (gnu packages version-control)
              (gnu services)
              (guix gexp)
-             (guix packages)
-             (uraj packages llm))
-
-;; The pinned Paseo package omits the ps command its terminal worker requires.
-;; Keep that runtime requirement with the package, rather than the user tool list.
-(define paseo-with-process-tools
-  (package
-    (inherit paseo)
-    (propagated-inputs (cons procps (package-propagated-inputs paseo)))))
+             (pylon packages llm))
 
 ;; Python belongs to the entry point's closure, not the user's tool list.
 (define paseo-home
@@ -26,7 +17,7 @@
             #$(local-file "paseo-home.py") (cdr (command-line)))))
 
 (home-environment
- (packages (list codex paseo-with-process-tools bash coreutils git nss-certs))
+ (packages (list codex paseo bash coreutils git nss-certs))
  ;; Override %base-home-services: this experiment has no user Shepherd.
  (services
   (list
