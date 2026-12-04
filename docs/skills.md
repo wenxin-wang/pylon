@@ -21,7 +21,8 @@ Claude Code；更新只改本领域负责的链接和 hook，已有的其他配�
 - **偏好**：策略仓库里的 `preferences.md`，链接成各工具的全局说明文件，每个 session
   都会加载。见 [agent-policy](projects/261120-agent-policy/README.md)。
 - **项目 skill** 不归这个模块管：只在一个仓库里用的 skill 放在那个仓库的
-  `.claude/skills/`、`.agents/skills/`，工具自己会读。
+  `.claude/skills/<name>/`，`.agents/skills` 是指向 `.claude/skills` 的符号链接。
+  工具直接从当前检出的分支读取，随仓库分支变化。
 
 级别：能管。
 

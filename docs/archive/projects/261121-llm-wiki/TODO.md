@@ -1,6 +1,6 @@
 # llm-wiki 进度
 
-状态：已结束（11/23），已归档。
+状态：已完成（11/23），已归档。
 
 1. ~~写进 skill~~ 已完成。workshop skill 的 llm-wiki 一节和索引脚本
    `skills/workshop/scripts/llm_wiki_index.py`（agent-policy PR #8、#9，三轮审查）。
