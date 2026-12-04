@@ -95,7 +95,7 @@ def run(binary, dependency, phase):
                                     text=True, capture_output=True, timeout=10)
             check("local ELF dependency executes through PATH", result.returncode == 0
                   and result.stdout == "local dependency works\n" and not result.stderr)
-        snapshot = Path("/run/box-instructions/current")
+        snapshot = preferences.resolve().parent
         manifest = json.loads((snapshot / "manifest.json").read_text())
         check("published files match the manifest hashes", all(
             os.readlink(snapshot / name) == row["link"] if "link" in row else

@@ -13,6 +13,7 @@ import traceback
 from unittest.mock import patch
 
 from home_init import config_seed, enter, native, prepare
+from legacy_policy_fixture import legacy_policy_fixture
 
 
 def main():
@@ -22,6 +23,7 @@ def main():
     parser.add_argument("--podman", default=shutil.which("podman"))
     parser.add_argument("--workshop", type=Path, default=Path.home() / ".agents/skills/workshop")
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--legacy-layout", action="store_true", help="check persisted format 2 HOME compatibility")
     args = parser.parse_args()
     output = args.output.resolve()
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
@@ -64,7 +66,7 @@ def main():
             (skill / "data.txt").write_text("fixture data")
             (skill / "linked.txt").symlink_to("data.txt")
             (skill / ".git").mkdir()
-            (skill / ".git/unselected").write_text("not instruction data")
+            (skill / ".git/unselected").write_text("not agent policy data")
             hidden = inputs / "not-selected"
             hidden.write_text("unselected synthetic material")
             preferences = inputs / "preferences.md"
@@ -78,6 +80,12 @@ def main():
             repositories = [sketchpad, repository]
             prepare(state, repositories, preferences=preferences,
                     skills=[("approved-fixture", skill), ("workshop", args.workshop)], config=seed)
+            policy = state / "agent-policy"
+            check("new initialization uses agent policy paths", policy.is_dir()
+                  and json.loads((state / "fixture.json").read_text())["format"] == 4
+                  and os.readlink(state / "home/.codex/AGENTS.md") == "/run/box-agent-policy/preferences.md")
+            if args.legacy_layout:
+                policy, _, _ = legacy_policy_fixture(state)
             for label, url in (("local path", str(sketchpad)), ("file URL", sketchpad.as_uri()),
                                ("missing origin", None)):
                 if url is None:
@@ -136,8 +144,8 @@ def main():
             shutil.copyfile(repository / "exp/codex-home_20261203/session.py", state / "home/session_client.py")
             for phase in ("first", "rebuilt"):
                 if phase == "rebuilt":
-                    (state / "instructions/preferences.md").write_text("fixture preferences rebuilt\n")
-                    path = state / "instructions/skills/approved-fixture/SKILL.md"
+                    (policy / "preferences.md").write_text("fixture preferences rebuilt\n")
+                    path = policy / "skills/approved-fixture/SKILL.md"
                     path.write_text(path.read_text().replace("fixture first", "fixture rebuilt"))
                 with patch.dict(os.environ, {name: "synthetic-host-only" for name in
                         ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GH_TOKEN", "HTTPS_PROXY", "CODEX_AUTH_TOKEN")}):
@@ -181,6 +189,7 @@ def main():
         (output / "failure.log").write_text(traceback.format_exc())
         status = "failed"
     report = {"status": status, "backend": args.backend, "checks": checks,
+              "layout": "legacy" if args.legacy_layout else "agent-policy",
               "scope": "offline initialization/discovery; synthetic credentials; no human trust or login"}
     (output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps({"status": status, "checks": len(checks), "report": str(output / "report.json")}))

@@ -59,7 +59,7 @@ def run(binary, phase, hidden, sketchpad, pylon):
         ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GH_TOKEN", "HTTPS_PROXY", "CODEX_AUTH_TOKEN")))
     check("host source and unselected material are absent", not Path(hidden).exists()
           and not (home / ".agents/skills/not-selected").exists()
-          and not Path("/run/box-instructions/skills/approved-fixture/.git").exists())
+          and not (home / ".agents/skills/approved-fixture/.git").exists())
     preferences = home / ".codex/AGENTS.md"
     check("both tools resolve the explicit preferences", preferences.read_text().strip() == f"fixture preferences {phase}"
           and (home / ".claude/CLAUDE.md").read_text() == preferences.read_text())

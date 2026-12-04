@@ -18,7 +18,7 @@ import tempfile
 import tomllib
 from urllib.parse import urlsplit
 
-from agent_policy_snapshots import copy_skill, selected_skills
+from agent_policy_snapshots import copy_skill, policy_paths, selected_skills
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "home-ssh-box_20261203"))
 from run import Probe
@@ -99,6 +99,8 @@ def prepare(state, repositories, *, preferences=None, skills=(), config=None,
                for other in reserved + targets[:index]):
             raise ValueError("repository targets overlap each other or fixture configuration")
     selected = selected_skills(skills)
+    layout_format = 5 if agent_policy_snapshots else 4
+    paths = policy_paths(state, layout_format)
     # Exclusive creation is deliberate: rerunning init must never overwrite trust,
     # refreshed auth, databases, or changes made inside this HOME.
     state.mkdir(mode=0o700, parents=True, exist_ok=False)
@@ -113,16 +115,16 @@ def prepare(state, repositories, *, preferences=None, skills=(), config=None,
             from agent_policy_snapshots import initialize
             initialize(state, selected, preferences, source_revision)
         else:
-            policy = state / "instructions"
+            policy = paths.directory
             (policy / "skills").mkdir(parents=True)
             for name, source in selected.items():
                 copy_skill(source, policy / "skills" / name)
             if preferences:
                 shutil.copyfile(preferences.resolve(strict=True), policy / "preferences.md")
                 for relative in (".codex/AGENTS.md", ".claude/CLAUDE.md"):
-                    (home / relative).symlink_to("/run/box-instructions/preferences.md")
+                    (home / relative).symlink_to(paths.mount / "preferences.md")
             for relative in (".agents/skills", ".claude/skills"):
-                (home / relative).symlink_to("/run/box-instructions/skills")
+                (home / relative).symlink_to(paths.mount / "skills")
         git = native(shutil.which("git"))
         environment = {"PATH": str(git.parent), "HOME": str(home), "LC_ALL": "C",
                        "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}
@@ -151,7 +153,7 @@ def prepare(state, repositories, *, preferences=None, skills=(), config=None,
                 run_git("-C", destination, "remote", "set-url", "origin", url)
             else:
                 run_git("-C", destination, "remote", "remove", "origin")
-        (state / "fixture.json").write_text(json.dumps({"format": 3 if agent_policy_snapshots else 2,
+        (state / "fixture.json").write_text(json.dumps({"format": layout_format,
             "repositories": list(map(str, targets)),
             "skills": sorted(selected), "preferences": bool(preferences)}) + "\n")
         (state / "runs").mkdir(mode=0o700)
@@ -167,8 +169,7 @@ def enter(state, backend, binary, arguments, *, podman=None, network=False,
     metadata = json.loads((state / "fixture.json").read_text())
     if state.stat().st_uid != os.getuid() or state.stat().st_mode & 0o077:
         raise ValueError("expected this user's private fixture directory")
-    if metadata["format"] not in (2, 3):
-        raise ValueError("fixture layout changed; initialize a new --state directory; existing data is preserved")
+    paths = policy_paths(state, metadata["format"])
     repositories = [home_path(path) for path in metadata["repositories"]]
     directory = home_path(directory) if directory is not None else repositories[0]
     if not any(directory.is_relative_to(path) for path in repositories):
@@ -201,7 +202,7 @@ def enter(state, backend, binary, arguments, *, podman=None, network=False,
             agent, _ = probe.agent("a")  # Empty and dedicated; no host identities.
             trust = root / "trust"
             trust.mkdir()
-            mounts = [(state / "instructions", "/run/box-instructions", True)]
+            mounts = [(paths.directory, str(paths.mount), True)]
             if notes:
                 if not notes.is_dir():
                     raise ValueError("--notes must be a directory")
@@ -214,7 +215,7 @@ def enter(state, backend, binary, arguments, *, podman=None, network=False,
             probe.report["entry_tools"] = {name: str(path) for name, path in entry_tools.items()}
             probe.save()
             environment = {"PATH": os.pathsep.join(dict.fromkeys([
-                    *([str(probe.home / ".local/bin")] if metadata["format"] == 3 else []),
+                    *([str(probe.home / ".local/bin")] if metadata["format"] in (3, 5) else []),
                     str(binary.parent), str(git.parent),
                     *(str(path.parent) for path in entry_tools.values()), probe.env["PATH"]])),
                 "CODEX_HOME": str(probe.home / ".codex"),

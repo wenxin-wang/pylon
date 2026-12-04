@@ -41,15 +41,15 @@
 定义和资源；按本盒获准清单导出的完整文件版本称为 **agent 策略快照（agent policy
 snapshot）**，见[术语表](../../glossary.md)。它与盒外执行的盒子策略分开，不包含登录凭据。
 
-`STATE/instructions` 只包含显式选定的偏好和 skills，整体只读挂到
-`/run/box-instructions`，HOME 中的标准入口链接到这里。不挂来源仓库、源检出的父目录
+`STATE/agent-policy` 只包含显式选定的偏好和 skills，整体只读挂到
+`/run/box-agent-policy`，HOME 中的标准入口链接到这里。不挂来源仓库、源检出的父目录
 或整个宿主 `.agents`。选定 skill 内的相对/绝对内部链接转换后仍可解析，指向所选目录外
 的链接、断链和特殊文件会拒绝，失败初始化移除自己的半成品；`.git` 与 `__pycache__`
 不导出。正文里引用的外部文件仍须逐 skill 盘点，不能只靠链接检查声称依赖已经齐全。
 
-磁盘目录 `instructions`、锁文件 `instructions.lock`、暂存前缀 `.instruction-building-`
-和挂载路径 `/run/box-instructions` 保留原名，以兼容已有 HOME 的入口链接及中断后的清理。
-术语、模块与命令使用 agent policy；本轮不迁移持久路径或改写已有 HOME。
+新建状态的锁文件为 `agent-policy.lock`，暂存前缀为 `.agent-policy-building-`。
+旧状态通过格式号选取兼容路径，旧名称只保留在路径解析和对应测试夹具中；
+进入、更新和清理沿用该状态原有路径，不迁移或改写已有 HOME 的入口链接。
 
 默认临时布局把整个 `~/.agents/skills` 和 `~/.claude/skills` 链接到只读快照。
 新建时显式选择的[固定清单快照原型](#固定清单快照原型)改为可写目录内逐个链接，
@@ -122,7 +122,7 @@ skill 正文引用的外部依赖。当前 `pylon-skills` 只有来源快进与�
 ### 盒内添加 skill 与临时软件
 
 建议 `~/.agents/skills/` 与 `~/.claude/skills/` 都保留为本盒可写目录。宿主为每个获准
-skill 建单独的链接，目标是 `/run/box-instructions/current/skills/<name>`；盒内自行
+skill 建单独的链接，目标是 `/run/box-agent-policy/current/skills/<name>`；盒内自行
 添加的 skill 则放在目录内，随 HOME 保留。分发程序记录自己管理的链接，只更新这些
 入口；路径被本地目录或其他链接占用时报告冲突，不覆盖。本地安装也须避开已有路径
 和 skill 名称，不依赖同名 skill 的加载顺序。项目 skill 继续按 workshop 约定随仓库
@@ -284,8 +284,9 @@ Guix 客户端缓存先使用本盒持久 HOME 中的路径，不共享宿主整
 ## 固定清单快照原型
 
 这是 `exp/` 中的有界接入实验，只验证同一导出清单内的内容更新。新建时加
-`--agent-policy-snapshots` 得到格式 3；不加仍为格式 2。`enter` 同时支持两者，
-更新命令拒绝旧格式，避免改动已登录 HOME。以下使用全新的测试目录和明确选定的来源：
+`--agent-policy-snapshots` 得到格式 5；不加为格式 4，两者均使用 agent policy 路径。
+`enter` 也能读取旧格式 2、3；更新和清理仅接受快照格式 3、5，保留各自原有路径。
+普通布局不自动转换成快照布局。以下使用全新的测试目录和明确选定的来源：
 
 ```sh
 python3 exp/261126-contained-agent-v2/home_init.py \
@@ -304,7 +305,7 @@ python3 exp/261126-contained-agent-v2/home_init.py \
 
 两个来源路径都须事先存在，示例的 revision 是调用者提供的标识，不是批准检查。
 每次更新须给出全部相同名称的 skills，偏好文件的有无也不变。新增或撤销导出项会报错，
-不能用此入口宣称已经撤权。版本位于 `STATE/instructions/versions/<generation>`，
+不能用此入口宣称已经撤权。版本位于 `STATE/agent-policy/versions/<generation>`，
 `manifest.json` 保存 revision、文件摘要、权限和链接目标；检查复制后的内部链接可达，
 暂存目录在挂载父目录之外，完整导出后先移入版本目录，再用改名替换 `current`。
 清单不证明正文引用的外部文件、binary 已齐全，
@@ -328,7 +329,7 @@ python3 exp/261126-contained-agent-v2/home_init.py \
 进程固定版本、断电持久性或权限撤销保证。Codex 的运行中检查显式调用
 `skills/list(forceReload=true)`，未验证 TUI/Paseo 自动刷新、模型实际调用 skill 或
 Claude Code 加载。主机 Podman、来源批准、正式服务与领域归属仍待后续接入。
-测量与复跑命令见[快照原型实测](instruction-snapshots-measure-20261204.md)。
+测量与复跑命令见[agent 策略快照实测](agent-policy-snapshots-measure-20261204.md)。
 
 ## 临时入口
 

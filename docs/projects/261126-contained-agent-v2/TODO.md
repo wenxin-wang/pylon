@@ -183,18 +183,17 @@ workspace、终端、文件和 diff，创建 agent 尚未验证；正式实现�
    设计补清新建与同盒重建的信任边界；保留本盒可写 skills 目录，宿主逐 skill 链接，
    binary 依赖与未收录软件可在本盒临时安装。凭据按远端仓库和用途映射，App 到期由
    宿主重新签发，PAT 替换和外部私有项目身份另定；对应失败与重建场景已加入验证计划。
-   [固定清单快照实测](instruction-snapshots-measure-20261204.md)：离线 bwrap 下新原型
-   58 项检查通过，覆盖运行中发布、显式刷新发现、本盒新增 skill 和 PATH 中的 ELF、
-   重建保留、坏链接和本地冲突拒绝、失败重试及停入口清理；原有 63 项回归通过。
+   [agent 策略快照实测](agent-policy-snapshots-measure-20261204.md)：离线 bwrap 下新路径
+   的快照检查 58 项、普通初始化 64 项通过；旧格式 3、2 的相同两组检查也分别通过，
+   共 244 项。覆盖运行中发布、显式刷新发现、本盒新增 skill 和 PATH 中的 ELF、重建
+   保留、坏链接和本地冲突拒绝、失败重试及停入口清理；旧布局的登录和用户配置保留。
    新布局显式启用，不迁移已有 HOME；导出增撤、来源批准、主机 Podman 和工具自动
    刷新仍未覆盖，没有据此完成正式 agent 策略分发或真实 skill 调用验收。原型见
    [#75](https://github.com/wenxin-wang/pylon/pull/75)；#74 合入后以 `main` 为 base。
-   命名已按人的确认统一为 agent 策略与 agent 策略快照，模块为 `agent_policy_snapshots.py`，
-   命令为 `--agent-policy-snapshots`、`update-agent-policy` 和 `prune-agent-policy`。
-   术语表区分 agent 策略和盒子策略；持久路径与历史实测记录保留原名。
-   改名后离线 bwrap 的 58 项快照检查与 63 项旧布局回归均通过，报告分别为
-   `out/agent-policy-snapshots-rename/report.json` 和 `out/agent-policy-snapshots-legacy/report.json`。
-   205 个本地链接与锚点及 `git diff --check` 通过。
+   术语、模块、命令、目录、挂载、锁和暂存前缀统一使用 agent policy；旧路径仅在格式
+   兼容映射及其测试夹具中保留。新建普通状态为格式 4，快照状态为格式 5，旧状态可继续
+   进入；旧快照也可更新和清理，不改写已有 HOME 链接。实测记录和引用采用新名称。
+   208 个本地链接与锚点及 `git diff --check` 通过。
    下一项：在主机 Podman 复跑新原型，再按[实现前的选择](home-init-design.md#实现前需确定的选择)
    确认正式维护责任与后续凭据接入；真实安装、SSH 目标、署名与公开贡献盒子清单由人选择。token 刷新另验，
    不用读取登录文件替代；默认阈值和 turn 中途自动压缩未由本轮覆盖。
