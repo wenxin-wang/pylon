@@ -35,8 +35,8 @@
 System/Home、桌面环境或验证 NVIDIA transformation。
 
 依赖：主机能使用 Guix daemon；部署侧能创建普通账号和专属 HOME；Codex、Paseo
-及其运行依赖有可构建的固定版本。包定义可以暂时来自固定的 uraj 提交，不以 pylon
-成为 Guix channel 为前提。
+及其运行依赖有可构建的固定版本。首例包定义与必要构建 helper 由 pylon 维护，
+通过本地模块路径使用；不以 pylon 成为 Guix channel 为前提。
 
 ## 背景
 
@@ -51,9 +51,11 @@ System/Home、桌面环境或验证 NVIDIA transformation。
 公开部分只记录可复用约定，具体
 主机、账号映射、网络和凭据配置留在部署侧。
 
-本项目尚无已登记的负责领域，不修改现有领域表、标准或影响范围。形成长期维护的
-实现前，再确定维护责任及级别。pylon 是否进一步收窄定位、uraj 其余模块的最终去向，
-不由这个首例替人决定。
+首例所需的 Codex、Paseo 包定义及必要 helper 迁入 pylon 的
+`src/guix/pylon/packages/`，由 [guix-packages](../../guix-packages.md) 领域按 operate
+级别维护，负责包的获取、构建、更新与重建旧版本。Home 声明和验证脚本仍在项目
+工作目录验证，主机部署与服务接入在本项目推进。pylon 是否进一步收窄定位、uraj
+其余模块的最终去向，不由这个首例替人决定。
 
 ## 待定
 
@@ -61,9 +63,6 @@ System/Home、桌面环境或验证 NVIDIA transformation。
   需要一次宿主配置变更；B：先手动启动，没有宿主服务改动，但重启后需要人操作。
   建议先完成手动路径，再以最小宿主改动验证 A；若需要带入已有用户的 Home/broker 等整套
   依赖就保留 B。用户 Shepherd 仍可用于以后已有登录会话的用例。
-- **包定义的落点。** A：首例加载固定 uraj 的包模块，较少迁移工作，但保留旧 channel
-  的求值依赖；B：先整理所需包到 pylon，边界更清楚，但会延后首例。建议先检查 A 的
-  实际依赖，只迁阻碍首例独立运行的部分，记录来源提交；不预先搬整份包集合。
 
 ## 决定
 
@@ -73,9 +72,18 @@ System/Home、桌面环境或验证 NVIDIA transformation。
 - 12/03：通用组合设计与首例设计分开；首例允许更新自己的 Home，不要求额外拆出
   应用 profile。以后确有单独更新与回滚需求时，再拆独立 profile。
 - 12/03：软件独立部署不要求宿主配置依赖 pylon；宿主继续负责账号和权限等系统条件。
+- 12/04：从首例开始在 pylon 维护所需 Guix 包定义和构建 helper，不再 import uraj
+  的 LLM 包模块，登记为 [guix-packages](../../guix-packages.md)（operate）；包维护
+  的影响范围限于获取、构建、更新与重建旧版本，来源和验证记录留在项目 TODO。
+- 12/04：本轮先移除 Paseo 配置模板和启动时初始化配置的逻辑，配置管理另行设计；
+  临时检查使用测试脚本自己准备的配置。
 
 ## 文档
 
 - [TODO](TODO.md)：进度和验收证据。
 - [profile-design](profile-design.md)：通用组合边界和部署单位的选择。
-- [codex-paseo-design](codex-paseo-design.md)：精简 Home 首例的包候选清单、启动与验证方案。
+- [codex-paseo-design](codex-paseo-design.md)：精简 Home 首例的软件、启动与验证方案。
+- [prototype-guide](prototype-guide.md)：构建并在临时 HOME 检查原型，不激活用户环境。
+
+原型工作目录：[exp/261203-guix-profile-composition](../../../exp/261203-guix-profile-composition/)。
+它使用 pylon 的包模块验证首例；长期包定义不依赖实验目录。

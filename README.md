@@ -9,6 +9,8 @@ pylon will gradually replace [uraj](https://github.com/wenxin-wang/uraj). Rules 
 agents are in [AGENTS.md](AGENTS.md); changing the area table below needs the
 human's approval.
 
+Pylon is licensed under [MIT](LICENSE).
+
 ## Areas
 
 The human should be able to explain every row in their own words.
@@ -26,6 +28,7 @@ Migration boundaries and work carried over from uraj are tracked in
 | Area | Level | Standard to maintain | Depends on | Entry |
 |---|---|---|---|---|
 | skills | operate | Keeps approved global skills and preferences available to Claude Code and Codex, and their declared hooks installed in Claude Code, from each source repo's `main` | | [docs/skills.md](docs/skills.md) |
+| guix-packages | operate | Keeps Guix packages buildable from pinned inputs, with checked runtime dependencies and documented update and build recovery procedures | | [docs/guix-packages.md](docs/guix-packages.md) |
 
 Levels: **use** (the human knows what it does and how to use it), **operate** (the
 human also knows what it touches and how to turn it off), **explain** (the human
