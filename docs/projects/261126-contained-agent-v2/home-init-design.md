@@ -93,6 +93,8 @@ guix shell podman openssh python coreutils git -- \
     --output out/home-init-podman-host
 ```
 
+复跑时使用新的 `--output` 目录；主机离线验证的证据见 [TODO](TODO.md)。
+
 `bwrap` 仅供 agent 做离线局部检查。显式 `--network` 才在 Podman 中用 pasta 提供网络，
 并只读挂系统 CA bundle，默认 `/etc/ssl/certs/ca-certificates.crt`；该路径不存在或需要
 专用 CA 时显式加 `--ca-bundle FILE`。这条临时路径还没有 v2 的目的地址限制，不是完整盒子边界。

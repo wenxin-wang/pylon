@@ -121,8 +121,12 @@ workspace、终端、文件和 diff，创建 agent 尚未验证；正式实现�
    当前原生 Codex 默认 TUI 缺完整后台包布局；入口加 `--no-daemon` 后已在 namespace
    的终端到达登录选择界面并退出清理，未登录或写信任。文件认证可被同用户脚本读取，
    agent 自用 key 与脚本额度 key 的隔离要求仍未完成。
-   下一项在主机跑新入口的[离线 Podman 检查](home-init-design.md#临时入口)，再按明确
-   选择的真实认证方式接登录和人的首次信任；当前 agent 容器仍在 Podman cgroup 预检失败。
+   [#68](https://github.com/wenxin-wang/pylon/pull/68) 的
+   [初始化主机实测](home-init-host-measure-20261204.md)已由人在普通主机终端跑通：
+   rootless Podman 的同一组 41 项检查全部通过；两阶段各 14、15 项盒内断言与总报告一致，
+   stderr 均为空，两代运行环境的清理检查通过，最终合成测试状态已删除。
+   初始化入口的离线主机验证完成，下一项按明确选择的真实认证方式接登录和人的首次信任，
+   同时验证 pasta 的 DNS/TLS 与主机 TUI；此前 agent 容器的 cgroup 预检失败保留在旧记录。
    人在 TUI 首次信任、正式配置与凭据投放、自动压缩、加密 key 解锁、嵌套 Podman 和网络
    限制仍未验证；不把本地固定模型的结果记为这些项目的完成证据。
    一并讨论[同盒内不同 session 怎样复用构建缓存](README.md#待定)，用真实构建验证效果。
