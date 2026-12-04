@@ -143,11 +143,16 @@ workspace、终端、文件和 diff，创建 agent 尚未验证；正式实现�
    agent 用同一 HOME 的新建离线 bwrap rootfs 执行 `login status`，仍报告 ChatGPT
    已登录，退出 0 且清理通过；未验证 token 刷新或真实模型调用。
    [登录前网络检查](network-check-measure-20261204.md)已补临时入口，15 项本地证书与
-   参数检查、2 项超时检查和原有 59 项 namespace 回归通过；新增检查的主机 pasta 报告、
-   模型端网络和 TUI 仍待实测，此前 agent 容器的 cgroup 预检失败保留在旧记录。
-   下一项：人在 sketchpad、pylon 的 TUI 分别审阅项目信任，在 pylon 的 `/hooks` 审阅
-   索引 hook，完成两个仓库的只读模型任务后核对新开和 resume。
-   人在 TUI 首次信任、正式配置与凭据投放、自动压缩、加密 key 解锁、嵌套 Podman 和网络
+   参数检查、2 项超时检查和原有 59 项 namespace 回归通过；该检查入口的主机 pasta
+   报告仍待实测，此前 agent 容器的 cgroup 预检失败保留在旧记录。
+   [首次 TUI 实测](first-tui-host-measure-20261204.md)：人已在 sketchpad 完成只读模型
+   turn，Podman entry 退出 0、清理通过；新建离线 rootfs 仍可读取 ChatGPT 登录、
+   项目信任和 session，两个 clone 均无工作区改动。会话发现入口未暴露 `bwrap`、`rg`
+   和 `find`，已补已安装原生工具的 PATH；新增两代真实 Codex 命令沙箱正反例后，
+   63 项离线 namespace 检查通过。新版 63 项和命令沙箱仍待主机 Podman 实测。
+   下一项：人在 pylon TUI 审阅项目路径和 `/hooks` 的索引 hook，退出后新开 session
+   核对索引和只读模型任务，再分别核对两仓库的 TUI resume。
+   pylon 首次信任、正式配置与凭据投放、自动压缩、加密 key 解锁、嵌套 Podman 和网络
    限制仍未验证；不把本地固定模型的结果记为这些项目的完成证据。
    一并讨论[同盒内不同 session 怎样复用构建缓存](README.md#待定)，用真实构建验证效果。
 3. agent 进盒子：按路线 C 在盒子里起 agent。必验项见

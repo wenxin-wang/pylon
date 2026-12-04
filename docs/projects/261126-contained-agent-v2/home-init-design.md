@@ -23,7 +23,7 @@
 | Git 配置 | 明确盒内身份和所需 helper；不继承人的全局凭据配置 | clone 时不加载宿主全局 Git 配置；保留来源的远端 `origin`，没有远端时移除临时本地 `origin`；身份和凭据 helper 尚未初始化 |
 | SSH | 专用 agent、获准身份和主机信任资料；宿主管理 key 用已定增量规则更新 | 每次进入只有空的专用 agent，无真实 key 和目标。真实管理目标仍待接入 |
 | session 笔记 | 按已定要求可读写挂入宿主的 `~/.local/state/agents/`，是共享数据 | 可显式 `--notes DIRECTORY`；离线检查只使用生成的共享目录 |
-| Paseo、Guix、Podman 与缓存 | 保留各盒状态；软件及启动环境接环境组合项目，缓存与 GC root 另验 | 当前入口只提供 Codex、Python、Git、shell 和 OpenSSH 等实验工具；不启动 Paseo、不接 Guix daemon 或嵌套 Podman |
+| Paseo、Guix、Podman 与缓存 | 保留各盒状态；软件及启动环境接环境组合项目，缓存与 GC root 另验 | 当前入口提供 Codex、Python、Git、shell 和 OpenSSH 等实验工具；显式暴露调用环境中已安装的原生 `bwrap`、`rg` 与 `find`。不启动 Paseo、不接 Guix daemon 或嵌套 Podman |
 | GitHub 凭据、浏览器登录、其他秘密 | 依既定授权逐项投放；公开贡献 PAT 仍须列获准盒子 | 此入口不投放这些数据，也不继承宿主 provider key、代理和其他环境变量 |
 
 初始 Codex 配置只接受字符串形式的 `model`、`model_provider`、
@@ -88,11 +88,15 @@ clone 失败会移除本次初始化的半成品。来源中的未提交、未�
 Codex ELF，不接受人的宿主包装脚本。以下路径是本次验证的 0.163.0；在其他机器上用
 已安装原生程序的路径。它缺少共享 daemon 所需的完整本地包布局，TUI 首次启动曾报错；
 临时入口因此固定加 `--no-daemon`，使用前台运行路径，适用于新开、resume 和 login。
+原生 Codex 自己的 Linux 命令沙箱还需要 `bwrap`；下面的 Guix shell 同时提供它及仓库
+查找工具。入口只从调用环境选择这些原生程序的 store 目录，不继承宿主整个 PATH；
+所选路径记在 entry 报告的 `entry_tools` 中。缺少 `bwrap` 时，登录和 TUI 仍可能启动，
+但模型执行沙箱命令会失败，不能只凭 TUI 能启动判定可用。
 
 ```sh
 box_test_codex=/gnu/store/vhjy7nhr00h8pvkmixyfizdss0rf9w8h-codex-0.163.0/bin/codex
 
-guix shell podman openssh python coreutils git -- \
+guix shell podman openssh python coreutils git bubblewrap ripgrep findutils -- \
   python3 exp/261126-contained-agent-v2/home_init.py \
     --state out/box-first-use enter --backend podman \
     --directory "$HOME/src/sketchpad" \
@@ -114,7 +118,7 @@ guix shell podman openssh python coreutils git -- \
 默认网络关闭。离线初始化检查只需：
 
 ```sh
-guix shell podman openssh python coreutils git -- \
+guix shell podman openssh python coreutils git bubblewrap ripgrep findutils -- \
   python3 exp/261126-contained-agent-v2/selftest.py \
     --backend podman --codex "$box_test_codex" \
     --output out/home-init-sketchpad-pylon-host
@@ -128,7 +132,8 @@ guix shell podman openssh python coreutils git -- \
 `bwrap` 仅供 agent 做离线局部检查。显式 `--network` 才在 Podman 中用 pasta 提供网络，
 并只读挂系统 CA bundle，默认 `/etc/ssl/certs/ca-certificates.crt`；该路径不存在或需要
 专用 CA 时显式加 `--ca-bundle FILE`。这条临时路径还没有 v2 的目的地址限制，不是完整盒子边界。
-主机 Podman 的 DNS、TLS、真实登录和 TUI 证据仍待本轮补齐。
+真实登录和 TUI 的主机 Podman 证据见 [TODO](TODO.md)；下面独立网络检查入口的
+主机 pasta 报告仍待补齐。
 
 ## 登录前的网络检查
 
@@ -137,7 +142,7 @@ TCP 连接、证书链与主机名。它不读取认证文件，不发送 HTTP �
 选择主机和端口，路径不请求；只接受没有用户信息、query 和 fragment 的 HTTPS URL。
 
 ```sh
-guix shell podman openssh python coreutils git -- \
+guix shell podman openssh python coreutils git bubblewrap ripgrep findutils -- \
   python3 exp/261126-contained-agent-v2/home_init.py \
     --state out/box-first-use check-network \
     --codex "$box_test_codex" \

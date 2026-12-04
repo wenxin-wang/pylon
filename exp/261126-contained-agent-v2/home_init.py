@@ -231,7 +231,15 @@ def enter(state, backend, binary, arguments, *, podman=None, network=False,
                     raise ValueError("--notes must be a directory")
                 mounts.append((notes.resolve(strict=True), str(probe.home / ".local/state/agents"), False))
             git = native(shutil.which("git"))
-            environment = {"PATH": os.pathsep.join([str(binary.parent), str(git.parent), probe.env["PATH"]]),
+            # Keep the host PATH private, while exposing installed native tools
+            # needed by Codex's own sandbox and ordinary repository searches.
+            entry_tools = {name: native(path) for name in ("bwrap", "rg", "find")
+                           if (path := shutil.which(name)) is not None}
+            probe.report["entry_tools"] = {name: str(path) for name, path in entry_tools.items()}
+            probe.save()
+            environment = {"PATH": os.pathsep.join(dict.fromkeys([
+                    str(binary.parent), str(git.parent),
+                    *(str(path.parent) for path in entry_tools.values()), probe.env["PATH"]])),
                 "CODEX_HOME": str(probe.home / ".codex"),
                 "XDG_CONFIG_HOME": str(probe.home / ".config"),
                 "XDG_DATA_HOME": str(probe.home / ".local/share"),
