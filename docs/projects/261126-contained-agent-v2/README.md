@@ -96,7 +96,8 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   B：等 v2 可用后按实测边界补充。建议 B，现阶段由本项目保存设计，不改变现有工作方式。
 - **盒子环境的接入细节。** 每盒持久 HOME、只提供获准全局指令和先验证专用 SSH agent
   的方向已定，见[已定处理方式](box-boundary-design.md#已定的处理方式)。具体磁盘路径、
-  首次配置与登录初始化、指令分发清单、SSH 身份和信任刷新在接入时明确；公开贡献 PAT
+  正式指令分发、SSH 身份和信任刷新在接入时明确；首次配置、指令导出和登录入口先按
+  [家目录初始化设计](home-init-design.md)做有界验证。真实认证方式、公开贡献 PAT
   的启用清单与第一阶段是否需要浏览器登录，仍按实际任务确定。
 - **已有 CI 使用 secrets 时怎样隔离。** 已定暂不支持 CI 编辑，App 不给 Workflows 权限，
   公开贡献的 PAT 不给 `workflow` scope。不过已有 CI 若拿着 secrets 执行 agent 可改的脚本，
@@ -257,6 +258,11 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
 - [box-design](box-design.md)：盒子的设计和理由。
 - [盒子边界清单](box-boundary-design.md)：v1 挂载、HOME、凭据与设备如何对应到 v2，
   已定边界、待定方案及接入验证。
+- [家目录初始化](home-init-design.md)：首次配置、指令与凭据清单，临时初始化/进入入口，
+  以及真实登录与人的首次信任流程；工作目录在
+  [`exp/261126-contained-agent-v2/`](../../../exp/261126-contained-agent-v2/)。
+- [家目录初始化实测](home-init-measure-20261204.md)：离线指令导出、真实 Codex 发现与
+  合成认证跨重建检查，TUI 登录界面及尚待主机验证的部分。
 - [专用 SSH agent 实测](ssh-agent-measure-20261203.md)：临时密钥下的身份选择、刷新
   失败、到期和 socket 重建；真实盒子与目标机接入另验。
 - [SSH 密钥增量更新实测](ssh-agent-incremental-measure-20261203.md)：只增删宿主投放的

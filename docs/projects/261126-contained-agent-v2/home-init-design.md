@@ -1,0 +1,126 @@
+# 盒子家目录初始化
+
+这里的 HOME 是每盒独立的合成 HOME：盒内沿用人的家目录绝对路径，内容单独保存。
+它与另一项目使用的 **Guix Home** 分工不同：后者管理用户的软件、配置和服务环境；
+这里明确盒子第一次启动时提供哪些数据、以后由谁更新。总体边界沿用
+[盒子边界清单](box-boundary-design.md)，进度和证据见 [TODO](TODO.md)。
+
+本阶段产物是[项目工作目录](../../../exp/261126-contained-agent-v2/)中的临时入口，
+用于接续真实登录与人的首次信任。下表给出接入清单；正式存储路径、盒子策略字段和
+分发接入还未确定，不据此新增领域或改变 skills 的安装行为。
+
+## 首次提供什么
+
+| 对象 | 初始化、所有者与更新 | 临时入口的覆盖 |
+|---|---|---|
+| 合成 HOME | 每盒新建，0700；同盒配置和数据持续保留。重建 rootfs 不重置 HOME | `STATE/home` 挂到人的家目录路径；每次进入创建新 rootfs |
+| Codex 用户配置 | 只给明确选择的初始配置；以后由 Codex 和人在盒内修改，重建时不覆盖 | 默认启用 hooks、使用文件认证存储；可选导入模型和 provider 配置，字段限制见下文 |
+| 全局偏好 | 从获准来源导出所需文件，盒外更新；两个工具保持原有入口路径 | 显式 `--preferences FILE`，链接到 `.codex/AGENTS.md` 和 `.claude/CLAUDE.md` |
+| 全局 skills | 每个 skill 明确列出，导出其所需文件，不带无关检出和 Git 历史；来源更新继续经过盒外批准 | 显式 `--skill NAME=DIRECTORY`，复制选定目录，只读挂载；两工具的 skills 链接均可解析 |
+| 项目 | 按已有仓库来源设计 clone，只带已提交内容 | 显式本地 `--repository PATH`，`--no-hardlinks --dissociate` clone 到 `~/project` |
+| 项目信任、hook 信任 | 由人在首次使用时分别确认；Codex 保存进本盒用户配置 | 初始化不写任何信任，也不传 bypass；人通过 TUI 和 `/hooks` 审阅 |
+| Codex 登录 | 首次在本盒内完成；认证状态随 HOME 保留 | 可执行原生 `login`。文件存储用于这个临时实验，不据此决定全部 provider 的秘密投放方式 |
+| Git 配置 | 明确盒内身份和所需 helper；不继承人的全局凭据配置 | clone 时不加载宿主 Git 配置；身份和远端 helper 尚未初始化 |
+| SSH | 专用 agent、获准身份和主机信任资料；宿主管理 key 用已定增量规则更新 | 每次进入只有空的专用 agent，无真实 key 和目标。真实管理目标仍待接入 |
+| session 笔记 | 按已定要求可读写挂入宿主的 `~/.local/state/agents/`，是共享数据 | 可显式 `--notes DIRECTORY`；离线检查只使用生成的共享目录 |
+| Paseo、Guix、Podman 与缓存 | 保留各盒状态；软件及启动环境接环境组合项目，缓存与 GC root 另验 | 当前入口只提供 Codex、Python、Git、shell 和 OpenSSH 等实验工具；不启动 Paseo、不接 Guix daemon 或嵌套 Podman |
+| GitHub 凭据、浏览器登录、其他秘密 | 依既定授权逐项投放；公开贡献 PAT 仍须列获准盒子 | 此入口不投放这些数据，也不继承宿主 provider key、代理和其他环境变量 |
+
+初始 Codex 配置只接受字符串形式的 `model`、`model_provider`、
+`model_reasoning_effort`、`web_search`、`personality`，以及 `features.hooks`。
+`model_providers` 的每项只接受 `name`、`base_url`、`wire_api`、
+`requires_openai_auth`；URL 不接受用户名、密码、查询或 fragment。
+`cli_auth_credentials_store` 固定为 `file`。项目和 hook 信任、MCP、权限设置、环境 key
+及内联 bearer token 等不能从 seed 导入。该限制控制导入字段，不证明人选的文件没有秘密。
+已有 HOME 再执行初始化会报错；配置升级不能通过再次导入 seed 完成。
+
+## 指令怎样提供
+
+`STATE/instructions` 只包含显式选定的偏好和 skills，整体只读挂到
+`/run/box-instructions`，HOME 中的标准入口链接到这里。不挂来源仓库、源检出的父目录
+或整个宿主 `.agents`。选定 skill 内的相对/绝对内部链接转换后仍可解析，指向所选目录外
+的链接、断链和特殊文件会拒绝，失败初始化移除自己的半成品；`.git` 与 `__pycache__`
+不导出。正文里引用的外部文件仍须逐 skill 盘点，不能只靠链接检查声称依赖已经齐全。
+
+临时入口不验证来源仓库的批准状态，也不运行 `pylon-skills update`；调用者要先选定
+获准输入。正式接入继续复用 [skills](../../skills.md) 的来源与更新流程，再增加每盒的
+导出清单，不在本次实验中改宿主链接、hook 或来源检出。实验用盒外修改快照验证下一次
+进入可见更新；自动分发、更新事务和运行中刷新仍待实现。
+
+只读挂载保护提供的文件，同盒程序仍能改自己的 HOME 或替换入口链接。它不强制 agent
+遵守偏好，也不在同盒进程间隔离秘密。Codex 的 hook 信任针对 hook 定义，不能当成
+脚本文件及其依赖的完整性校验；来源更新仍须经过盒外批准。
+
+## 临时入口
+
+在仓库根目录执行。`STATE` 必须是新目录；其中以后可能有真实认证信息，不加入 git。
+这里只选择已安装的 workshop skill，其他偏好和 skills 由人按实际任务明确添加。
+
+```sh
+python3 exp/261126-contained-agent-v2/home_init.py \
+  --state out/box-first-use init --repository . \
+  --skill workshop="$HOME/.agents/skills/workshop"
+```
+
+若要提供初始模型配置，加 `--codex-config FILE`；提供全局偏好则加
+`--preferences FILE`。不自动复制宿主 Codex 配置或认证。入口需要 Guix store 中的原生
+Codex ELF，不接受人的宿主包装脚本。以下路径是本次验证的 0.163.0；在其他机器上用
+已安装原生程序的路径。它缺少共享 daemon 所需的完整本地包布局，TUI 首次启动曾报错；
+临时入口因此固定加 `--no-daemon`，使用前台运行路径，适用于新开、resume 和 login。
+
+```sh
+box_test_codex=/gnu/store/vhjy7nhr00h8pvkmixyfizdss0rf9w8h-codex-0.163.0/bin/codex
+
+guix shell podman openssh python coreutils git -- \
+  python3 exp/261126-contained-agent-v2/home_init.py \
+    --state out/box-first-use enter --backend podman \
+    --codex "$box_test_codex" -- --version
+```
+
+每次进入新建并清理自己的 rootfs 和 Podman storage/runroot，HOME 与指令快照留存。
+一次只允许一个入口进程；这不是同盒多 session 并发的验收。退出状态原样返回；
+`STATE/runs/entry-*/report.json` 记录运行和清理结果，清理失败同时写出临时目录。
+恢复这类 `/tmp/pylon-box-*` 遗留可使用原 HOME/SSH 实验的
+[定点清理参数](box-boundary-design.md#在主机终端重跑原型)，不扫描其他目录。
+前台登录/TUI 的输入输出不复制进入口日志；Codex 自己的文件仍留在 HOME。
+
+默认网络关闭。离线初始化检查只需：
+
+```sh
+guix shell podman openssh python coreutils git -- \
+  python3 exp/261126-contained-agent-v2/selftest.py \
+    --backend podman --codex "$box_test_codex" \
+    --output out/home-init-podman-host
+```
+
+`bwrap` 仅供 agent 做离线局部检查。显式 `--network` 才在 Podman 中用 pasta 提供网络，
+并只读挂系统 CA bundle，默认 `/etc/ssl/certs/ca-certificates.crt`；该路径不存在或需要
+专用 CA 时显式加 `--ca-bundle FILE`。这条临时路径还没有 v2 的目的地址限制，不是完整盒子边界。
+它的 DNS、TLS、真实登录和 TUI 在主机 Podman 中仍需实测。
+
+## 真实首次使用的下一轮
+
+1. 先确认实际用 ChatGPT 登录还是特定 API 网关；若用网关，只导入明确选择的非秘密
+   provider 配置。需要通过 OpenAI 认证时设 `requires_openai_auth = true`。
+2. 人在测试目录对应的盒内登录，例如在上面的 `enter` 命令中加 `--network`，末尾换成
+   `-- login --device-auth`。API key 登录可用 `login --with-api-key` 的 stdin 路径，
+   key 不作为命令参数或测试日志内容。使用哪项真实凭据由人明确选择。
+3. 同样加 `--network`、不传 Codex 子命令进入 TUI。人首次确认 `~/project` 的信任，
+   再在 `/hooks` 审阅并信任 pylon 的索引 hook，然后新开 session 检查 hook 生效。
+4. 做一项小任务，退出后再进入：先 `-- login status`，再新开 session 和
+   `-- resume --last`，核对登录、信任和记录保留。每次进入已经替换了 rootfs。
+   自动压缩另留真实上下文触发的证据；本次没有用手动压缩代替它。
+
+文件认证会使同用户脚本读到本盒 `auth.json`。去掉环境变量仍不满足 agent 自用 key 与
+脚本额度 key 的隔离要求；其通用机制继续待定。这一轮先取得首次使用的具体证据，
+再把配置、凭据和指令分发接入正式入口。
+
+## 参考
+
+以下为 2026-12-04 核对的 OpenAI Docs；本机行为与限制以 [TODO](TODO.md) 的实测链接为准。
+
+- [Authentication](https://learn.chatgpt.com/docs/auth)：文件存储、device code、stdin API key
+  和自定义 provider 的认证方式。
+- [Config basics](https://learn.chatgpt.com/docs/config-file/config-basic)：用户配置和 trusted
+  项目配置的层次。
+- [Hooks](https://learn.chatgpt.com/docs/hooks)：项目与精确 hook 定义分别信任，CLI `/hooks`。

@@ -1,0 +1,78 @@
+"""Inside-only checks for home_init.py; all credentials and data are synthetic."""
+
+import errno
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+sys.path.insert(0, str(Path.home()))
+from session_client import Client
+
+
+def run(binary, phase, hidden):
+    home = Path.home()
+    checks = []
+
+    def check(name, condition):
+        checks.append({"name": f"{phase}: {name}", "passed": bool(condition)})
+        if not condition:
+            raise AssertionError(name)
+
+    check("host credential and proxy environment is absent", not any(name in os.environ for name in
+        ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GH_TOKEN", "HTTPS_PROXY", "CODEX_AUTH_TOKEN")))
+    check("host source and unselected material are absent", not Path(hidden).exists()
+          and not (home / ".agents/skills/not-selected").exists()
+          and not Path("/run/box-instructions/skills/approved-fixture/.git").exists())
+    preferences = home / ".codex/AGENTS.md"
+    check("both tools resolve the explicit preferences", preferences.read_text().strip() == f"fixture preferences {phase}"
+          and (home / ".claude/CLAUDE.md").read_text() == preferences.read_text())
+    check("internal skill link still resolves", (home / ".agents/skills/approved-fixture/linked.txt").read_text() == "fixture data")
+    try:
+        preferences.write_text("attempted box write")
+    except OSError as error:
+        check("instruction mount rejects box writes", error.errno == errno.EROFS)
+    else:
+        check("instruction mount rejects box writes", False)
+    index = subprocess.run([sys.executable, str(home / ".agents/skills/workshop/scripts/llm_wiki_index.py")],
+                           text=True, capture_output=True, check=True)
+    check("canonical workshop path runs the real index script", "llm-wiki index:" in index.stdout)
+    check("each entry discards old tmp", not Path("/tmp/pylon-first-use-marker").exists())
+    Path("/tmp/pylon-first-use-marker").touch()
+    notes = home / ".local/state/agents/fixture.txt"
+    if phase == "first":
+        notes.write_text("explicit shared notes")
+        login = subprocess.run([binary, "login", "--with-api-key"], input="sk-pylon-synthetic-not-a-real-key\n",
+                               text=True, capture_output=True)
+        check("native Codex accepts a synthetic key on stdin", login.returncode == 0)
+        with (home / ".codex/config.toml").open("a") as config:
+            config.write("\n# session-owned fixture edit\n")
+    else:
+        check("explicit shared notes survive", notes.read_text() == "explicit shared notes")
+        check("session-owned config survives", "session-owned fixture edit" in (home / ".codex/config.toml").read_text())
+    status = subprocess.run([binary, "login", "status"], text=True, capture_output=True)
+    check("native Codex reads its own persistent file auth", status.returncode == 0)
+    check("file auth is readable by same-user scripts", "sk-pylon-synthetic-not-a-real-key" in (home / ".codex/auth.json").read_text())
+    directory = home / f"codex-check-{phase}"
+    directory.mkdir()
+    client = Client(binary, directory, "http://127.0.0.1:9/v1")
+    try:
+        client.call("initialize", {"clientInfo": {"name": "pylon_home_init", "version": "1"},
+            "capabilities": {"experimentalApi": True}})
+        client.send({"method": "initialized"})
+        data = client.call("skills/list", {"cwds": [str(home / "project")], "forceReload": True})["data"][0]
+        skills = {row["name"]: row for row in data["skills"]}
+        check("real Codex discovers only selected user skills", not data["errors"]
+              and "workshop" in skills and "approved-fixture" in skills and "not-selected" not in skills)
+        check("real Codex sees current instruction snapshot", skills["approved-fixture"]["description"] == f"fixture {phase}")
+        check("init does not trust project hooks", client.hooks() == [])
+    finally:
+        client.close()
+    check("inspection does not add project or hook trust", "trust_level" not in (home / ".codex/config.toml").read_text()
+          and "trusted_hash" not in (home / ".codex/config.toml").read_text())
+    print(json.dumps(checks))
+
+
+if __name__ == "__main__":
+    run(*sys.argv[1:])

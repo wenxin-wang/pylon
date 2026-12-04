@@ -1,0 +1,271 @@
+"""Prepare an explicit first-use HOME and enter it through the disposable fixture.
+
+This is project working material, not box-manager. Each entry gets a new rootfs;
+only STATE/home and the explicitly selected instruction snapshot survive.
+"""
+
+import argparse
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import tomllib
+from urllib.parse import urlsplit
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "home-ssh-box_20261203"))
+from run import Probe
+
+
+def native(path):
+    if path is None:
+        raise ValueError("required tool is missing from PATH")
+    path = Path(path).resolve(strict=True)
+    with path.open("rb") as stream:
+        if not str(path).startswith("/gnu/store/") or stream.read(4) != b"\x7fELF":
+            raise ValueError("use a native /gnu/store executable, not a host wrapper")
+    return path
+
+
+def config_seed(path):
+    text = path.read_text() if path else ""
+    data = tomllib.loads(text)
+    # Import model selection, not host hooks, trust, MCPs, secrets or permissions.
+    scalars = {"model", "model_provider", "model_reasoning_effort", "web_search",
+               "personality", "cli_auth_credentials_store"}
+    if data.keys() - scalars - {"features", "model_providers"}:
+        raise ValueError("seed may contain only model/provider settings, hooks feature and file auth storage")
+    if any(not isinstance(data[key], str) for key in data.keys() & scalars):
+        raise ValueError("seed model settings must be strings")
+    if data.get("cli_auth_credentials_store", "file") != "file":
+        raise ValueError("this fixture keeps auth inside its HOME; use file storage")
+    features = data.get("features", {})
+    if not isinstance(features, dict) or features.keys() - {"hooks"} or any(
+            not isinstance(value, bool) for value in features.values()):
+        raise ValueError("seed features may contain only hooks = true/false")
+    providers = data.get("model_providers", {})
+    if not isinstance(providers, dict):
+        raise ValueError("model_providers must be a table")
+    for provider in providers.values():
+        if not isinstance(provider, dict) or provider.keys() - {
+                "name", "base_url", "wire_api", "requires_openai_auth"}:
+            raise ValueError("seed provider may contain only name, base_url, wire_api and requires_openai_auth")
+        if any(not isinstance(value, bool if key == "requires_openai_auth" else str)
+               for key, value in provider.items()):
+            raise ValueError("invalid provider setting type")
+        url = urlsplit(provider.get("base_url", "https://api.openai.com/v1"))
+        if (url.scheme not in ("http", "https") or not url.hostname
+                or url.username or url.password or url.query or url.fragment):
+            raise ValueError("provider URL must be HTTP(S) without credentials, query or fragment")
+    if "cli_auth_credentials_store" not in data:
+        text = 'cli_auth_credentials_store = "file"\n' + text
+    if "features" not in data:
+        text += "\n[features]\nhooks = true\n"
+    return text
+
+
+def copy_skill(source, target):
+    """Keep internal links; refuse dependencies outside the selected skill."""
+    source = source.resolve(strict=True)
+    if not (source / "SKILL.md").is_file():
+        raise ValueError(f"SKILL.md missing: {source}")
+
+    def copy(directory, destination):
+        destination.mkdir()
+        for entry in sorted(directory.iterdir()):
+            if entry.name in (".git", "__pycache__"):
+                continue
+            output = destination / entry.name
+            if entry.is_symlink():
+                resolved = entry.resolve(strict=True)
+                if not resolved.is_relative_to(source):
+                    raise ValueError(f"skill link leaves selected directory: {entry}")
+                output.symlink_to(os.path.relpath(resolved, entry.parent))
+            elif entry.is_dir():
+                copy(entry, output)
+            elif entry.is_file():
+                shutil.copyfile(entry, output)
+                output.chmod(entry.stat().st_mode & 0o777)
+            else:
+                raise ValueError(f"skill contains a special file: {entry}")
+    copy(source, target)
+
+
+def prepare(state, repository, *, preferences=None, skills=(), config=None):
+    seed = config_seed(config)
+    selected = {}
+    for name, source in skills:
+        if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", name) or name in selected:
+            raise ValueError(f"invalid or duplicate skill name: {name}")
+        selected[name] = source
+    # Exclusive creation is deliberate: rerunning init must never overwrite trust,
+    # refreshed auth, databases, or changes made inside this HOME.
+    state.mkdir(mode=0o700, parents=True, exist_ok=False)
+    try:
+        home = state / "home"
+        home.mkdir(mode=0o700)
+        for relative in (".codex", ".claude", ".agents", ".local/state/agents"):
+            (home / relative).mkdir(mode=0o700, parents=True, exist_ok=True)
+        (home / ".codex/config.toml").write_text(seed)
+        (home / ".codex/config.toml").chmod(0o600)
+        instructions = state / "instructions"
+        (instructions / "skills").mkdir(parents=True)
+        for name, source in selected.items():
+            copy_skill(source, instructions / "skills" / name)
+        if preferences:
+            shutil.copyfile(preferences.resolve(strict=True), instructions / "preferences.md")
+            for relative in (".codex/AGENTS.md", ".claude/CLAUDE.md"):
+                (home / relative).symlink_to("/run/box-instructions/preferences.md")
+        for relative in (".agents/skills", ".claude/skills"):
+            (home / relative).symlink_to("/run/box-instructions/skills")
+        git = native(shutil.which("git"))
+        result = subprocess.run([str(git), "clone", "--no-hardlinks", "--dissociate",
+            "--", str(repository.resolve(strict=True)), str(home / "project")],
+            env={"PATH": str(git.parent), "HOME": str(home), "LC_ALL": "C",
+                 "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"},
+            capture_output=True, text=True, timeout=60)
+        if result.returncode:
+            raise RuntimeError(result.stderr)
+        (state / "fixture.json").write_text(json.dumps({"format": 1,
+            "skills": sorted(selected), "preferences": bool(preferences)}) + "\n")
+        (state / "runs").mkdir(mode=0o700)
+        (state / "entry.lock").touch(mode=0o600)
+    except BaseException:
+        shutil.rmtree(state)
+        raise
+
+
+def enter(state, backend, binary, arguments, *, podman=None, network=False,
+          terminal=False, program=None, notes=None, capture=False, ca_bundle=None):
+    metadata = json.loads((state / "fixture.json").read_text())
+    if (metadata["format"] != 1 or state.stat().st_uid != os.getuid()
+            or state.stat().st_mode & 0o077):
+        raise ValueError("expected this user's private fixture directory")
+    if network and backend != "podman":
+        raise ValueError("external network is available only through the Podman fixture")
+    binary = native(binary)
+    with (state / "entry.lock").open("r+") as lock:
+        # One interactive process at a time in this minimal harness. This does not
+        # claim the production HOME supports concurrent sessions yet.
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        output = Path(tempfile.mkdtemp(prefix="entry-", dir=state / "runs"))
+        root = Path(tempfile.mkdtemp(prefix="pylon-box-"))
+        probe = None
+        try:
+            probe = Probe(output, root, backend, podman)
+            # The reused fixture cleans only its temporary runtime. rm does not
+            # follow this symlink into the persistent HOME.
+            (root / "home-a").symlink_to(state / "home", target_is_directory=True)
+            if backend == "podman":
+                probe.podman = probe.podman_command(root)
+                info = probe.command(probe.podman + ["info", "--format=json"])
+                if not json.loads(info.stdout)["host"]["security"]["rootless"]:
+                    raise ValueError("use rootless Podman as an ordinary host user")
+                probe.podman_ready = True
+            agent, _ = probe.agent("a")  # Empty and dedicated; no host identities.
+            trust = root / "trust"
+            trust.mkdir()
+            mounts = [(state / "instructions", "/run/box-instructions", True)]
+            if notes:
+                if not notes.is_dir():
+                    raise ValueError("--notes must be a directory")
+                mounts.append((notes.resolve(strict=True), str(probe.home / ".local/state/agents"), False))
+            git = native(shutil.which("git"))
+            environment = {"PATH": os.pathsep.join([str(binary.parent), str(git.parent), probe.env["PATH"]]),
+                "CODEX_HOME": str(probe.home / ".codex"),
+                "XDG_CONFIG_HOME": str(probe.home / ".config"),
+                "XDG_DATA_HOME": str(probe.home / ".local/share"),
+                "XDG_STATE_HOME": str(probe.home / ".local/state"),
+                "XDG_CACHE_HOME": str(probe.home / ".cache"),
+                "TERM": "xterm-256color"}
+            if network:
+                # TLS roots are an explicit system input, never the user's keyring.
+                certificates = ca_bundle or Path("/etc/ssl/certs/ca-certificates.crt")
+                if not certificates.is_file():
+                    raise ValueError("system CA bundle missing; provide --ca-bundle FILE")
+                certificates = certificates.resolve(strict=True)
+                mounts.append((certificates, "/run/box-ca.pem", True))
+                environment["SSL_CERT_FILE"] = "/run/box-ca.pem"
+            argv = probe.box_command("a", 1, agent, trust, extra_mounts=mounts,
+                environment=environment, network="pasta" if network else "none")
+            # Podman prepares resolv.conf for its network; bwrap is offline.
+            if terminal and backend == "podman":
+                argv.insert(argv.index("run") + 1, "--tty")
+            command = [str(native(program) if program else binary), *map(str, arguments)]
+            # A fixed shell program changes cwd; user arguments remain argv data.
+            argv += [probe.tools["sh"], "-c", 'cd "$HOME/project" && exec "$@"', "entry", *command]
+            process = subprocess.Popen(argv, env=probe.env, text=True,
+                stdout=subprocess.PIPE if capture else None, stderr=subprocess.PIPE if capture else None)
+            probe.processes.append(process)
+            stdout, stderr = process.communicate()
+            result = subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+            probe.report.update(status="exited", exit_code=result.returncode,
+                                network="pasta" if network else "none")
+            probe.save()
+            return result
+        finally:
+            try:
+                if probe:
+                    probe.close()
+                if root.exists():
+                    shutil.rmtree(root)
+                if probe:
+                    probe.report["cleanup"] = {"status": "passed"}
+                    probe.save()
+            except BaseException:
+                (output / "cleanup-failure.txt").write_text(str(root) + "\n")
+                if probe:
+                    probe.report["cleanup"] = {"status": "failed", "temporary_directory": str(root)}
+                    probe.save()
+                raise
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--state", type=Path, required=True)
+    commands = parser.add_subparsers(dest="action", required=True)
+    init = commands.add_parser("init")
+    init.add_argument("--repository", type=Path, required=True, help="local committed repository")
+    init.add_argument("--preferences", type=Path)
+    init.add_argument("--skill", action="append", default=[], metavar="NAME=DIRECTORY")
+    init.add_argument("--codex-config", type=Path)
+    run = commands.add_parser("enter")
+    run.add_argument("--backend", choices=("bwrap", "podman"), required=True)
+    run.add_argument("--codex", type=Path, required=True)
+    run.add_argument("--podman", default=shutil.which("podman"))
+    run.add_argument("--network", action="store_true", help="Podman pasta; no v2 destination rules yet")
+    run.add_argument("--ca-bundle", type=Path, help="TLS CA bundle; default /etc/ssl/certs/ca-certificates.crt")
+    run.add_argument("--notes", type=Path, help="explicit read/write shared session-notes directory")
+    run.add_argument("arguments", nargs=argparse.REMAINDER, help="native Codex arguments after --")
+    args = parser.parse_args()
+    state = args.state.resolve()
+    try:
+        if args.action == "init":
+            skills = []
+            for value in args.skill:
+                name, separator, path = value.partition("=")
+                if not separator:
+                    raise ValueError("--skill requires NAME=DIRECTORY")
+                skills.append((name, Path(path)))
+            prepare(state, args.repository, preferences=args.preferences, skills=skills, config=args.codex_config)
+            print(json.dumps({"state": str(state), "status": "initialized"}))
+            return 0
+        arguments = args.arguments
+        if arguments[:1] == ["--"]:
+            arguments = arguments[1:]
+        os.umask(0o077)
+        # The native Guix binary has no npm package layout for the shared daemon.
+        # Keep this foreground fixture on the supported direct CLI path.
+        return enter(state, args.backend, args.codex, ["--no-daemon", *arguments], podman=args.podman,
+                     network=args.network, notes=args.notes, ca_bundle=args.ca_bundle,
+                     terminal=sys.stdin.isatty() and sys.stdout.isatty()).returncode
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        parser.exit(1, f"{error}\n")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
