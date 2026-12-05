@@ -27,7 +27,7 @@ Migration boundaries and work carried over from uraj are tracked in
 
 | Area | Level | Standard to maintain | Depends on | Entry |
 |---|---|---|---|---|
-| skills | operate | Keeps approved global skills and preferences available to Claude Code and Codex, and declared hooks installed in Claude Code; checks source approval and box policy format, and exports agent policies per box | | [docs/skills.md](docs/skills.md) |
+| skills | operate | Keeps approved global skills and preferences available to Claude Code and Codex, and declared hooks installed in Claude Code; checks source approval and box policy format, and distributes the same approved agent policies to all boxes | | [docs/skills.md](docs/skills.md) |
 | guix-packages | operate | Keeps Guix packages buildable from pinned inputs, with checked runtime dependencies and documented update and build recovery procedures | | [docs/guix-packages.md](docs/guix-packages.md) |
 | boxes | operate | Keeps long-lived agent boxes running within approved boundaries, with persistent state and checked recovery, credential access and service access | skills, guix-packages | [docs/boxes.md](docs/boxes.md) |
 
