@@ -1,10 +1,10 @@
 # 新用户的 Codex/Paseo 环境设计
 
 本例采用独立于 System 部署的精简 Guix Home，向新的普通用户提供 Codex CLI 和
-Paseo。通用组合边界见 [profile-design](profile-design.md)，验收与进度见
+Paseo。通用组合边界见 [profile-design](../../../resources/guix-environment-composition.md)，验收与进度见
 [README](README.md#近期新用户的裸运行-agent-环境)和 [TODO](TODO.md)。
 公开文档以通用参数描述主机和账号；原型的构建与检查入口见
-[原型用法](prototype-guide.md)。
+[原型用法](../../../guix-packages/home-check-guide.md)。
 
 ## 软件与配置
 
@@ -36,7 +36,7 @@ Paseo 的 terminal worker 需要 `ps`，桌面 sandbox probe 需要 `unshare`、
 
 可选 `browser-home.scm` 复用这个 Home，增加 agent-browser、管理任务和登录快照的
 `browser-profile`、私有显示及运行 skill；原精简 Home 不带入浏览器闭包。版本固定、
-使用与数据边界见[浏览器用法](browser-guide.md)。这项扩展不为普通用户增加容器隔离。
+使用与数据边界见[浏览器用法](../../../guix-packages/browser-guide.md)。这项扩展不为普通用户增加容器隔离。
 
 Home 从没有个人配置的 HOME 开始部署，运行后会产生应用自己的状态。Paseo 身份、
 可变配置和会话，以及 Codex 登录，由该用户单独持有；Home 不把这些材料导入 store。
@@ -64,7 +64,7 @@ Home 在本例负责软件和运行入口，不再同时用 Home Shepherd
 管理 Paseo。Guix Home 默认的登录启动机制不能单独保证无登录的开机运行。
 
 创建账号和添加宿主服务仍需一次 System 配置变更。Home 须先由独立部署入口装好，
-System 不负责自动补装。服务管理和部署检查见[系统启动接入](system-start-guide.md)。
+System 不负责自动补装。服务管理和部署检查见[系统启动接入](../../../guix-packages/system-start-guide.md)。
 交互主机的统一服务归属与桌面会话取舍仍待人决定，本例不推广到这些主机。
 
 ## 更新与验收

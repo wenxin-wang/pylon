@@ -1,10 +1,13 @@
 # 目标用户部署与验收
 
-这份步骤用于[首例的实机验收](README.md#近期新用户的裸运行-agent-环境)。
-先完成[原型检查](prototype-guide.md)，再由部署侧选定主机、普通账号、专属 HOME、
+领域：[guix-packages](../guix-packages.md)。本指南说明用包和 Home 示例部署新用户环境，
+账号、凭据、Home 激活与服务管理由部署侧负责。组合边界见
+[Guix 环境组合](../resources/guix-environment-composition.md)。
+先完成[原型检查](home-check-guide.md)，再由部署侧选定主机、普通账号、专属 HOME、
 监听地址和客户端接入方式。账号由宿主准备；以下命令都以目标用户执行。
 Home 激活和服务起停需要人明确授权，构建与临时 HOME 检查不构成部署授权。
-实际进度和验收证据只记在 [TODO](TODO.md)。
+首例的历史验收见[归档 TODO](../archive/projects/261203-guix-profile-composition/TODO.md)。
+新的部署把结果记在使用方项目或部署记录，不继续改写首例证据。
 
 宿主创建账号及配置其 SSH 访问由部署侧完成，需要相应的管理员权限。直接以目标
 账号 SSH 登录后，Home 部署和应用运行不需要 sudo；若从已有账号切换，则需要
@@ -33,7 +36,7 @@ git rev-parse HEAD > "$record/pylon-commit.txt"
 guix time-machine -C env/guix/channels-lock.scm -- \
   describe --format=channels > "$record/channels.scm"
 guix time-machine -C env/guix/channels-lock.scm -- \
-  home build -L src/guix exp/261203-guix-profile-composition/home.scm \
+  home build -L src/guix env/guix/home/paseo.scm \
   > "$record/build.log" 2>&1
 ```
 
@@ -42,7 +45,7 @@ guix time-machine -C env/guix/channels-lock.scm -- \
 
 ```sh
 guix time-machine -C env/guix/channels-lock.scm -- \
-  home reconfigure -L src/guix exp/261203-guix-profile-composition/home.scm \
+  home reconfigure -L src/guix env/guix/home/paseo.scm \
   > "$record/reconfigure.log" 2>&1
 guix time-machine -C env/guix/channels-lock.scm -- \
   home list-generations > "$record/generations-before.txt"
@@ -73,13 +76,13 @@ guix time-machine -C env/guix/channels-lock.scm -- \
 选择浏览器回调转发；本例仍要求目标用户单独登录。登录输出和认证缓存留在部署侧。
 入口会清理调用者的应用状态与凭据环境变量，不能用外层 shell 的登录变量代替本次登录。
 
-先保留即将运行的 Home 代际，避免运行中更新后旧产物失去引用。`root.scm` 与
+先保留即将运行的 Home 代际，避免运行中更新后旧产物失去引用。`register-root.scm` 与
 原型检查用的是同一个 Guix GC root 登记入口；`record` 目录在服务停止前保留：
 
 ```sh
 running_home=$(readlink -f "$HOME/.guix-home")
 guix time-machine -C env/guix/channels-lock.scm -- \
-  repl exp/261203-guix-profile-composition/root.scm \
+  repl src/guix/pylon/register-root.scm \
   "$running_home" "$record/running-home"
 ```
 
@@ -127,11 +130,11 @@ session 验收通过。
 确认前台命令退出，再用相同的入口、监听参数和 HOME 重启，另存日志。
 客户端应能重新连接并找到原 session，无需重新登录 Codex。在该 session 中要求
 追加 `continued` 一行并运行 `cat acceptance.txt`，核对原内容仍在。记录连接、
-登录、会话和文件各自的结果；其中任一失败，都保留完整错误并在 TODO 中列为未满足。
+登录、会话和文件各自的结果；其中任一失败，都保留完整错误并在部署记录中列为未满足。
 
 ## 更新、回滚与宿主接入
 
-真实 session 路径通过后，再按 TODO 的宿主接入与独立维护步骤推进。
+真实 session 路径通过后，再验证宿主接入与独立维护。
 以下是后续验收顺序，不把同一产物重复 reconfigure 记为软件更新证据：
 
 1. 选择另一份已审阅且生成不同软件产物的包/Home 提交，先完成原型检查。
@@ -151,5 +154,5 @@ session 验收通过。
 并核对现有用户的服务未被切换。宿主自动启动另需验证无登录启动、停止及 Home 缺失
 时的错误；本指南的手动路径不提供这些证据，也不直接安装宿主服务。
 
-公开 TODO 只保留可复用结论、软件版本和必要的产物路径；部署侧保留账号映射、
+公开记录只保留可复用结论、软件版本和必要的产物路径；部署侧保留账号映射、
 端口、配对材料、应用状态及完整日志。

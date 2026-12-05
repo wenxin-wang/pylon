@@ -6,8 +6,8 @@
 
 ## 输入与方法
 
-- 实现：[项目原型工作目录](../../../exp/261203-guix-profile-composition/)，
-  复现步骤见[原型用法](prototype-guide.md)。
+- 实现：[项目原型工作目录](../../../../env/guix/home/)，
+  复现步骤见[原型用法](../../../guix-packages/home-check-guide.md)。
 - 包模块：公开 [uraj `1e434fd`](https://github.com/wenxin-wang/uraj/tree/1e434fd433fb872225f2d20cca9df174ff278d77)
   的 `llm.scm`、`chromium-binary.scm` 和 `utils/file/path.scm`，用 `git show` 导出，
   不读取部署配置或身份材料。锁文件与该提交的 `channels-lock.scm` 内容一致；

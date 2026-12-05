@@ -1,5 +1,10 @@
 # guix-profile-composition
 
+验收与收尾见 [TODO](TODO.md#首例验收汇总)。日常构建、部署与维护使用
+[guix-packages 指南](../../../guix-packages.md#home-示例与运行检查)，组合约定保留在
+[Guix 环境组合](../../../resources/guix-environment-composition.md)，v2 接入见
+[部署设计](../../../projects/261126-contained-agent-v2/box-design.md#从首例复用的约定)。
+
 ## 目标
 
 建立基于 Guix profile 的环境组合方式，让 contained-agent-v2 和以后的其他系统服务
@@ -40,29 +45,29 @@ System/Home、桌面环境或验证 NVIDIA transformation。
 
 ## 背景
 
-[v2 部署设计](../261126-contained-agent-v2/box-design.md#包和用户服务的部署)已经
+[v2 部署设计](../../../projects/261126-contained-agent-v2/box-design.md#包和用户服务的部署)已经
 区分软件 profile、用户服务和宿主条件。这一问题还适用于其他服务，放在独立项目里
 验证。通用设计允许 Home 管理的软件 profile 和 Home 外的独立 profile，按实际
 更新范围选择；v2 保留自己的部署形态、隔离要求和接入需求。
 
-[uraj-migration](../261119-uraj-migration/README.md)原先按模块迁入 pylon 组织工作。
+[uraj-migration](../../../projects/261119-uraj-migration/README.md)原先按模块迁入 pylon 组织工作。
 本项目先验证独立更新的路径：宿主仍由 uraj 管理，新增用户环境用独立 Home 部署；
 宿主配置无需 import pylon 的包或 Home 定义，也能调用环境的启动入口。
 公开部分只记录可复用约定，具体
 主机、账号映射、网络和凭据配置留在部署侧。
 
 首例所需的 Codex、Paseo 包定义及必要 helper 迁入 pylon 的
-`src/guix/pylon/packages/`，由 [guix-packages](../../guix-packages.md) 领域按 operate
-级别维护，负责包的获取、构建、更新与重建旧版本。Home 声明和验证脚本仍在项目
-工作目录验证，主机部署与服务接入在本项目推进。pylon 是否进一步收窄定位、uraj
+`src/guix/pylon/packages/`，由 [guix-packages](../../../guix-packages.md) 领域按 operate
+级别维护，负责包的获取、构建、更新与重建旧版本。Home 声明和检查脚本的当前
+位置见下方使用入口；账号、凭据和宿主服务仍由使用方管理。pylon 是否进一步收窄定位、uraj
 其余模块的最终去向，不由这个首例替人决定。
 
-## 待定
+## 后续边界
 
-- **跨主机的服务归属。** 人不希望同一个服务在交互主机随用户 Shepherd 启动、在其他
-  主机又由 System Shepherd 启动；统一的用户 Shepherd 常驻机制、桌面登录与退出的
-  配合留待以后讨论。常驻用户 Shepherd、交互桌面只锁屏而不登出是人提出的候选，
-  尚未选定。本轮只验证独立服务账号的 System Shepherd 接入，不推广到交互主机。
+跨主机的服务归属与桌面会话取舍继续留待以后讨论，当前问题保留在
+[环境组合资源](../../../resources/guix-environment-composition.md#跨主机的服务归属)。
+其他服务的推广随实际使用方确定；本项目不把独立服务账号的 System Shepherd
+方案推广为 v2 或交互主机的方案。
 
 ## 决定
 
@@ -73,7 +78,7 @@ System/Home、桌面环境或验证 NVIDIA transformation。
   应用 profile。以后确有单独更新与回滚需求时，再拆独立 profile。
 - 12/03：软件独立部署不要求宿主配置依赖 pylon；宿主继续负责账号和权限等系统条件。
 - 12/04：从首例开始在 pylon 维护所需 Guix 包定义和构建 helper，不再 import uraj
-  的 LLM 包模块，登记为 [guix-packages](../../guix-packages.md)（operate）；包维护
+  的 LLM 包模块，登记为 [guix-packages](../../../guix-packages.md)（operate）；包维护
   的影响范围限于获取、构建、更新与重建旧版本，来源和验证记录留在项目 TODO。
 - 12/04：本轮先移除 Paseo 配置模板和启动时初始化配置的逻辑，配置管理另行设计；
   临时检查使用测试脚本自己准备的配置。
@@ -84,12 +89,26 @@ System/Home、桌面环境或验证 NVIDIA transformation。
 ## 文档
 
 - [TODO](TODO.md)：进度和验收证据。
-- [profile-design](profile-design.md)：通用组合边界和部署单位的选择。
+- [Guix 环境组合](../../../resources/guix-environment-composition.md)：通用组合边界和部署单位的选择。
 - [codex-paseo-design](codex-paseo-design.md)：精简 Home 首例的软件、启动与验证方案。
-- [prototype-guide](prototype-guide.md)：构建并在临时 HOME 检查原型，不激活用户环境。
-- [target-user-guide](target-user-guide.md)：目标用户的部署、真实 session、重启与后续更新回滚验收步骤。
-- [system-start-guide](system-start-guide.md)：独立服务账号由系统 Shepherd 接管启动与维护。
-- [browser-guide](browser-guide.md)：可选浏览器 Home、独立任务、登录快照和 dashboard。
+- [Home 构建检查](../../../guix-packages/home-check-guide.md)：构建并在临时 HOME 检查原型，不激活用户环境。
+- [目标用户指南](../../../guix-packages/paseo-home-guide.md)：目标用户的部署、真实 session、重启与后续更新回滚验收步骤。
+- [system-start-guide](../../../guix-packages/system-start-guide.md)：独立服务账号由系统 Shepherd 接管启动与维护。
+- [browser-guide](../../../guix-packages/browser-guide.md)：可选浏览器 Home、独立任务、登录快照和 dashboard。
 
-原型工作目录：[exp/261203-guix-profile-composition](../../../exp/261203-guix-profile-composition/)。
-它使用 pylon 的包模块验证首例；长期包定义不依赖实验目录。
+## 使用入口
+
+仍在使用的示例和检查已迁出项目工作目录；工作目录内没有其他需要保留的文件。
+收尾前的完整实验输入保留在
+[`a1b5995` 的工作目录](https://github.com/wenxin-wang/pylon/tree/a1b5995e9ddebb803c30a0994370a5ba4c85fe83/exp/261203-guix-profile-composition)；
+重现它时检出该提交，按当时的原型指南执行。更早的版本按相应记录和 PR 检出当时提交，
+历史记录里的命令保留原路径。
+
+| 内容 | 当前路径 |
+|---|---|
+| 精简 Home / 浏览器 Home | [paseo.scm](../../../../env/guix/home/paseo.scm) / [paseo-browser.scm](../../../../env/guix/home/paseo-browser.scm) |
+| 运行入口 | [paseo_home.py](../../../../src/python/pylon/paseo_home.py) |
+| GC root 登记 | [register-root.scm](../../../../src/guix/pylon/register-root.scm) |
+| Home / 浏览器检查 | [check_paseo_home.py](../../../../test/python/pylon/check_paseo_home.py) / [check_browser_home.py](../../../../test/python/pylon/check_browser_home.py) |
+
+本次路径整理不激活 Home，也不改动已部署的启动脚本、服务或应用状态。

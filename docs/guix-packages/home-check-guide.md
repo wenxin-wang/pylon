@@ -1,21 +1,22 @@
-# 精简 Home 原型用法
+# 精简 Home 构建检查
 
-原型在 [exp/261203-guix-profile-composition](../../../exp/261203-guix-profile-composition/)，
-用于构建和临时 HOME 检查。[首例设计](codex-paseo-design.md)说明部署边界，
-[TODO](TODO.md)记录进度与验收。
+领域：[guix-packages](../guix-packages.md)。本指南检查包在独立 Home 中的运行情况，
+不激活用户环境。Home 示例位于 [env/guix/home/paseo.scm](../../env/guix/home/paseo.scm)，
+部署由使用方按[目标用户指南](paseo-home-guide.md)安排；组合边界见
+[Guix 环境组合](../resources/guix-environment-composition.md)。
 
 ## 构建并检查
 
 需要 x86_64-linux、可访问的 Guix daemon 和 Python 3。包定义位于
-[`src/guix/pylon/packages/llm.scm`](../../../src/guix/pylon/packages/llm.scm)，
-依赖锁文件位于 [`env/guix/channels-lock.scm`](../../../env/guix/channels-lock.scm)。
+[`src/guix/pylon/packages/llm.scm`](../../src/guix/pylon/packages/llm.scm)，
+依赖锁文件位于 [`env/guix/channels-lock.scm`](../../env/guix/channels-lock.scm)。
 只需当前 pylon 检出，无需 uraj clone 或模块路径。
 
 只查看这份 Home 的包构建计划时，先运行：
 
 ```sh
 guix time-machine -C env/guix/channels-lock.scm -- \
-  home build --dry-run -L src/guix exp/261203-guix-profile-composition/home.scm
+  home build --dry-run -L src/guix env/guix/home/paseo.scm
 ```
 
 检查哪些派生仍需本地构建；命令成功不代表全部软件已有 substitutes。channel
@@ -24,7 +25,7 @@ guix time-machine -C env/guix/channels-lock.scm -- \
 在 pylon 根目录运行：
 
 ```sh
-python3 exp/261203-guix-profile-composition/run.py \
+python3 test/python/pylon/check_paseo_home.py \
   --time-machine \
   --output /tmp/pylon-home-check
 ```
@@ -68,7 +69,7 @@ tail -n 30 /tmp/pylon-home-check/daemon.log
 
 ## 目标用户的入口
 
-从原型进入实机验证时，按[目标用户部署与验收](target-user-guide.md)固定输入、部署并
+从原型进入实机验证时，按[目标用户部署与验收](paseo-home-guide.md)固定输入、部署并
 取得真实 session 与重启证据；目标主机和账号由部署侧选择，Home 激活需单独授权。
 
 实际部署该 Home 后，入口为 `~/.local/bin/paseo-home`：
@@ -88,9 +89,10 @@ tail -n 30 /tmp/pylon-home-check/daemon.log
 启动 Codex 或 Paseo 前只准备空的 `CODEX_HOME` 目录，因为新版 Codex 要求显式指定的
 目录已存在。实际运行采用应用默认值或用户已有配置，不再由模板默认关闭听写；
 配置管理留待重新设计。
-只有 `run.py` 在临时 HOME 中写入测试配置，关闭 relay、听写和语音模式，并放入
+只有 `check_paseo_home.py` 在临时 HOME 中写入测试配置，关闭 relay、听写和语音模式，并放入
 用于检查保留行为的设置；这份配置不会安装到用户环境。
-Home 本身不声明 Paseo 的 Shepherd 服务；自动启动接入仍由项目后续步骤验证。
+Home 本身不声明 Paseo 的 Shepherd 服务；独立服务账号可按
+[系统启动接入](system-start-guide.md)由宿主提供服务管理。
 
 临时检查不覆盖目标账号的 Home 激活、真实 Codex 编辑、客户端配对、无登录启动，
-也不覆盖更新与回滚后新旧进程的行为。这些仍按 TODO 在部署侧验收。
+也不覆盖更新与回滚后新旧进程的行为。这些须在部署侧另行验收。

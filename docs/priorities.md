@@ -13,10 +13,8 @@
    [TODO](projects/261126-contained-agent-v2/TODO.md)。身份与权限涉及的
    [agent-policy 第 2 步](projects/261120-agent-policy/TODO.md)随 v2 一起推进。
 
-12/03 人指定以[新用户的 Codex/Paseo 环境](projects/261203-guix-profile-composition/README.md#近期新用户的裸运行-agent-环境)
-启动环境组合项目，首例用独立于 System 的精简 Home，验证用户环境与宿主服务的接入。
-这个有界首例可先于 v2 的正式实现推进，不等 uraj 整体迁移；
-不把其他系统服务的全面改组提前到 v2 之前。
+v2 的部署接入复用[环境组合约定](resources/guix-environment-composition.md)，
+不等 uraj 整体迁移，也不把其他系统服务的全面改组提前到 v2 之前。
 
 ## 待安排的预期结果
 
@@ -29,8 +27,10 @@
 
 ## 已有的暂缓安排
 
-- [uraj-migration](projects/261119-uraj-migration/TODO.md)：整仓迁移继续暂缓；v2 与
-  profile 环境组合分别推进自己的结果，其余模块的去向、领域级别和顺序以后再定。
+- [uraj-migration](projects/261119-uraj-migration/TODO.md)：整仓迁移继续暂缓；先推进 v2，
+  其余模块的去向、领域级别和顺序以后再定。
+- [跨主机的服务归属](resources/guix-environment-composition.md#跨主机的服务归属)：
+  常驻用户 Shepherd、桌面登录与退出的配合继续暂缓，独立服务账号的首例不替其他主机作决定。
 - [agent-policy 的权限策略](projects/261120-agent-policy/TODO.md)：与 v2 一起做，
   不给 v1 另加一套策略来源。
 

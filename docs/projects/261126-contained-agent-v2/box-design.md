@@ -40,10 +40,10 @@ UID 的镜像，盒子里访问发布的端口是透明的。
 
 ## 包和用户服务的部署
 
-可复用的 profile、启动入口与宿主配置组合方式由
-[guix-profile-composition](../261203-guix-profile-composition/README.md)项目验证；
-该项目先用新用户的精简 Home 部署裸运行 Codex/Paseo，验证独立更新与宿主接入。
-这里保留 v2 特有的部署与隔离要求。
+通用的 profile、启动入口与宿主配置边界见
+[Guix 环境组合](../../resources/guix-environment-composition.md)。首例的实机证据保留在
+[归档 TODO](../../archive/projects/261203-guix-profile-composition/TODO.md#首例验收汇总)；
+下面保留 v2 特有的部署与隔离要求。
 
 12/01 人确认：v2 先用独立 Guix profile 提供软件，配合用户级 Shepherd 服务运行，
 不以 uraj 的 system/Home 配置或其他模块迁进 pylon 为前提。软件部署和宿主配置分开：
@@ -71,12 +71,31 @@ profile 更新或回滚不自动重启服务、不回滚盒子数据。管理服
 v1 在 v2 稳定前照常运行。v2 的服务名、可变状态和 Podman 存储须与 v1 区分，避免
 新版 Podman 改写 v1 的状态；同一主机用户下的并存和 namespace 行为仍须实测。
 通用的启动、版本与 GC 保留建议见
-[环境组合设计](../261203-guix-profile-composition/profile-design.md)，不能代替 v2 实测。
+[环境组合设计](../../resources/guix-environment-composition.md)，不能代替 v2 实测。
 
 还没实现或验证：正式包和服务入口、完整 channel 锁定、Podman 辅助程序路径、GC root、
 现有宿主条件和 v1 并存。第 3 步从主机终端验证独立安装、加载、起停及版本切换，
 确认不需要整套 system/Home reconfigure，并核对已有的盒子边界、资源限制和服务访问。
 KVM 仍按“设备”一节暂缓。长期盒子的升级和自动启动流程仍见“生命周期的待定项”。
+
+### 从首例复用的约定
+
+这些约定约束 v2 的接入方式；对应实现和运行证据仍在本项目第 3 步取得。
+
+| 事项 | v2 接入时保留的约定 |
+|---|---|
+| 固定输入 | 记录 pylon 提交、channel 锁文件、manifest 和实际程序路径；包自身携带运行依赖，profile 只选择所需软件 |
+| 宿主边界 | 软件构建和更新不依赖整套 System/Home；账号、subordinate ID、设备、网络及特权 helper 由宿主单独提供 |
+| 启动入口 | 指定用户、HOME、工作目录、所选 profile、PATH 和证书，前台执行；缺失软件或条件时明确失败，不回退到人的其他环境 |
+| 服务管理 | v2 沿用用户 Shepherd，服务只由一个管理者负责；profile 分发的定义由它显式加载，不把包安装当作服务启动 |
+| 代际切换 | 先构建检查，等任务空闲并暂停新任务，再由管理者停止、切换和启动；等应用就绪后核对实际 worker 的程序与环境 |
+| GC 保留 | 在运行前登记所用 profile/Home 的 root，并由 daemon 核实 root/target；路径与保留方式随 v2 生命周期接入，旧进程及子进程退出前不释放对应 root |
+| 可变状态 | 身份、登录、配置、会话和盒子数据留在持久可写目录；软件回滚不回滚数据，也不把凭据放入 store |
+
+首例用 Home 提供软件并由独立服务账号的 System Shepherd 管理。v2 使用独立 profile、
+用户 Shepherd 和已定的主机 daemon Guix 容器边界，不直接采用首例的服务定义。
+第 3 步仍须验证服务加载、版本切换、GC 保留、v1 并存、盒子资源与网络边界；
+包能构建或首例可用不能替代这些证据。
 
 参考：[Guix 多 profile 用法][guix-profiles]、[Shepherd 服务加载][shepherd-manual]。
 

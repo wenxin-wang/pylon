@@ -11,7 +11,7 @@
 ### 近期
 
 迁移工作先取得两个具体能力：[contained-agent-v2](../261126-contained-agent-v2/README.md)
-提供日常盒子；[profile 环境组合](../261203-guix-profile-composition/README.md)
+提供日常盒子；[profile 环境组合](../../archive/projects/261203-guix-profile-composition/README.md)
 先用一个新用户的裸运行 Codex/Paseo 环境，验证软件与宿主配置分开更新的组织方式。
 各自的验收标准与证据留在对应项目，本项目维护迁移边界，不重复维护它们的进度。
 
@@ -62,7 +62,7 @@ Guile、Guix、Python 四种语言，人已经看不懂了。原因不是缺了�
 - 11/24：迁一个模块的 PR 在本项目的 TODO 里写明它来自 uraj 的哪个 commit。pylon 的
   git 里没有 uraj 的历史，这一行和模块落在同一个提交里，追溯来源靠它。
 - 11/26：第一个迁 contained-agent-v2，作为单独的项目，见 [contained-agent-v2](../261126-contained-agent-v2/README.md)。
-- 12/03：可复用的 profile 环境组合另开[项目](../261203-guix-profile-composition/README.md)，
+- 12/03：可复用的 profile 环境组合另开[项目](../../archive/projects/261203-guix-profile-composition/README.md)，
   先跑新用户的 Codex/Paseo 首例，不等待 v2 或其余模块迁完。
 - 12/04：从 profile 首例开始在 pylon 维护 Guix 包定义，不继续 import uraj 的 LLM
   包模块；首批维护 Codex、Paseo 及必要 helper，归属

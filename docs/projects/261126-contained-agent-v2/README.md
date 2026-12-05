@@ -183,7 +183,7 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   或其他模块迁完；宿主所需权限仍由宿主配置提供，v1 保持运行。见
   [包和用户服务的部署](box-design.md#包和用户服务的部署)。独立部署尚未实现或实测。
 - 12/03：可供其他服务复用的环境组合另由
-  [guix-profile-composition](../261203-guix-profile-composition/README.md)项目先验证；
+  [guix-profile-composition](../../archive/projects/261203-guix-profile-composition/README.md)项目先验证；
   裸运行首例不改变本项目已定的主机 daemon 和盒子边界。
 - 12/01：删除盒子后，第一版在 Paseo app 手动清理残留连接，验证可行后再考虑自动化。
   桌面和手机的清理入口尚未实测，见[删除后的 app 记录](box-design.md#删除后的-app-记录)。

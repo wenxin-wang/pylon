@@ -232,8 +232,8 @@ GitHub 安装、SSH 目标与登录会话验证。原始报告留在 git 外，�
 
 **缓存建议首例：构建 pylon 现有精简 Home。** 使用同一 pylon 提交、
 `env/guix/channels-lock.scm`、包模块及
-[`home.scm`](../../../exp/261203-guix-profile-composition/home.scm)，沿用
-[原型构建入口](../261203-guix-profile-composition/prototype-guide.md#构建并检查)中的
+[`paseo.scm`](../../../env/guix/home/paseo.scm)，沿用
+[Home 构建检查](../../guix-packages/home-check-guide.md#构建并检查)中的
 `guix time-machine … home build`，只构建、不激活 Home。它已有真实构建记录，输入
 可固定；不以 sketchpad 当前只含入口文档的快照当作已有可构建配置。
 

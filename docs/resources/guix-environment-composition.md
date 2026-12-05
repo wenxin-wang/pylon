@@ -1,7 +1,9 @@
-# profile 环境组合设计
+# Guix 环境组合
 
-本文设计可供不同用户环境和系统服务复用的组合边界。首个用例的包清单、路径和启动
-方式见 [Codex/Paseo 首例设计](codex-paseo-design.md)，进度与证据只记在 [TODO](TODO.md)。
+本文回答怎样划分软件更新范围、接入服务，以及保留运行代际和可变状态。
+包的构建与更新由 [guix-packages](../guix-packages.md)维护；用户部署和宿主接入
+由使用方负责。精简 Home 的实际操作见[用法指南](../guix-packages/paseo-home-guide.md)，
+首例验收证据见[归档项目 TODO](../archive/projects/261203-guix-profile-composition/TODO.md#首例验收汇总)。
 
 ## 各层负责什么
 
@@ -17,7 +19,7 @@
 
 向环境提供的工具和包内部依赖分开声明。程序自身需要的依赖由包定义携带，不要求把
 整个依赖闭包逐项加入用户包清单。profile 提供软件与搜索路径；权限与隔离由宿主和
-具体运行边界提供。[contained-agent-v2](../261126-contained-agent-v2/box-design.md#包和用户服务的部署)
+具体运行边界提供。[contained-agent-v2](../projects/261126-contained-agent-v2/box-design.md#包和用户服务的部署)
 保留自己的容器和授权设计。
 
 ## 按更新范围选择部署单位
@@ -66,6 +68,12 @@ Guix Home 可以生成用户 Shepherd 服务，默认随首次登录启动用户
 profile/Home 的代际切换不回滚应用数据；数据格式升级需要另做兼容检查或备份。
 登录凭据和配对身份保留在运行时目录，不进入 store。
 
+显式切换服务时，先暂停接收新任务，核对全部 session 已空闲或关闭且没有后台工作，
+再由唯一的服务管理者停止进程。启用自动重启的服务不能只停应用，否则管理者会重新
+拉起旧环境。确认进程及其子进程退出后，再切换代际、启动并等待应用就绪，核对实际
+worker 的软件路径、连接、provider、身份、登录和原会话。不能仅凭 Home/profile
+链接改变或启动命令成功就记录切换完成。
+
 运行中的软件代际必须继续有 GC root 保留。启动时解析出 store 路径不等于已保护
 整个依赖闭包，服务停止前不删除它使用的 profile 或 Home 代际。具体用例在启用
 自动清理前验证代际保留与回收顺序。
@@ -81,9 +89,17 @@ profile/Home 的代际切换不回滚应用数据；数据格式升级需要另�
 或内核支持的部分继续由宿主配置提供；把程序装进 profile 不会应用 Guix 的服务扩展。
 共享安装工具、接入模块和维护领域，等出现重复工作后再确定。
 
+### 跨主机的服务归属
+
+人不希望同一个服务在交互主机随用户 Shepherd 启动，在其他主机又由 System Shepherd
+启动。统一的用户 Shepherd 常驻机制、桌面登录与退出的配合留待以后讨论；常驻用户
+Shepherd、交互桌面只锁屏而不登出是人提出的候选，尚未选定。独立服务账号的
+System Shepherd 用法限于[对应示例](../guix-packages/system-start-guide.md)，不据此
+决定交互主机、niri 会话或 v2 的服务归属。
+
 ## 参考
 
 - [Guix Cookbook：多 profile、manifest 和独立代际](https://guix.gnu.org/cookbook/en/guix-cookbook.pdf)。
 - [Guix Reference Manual：Home、System 与服务扩展](https://guix.gnu.org/manual/devel/en/guix.pdf)。
 - [Shepherd Manual：Service De- and Constructors](https://www.gnu.org/software/shepherd/manual/shepherd.pdf)。
-- [Guix profiles and service deployment](../../../llm-wiki/guix-profiles-and-services.md)：agent 查阅的外部知识。
+- [Guix profiles and service deployment](../../llm-wiki/guix-profiles-and-services.md)：agent 查阅的外部知识。

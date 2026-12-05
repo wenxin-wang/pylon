@@ -8,7 +8,7 @@ Podman 和真实模型工具调用仍待复跑，进度见 [TODO](TODO.md)。
 ## 版本与边界
 
 两者都是原生 Guix store ELF，使用相同的 bubblewrap 0.13.0、合成 HOME 和离线环境。
-0.174.0 已由[环境组合项目](../261203-guix-profile-composition/codex-update-measure-20261204.md)
+0.174.0 已由[环境组合项目](../../archive/projects/261203-guix-profile-composition/codex-update-measure-20261204.md)
 构建，本轮只改变临时入口 `--codex` 的路径，不新增软件依赖或部署用户环境。
 
 [此前主机记录](pylon-tui-host-measure-20261204.md)保留 0.163.0 的 TUI 成功、工具沙箱

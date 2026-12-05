@@ -1,9 +1,9 @@
 # 独立服务账号的系统启动接入
 
-领域：[guix-packages](../../guix-packages.md)。软件仍由该领域的包和独立 Home 提供；
-宿主服务接入在[环境组合首例](README.md#近期新用户的裸运行-agent-环境)验证。
+领域：[guix-packages](../guix-packages.md)。本指南说明软件包使用方怎样接入宿主服务；
+账号、权限和宿主部署仍由部署侧负责。
 本例适用于不承载交互桌面的独立服务账号。跨主机统一用户服务、常驻用户 Shepherd
-与桌面会话的取舍留待以后讨论，见 [README](README.md#待定)。
+与桌面会话的取舍见[环境组合的推广边界](../resources/guix-environment-composition.md#跨主机的服务归属)。
 
 ## 宿主只接运行入口
 
@@ -24,7 +24,7 @@
 
 启动脚本先解析当前 Home 并登记运行代际的 GC root，再调用
 `~/.local/bin/paseo-home … paseo daemon run`。GC 登记脚本可以从已验证的
-[`root.scm`](../../../exp/261203-guix-profile-composition/root.scm)部署到
+[`register-root.scm`](../../src/guix/pylon/register-root.scm)部署到
 `~/.local/state/pylon/register-root.scm`，由宿主已有 Guix 执行；启动时不运行
 `guix time-machine`、获取 channel 或构建 Home，也不要求源码检出留在启动目录。
 保留正在使用的 root，旧代际在对应进程停止后再核对、释放。
@@ -75,4 +75,6 @@ Home 回滚不回滚会话、登录和工作仓库。
 长期身份保留，以及既有服务是否变化。SSH 断开后服务应继续运行。
 
 检查启动配置和无登录启停不能替代整机冷启动。只有实际重启宿主并验证后，才记录
-整机重启验收通过；否则明确留下这一项限制。实际进度和证据只记在 [TODO](TODO.md)。
+整机重启验收通过；否则明确留下这一项限制。首例证据见
+[归档 TODO](../archive/projects/261203-guix-profile-composition/TODO.md#首例验收汇总)；
+实际冷启动留待部署侧下次正常重启时验证，结果记在新的部署记录中。

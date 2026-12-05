@@ -1,10 +1,11 @@
 # 可选浏览器 Home
 
-领域：[guix-packages](../../guix-packages.md)。Home 部署和应用运行在
-[guix-profile-composition](README.md) 项目验证，证据只记在 [TODO](TODO.md)。
+领域：[guix-packages](../guix-packages.md)。本指南说明浏览器包的 Home 示例与运行方式，
+部署和身份由使用方管理。首例验收见
+[归档 TODO](../archive/projects/261203-guix-profile-composition/TODO.md)。
 
-`browser-home.scm` 在精简 Home 上增加 agent-browser 0.45.0、`browser-profile`
-和 `~/.agents/skills/agent-browser/SKILL.md`；原 `home.scm` 仍可独立使用。
+`paseo-browser.scm` 在精简 Home 上增加 agent-browser 0.45.0、`browser-profile`
+和 `~/.agents/skills/agent-browser/SKILL.md`；原 `paseo.scm` 仍可独立使用。
 软件来自固定 channel、上游哈希和本仓库声明，不下载 Chrome for Testing，
 不导入其他用户的浏览器身份。
 
@@ -14,8 +15,8 @@
 
 ```sh
 guix time-machine -C env/guix/channels-lock.scm -- home build -L src/guix \
-  exp/261203-guix-profile-composition/browser-home.scm
-python3 exp/261203-guix-profile-composition/browser-check.py \
+  env/guix/home/paseo-browser.scm
+python3 test/python/pylon/check_browser_home.py \
   --generation /gnu/store/RETURNED-HOME \
   --output /tmp/pylon-browser-check
 python3 -m unittest discover -s test/python/pylon -p test_browser_profile.py
@@ -31,10 +32,10 @@ python3 -m unittest discover -s test/python/pylon -p test_browser_profile.py
 
 ```sh
 guix time-machine -C env/guix/channels-lock.scm -- home reconfigure -L src/guix \
-  exp/261203-guix-profile-composition/browser-home.scm
+  env/guix/home/paseo-browser.scm
 ```
 
-按[目标用户指南](target-user-guide.md#更新回滚与宿主接入)保留运行代际的 GC root，
+按[目标用户指南](paseo-home-guide.md#更新回滚与宿主接入)保留运行代际的 GC root，
 等 session 空闲后显式停止、通过新入口启动 Paseo。Home 激活不会切换运行进程；
 新建 Codex session 才能可靠发现新 skill 和工具。回滚到精简 Home 时同样需要显式
 切换服务；浏览器任务应先完成或停止。Home 回滚不删除浏览器身份、快照或任务数据。
@@ -42,7 +43,7 @@ guix time-machine -C env/guix/channels-lock.scm -- home reconfigure -L src/guix 
 ## 日常维护的文件
 
 源码统一放在 `~/src/pylon`，固定到部署所用提交；仓库内不放日志、身份或配对材料。
-Home 声明是该检出中的 `exp/261203-guix-profile-composition/browser-home.scm`，
+Home 声明是该检出中的 `env/guix/home/paseo-browser.scm`，
 `~/.local/bin/paseo-home` 是 Home 安装的运行入口。
 
 部署侧的记录放在 `~/.local/state/pylon/`：

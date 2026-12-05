@@ -1,16 +1,31 @@
 # guix-profile-composition 进度
 
-状态：进行中。
-目标用户已独立登录，人已报告客户端可用；真实编辑、命令执行、Paseo 重启和
-Home 回滚后的原会话续接通过。默认 workspace sandbox 运行依赖已补齐；可选浏览器
-Home 已更新到 agent-browser 0.45.0，目标机页面、截图、GPU、dashboard 真实帧和
-任务清理通过；人已报告客户端使用可用，多余 GC root 已清理，旧验收材料已归档。
-独立服务账号的系统自动启动已接入，无登录启停通过；未重启整机。
-下一步整理交给 v2 的组合约定；跨交互主机的服务归属讨论继续留待以后。
+状态：已完成（12/05），已归档。
 
-当前结果：[新用户的裸运行 agent 环境](README.md#近期新用户的裸运行-agent-环境)。
+验收结果：[新用户的裸运行 agent 环境](README.md#近期新用户的裸运行-agent-环境)。
+组合约定已交给 [v2 部署设计](../../../projects/261126-contained-agent-v2/box-design.md#从首例复用的约定)，
+下一步回到 [v2 第 2 步](../../../projects/261126-contained-agent-v2/TODO.md)，按其当前交接继续；
+v2 的独立 profile、用户服务、隔离和 v1 并存仍须自己的实测。
 
-1. ~~定义首例与部署边界。~~ 文档完成，通用设计见 [profile-design](profile-design.md)，
+## 首例验收汇总
+
+以下汇总已有实机证据；详细过程见后面的第 4—6 步，未用本轮文档整理替代实机验收。
+
+| README 验收标准 | 结论与证据 |
+|---|---|
+| 固定输入、独立部署、版本与代际可查 | 通过。第 4 步从新用户 HOME 部署；最终浏览器 Home 第 4 代，Codex 0.174.0、Paseo 0.19.1、agent-browser 0.45.0，channel 与包来自固定输入。见 [#70](https://github.com/wenxin-wang/pylon/pull/70)、[#71](https://github.com/wenxin-wang/pylon/pull/71) |
+| 真实编辑与命令、重启保留身份和会话 | 通过。第 4 步实际写入与续写文件、执行命令并核对结果；Paseo 重启后原 session、登录和配置保留。缺少 bwrap 的首次失败已补齐依赖并在默认 sandbox 重验。见 [#70](https://github.com/wenxin-wang/pylon/pull/70) |
+| 独立 Home 更新回滚、显式切换、其他服务保持 | 通过。第 6 步以浏览器闭包进行更新、回滚和再次部署，在原 session 验证文件与命令；只 reconfigure 目标 Home，核对运行代际、状态保留及其他用户进程。耗时使用已有缓存，不构成性能比较。见 [#71](https://github.com/wenxin-wang/pylon/pull/71) |
+| 宿主按账号和路径接入，验证无登录启动 | 通过。第 5 步只按运行路径接入 System Shepherd；无登录停止、启动、SSH 断开后运行及默认启动配置检查通过。正式宿主声明见 [uraj #113](https://github.com/wenxin-wang/uraj/pull/113)，说明和复核见 [#76](https://github.com/wenxin-wang/pylon/pull/76) |
+
+整机冷启动未验证，留待部署侧下次正常重启时按[系统启动指南](../../../guix-packages/system-start-guide.md#验收)
+记录；它不是本次 README 的必需验收项。图形客户端使用由人报告，未自动操作图形客户端。
+无登录启停后没有再次发起模型 turn 或重做 Home 回滚；对应证据分别来自第 4、6 步。
+语音、桌面 GUI、跨交互主机服务归属与 v2 容器安全边界不在首例已通过的结论内。
+
+## 步骤与证据
+
+1. ~~定义首例与部署边界。~~ 文档完成，通用设计见 [profile-design](../../../resources/guix-environment-composition.md)，
    首例见 [codex-paseo-design](codex-paseo-design.md)；
    初版 PR [#54](https://github.com/wenxin-wang/pylon/pull/54)。已核对 Guix/Shepherd 文档和
    uraj `1e434fd433fb872225f2d20cca9df174ff278d77` 的包与服务实现：Codex、Paseo 有包
@@ -20,12 +35,12 @@ Home 已更新到 agent-browser 0.45.0，目标机页面、截图、GPU、dashbo
    待验证的辅助工具候选；不再把“无需该用户自己的 Home reconfigure”作为验收条件，
    修订见 PR [#65](https://github.com/wenxin-wang/pylon/pull/65)。
 2. ~~制作最小 Home。~~ PR [#67](https://github.com/wenxin-wang/pylon/pull/67)，原型放在
-   [项目工作目录](../../../exp/261203-guix-profile-composition/)，用固定 uraj 提交的
+   [项目工作目录](../../../../env/guix/home/)，用固定 uraj 提交的
    三个包模块和八个 channel 构建；六个用户包之外，给 Paseo 继承包补上提供 `ps` 的
    `procps` 传播依赖。临时 HOME 中验证了 CLI 版本、Code Mode helper、环境与证书
    路径、Git 初始化、缺失 Home 失败、Codex provider 可用且解析到所选代际、terminal
    worker 启动、可写配置保留及 SIGTERM 正常退出。未复制登录或个人配置；关闭语音
-   模型下载。复现见[原型用法](prototype-guide.md)，证据与限制见
+   模型下载。复现见[原型用法](../../../guix-packages/home-check-guide.md)，证据与限制见
    [构建检查记录](home-prototype-measure-20261203.md)。channel 集合尚未裁剪，也未
    从空缓存重建全部依赖。12/04 人要求正式维护首例所需包，现行用法改为下一步的
    pylon 自有模块，初版记录保留为当时证据。
@@ -37,7 +52,7 @@ Home 已更新到 agent-browser 0.45.0，目标机页面、截图、GPU、dashbo
    `env/guix/channels-lock.scm` 的 Guix、Nonguix 两个 channel。
    Home 直接 import `(pylon packages llm)`，验证脚本不再接收 uraj checkout 或导出
    uraj 模块。构建与原有临时 HOME 检查通过。12/04 人确认
-   [guix-packages / operate](../../guix-packages.md)，影响范围限于包的获取、构建、更新
+   [guix-packages / operate](../../../guix-packages.md)，影响范围限于包的获取、构建、更新
    与重建旧版本；主机部署和服务接入继续在本项目验证。
    同日按人要求更新 channel 锁文件与 Paseo：采用 guix-pull-ready 返回并与 Nonguix CI
    核对的 Guix `75f5915`、Nonguix `c34986e`，Paseo 更新到 0.19.1；Toys 暂未搜到
@@ -53,11 +68,11 @@ Home 已更新到 agent-browser 0.45.0，目标机页面、截图、GPU、dashbo
    包独立构建与临时 HOME 检查通过，新增检查确认 `ps`、`unshare`、`findmnt` 均从
    本代际 profile 解析并成功执行；构建产物保留上游 `unshare`、`findmnt` 调用。
    Codex provider、terminal worker、配置保留及 SIGTERM 退出检查继续通过；GUI
-   sandbox 的实际行为仍未验证。复现见[原型用法](prototype-guide.md)。
+   sandbox 的实际行为仍未验证。复现见[原型用法](../../../guix-packages/home-check-guide.md)。
 4. ~~跑通目标用户。~~ 在部署侧准备普通账号和专属 HOME，独立部署该 Home，手动启动 Paseo，
    单独完成配对和 Codex 登录，取得真实 session 与重启后状态保留的证据。公开记录
    只写可复用结论，不带入主机配置或身份材料。
-   部署前步骤已整理为[目标用户部署与验收](target-user-guide.md)。12/04 复核 #67
+   部署前步骤已整理为[目标用户部署与验收](../../../guix-packages/paseo-home-guide.md)。12/04 复核 #67
    合入提交 `635c218` 已包含 Codex 与 helper 0.174.0，无需重复升级；官方发行说明
    还列出了 sandbox 路径检查、恢复会话权限和 `codex exec` 审批策略修复，见
    [官方 changelog](https://learn.chatgpt.com/docs/changelog)。
@@ -93,7 +108,7 @@ Home 已更新到 agent-browser 0.45.0，目标机页面、截图、GPU、dashbo
    完整工具记录和身份材料仅留部署侧，见 PR [#70](https://github.com/wenxin-wang/pylon/pull/70)。
 5. ~~验证宿主接入。~~ 12/04 人授权独立服务账号使用 System Shepherd，宿主变更见
    [uraj #113](https://github.com/wenxin-wang/uraj/pull/113)，使用见
-   [系统启动接入](system-start-guide.md)。宿主只引用目标用户已部署的运行脚本，
+   [系统启动接入](../../../guix-packages/system-start-guide.md)。宿主只引用目标用户已部署的运行脚本，
    不引用其 Home 或软件派生；显式设置普通用户、组、HOME、工作目录和基础 PATH，
    前台运行并自动重启。启动脚本登记当前 Home 的运行 GC root，不获取 channel，
    不构建软件，也不依赖源码检出。空环境启动检查、临时 root 登记及缺失 Home 的
@@ -127,10 +142,9 @@ Home 已更新到 agent-browser 0.45.0，目标机页面、截图、GPU、dashbo
    和 worker PID 均保持，服务启用自动重启，连接与 Codex provider 正常，目标 Home
    不变。管理公钥 SSH 和相关系统文件读取正常。Shepherd 已登记重配后的服务替换，
    留待下次正常起停；本次复核没有重启服务或宿主，冷启动验收仍未完成。
-6. 验证独立维护并收尾：更新、回滚该用户自己的 Home，显式切换服务，确认进程代际的
-   GC 保留、状态不被回滚及现有服务不受影响；验证无需 system 或其他用户环境的
-   reconfigure，分别记录操作范围和耗时，不预设加速幅度。
-   对照近期验收汇总证据，把可复用约定交给 v2；其他服务的推广另定阶段。
+6. ~~验证独立维护并收尾。~~ 目标用户的 Home 更新、回滚与显式服务切换通过，
+   运行代际的 GC root、应用状态和现有服务保留；维护只涉及该用户的 Home。
+   操作范围与耗时见下，可复用约定已交给 v2；其他服务的推广另定阶段。
    12/04 按人要求加入可选浏览器 Home，作为不同软件闭包的实机更新用例，见 PR
    [#71](https://github.com/wenxin-wang/pylon/pull/71)。
    agent-browser 0.38.2 的包、`browser-profile` Python 工具、私有显示与字体配置及
@@ -139,7 +153,7 @@ Home 已更新到 agent-browser 0.45.0，目标机页面、截图、GPU、dashbo
    修复。运行 skill 改述普通用户的持久状态与人操作的登录发布，未引入任何既有身份。
    包独立构建、浏览器 Home 构建、10 项生命周期测试和 skill 格式检查通过。
    最终 Home 为 `/gnu/store/mg3dj8q44ks0v1mq0p7p267cnr65xrb5-home`。
-   [browser-check.py](../../../exp/261203-guix-profile-composition/browser-check.py)
+   [browser-check.py](../../../../test/python/pylon/check_browser_home.py)
    在本机和目标主机的独立临时 HOME 均通过公开页面、交互快照、PNG 截图、WebGL、
    dashboard session 与实际画面帧检查，清理均通过。目标主机渲染器为 Intel Vulkan，
    实际帧 48696 字节；本机为 AMD Vulkan。没有测试网站登录或发布真实快照。
@@ -197,6 +211,21 @@ Home 已更新到 agent-browser 0.45.0，目标机页面、截图、GPU、dashbo
    Paseo PID、worker PID、当前 session、登录及配置不变；Guix Home 的代际链接
    未删除，仍可回滚到第 3 代，没有执行全局 GC。
 
-目标 Home、真实 Codex 操作、重启及 Home 更新回滚通过；图形客户端可用由人报告，
-未自动化操作图形客户端。独立服务账号的系统启动接入已验证，操作和限制见第 5 步。
-跨交互主机的服务归属取舍留待以后；整理给 v2 的组合约定后，再对照近期结果收尾。
+   12/05 人报告 #76 已合入。对照上面的四项验收汇总，首例结果达到；通用组合边界
+   移至 [Resources](../../../resources/guix-environment-composition.md)，操作指南和 Home
+   示例保留在活跃位置，当前路径见 [README](README.md#使用入口)。实验目录的全部
+   文件均仍有用途，分别迁入 `env/`、`src/`、`test/`，没有留下需要单独归档的工作材料。
+   v2 的[复用约定](../../../projects/261126-contained-agent-v2/box-design.md#从首例复用的约定)
+   明确了输入固定、唯一管理者、显式切换与 GC 保留；用户服务、主机 daemon 容器边界和
+   v1 并存继续沿用 v2 自己的设计与验收。整机冷启动和跨主机服务归属的后续入口已保留，
+   不为等待这两项而扩大首例或延后回到 v2。本轮不部署、不重启任何宿主或用户服务。
+
+   路径整理后的锁定构建与原有临时 HOME 检查通过：精简 Home 为
+   `/gnu/store/65f1dsz06w7bh12w0ibwva1vr1hbqrql-home`，浏览器 Home 为
+   `/gnu/store/g1snsyjj0f9zdxczy5dz7b41qkm33ssd-home`。两个 Home 的软件 profile
+   和启动程序均与迁移前解析到同一 store 对象；浏览器 skill 也相同。运行入口、GC
+   root 脚本、浏览器检查和 skill 源文件与迁移前逐字节一致。精简 Home 的 CLI、
+   运行依赖、provider、terminal worker、配置保留及 SIGTERM 检查通过；浏览器的
+   页面、快照、PNG、GPU、dashboard 实际帧、页面状态保留与清理通过，另有 10 项
+   生命周期测试通过。全仓文档相对链接及目标标题检查通过。临时检查没有配对、登录
+   或发起模型 turn；这些结果只证明迁移后示例可用，不增加实机部署验收结论。
