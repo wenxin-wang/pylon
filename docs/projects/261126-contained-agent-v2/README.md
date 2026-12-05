@@ -165,6 +165,9 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
 
 ## 决定
 
+- 12/05：GitHub 凭据由调用方明确指定仓库与用途，宿主检查当前授权并自动领取、续期，
+  入口调用原生 gh，不解析 gh 子命令；先用合成凭据验证，见
+  [显式目标取凭据原型](home-init-design.md#显式目标取凭据原型)。
 - 12/04：采用 agent 策略（agent policy）与 agent 策略快照（agent policy snapshot）的命名，
   对象和兼容边界见[家目录初始化](home-init-design.md#agent-策略怎样提供)。
 - 12/03：认可[盒子环境的推荐方向](box-boundary-design.md#已定的处理方式)：每盒独立
@@ -265,6 +268,10 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
 - [box-design](box-design.md)：盒子的设计和理由。
 - [盒子边界清单](box-boundary-design.md)：v1 挂载、HOME、凭据与设备如何对应到 v2，
   已定边界、待定方案及接入验证。
+- [正式接入的维护责任提议](box-maintenance-design.md)：`boxes` 与 skills 的责任、级别和
+  影响范围待人确认；凭据接入已定为显式目标、自动领取与续期，再调用原生 gh。
+- [GitHub 凭据实测](github-credentials-measure-20261205.md)：本地签发端点、每盒 socket、
+  显式目标入口与 Git helper，以及独立 namespace 中的原生客户端和重建检查。
 - [家目录初始化](home-init-design.md)：首次配置、agent 策略与凭据清单，临时初始化/进入入口，
   以及真实登录与人的首次信任流程；工作目录在
   [`exp/261126-contained-agent-v2/`](../../../exp/261126-contained-agent-v2/)。

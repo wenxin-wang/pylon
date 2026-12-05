@@ -24,14 +24,16 @@ sources:
   - https://docs.github.com/en/rest/pulls/reviews#create-a-review-for-a-pull-request
   - https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners
   - https://git-scm.com/docs/gitcredentials
+  - https://git-scm.com/docs/git-credential
   - https://cli.github.com/manual/gh_help_environment
-checked: 2026-12-04
+checked: 2026-12-05
 ---
 
 # GitHub App installation tokens
 
 Token-generation restrictions and the Git/gh client mechanisms below were checked
-on 2026-12-04. Issue-creation permissions were rechecked on 2026-12-01; other checks
+on 2026-12-04, with helper refusal and expiry behavior checked on 2026-12-05.
+Issue-creation permissions were rechecked on 2026-12-01; other checks
 remain from 2026-11-30. No live App integration test was run.
 
 ## Identity and scope
@@ -86,6 +88,12 @@ helpers. `credential.useHttpPath = true` lets the helper distinguish repository
 paths on the same host. An empty `credential.helper` resets a previously configured
 helper list; helpers can then be added explicitly. See the
 [Git credential documentation](https://git-scm.com/docs/gitcredentials).
+
+A helper can output `quit=true` to stop additional helpers and interactive prompts.
+Unsupported helper operations should be silently ignored. A generated password can
+include `password_expiry_utc` as Unix seconds; Git ignores expired passwords when
+reading helper output. See the [helper protocol](https://git-scm.com/docs/gitcredentials)
+and [credential attributes](https://git-scm.com/docs/git-credential).
 
 `gh` accepts `GH_TOKEN` ahead of stored credentials; `GH_HOST` selects the host when
 not otherwise specified, and `GH_REPO` supplies a repository for commands that
