@@ -1,9 +1,9 @@
 """Install global agent skills and the human's preferences for every tool.
 
 Global skills come from one or more source repos. Each source has a checkout
-that only tracks main, outside the working repos, so switching branches in a
-working copy never changes what agents read. Each tool's skill directory gets
-one symlink per skill, pointing into a checkout's skills/<name>.
+that only tracks approved main updates, outside the working repos, so switching
+branches in a working copy never changes what agents read. Each tool's skill
+directory gets one symlink per skill, pointing into a checkout's skills/<name>.
 
 The preferences come from the policy repo; each tool's global instruction
 file is a symlink to its preferences.md.
@@ -17,13 +17,17 @@ Skills used by one workshop only live in that repo's .claude/skills/, with
 these skills are not installed globally.
 """
 
+import fcntl
 import json
 import os
 import re
 import shutil
 import subprocess
+import tempfile
 import time
 from pathlib import Path
+
+from pylon import source_approval
 
 CHECKOUTS = Path.home() / ".local/share/agent-policies"
 # Source name -> remote. The checkout is CHECKOUTS / name.
@@ -60,21 +64,64 @@ def git(checkout, *args):
     return result.stdout.strip()
 
 
-def update_checkout(checkout, remote):
-    """Clone the checkout, or fast-forward it to the remote main."""
-    if not checkout.exists():
-        checkout.parent.mkdir(parents=True, exist_ok=True)
-        result = subprocess.run(
-            ["git", "clone", "--branch", "main", remote, str(checkout)],
-            capture_output=True, text=True)
-        if result.returncode != 0:
-            raise Error(f"git clone: {result.stderr.strip()}")
-        return
+def check_candidate(checkout, remote, before, after, approve):
+    try:
+        approve(remote, before, after)
+    except source_approval.Error as error:
+        raise Error(f"{checkout}: source approval failed: {error}") from None
+    # Box policy keys are still being defined. Never publish unchecked grants
+    # while only the source-approval half of pre-apply checking is available.
+    if git(checkout, "ls-tree", after, "--", "boxes"):
+        raise Error("box policies are not supported by this updater yet; source was not applied")
+
+
+def require_clean_main(checkout):
     if git(checkout, "branch", "--show-current") != "main":
         raise Error(f"{checkout} is not on main; fix it by hand")
-    if git(checkout, "status", "--porcelain"):
+    if git(checkout, "status", "--porcelain", "--untracked-files=all"):
         raise Error(f"{checkout} has local changes; fix it by hand")
-    git(checkout, "pull", "--ff-only", "origin", "main")
+
+
+def update_checkout(checkout, remote, *, approve=source_approval.check):
+    """Verify the fixed fetched commit before checking it out or fast-forwarding.
+
+    Existing clean main is the locally trusted baseline. A new checkout needs
+    approval evidence all the way back to branch creation (the zero commit).
+    """
+    checkout.parent.mkdir(parents=True, exist_ok=True)
+    with (checkout.parent / f".{checkout.name}.update.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not checkout.exists():
+            with tempfile.TemporaryDirectory(prefix=f".{checkout.name}-", dir=checkout.parent) as tmp:
+                staging = Path(tmp) / "source"
+                result = subprocess.run(
+                    ["git", "clone", "--no-checkout", "--single-branch", "--branch", "main",
+                     remote, str(staging)], capture_output=True, text=True)
+                if result.returncode != 0:
+                    raise Error(f"git clone: {result.stderr.strip()}")
+                after = git(staging, "rev-parse", "HEAD")
+                check_candidate(staging, remote, "0" * len(after), after, approve)
+                git(staging, "reset", "--hard", after)
+                staging.rename(checkout)
+            return
+        require_clean_main(checkout)
+        if git(checkout, "remote", "get-url", "--all", "origin") != remote:
+            raise Error(f"{checkout}: origin differs from the configured source; fix it by hand")
+        before = git(checkout, "rev-parse", "HEAD")
+        git(checkout, "fetch", "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main")
+        after = git(checkout, "rev-parse", "refs/remotes/origin/main")
+        # A force push may be approved by the human, but never silently resets
+        # this checkout. A divergent source needs manual recovery.
+        try:
+            git(checkout, "merge-base", "--is-ancestor", before, after)
+        except Error:
+            raise Error(f"{checkout}: fetched main is not a fast-forward; "
+                        "kept the installed version") from None
+        check_candidate(checkout, remote, before, after, approve)
+        require_clean_main(checkout)
+        if git(checkout, "rev-parse", "HEAD") != before:
+            raise Error(f"{checkout}: main changed during approval; retry")
+        git(checkout, "merge", "--ff-only", after)
 
 
 def skills_in(checkout):

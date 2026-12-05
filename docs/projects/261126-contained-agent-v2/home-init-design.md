@@ -70,7 +70,8 @@ snapshot）**，见[术语表](../../glossary.md)。它与盒外执行的盒子�
 
 先沿用已定的每盒持久 HOME、盒外分发获准 agent 策略、GitHub App 和专用 SSH agent，
 把临时入口中仍由调用人手工准备的内容接到 `box-manager`。下面是设计提议，
-用于审阅接入边界；它不表示正式入口、来源批准检查或凭据服务已经可用。
+用于审阅接入边界；正式盒子入口与凭据服务仍未提供，来源批准的当前能力见
+[skills](../../skills.md#来源批准与恢复)。
 
 ### 配置的所有者与更新
 
@@ -102,8 +103,9 @@ hook 定义改变须重新审阅，见 OpenAI Docs 的 [Hooks](https://learn.cha
 agent 策略建议仍走既有来源同步流程：按
 [生效前检查](box-design.md#生效前检查)验证来源提交，再从该提交导出本盒获准文件。
 导出记录来源提交、文件清单和内容摘要，不带来源 Git 历史；重用现有导出检查，补查
-skill 正文引用的外部依赖。当前 `pylon-skills` 只有来源快进与宿主安装，批准检查和
-每盒导出都尚未实现，不能把现有 `update` 成功当作已经过了新检查。
+skill 正文引用的外部依赖。当前 `pylon-skills` 已接来源批准检查与宿主安装；盒子策略
+共享校验器和每盒导出仍未接入，候选提交存在 `boxes` 路径时一律拒绝，不能把
+`update` 成功当作已经完成盒子策略生效或每盒分发。
 
 为避免多文件只更新一半，建议先在宿主构造完整快照，通过检查后再发布。
 只读挂载使用稳定父目录，内部以 `current` 链接选择完整快照，HOME 的工具入口指向
@@ -391,7 +393,7 @@ python3 exp/261126-contained-agent-v2/home_init.py \
 锁只识别本实验的 `enter`，调用者仍须确保没有脱离入口的后台读取者。目录发布不提供
 进程固定版本、断电持久性或权限撤销保证。Codex 的运行中检查显式调用
 `skills/list(forceReload=true)`，未验证 TUI/Paseo 自动刷新、模型实际调用 skill 或
-Claude Code 加载。来源批准与正式服务仍待后续接入，维护责任见
+Claude Code 加载。这份原型尚未调用正式来源批准检查或管理服务，维护责任见
 [boxes](../../boxes.md)与 [skills](../../skills.md)。
 测量与复跑命令见[离线实测](agent-policy-snapshots-measure-20261204.md)及
 [主机 Podman 实测](agent-policy-snapshots-host-measure-20261205.md)。

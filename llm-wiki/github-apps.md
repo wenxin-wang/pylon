@@ -26,6 +26,8 @@ sources:
   - https://git-scm.com/docs/gitcredentials
   - https://git-scm.com/docs/git-credential
   - https://cli.github.com/manual/gh_help_environment
+  - https://docs.github.com/en/rest/repos/repos#list-repository-activities
+  - https://cli.github.com/manual/gh_api
 checked: 2026-12-05
 ---
 
@@ -108,6 +110,29 @@ available to processes with sufficient access; helper/wrapper configuration is
 client convenience, while server-side issuance controls the granted scope.
 
 ## Revocation and branch protection
+
+### Repository activity as operator evidence
+
+Checked on 2026-12-05: the repository activity API lists branch changes with
+before/after commits and the operator. It accepts `ref`, `direction` and cursor
+pagination (`before`/`after` from Link headers). Those query cursors are not commit
+SHAs. An App installation token needs Contents read; public data may be read
+without authentication. The reference does not promise a retention period. See
+[repository activities](https://docs.github.com/en/rest/repos/repos#list-repository-activities).
+
+A live public response used `actor` and `activity_type`; the documentation's sample
+instead showed `pusher` and `push_type`. Check the actual response shape and reject
+missing operator evidence. Inference: filtering by actor or activity type would
+hide intervening unauthorized changes. A verifier needs the unfiltered branch
+stream and an unbroken before/after chain covering its fixed candidate and baseline.
+An operator login still cannot distinguish a human from software using that user's
+token, and does not by itself prove a PR review.
+
+[`gh api --paginate --slurp`](https://cli.github.com/manual/gh_api) fetches cursor
+pages and wraps each page in an outer JSON array. Specify `--hostname github.com`
+when local `GH_HOST` must not select another server.
+
+### Token revocation and required reviews
 
 Refusing to issue another token leaves previously issued tokens usable until expiry
 unless revoked. `DELETE /installation/token` revokes the token authenticating the
