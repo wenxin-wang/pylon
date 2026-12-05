@@ -1,7 +1,9 @@
 ---
-description: Guix and Shepherd pitfalls: root umask/HOME, autofs in namespaces, herd restart args, Satty CJK
+description: Guix root umask can break SSH; root HOME, mounts, Shepherd restart args, Satty CJK
 category: guix
 sources:
+  - https://codeberg.org/guix/guix/src/commit/a22ac73df32103f8fd217937ff370b0cb0472e8b/gnu/services/ssh.scm#L211-L224
+  - https://github.com/openssh/openssh-portable/blob/master/auth2-pubkey.c
   - https://codeberg.org/guix/guix/src/commit/b5a4d619c848bd00cbeec9d27d045112636881aa/gnu/build/activation.scm#L323-L335
   - https://codeberg.org/guix/guix/src/commit/b5a4d619c848bd00cbeec9d27d045112636881aa/guix/scripts/system.scm#L781-L788
   - https://codeberg.org/guix/guix/src/commit/b5a4d619c848bd00cbeec9d27d045112636881aa/guix/scripts/system/reconfigure.scm#L116-L123
@@ -55,7 +57,7 @@ sources:
   - https://github.com/Satty-org/Satty/pull/618
   - https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/env/dotfiles/desktop/niri/.config/satty/config.toml
   - https://github.com/adileo/squirreldisk/issues/84
-checked: 2026-11-24
+checked: 2026-12-04
 ---
 
 # Guix System and Shepherd pitfalls
@@ -64,6 +66,8 @@ Things that cost time on Guix System. Checked against Guix master at commit `b5a
 (2026-11-23; Shepherd 1.0.9, sudo 1.9.17p1, Guile 3.0.11, libgit2 1.9.7) and Podman
 6.1.4, unless a section says otherwise. Behaviour on deployed systems was observed once
 each.
+The root activation umask section was additionally checked on 2026-12-04 against
+the deployed Guix `a22ac73`; the other sections retain their stated versions and dates.
 
 NFS exports and the on-demand autofs mounts on Guix (direct autofs entries are rejected
 by `automount`, so shares are mounted under `/mnt/storie/` and the old paths are
@@ -99,6 +103,15 @@ permission denied`, and tools that copy `~/.cache/guix` fail with permission den
   `guix pull` or `guix time-machine` run as root with `sudo -E` writes root-owned files
   into the user's cache. libgit2 (what Guix uses for checkouts) creates the index with mode
   0666 minus umask: 0600 under umask 077, so the user cannot even read it.
+- OpenSSH activation separately recreates `/etc/ssh/authorized_keys.d` with
+  `copy-recursively` and then sets only the directory's mode to 0555. Its public
+  key files come from read-only store files; under umask 077 they become 0400,
+  owned by root. OpenSSH reads these files while temporarily using the login
+  user's UID, so public-key login through them fails. Observed on 2026-12-04:
+  both administrator and deployment logins failed after a prebuilt activation
+  program inherited 077; an account using its own `~/.ssh/authorized_keys`
+  remained accessible. This also affects directly executing Guix's prepared
+  activation programs, not just the `guix system reconfigure` CLI.
 
 **Fix.**
 
@@ -110,6 +123,18 @@ permission denied`, and tools that copy `~/.cache/guix` fail with permission den
 - Recovery: `sudo chmod 644 /etc/hosts` (or reconfigure again under umask 022; Podman
   needs no restart) and chown back what root wrote, e.g.
   `sudo find ~/.cache/guix -user root -exec chown "$USER": {} +`.
+- If system SSH public keys became 0400, restore their public read bits from an
+  existing administrator session, console, or password login, for example
+  `sudo chmod 444 /etc/ssh/authorized_keys.d/USER`. This is a public-key file,
+  not a private key. Then repair affected activation output under umask 022.
+  Check the target files as an ordinary user as well as root; root's own
+  readability test cannot detect this failure.
+  Verified recovery on 2026-12-04: after an administrator restored the key files,
+  re-running activation with 022 restored public readability and new SSH logins;
+  `/etc/hosts` and the installed GRUB config permissions were also repaired.
+- Keep private deployment records at 0700/0600 separately. For a prepared root
+  activation stage, set umask 022 in the child that executes the stage; retaining
+  077 for a normal user's application service is a different boundary.
 
 ## autofs/NFS and mount propagation
 

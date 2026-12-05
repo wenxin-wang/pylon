@@ -58,6 +58,9 @@ guix time-machine -C env/guix/channels-lock.scm -- \
 
 ## 单独登录并手动启动
 
+以下用于尚未托管的首次验收。已接入系统服务时，由管理员按
+[系统启动接入](system-start-guide.md#接管与维护)管理起停，避免重复启动。
+
 以目标用户交互完成 Codex 登录，不复制其他用户的凭据。无浏览器的主机可用设备码
 登录；这需要账号或 workspace 允许设备码认证：
 
