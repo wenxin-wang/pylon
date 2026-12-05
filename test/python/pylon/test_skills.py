@@ -15,6 +15,12 @@ def run(*args, cwd):
     subprocess.run(args, cwd=cwd, check=True, capture_output=True)
 
 
+def update_local_checkout(checkout, remote):
+    # These tests exercise installation with a deliberately trusted local source.
+    # Source approval and its failure paths have separate Git-backed tests.
+    skills.update_checkout(checkout, remote, approve=lambda *args: None)
+
+
 class SkillsTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -44,14 +50,14 @@ class SkillsTest(unittest.TestCase):
         run("git", "commit", "-q", "-m", f"add {name}", cwd=remote)
 
     def update(self):
-        skills.update_checkout(self.checkout, str(self.remote))
+        update_local_checkout(self.checkout, str(self.remote))
         return skills.link_skills(self.checkouts, self.tool_dirs)
 
     def add_source(self):
         remote = self.make_remote("other-remote")
         self.add_skill("other", remote)
         checkout = self.tmp / "share/agent-policies/other"
-        skills.update_checkout(checkout, str(remote))
+        update_local_checkout(checkout, str(remote))
         self.checkouts.append(checkout)
         return remote, checkout
 
@@ -86,13 +92,13 @@ class SkillsTest(unittest.TestCase):
         self.update()
         (self.checkout / "skills/workshop/SKILL.md").write_text("edited\n")
         with self.assertRaises(skills.Error):
-            skills.update_checkout(self.checkout, str(self.remote))
+            update_local_checkout(self.checkout, str(self.remote))
 
     def test_refuses_other_branch(self):
         self.update()
         run("git", "switch", "-q", "-c", "topic", cwd=self.checkout)
         with self.assertRaises(skills.Error):
-            skills.update_checkout(self.checkout, str(self.remote))
+            update_local_checkout(self.checkout, str(self.remote))
 
     def test_links_from_several_sources(self):
         self.add_source()
@@ -104,7 +110,7 @@ class SkillsTest(unittest.TestCase):
         self.update()
         remote, checkout = self.add_source()
         self.add_skill("workshop", remote)
-        skills.update_checkout(checkout, str(remote))
+        update_local_checkout(checkout, str(remote))
         problems = self.update()
         self.assertEqual(len(problems), 1)
         self.assertFalse((self.tool_dirs[0] / "workshop").exists())

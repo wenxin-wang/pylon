@@ -42,18 +42,42 @@ Claude Code；来源更新经过批准与盒子策略格式检查，获准 agent
 
 ## 用法
 
-当前正式命令提供来源快进与宿主链接、hook 安装。批准检查、盒子策略校验和每盒导出
-仍待正式接入，其实现与验证见 [contained-agent-v2 TODO](projects/261126-contained-agent-v2/TODO.md)；
-下面的 `update` 尚未执行这两道生效前检查。
+当前正式命令提供来源批准检查、快进与宿主链接、hook 安装。盒子策略字段的共享校验器
+尚未接入，因此候选提交中只要存在 `boxes` 路径（目录、文件或链接），`update` 就拒绝
+生效，保留旧版；不会先同步未经格式检查的盒子策略。每盒导出、定时同步和通知 boxes
+仍待接入，进度见 [contained-agent-v2 TODO](projects/261126-contained-agent-v2/TODO.md)。
 
 ```sh
-bin/pylon-skills update   # 每个来源：第一次克隆，之后快进到 origin/main；再建好链接、写好 hook
+bin/pylon-skills update   # 检查来源批准，拒绝尚不支持的盒子策略；通过后快进、安装链接和 hook
 bin/pylon-skills status   # 各检出在哪个提交，各工具目录里有哪些链接，各配置文件里有哪些 skill 的 hook
 bin/pylon-skills remove   # 删掉所有链接（包括全局说明文件）和装的 hook，检出保留
 ```
 
 从任何一份 pylon 检出运行都行，链接总是指向 `~/.local/share/agent-policies/<来源>`。
 来源合并新的 skill 后跑一次 `update`；agent 新开的 session 才会读到。
+
+### 来源批准与恢复
+
+当前来源是个人 GitHub 仓库，固定配置为 `https://github.com/OWNER/REPO.git`。
+`src/python/pylon/source_approval.py` 通过 `gh api` 读取 `main` 的 activity，按最新到最旧
+逐页获取；不按操作者、类型或时间过滤。先固定本次 fetch 的提交，再从它向前核对
+`after`、`before` 首尾相接，直到本地已安装提交；范围内每次变动的 `actor.type` 都须为
+`User`，`actor.login` 都须为配置 URL 中的 `OWNER`。App、其他账号、未知记录、断档、
+接口错误或超时均拒绝。检查后只应用那个固定提交，期间再 fetch 不会换成未经检查的版本。
+
+这道检查核实实际操作身份，不依据 commit 的 author/committer，也不证明 PR 曾获 review。
+它接受仓库主人执行的 push 或合并；agent 若仍使用人的 token，也会被 GitHub 记作人。
+因此不能代替盒子的独立 Bot 身份。组织仓库的批准人规则尚未接入。
+
+- **已有检出**：干净的本地 `main` 是信任基线，新增变动须检查；`origin` 必须与配置来源
+  一致，只允许快进。没有新提交时不请求 API，但仍拒绝含 `boxes` 的版本。
+- **首次克隆**：先克隆到临时目录，不检出文件；批准链必须覆盖到建分支时的全零提交，
+  通过后才检出并发布到正式路径。失败删除临时克隆，不创建工具链接或安装 hook。
+- **历史缺失**：GitHub 文档没有承诺 activity 的保留期限，查不全就停止，不自动跳过。
+  人须在盒外核对具体提交并手动建立或快进受管 `main`，作为新的本地信任基线；agent
+  不因报错自行放行。之后再运行 `update`，仍会执行盒子策略限制。
+- **本地分叉、改动或 origin 不符**：保留文件，由人核对和修复；命令不 reset 已有检出。
+  断网、权限不足或限流时，修复连接或 `gh` 登录后重跑即可。
 
 测试：
 
@@ -65,7 +89,9 @@ PYTHONPATH=src/python python3 -m unittest discover -s test/python/pylon
 
 - **写哪些文件**：
   - `~/.local/share/agent-policies/<来源>`：每个来源的检出，只在 `main` 上快进。检出不在
-    `main` 或有本地改动时，`update` 报错退出，不动它。
+    `main` 或有本地改动时，`update` 报错退出，不动它。fetch 可以更新 Git 对象和远端跟踪
+    引用，只有检查通过才改本地 `main` 和工作文件；批准失败不修改现有链接与 hook。
+    旁边的 `.<来源>.update.lock` 串行化同一来源的更新；初次克隆的临时目录成功或失败后删除。
   - `~/.claude/skills/<name>`、`~/.agents/skills/<name>`：符号链接，指向某个检出里的
     `skills/<name>`。同名的东西如果不是这个模块建的链接，就跳过并报错，不覆盖；
     两个来源有同名 skill 时，两边都不链接，报错；来源里删掉的 skill，链接也删掉。
@@ -93,8 +119,10 @@ PYTHONPATH=src/python python3 -m unittest discover -s test/python/pylon
   审批也是那一道：人合并来源仓库的 PR。Claude Code 文档说会自己发现配置文件变了，已经开着的
   session 应该也会用上新的 hook，没实测；这里换文件是改名替换 `settings.json` 链接指向的
   那个文件，文档没说文件监视会不会看到。
-- **网络**：`update` 用 `git` 通过 HTTPS 访问 `github.com`，只读。agent-policy 是私有的，
-  靠 `gh` 配好的 git 凭据（`gh auth setup-git`）。
+- **网络**：`update` 用 `git` 和 `gh api` 通过 HTTPS 只读访问 GitHub。Git 沿用
+  `gh auth setup-git` 配好的凭据；activity API 沿用宿主 `gh` 的身份，私有来源要求
+  Contents 读权限。代码不读取或输出 token，API 错误不回显完整响应；本次 activity 的
+  全分页查询合计最多等待 60 秒。
 - **权限和秘密**：不用 sudo。会读、改上面那些配置文件，里面可能有 `env`（token 之类）；
   副本留在备份目录里，见上。
 - **坏了会怎样**：所有 agent 新开的 session 同时受影响；已经开着的 session 不受影响，
@@ -109,8 +137,8 @@ PYTHONPATH=src/python python3 -m unittest discover -s test/python/pylon
 
 以下是本领域承接的接入边界，随上述正式能力实现后适用；当前命令的行为仍以上面为准。
 
-- **网络与身份。** 增加 GitHub API 读取与批准判定；身份只用于读取检查所需信息，不因
-  同步或导出取得目标机 root 权限。
+- **网络与身份。** 来源批准已使用上面的 GitHub API 读取与判定；身份只用于读取检查
+  所需信息，不因同步或导出取得目标机 root 权限。
 - **写入与数据。** 在已核实的固定来源上校验盒子策略，写每盒快照版本、发布链接、
   受管入口和更新状态；快照只含获准 agent 策略，不携带盒子策略、凭据或无关 Git 历史。
   本盒新增 skill 和用户文件由本盒维护，不被来源更新覆盖。
@@ -131,3 +159,9 @@ PYTHONPATH=src/python python3 -m unittest discover -s test/python/pylon
 reconfigure 慢，skill 和偏好要合并后马上生效，所以直接用只跟 `main` 的 git 检出。
 备选是单独一个 Guix profile，里面只装 skill：比 reconfigure 快，有代数能回退，
 容器共享 store 时直接可见；代价是每次更新都要过一遍 Guix。容器需要时再看。
+
+## 参考
+
+- [GitHub repository activity API](https://docs.github.com/en/rest/repos/repos#list-repository-activities)：
+  操作者、分支变动、读取权限和游标分页。
+- [gh api](https://cli.github.com/manual/gh_api)：认证、`--hostname` 与 `--paginate --slurp`。

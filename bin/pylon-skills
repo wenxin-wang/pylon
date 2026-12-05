@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install global agent skills, their hooks and the human's preferences. See docs/skills.md."""
+"""Verify sources and install global skills, hooks and preferences. See docs/skills.md."""
 
 import argparse
 import sys
