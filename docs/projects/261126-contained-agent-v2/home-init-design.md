@@ -8,7 +8,8 @@
 已有产物是[项目工作目录](../../../exp/261126-contained-agent-v2/)中的临时入口，
 用于真实登录与人的首次信任。下表描述它的接入清单；[正式接入提议](#正式接入提议)
 接着说明配置所有者、凭据流程和验证顺序。人本轮确认先做设计；其中的新处理方式仍是
-建议，正式宿主路径、策略字段及实现归属尚待确定。
+建议，正式宿主路径与策略字段尚待确定；实现责任按
+[boxes 与 skills 的分工](box-maintenance-design.md)承接。
 
 ## 首次提供什么
 
@@ -216,7 +217,8 @@ OpenAI Docs 的[认证说明](https://learn.chatgpt.com/docs/auth)列出文件�
 
 ### 显式目标取凭据原型
 
-这是项目工作目录中的有界实验，使用 Python 标准库；正式维护责任仍待确认。
+这是项目工作目录中的有界实验，使用 Python 标准库；正式维护归 [boxes](../../boxes.md)，
+策略来源与生效前检查归 [skills](../../skills.md)。
 宿主侧 [`github_credentials.py`](../../../exp/261126-contained-agent-v2/github_credentials.py)
 接受调用者提供的已生效策略加载函数和 token 签发函数，不读取真实宿主凭据，也不实现
 来源批准检查、JWT 签名或 App 安装发现。实验使用合成策略和本地 HTTP 签发端点。
@@ -338,12 +340,9 @@ Guix 客户端缓存先使用本盒持久 HOME 中的路径，不共享宿主整
 - **缓存首例。** A：先用 pylon 的锁定 Home 构建；B：先选另一个实际工程和工具链。
   建议 A，已有固定输入与构建记录；它的证据只覆盖 Guix。实际工程若有更迫切的缓存
   问题，应以该任务替换首例，并明确需要共享的具体缓存。
-- **正式维护责任。** 正式实现前确认盒子责任的领域归属、标准、级别和影响范围，
-  以及 skills 新增批准检查、每盒导出和对账的责任；此设计沿用现有
-  [项目约束](README.md#目标)，没有替人登记新领域。provider key 隔离和真实认证目标
-  仍需按任务确定，不能从这份流程设计推导出新的部署或凭据授权。
-  具体的领域分工、影响范围与下一轮凭据范围见
-  [维护责任提议](box-maintenance-design.md)，待人选择。
+- **真实凭据范围。** provider key 隔离与真实认证目标按任务确定，App 安装、仓库范围、
+  commit 署名、公开贡献 PAT 的获准盒子与 SSH 目标由人选择。已定的
+  [维护分工](box-maintenance-design.md)不授予新的部署或凭据权限。
 
 ## 固定清单快照原型
 
@@ -392,7 +391,8 @@ python3 exp/261126-contained-agent-v2/home_init.py \
 锁只识别本实验的 `enter`，调用者仍须确保没有脱离入口的后台读取者。目录发布不提供
 进程固定版本、断电持久性或权限撤销保证。Codex 的运行中检查显式调用
 `skills/list(forceReload=true)`，未验证 TUI/Paseo 自动刷新、模型实际调用 skill 或
-Claude Code 加载。来源批准、正式服务与领域归属仍待后续接入。
+Claude Code 加载。来源批准与正式服务仍待后续接入，维护责任见
+[boxes](../../boxes.md)与 [skills](../../skills.md)。
 测量与复跑命令见[离线实测](agent-policy-snapshots-measure-20261204.md)及
 [主机 Podman 实测](agent-policy-snapshots-host-measure-20261205.md)。
 

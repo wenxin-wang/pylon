@@ -378,7 +378,8 @@ agent-policy 里另有一个 CI workflow：checkout 公开的 pylon，跑同一�
 - 慢：要等 issue 被处理、策略 PR 合并，再等最多一分钟的定时器。临时授权的策略变更
   仍需一次加、一次撤。
   以后有了审批通道，可以再加限时的临时授权。
-- skills 的策略同步实现要调用 `box-manager`，维护责任和级别按上面的领域依赖处理。
+- skills 的策略同步实现要通知 `box-manager` 对账；生效前校验须能独立运行，
+  共享实现与实际依赖按[领域分工](../../boxes.md#与其他领域的分工)维护。
 - 撤销收不干净，直到重建盒子。设备也一样。
 
 还没测：uraj 实测时盒子由 `contained-podman` 起，进的是它的 user namespace；改成
