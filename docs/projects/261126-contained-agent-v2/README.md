@@ -272,6 +272,8 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   影响范围待人确认；凭据接入已定为显式目标、自动领取与续期，再调用原生 gh。
 - [GitHub 凭据实测](github-credentials-measure-20261205.md)：本地签发端点、每盒 socket、
   显式目标入口与 Git helper，以及独立 namespace 中的原生客户端和重建检查。
+- [GitHub 凭据主机实测](github-credentials-host-measure-20261205.md)：合成凭据原型的
+  Podman 检查、原生 gh/Git 接线、跨重建保留及清理核对；真实 GitHub 接入另验。
 - [家目录初始化](home-init-design.md)：首次配置、agent 策略与凭据清单，临时初始化/进入入口，
   以及真实登录与人的首次信任流程；工作目录在
   [`exp/261126-contained-agent-v2/`](../../../exp/261126-contained-agent-v2/)。

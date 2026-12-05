@@ -275,8 +275,9 @@ helper 只处理 Git 传入的 HTTPS `github.com` 和完整仓库路径。`get` 
 顺带增加盒子权限。原型不记录 token 或子进程完整环境，凭据仍可被同盒程序读取。
 已运行进程不能自动取得新环境；超过 token 有效期的单次 gh 调用尚不支持透明续签。
 
-复跑命令、实际覆盖与未覆盖项见[凭据实测](github-credentials-measure-20261205.md)；
-结果与下一项记在 [TODO](TODO.md)。
+复跑命令、实际覆盖与未覆盖项见[离线实测](github-credentials-measure-20261205.md)及
+[主机 Podman 实测](github-credentials-host-measure-20261205.md)；结果与下一项记在
+[TODO](TODO.md)。
 
 ### 验证顺序与共享缓存首例
 

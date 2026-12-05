@@ -202,9 +202,13 @@ workspace、终端、文件和 diff，创建 agent 尚未验证；正式实现�
    [凭据实测](github-credentials-measure-20261205.md)用合成策略与本地 HTTP 签发端点验证
    授权、缓存、到期重取、撤销、并发、失败无回退，77 项断言通过；原生 gh 和 Git
    在独立 namespace 中使用本盒 socket，HOME 跨 rootfs 重建保留，三次运行退出 0，
-   清理通过。真实签名、GitHub 操作与主机 Podman 未验，限制见记录。
+   清理通过。原型见 [#79](https://github.com/wenxin-wang/pylon/pull/79)，限制见记录。
+   随后的[凭据主机实测](github-credentials-host-measure-20261205.md)由人在普通主机终端
+   跑通同一组 77 项 rootless Podman 检查。三阶段盒内 6、7、6 项与总报告一致，
+   原生 gh 2.102.0 和 Git 使用本盒凭据，三次容器运行退出 0，stderr 为空，临时目录与
+   socket 清理通过。合成凭据原型的主机验证完成；真实签名、GitHub 操作仍未验证。
    下一项：在正式接入前确认[维护责任提议](box-maintenance-design.md)的领域归属与
-   影响范围；接来源批准、真实 App 签名及 GitHub 操作，再补主机 Podman 证据。
+   影响范围；接来源批准、真实 App 签名及 GitHub 操作。
    尚未登记领域或实现可部署的凭据服务。
    真实安装、SSH 目标、署名与公开贡献盒子清单由人选择。token 刷新另验，
    不用读取登录文件替代；默认阈值和 turn 中途自动压缩未由本轮覆盖。
