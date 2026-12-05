@@ -22,11 +22,12 @@
 | skill | 给 agent 的一份说明，一个目录，里面有 `SKILL.md` |
 | 全局 skill（global skill） | 所有 session 都能用的 skill，来自一个或多个策略仓库的 `skills/<name>/`，由 skills 模块装给各工具。现在只有 agent-policy 一个 |
 | 项目 skill（project skill） | 只在某个仓库里用的 skill，内容放在 `.claude/skills/<name>/`，`.agents/skills` 是指向 `.claude/skills` 的符号链接；工具从当前检出的分支读取，不用全局安装 |
+| agent 策略（agent policy） | 指导 agent 工作的全局偏好和 skills，包含 skill 所需的脚本、hook 定义和资源；与规定盒子授权的盒子策略分开 |
 | llm-wiki | workshop 下供 agent 查阅的外部知识资源集合，放在 `llm-wiki/`；文档只在文末参考一节引用，所依赖的结论写在文档正文中；`src/`、`env/` 不引用它 |
 | 反思（reflection） | agent 定期回顾一段时间里的工作，把值得留下的东西整理成 PR 交给人审，由定时器触发 |
 | recap | agent 每天（日 recap）或每周（周 recap）把人做过的工作总结给人读；不是 PR，和反思读同一批会话记录。还没做，见 reflection 项目第 6 步 |
 | session 笔记（session notes） | 一个 session 的待办，放在宿主上，不属于哪个 workshop |
-| 策略仓库（policy repo） | 私有的 `agent-policy` 仓库：全局的常驻指令、全局 skill 和 contained-agent 的权限策略。放数据，以及全局 skill 带的脚本；不是 workshop；格式由 pylon 里读它的代码定义 |
+| 策略仓库（policy repo） | 保存 agent 策略和 contained-agent 盒子策略的来源仓库，当前名为 `agent-policy`；也保存全局 skill 所需的脚本，不是 workshop；格式由 pylon 里读它的代码定义 |
 | 领域表（area table） | `README.md` 里的领域表：有哪些领域、维护标准、级别、实现依赖、入口。上限一页。改它要人点头 |
 | 模块（module） | 实现一块代码功能的单元，边界按实现划分，可以服务多个领域 |
 | 级别（level） | 人需要懂一个领域到什么程度：能用、能管、能讲。顺着实际实现依赖往下传，普通资料引用不触发升级 |
@@ -83,6 +84,7 @@
 | 盒子回收站（box trash） | 删除盒子后保留其专属状态和数据一个月、供恢复的存放处；不包含从主机挂入的共享路径 |
 | 仓库来源（repository source） | clone 到盒子里的仓库从哪里取得：代码托管平台的 Git 远端 URL，或主机上的本地仓库路径 |
 | 盒子策略（box policy） | 写明一个盒子有哪些授权（挂载、共享路径、网络、设备、凭据），放在 agent-policy 的 `boxes/<盒子名>.toml` |
+| agent 策略快照（agent policy snapshot） | 从 agent 策略中按本盒获准清单导出的一版完整文件，包含偏好、选定 skills 及其所需文件；不包含盒子策略、登录凭据或本盒自行安装的 skills |
 | 生效前检查（pre-apply check） | agent-policy 的新提交在主机上生效前要过的两道检查：每次变动都由人做（批准），盒子策略写得对（格式） |
 | 共享路径（shared path） | 不进盒子的仓库副本、直接从主机挂进盒子同一路径的目录，是盒子策略里的一类授权 |
 | 构建缓存（build cache） | 构建工具保存的中间或最终产物，供后续构建复用，减少重复计算 |

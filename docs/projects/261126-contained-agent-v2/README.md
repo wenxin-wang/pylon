@@ -93,12 +93,14 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   workshop 和关联仓库工作，协作设计仍开放。v2 用盒子授权约束实际可访问的仓库和机器，
   盒间通信另有约定。A：现在把盒子规则写进全局 skill，会先于可用实现影响所有 session；
   B：等 v2 可用后按实测边界补充。建议 B，现阶段由本项目保存设计，不改变现有工作方式。
-- **盒子环境的接入细节。** 每盒持久 HOME、只提供获准全局指令和先验证专用 SSH agent
+- **盒子环境的接入细节。** 每盒持久 HOME、只提供获准 agent 策略和先验证专用 SSH agent
   的方向已定，见[已定处理方式](box-boundary-design.md#已定的处理方式)。具体磁盘路径、
-  正式指令分发、SSH 身份和信任刷新在接入时明确；配置所有者、Git/gh 取凭据及失败
+  正式 agent 策略分发、SSH 身份和信任刷新在接入时明确；配置所有者、Git/gh 取凭据及失败
   处理的建议见[正式接入提议](home-init-design.md#正式接入提议)，其中新增方案仍待确认。
   [盒内添加 skill 与临时软件](home-init-design.md#盒内添加-skill-与临时软件)保留可写
   安装位置；不同仓库的凭据由宿主按远端与用途映射，再受本盒授权限制。
+  [固定清单快照原型](home-init-design.md#固定清单快照原型)供验证内容更新与本盒安装，
+  不接来源批准或增撤导出项。
   首次使用的证据和下一项只记在 [TODO](TODO.md)。真实认证方式、公开贡献 PAT 的
   启用清单与第一阶段是否需要浏览器登录，仍按实际任务确定。
 - **已有 CI 使用 secrets 时怎样隔离。** 已定暂不支持 CI 编辑，App 不给 Workflows 权限，
@@ -163,8 +165,10 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
 
 ## 决定
 
+- 12/04：采用 agent 策略（agent policy）与 agent 策略快照（agent policy snapshot）的命名，
+  对象和兼容边界见[家目录初始化](home-init-design.md#agent-策略怎样提供)。
 - 12/03：认可[盒子环境的推荐方向](box-boundary-design.md#已定的处理方式)：每盒独立
-  持久 HOME、只提供获准全局指令、先验证每盒专用 SSH agent；公开贡献 PAT 只给明确
+  持久 HOME、只提供获准 agent 策略、先验证每盒专用 SSH agent；公开贡献 PAT 只给明确
   需要且获准的盒子，浏览器登录按近期真实任务决定是否接入。SSH 按宿主管理的公钥
   增量更新，保留 agent 自加的其他 key，见[SSH 凭据](box-boundary-design.md#ssh-凭据)。
 - 12/01：当前通过 SSH＋sudo 管理宿主和远端，静态配置由各主机分发，临时操作授权由
@@ -261,7 +265,7 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
 - [box-design](box-design.md)：盒子的设计和理由。
 - [盒子边界清单](box-boundary-design.md)：v1 挂载、HOME、凭据与设备如何对应到 v2，
   已定边界、待定方案及接入验证。
-- [家目录初始化](home-init-design.md)：首次配置、指令与凭据清单，临时初始化/进入入口，
+- [家目录初始化](home-init-design.md)：首次配置、agent 策略与凭据清单，临时初始化/进入入口，
   以及真实登录与人的首次信任流程；工作目录在
   [`exp/261126-contained-agent-v2/`](../../../exp/261126-contained-agent-v2/)。
 - [登录前网络检查](network-check-measure-20261204.md)：无凭据的 DNS/TCP/TLS 检查入口，
@@ -281,7 +285,7 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
 - [同盒多仓库主机实测](home-layout-host-measure-20261204.md)：sketchpad 与 pylon 两仓库
   沿用宿主路径、修改跨重建和宿主来源独立等 59 项离线检查及清理；链接 namespace 记录。
 - [家目录初始化主机实测](home-init-host-measure-20261204.md)：此前单仓库版本在
-  rootless Podman 下的离线指令导出、真实 Codex 发现与合成认证跨重建检查；链接先前
+  rootless Podman 下的离线 agent 策略导出、真实 Codex 发现与合成认证跨重建检查；链接先前
   namespace 与 TUI 登录界面记录。
 - [专用 SSH agent 实测](ssh-agent-measure-20261203.md)：临时密钥下的身份选择、刷新
   失败、到期和 socket 重建；真实盒子与目标机接入另验。
