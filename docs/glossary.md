@@ -85,6 +85,7 @@
 | 盒子回收站（box trash） | 删除盒子后保留其专属状态和数据一个月、供恢复的存放处；不包含从主机挂入的共享路径 |
 | 仓库来源（repository source） | clone 到盒子里的仓库从哪里取得：代码托管平台的 Git 远端 URL，或主机上的本地仓库路径 |
 | 盒子策略（box policy） | 写明一个盒子有哪些授权（挂载、共享路径、网络、设备、凭据），放在 agent-policy 的 `boxes/<盒子名>.toml` |
+| 默认导出清单（default export list） | 来源仓库中共用的偏好与 skills 导出选择；每盒未填写相应字段时继承，显式填写时覆盖，不授予 GitHub、SSH、网络或挂载权限 |
 | agent 策略快照（agent policy snapshot） | 从 agent 策略中按本盒获准清单导出的一版完整文件，包含偏好、选定 skills 及其所需文件；不包含盒子策略、登录凭据或本盒自行安装的 skills |
 | 生效前检查（pre-apply check） | agent-policy 的新提交在主机上生效前要过的两道检查：每次变动都由人做（批准），盒子策略写得对（格式） |
 | 共享路径（shared path） | 不进盒子的仓库副本、直接从主机挂进盒子同一路径的目录，是盒子策略里的一类授权 |

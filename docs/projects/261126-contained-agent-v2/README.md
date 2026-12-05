@@ -166,6 +166,9 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
 
 ## 决定
 
+- 12/05：首版先接 GitHub 开发仓库和 agent 策略导出清单，提供共用默认导出列表，
+  接受其余首版格式规则；字段、默认与每盒覆盖的接入定义见
+  [盒子策略首版格式](box-policy-design.md)。
 - 12/05：维护责任按 [boxes](../../boxes.md)与 [skills](../../skills.md)分工，均为 operate；
   标准与影响范围在领域入口维护，接入边界见[维护责任](box-maintenance-design.md)。
 - 12/05：GitHub 凭据由调用方明确指定仓库与用途，宿主检查当前授权并自动领取、续期，
@@ -269,6 +272,8 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   以及本地 clone 不带工作现场的边界。
 - [step-1-handoff](step-1-handoff.md)：第 1 步交接：迁设计并讨论，已知的坑。
 - [box-design](box-design.md)：盒子的设计和理由。
+- [盒子策略首版格式](box-policy-design.md)：TOML 字段、默认导出清单、每盒覆盖、
+  拒绝条件与共享校验器接入验收。
 - [盒子边界清单](box-boundary-design.md)：v1 挂载、HOME、凭据与设备如何对应到 v2，
   已定边界、待定方案及接入验证。
 - [正式接入的维护责任](box-maintenance-design.md)：领域入口、共享实现的接入边界，
