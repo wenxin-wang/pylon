@@ -8,10 +8,11 @@ agent 看到的是一台普通开发机，不需要知道 Podman 运行时在哪
 
 v2 做好之前，uraj 里的 contained-agent（v1）照常用，不为 v2 改动。
 
-本项目探索盒子运行和授权管理的长期责任，目前尚未登记为领域。已有的
-[skills 领域](../../skills.md)将受策略同步和生效前检查影响；相关共享实现沿用一份，
-按依赖它的领域中的最高级别维护。正式实现前需确认盒子相关责任的领域归属、标准、
-级别和影响范围；本项目文档不直接改变现有领域表。
+本项目由 [boxes](../../boxes.md)承接盒子运行、授权执行、凭据入口与恢复，
+[skills](../../skills.md)承接来源批准、盒子策略格式检查与每盒 agent 策略导出，
+两者均为 operate。软件包与运行依赖沿用 [guix-packages](../../guix-packages.md)的责任。
+相关共享实现沿用一份，按依赖它的领域中的最高级别维护；标准和影响范围见各领域入口，
+正式接入边界见[维护责任](box-maintenance-design.md)。
 
 做 v2 时还要做到（来自其他项目，做完一条就在这里和来源项目里都划掉）：
 
@@ -165,6 +166,8 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
 
 ## 决定
 
+- 12/05：维护责任按 [boxes](../../boxes.md)与 [skills](../../skills.md)分工，均为 operate；
+  标准与影响范围在领域入口维护，接入边界见[维护责任](box-maintenance-design.md)。
 - 12/05：GitHub 凭据由调用方明确指定仓库与用途，宿主检查当前授权并自动领取、续期，
   入口调用原生 gh，不解析 gh 子命令；先用合成凭据验证，见
   [显式目标取凭据原型](home-init-design.md#显式目标取凭据原型)。
@@ -268,8 +271,8 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
 - [box-design](box-design.md)：盒子的设计和理由。
 - [盒子边界清单](box-boundary-design.md)：v1 挂载、HOME、凭据与设备如何对应到 v2，
   已定边界、待定方案及接入验证。
-- [正式接入的维护责任提议](box-maintenance-design.md)：`boxes` 与 skills 的责任、级别和
-  影响范围待人确认；凭据接入已定为显式目标、自动领取与续期，再调用原生 gh。
+- [正式接入的维护责任](box-maintenance-design.md)：领域入口、共享实现的接入边界，
+  以及显式目标、自动领取与续期、调用原生 gh 的已定凭据范围。
 - [GitHub 凭据实测](github-credentials-measure-20261205.md)：本地签发端点、每盒 socket、
   显式目标入口与 Git helper，以及独立 namespace 中的原生客户端和重建检查。
 - [GitHub 凭据主机实测](github-credentials-host-measure-20261205.md)：合成凭据原型的
