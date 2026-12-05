@@ -14,11 +14,13 @@
   (program-file
    "paseo-home"
    #~(apply execl #$(file-append python "/bin/python3") "python3" "-I"
-            #$(local-file "paseo-home.py") (cdr (command-line)))))
+            #$(local-file "../../../src/python/pylon/paseo_home.py"
+                          "paseo-home.py")
+            (cdr (command-line)))))
 
 (home-environment
  (packages (list codex paseo bash coreutils git nss-certs))
- ;; Override %base-home-services: this experiment has no user Shepherd.
+ ;; Override %base-home-services: the caller supplies the service manager.
  (services
   (list
    (simple-service 'paseo-entry home-files-service-type

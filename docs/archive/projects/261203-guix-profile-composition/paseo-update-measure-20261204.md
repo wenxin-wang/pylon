@@ -53,8 +53,8 @@ python3 exp/261203-guix-profile-composition/run.py \
   resolved path 指向此次 Home 代际；terminal worker 启动。
 - 已有可写配置保留，SIGTERM 退出码为 0；没有配对、Codex 登录或后台语音模型下载。
 
-另用[领域入口的独立构建命令](../../guix-packages.md#构建与使用)选出两个包，均返回
-store 路径，不读取实验目录。构建后执行[原型用法的完整 Home dry-run](prototype-guide.md#构建并检查)，
+另用[领域入口的独立构建命令](../../../guix-packages.md#构建与使用)选出两个包，均返回
+store 路径，不读取实验目录。构建后执行[原型用法的完整 Home dry-run](../../../guix-packages/home-check-guide.md#构建并检查)，
 成功且没有待构建输出；这是缓存已热的结果，不能当作全部软件有 substitutes 的证据。
 实际 Home 构建日志记录了 110 个 substitute 下载，以及 Paseo 和 Home 等本地产物构建。
 

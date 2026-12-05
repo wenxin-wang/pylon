@@ -6,8 +6,8 @@
 
 ## 来源与改动
 
-- [包模块](../../../src/guix/pylon/packages/llm.scm)及
-  [wrapper helper](../../../src/guix/pylon/packages/chromium-binary.scm)迁自公开
+- [包模块](../../../../src/guix/pylon/packages/llm.scm)及
+  [wrapper helper](../../../../src/guix/pylon/packages/chromium-binary.scm)迁自公开
   [uraj `1e434fd`](https://github.com/wenxin-wang/uraj/tree/1e434fd433fb872225f2d20cca9df174ff278d77)。
   保留来源、版权和 MIT 许可说明，只迁首例使用的两个包和必要 helper。
 - Codex 在本仓库直接声明版本 0.163.0、官方 musl 发行包及匹配 Code Mode helper 的
@@ -17,7 +17,7 @@
   的公开定义核对，包定义本身由 pylon 维护。
 - Paseo 保持 0.15.4，继续重打包官方 deb；沿用必要的 ELF 与 wrapper 修正，把 `procps`
   传播依赖放进包定义。Home 直接选择 `paseo`，不再声明修补用的继承包。
-- [锁文件](../../../env/guix/channels-lock.scm)只含 Guix `a22ac73`、Nonguix
+- [锁文件](../../../../env/guix/channels-lock.scm)只含 Guix `a22ac73`、Nonguix
   `47c20df`。移除原实验锁文件；不需要 PantherX、Shikanox 或其他旧 channel。
 - 验证脚本直接加载 `src/guix`，记录本仓库构建输入的 SHA-256；删去
   `--uraj-source`、导出旧模块和旧 repo 路径的逻辑。包模块及锁文件不引用 `exp/`。

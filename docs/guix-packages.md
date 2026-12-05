@@ -8,8 +8,8 @@
 
 范围是 `src/guix/pylon/packages/` 的包与 helper、随浏览器包交付的
 `src/python/pylon/browser_profile.py`，以及 `env/guix/channels-lock.scm`
-的构建环境。包运行时的账号、凭据、联网、服务和应用状态由使用方负责；主机
-System/Home 部署与服务接入仍在相应项目推进。
+的构建环境。包运行时的账号、凭据、联网、服务和应用状态由使用方负责；下方的 Home
+示例和指南说明这些包的使用方式，实际 System/Home 部署与服务接入仍由使用方管理。
 
 级别：能管（operate）。本领域维护包的获取、构建、更新、重建旧版本及附带的浏览器
 运行工具；部署选择和凭据仍由使用方管理。
@@ -50,7 +50,22 @@ guix time-machine -C env/guix/channels-lock.scm -- build -L src/guix \
 ```
 
 包本身不启动浏览器或发布登录。可选 Home、登录快照和 dashboard 的运行步骤见
-[浏览器用法](projects/261203-guix-profile-composition/browser-guide.md)。
+[浏览器用法](guix-packages/browser-guide.md)。
+
+## Home 示例与运行检查
+
+| 用途 | 入口 |
+|---|---|
+| 固定输入、服务接入、更新回滚和 GC 保留的边界 | [Guix 环境组合](resources/guix-environment-composition.md) |
+| 精简 Home 的包运行检查 | [构建检查指南](guix-packages/home-check-guide.md) |
+| 新用户部署、真实 session、更新和回滚 | [Paseo Home 指南](guix-packages/paseo-home-guide.md) |
+| 独立服务账号的宿主接入与维护 | [系统启动指南](guix-packages/system-start-guide.md) |
+| 可选浏览器、登录快照与 dashboard | [浏览器指南](guix-packages/browser-guide.md) |
+
+示例位于 `env/guix/home/`，Home 运行入口位于 `src/python/pylon/paseo_home.py`，
+GC root 登记入口位于 `src/guix/pylon/register-root.scm`；检查脚本在
+`test/python/pylon/check_paseo_home.py`、`check_browser_home.py`。示例不含账号、
+应用凭据或宿主服务声明，运行时只选择本用户的 Home，不是 v2 的部署实现。
 
 ## 更新与检查
 
@@ -66,7 +81,7 @@ Paseo 更新需覆盖 CLI、provider 发现和 terminal worker；桌面 GUI 的�
 本地包，不能据此认为 Codex、Paseo 或全部依赖已有 substitutes。
 
 更新 PR 写明软件版本、channel 提交、实际通过的检查及未覆盖的用法。首个使用方的
-运行检查与证据见 [guix-profile-composition 的 TODO](projects/261203-guix-profile-composition/TODO.md)。
+运行检查与证据见 [guix-profile-composition 的 TODO](archive/projects/261203-guix-profile-composition/TODO.md)。
 
 ## 影响范围
 
@@ -97,8 +112,10 @@ Paseo 更新需覆盖 CLI、provider 发现和 terminal worker；桌面 GUI 的�
 
 ## 项目
 
-- [guix-profile-composition](projects/261203-guix-profile-composition/README.md)：首个
-  使用方，Home 声明和运行检查仍在项目工作目录。
+- [guix-profile-composition](archive/projects/261203-guix-profile-composition/README.md)：首例的
+  归档设计与验收；当前示例和操作指南见上方入口。
+- [contained-agent-v2](projects/261126-contained-agent-v2/README.md)：按自己的 profile、服务
+  与隔离设计复用组合约定。
 - [uraj-migration](projects/261119-uraj-migration/README.md)：包与 helper 的来源和迁移边界。
 
 ## References

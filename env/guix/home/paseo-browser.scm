@@ -6,7 +6,7 @@
 
 ;; Keep the first example available without a browser closure.
 (define base-home
-  (load (string-append (dirname (current-filename)) "/home.scm")))
+  (load (string-append (dirname (current-filename)) "/paseo.scm")))
 
 (home-environment
  (inherit base-home)

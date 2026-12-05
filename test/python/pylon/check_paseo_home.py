@@ -13,9 +13,12 @@ import time
 
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parents[1]
+ROOT = HERE.parents[2]
 MODULES = ROOT / "src/guix"
 CHANNEL_LOCK = ROOT / "env/guix/channels-lock.scm"
+HOME_DECLARATION = ROOT / "env/guix/home/paseo.scm"
+HOME_ENTRY = ROOT / "src/python/pylon/paseo_home.py"
+REGISTER_ROOT = MODULES / "pylon/register-root.scm"
 
 
 def channel_commits(text):
@@ -180,14 +183,14 @@ def main():
             raise ValueError("Guix channels differ from lock; rerun with --time-machine")
         report["channels"] = locked
         inputs = [*MODULES.rglob("*.scm"), CHANNEL_LOCK]
-        inputs += [HERE / name for name in ("home.scm", "paseo-home.py", "run.py")]
+        inputs += [HOME_DECLARATION, HOME_ENTRY, Path(__file__).resolve()]
         report["inputs"] = {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
                             for path in sorted(inputs)}
-        generation = Path(run([*guix, "home", "build", "-L", str(MODULES), str(HERE / "home.scm")],
+        generation = Path(run([*guix, "home", "build", "-L", str(MODULES), str(HOME_DECLARATION)],
                               output / "build.log", timeout=3600))
         if generation.parent != Path("/gnu/store") or not generation.is_dir():
             raise ValueError("guix home build did not return a store directory")
-        run([*guix, "repl", str(HERE / "root.scm"), str(generation),
+        run([*guix, "repl", str(REGISTER_ROOT), str(generation),
              str(output / "generation")], output / "root.log")
         report["generation"] = str(generation)
         report["buildSeconds"] = round(time.monotonic() - started, 2)
