@@ -328,8 +328,9 @@ python3 exp/261126-contained-agent-v2/home_init.py \
 锁只识别本实验的 `enter`，调用者仍须确保没有脱离入口的后台读取者。目录发布不提供
 进程固定版本、断电持久性或权限撤销保证。Codex 的运行中检查显式调用
 `skills/list(forceReload=true)`，未验证 TUI/Paseo 自动刷新、模型实际调用 skill 或
-Claude Code 加载。主机 Podman、来源批准、正式服务与领域归属仍待后续接入。
-测量与复跑命令见[agent 策略快照实测](agent-policy-snapshots-measure-20261204.md)。
+Claude Code 加载。来源批准、正式服务与领域归属仍待后续接入。
+测量与复跑命令见[离线实测](agent-policy-snapshots-measure-20261204.md)及
+[主机 Podman 实测](agent-policy-snapshots-host-measure-20261205.md)。
 
 ## 临时入口
 
