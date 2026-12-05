@@ -278,6 +278,8 @@ Paseo 的内置浏览器。
   不在盒子策略里逐盒选择。能加载同一 skill，不代表各盒取得相同的资源权限。
 - 格式是 TOML，用 Python 标准库的 `tomllib` 读。严格校验：未知的键、类型不对都报错。
   校验代码在 pylon，主机上和 CI 里用的是同一份。
+- 首版 GitHub 开发仓库字段、省略行为与共享校验器接入见
+  [盒子策略首版格式](box-policy-design.md)；当前命令仍拒绝包含 `boxes` 的候选提交。
 - 盒内 agent 不用 clone agent-policy 或直接改策略；需要授权就向 agent-policy 提 issue，
   说明本盒和所需权限，由人在盒外修改策略并批准。
 
