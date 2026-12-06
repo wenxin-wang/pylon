@@ -1,6 +1,6 @@
 # Guix 环境组合
 
-本文回答怎样划分软件更新范围、接入服务，以及保留运行代际和可变状态。
+本文回答怎样划分软件更新范围、接入服务，以及保留进程使用的 profile/Home generation 和应用数据。
 包的构建与更新由 [guix-packages](../guix-packages.md)维护；用户部署和宿主接入
 由使用方负责。精简 Home 的实际操作见[用法指南](../guix-packages/paseo-home-guide.md)，
 首例验收证据见[归档项目 TODO](../archive/projects/261203-guix-profile-composition/TODO.md#首例验收汇总)。
@@ -12,7 +12,7 @@
 | 包定义 | 程序及其内部运行依赖，包括共享库、解释器和包内 helper |
 | 软件 profile | 选择向环境提供哪些程序、证书和开发工具；固定 channel 与包定义版本 |
 | 用户环境 | 按需用 Guix Home 管理软件 profile、环境变量和非秘密配置 |
-| 程序启动入口 | 选择本次软件代际，明确运行环境并前台执行程序 |
+| 程序启动入口 | 选择本次使用的 profile/Home generation，明确运行环境并前台执行程序 |
 | 服务管理 | 启停、退出状态、日志与自动启动；由选定的 Shepherd 管理 |
 | 可变状态 | 应用数据、会话和身份材料；留在运行用户或服务自有的状态目录 |
 | 宿主配置 | 账号、目录权限、网络、设备、特权 helper、内核模块和系统服务扩展 |
@@ -65,18 +65,22 @@ Guix Home 可以生成用户 Shepherd 服务，默认随首次登录启动用户
 
 固定 channel、包定义来源以及 manifest 或 Home 声明；仅写包名不能固定版本。
 更新与回滚沿所选部署单位进行，服务需要切换时再显式起停并验证。
-profile/Home 的代际切换不回滚应用数据；数据格式升级需要另做兼容检查或备份。
+profile/Home 的 generation 切换不回滚应用数据；数据格式升级需要另做兼容检查或备份。
 登录凭据和配对身份保留在运行时目录，不进入 store。
+
+分别记录 profile/Home 当前选中的 generation 与服务进程实际使用的 generation。
+例如，profile 已指向第 13 个 generation，服务仍可能运行第 12 个 generation 的程序；
+这两项记录都引用 profile/Home 的 generation。
 
 显式切换服务时，先暂停接收新任务，核对全部 session 已空闲或关闭且没有后台工作，
 再由唯一的服务管理者停止进程。启用自动重启的服务不能只停应用，否则管理者会重新
-拉起旧环境。确认进程及其子进程退出后，再切换代际、启动并等待应用就绪，核对实际
+拉起旧环境。确认进程及其子进程退出后，再切换 generation、启动并等待应用就绪，核对实际
 worker 的软件路径、连接、provider、身份、登录和原会话。不能仅凭 Home/profile
 链接改变或启动命令成功就记录切换完成。
 
-运行中的软件代际必须继续有 GC root 保留。启动时解析出 store 路径不等于已保护
-整个依赖闭包，服务停止前不删除它使用的 profile 或 Home 代际。具体用例在启用
-自动清理前验证代际保留与回收顺序。
+进程使用的 profile/Home generation 必须继续有 GC root 保留。启动时解析出 store
+路径不等于已保护整个依赖闭包，服务停止前不删除它使用的 generation。具体用例在启用
+自动清理前验证 generation 保留与回收顺序。
 
 验收按实际更新范围判断：独立用户环境的更新无需重新配置 System 或其他用户环境，
 允许更新它自己的 Home；需要细分的独立 profile 则验证不涉及无关 Home 和 profile。
@@ -99,7 +103,7 @@ System Shepherd 用法限于[对应示例](../guix-packages/system-start-guide.m
 
 ## 参考
 
-- [Guix Cookbook：多 profile、manifest 和独立代际](https://guix.gnu.org/cookbook/en/guix-cookbook.pdf)。
+- [Guix Cookbook：多 profile、manifest 和独立 generation](https://guix.gnu.org/cookbook/en/guix-cookbook.pdf)。
 - [Guix Reference Manual：Home、System 与服务扩展](https://guix.gnu.org/manual/devel/en/guix.pdf)。
 - [Shepherd Manual：Service De- and Constructors](https://www.gnu.org/software/shepherd/manual/shepherd.pdf)。
 - [Guix profiles and service deployment](../../llm-wiki/guix-profiles-and-services.md)：agent 查阅的外部知识。
