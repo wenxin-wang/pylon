@@ -22,7 +22,8 @@
 | skill | 给 agent 的一份说明，一个目录，里面有 `SKILL.md` |
 | 全局 skill（global skill） | 所有 session 都能用的 skill，来自一个或多个策略仓库的 `skills/<name>/`，由 skills 模块装给各工具。现在只有 agent-policy 一个 |
 | 项目 skill（project skill） | 只在某个仓库里用的 skill，内容放在 `.claude/skills/<name>/`，`.agents/skills` 是指向 `.claude/skills` 的符号链接；工具从当前检出的分支读取，不用全局安装 |
-| agent 策略（agent policy） | 指导 agent 工作的全局偏好和 skills，包含 skill 所需的脚本、hook 定义和资源；与规定盒子授权的盒子策略分开 |
+| agent 策略（agent policy） | 指导 agent 工作的全局偏好和 skills，包含 skill 所需的脚本、hook 定义和资源；所有盒子共用相同内容，资源访问权限由盒子策略另行规定 |
+| 声明式配置（declarative configuration） | 写明希望达到的状态，由程序计算和执行所需调整；状态已经符合配置时，无须重复修改 |
 | llm-wiki | workshop 下供 agent 查阅的外部知识资源集合，放在 `llm-wiki/`；文档只在文末参考一节引用，所依赖的结论写在文档正文中；`src/`、`env/` 不引用它 |
 | 反思（reflection） | agent 定期回顾一段时间里的工作，把值得留下的东西整理成 PR 交给人审，由定时器触发 |
 | recap | agent 每天（日 recap）或每周（周 recap）把人做过的工作总结给人读；不是 PR，和反思读同一批会话记录。还没做，见 reflection 项目第 6 步 |
@@ -72,7 +73,8 @@
 |---|---|
 | 盒子（box） | agent 工作的地方：一个长期存在的容器，coding agent 和它用的 Podman 都在里面，每个盒子对应一件事 |
 | boxes | 负责长期盒子的运行、授权执行、凭据入口和恢复的领域，入口为 [boxes](boxes.md) |
-| 合成 HOME（synthetic HOME） | 在容器内单独构造的用户主目录；盒子中沿用宿主的路径，内容由盒内数据和获准挂载组成 |
+| 盒内文件树（box file tree） | 盒子里可见的全部目录和文件，包括系统目录、临时目录、盒内家目录和获准挂载 |
+| 盒内家目录（box home directory） | 盒子独立保存的用户主目录；沿用宿主的路径，内容由本盒数据和获准挂载组成，配置、登录和会话跨重建保留 |
 | 路线 C（route C） | 每个盒子跑自己的 Paseo daemon，主机 daemon 用 Paseo 自带的 connected hosts 连各盒子，app 只和主机 daemon 配对 |
 | 盒子管理服务（box manager） | 主机上用户级的服务，起停盒子，在运行中给盒子加、撤授权（挂载、网络规则、设备、凭据） |
 | 审批通道（approval channel） | 人在盒外查看请求并批准或拒绝的通道；手机批准用 passkey 签名绑定请求内容，通知本身不算批准 |
@@ -84,9 +86,9 @@
 | 操作授权（operation grant） | 人批准可核实的身份在指定机器、权限范围和有效期内执行操作的许可；可覆盖多次 sudo，固定能力的授权也可按资源和参数限定 |
 | 盒子回收站（box trash） | 删除盒子后保留其专属状态和数据一个月、供恢复的存放处；不包含从主机挂入的共享路径 |
 | 仓库来源（repository source） | clone 到盒子里的仓库从哪里取得：代码托管平台的 Git 远端 URL，或主机上的本地仓库路径 |
-| 盒子策略（box policy） | 写明一个盒子有哪些授权（挂载、共享路径、网络、设备、凭据），放在 agent-policy 的 `boxes/<盒子名>.toml` |
-| agent 策略快照（agent policy snapshot） | 从 agent 策略中按本盒获准清单导出的一版完整文件，包含偏好、选定 skills 及其所需文件；不包含盒子策略、登录凭据或本盒自行安装的 skills |
-| 生效前检查（pre-apply check） | agent-policy 的新提交在主机上生效前要过的两道检查：每次变动都由人做（批准），盒子策略写得对（格式） |
+| 盒子策略（box policy） | 以声明式配置写明一个盒子有哪些资源授权（挂载、共享路径、网络、设备、凭据），放在 agent-policy 的 `boxes/<盒子名>.toml`；不选择本盒的全局偏好和 skills |
+| agent 策略快照（agent policy snapshot） | 从已批准的 agent 策略准备的一版完整偏好和全局 skills 文件，向所有盒子提供相同内容；不包含盒子策略、登录凭据或本盒自行安装的 skills |
+| 生效前检查（pre-apply check） | 来源仓库的新提交在宿主上生效前的两道检查：来源更新由获准账号操作，盒子策略格式有效；实际操作者检查不等同于核验 PR 审阅 |
 | 共享路径（shared path） | 不进盒子的仓库副本、直接从主机挂进盒子同一路径的目录，是盒子策略里的一类授权 |
 | 构建缓存（build cache） | 构建工具保存的中间或最终产物，供后续构建复用，减少重复计算 |
 | 安装令牌（installation access token） | GitHub 为 App 的某次安装签发的短期凭据，操作记在 App 身上；仓库和权限不能超出该次安装的授权 |

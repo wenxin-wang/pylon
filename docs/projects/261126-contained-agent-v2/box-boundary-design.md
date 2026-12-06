@@ -14,9 +14,9 @@ v1 来源固定为 uraj `1e434fd433fb872225f2d20cca9df174ff278d77`，核对通�
 |---|---|---|
 | 软件与系统文件 | `guix shell --container`，只读挂完整 `/gnu/store`，工具来自 profile 与获准 manifest；[`run-agent-container`][v1-launch] | **已定：** Guix rootfs、只读 store 和盒内 profile；主机 daemon 可用，接受下载绕过盒子网络限制的代价。`/etc/passwd`、`/etc/subuid` 等须归盒内 root，见[盒子怎么起](box-design.md#盒子怎么起) |
 | 仓库和 Git 数据 | 工作树与宿主公共 Git 目录可写，`config`、hooks 和 worktree 管理文件叠加只读；[`git-mounts`][v1-git] | **已定：** clone 出独立仓库，盒内 `.git` 可写，主机不在其上运行 Git；不搬 v1 那套共享 Git 目录的保护挂载，见[文件怎么进盒子](box-design.md#文件怎么进盒子) |
-| HOME | 主目录由容器构造；部分 agent 目录用临时 overlay，退出丢失，其中特定路径写回宿主；[spec 说明][v1-spec-guide] | **已定：** 每盒独立的持久合成 HOME，沿用宿主路径，同盒 session 共用；配置和信任跨重建保留，见[HOME 的持久化](#home-的持久化) |
+| HOME | 主目录由容器构造；部分 agent 目录用临时 overlay，退出丢失，其中特定路径写回宿主；[spec 说明][v1-spec-guide] | **已定：** 盒内家目录由每盒独立保存，沿用宿主路径，同盒 session 共用；配置和信任跨重建保留，见[HOME 的持久化](#home-的持久化) |
 | 主机参考目录 | 公共只读清单含 `~/src`、`~/.llm-wiki`、`~/.gitconfig.local`，存在才挂；[公共 specs][v1-common] | **已定：** HOME 只放声明过的东西，主机目录走共享路径授权。目录只读仍可泄露内容；不由“路径相同”自动继承 v1 公共清单 |
-| 全局偏好和 skills | 只读挂 `~/.agents`、`~/.local/share/agent-policies`；Codex、Pi 又对 skills 加临时 overlay；[公共 specs][v1-common]、[Codex/Pi specs][v1-codex] | **已定：** 只提供获准偏好、skills 及其需要的文件，由盒外更新；主机保留生效策略检出，见[agent 策略的提供方式](#agent-策略的提供方式) |
+| 全局偏好和 skills | 只读挂 `~/.agents`、`~/.local/share/agent-policies`；Codex、Pi 又对 skills 加临时 overlay；[公共 specs][v1-common]、[Codex/Pi specs][v1-codex] | **已定：** 所有盒子共用相同的已批准偏好、全局 skills 及其配套文件，由宿主更新；宿主保留生效来源副本，见[agent 策略的提供方式](#agent-策略的提供方式) |
 | 旧全局记忆 | `~/.llm-memory` 实际用 `share`，是可写挂载；注释却写只读，不能只按注释判断；[公共 specs][v1-common] | **已定：** 不默认搬入这条旧挂载。[reflection](../261122-reflection/reflection-design.md)已采用偏好、文档和 wiki 保存结论；确有共享数据需求再列授权 |
 | session 笔记 | 公共 specs 未列 `~/.local/state/agents/`；项目附加挂载另算；[公共 specs][v1-common] | **已定：** 此宿主目录可读写挂入，见[项目要求](README.md#目标)。它是共享数据，重建保留；删除盒子不能删除宿主原件，也不能把它宣称为每盒私有状态 |
 | Paseo 状态与附件 | 公共清单只读挂主机 `~/.cache/paseo-tmp`、`~/.paseo/uploads`，其他 Paseo 状态不提供；[公共 specs][v1-common] | **已定：** 每盒独立 daemon、`$PASEO_HOME` 和附件目录，保留会话、worktree、`server-id`，只给本盒 socket；connected hosts 的图片和文件路径在原型实测 |
@@ -75,10 +75,11 @@ coding agent 与它运行的任意脚本已经相互隔离。额度 key 的方�
 
 ### agent 策略的提供方式
 
-- 只提供获准偏好、skills 及它们实际需要的文件；解析现有链接，保留工具使用的路径，
-  由盒外更新，核对分发清单和链接完整性。
+- 所有盒子共用同一套已批准的偏好、全局 skills 及它们实际需要的文件；解析现有链接，
+  保留工具使用的路径，由宿主更新，核对文件清单和链接完整性。不按盒筛选这些内容，
+  也不因 skill 可见而授予它所需的资源访问权限。
 - 保留来源校验与更新流程；盒内不因 skill 链接而获得无关策略和 Git 历史。涉及
-  [skills 领域](../../skills.md)的来源批准、格式检查与每盒导出，按领域入口的标准和
+  [skills 领域](../../skills.md)的来源批准、格式检查与共用全局策略分发，按领域入口的标准和
   影响范围接入；盒子运行与授权执行由 [boxes](../../boxes.md)承接，两者均为 operate。
 
 ### SSH 凭据
