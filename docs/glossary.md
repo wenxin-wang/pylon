@@ -5,6 +5,8 @@
 一个东西只有一个名字，一个名字只指一个东西。新词先在这里登记再用；
 编号前必须带语义名。中文文档用中文名，英文文档用英文名，二者都登记。
 Guix 的既有术语可直接用英文原名，如 profile、generation、GC root。代码标识符跟着术语走。
+GitHub 的 installation access token 首次写英文全名，后文简称 App token；开发和权限申请
+是它的不同用途，PAT 与测试凭据分别称呼。
 
 ## 工作方式
 
@@ -95,7 +97,7 @@ Guix 的既有术语可直接用英文原名，如 profile、generation、GC roo
 | 构建缓存（build cache） | 构建工具保存的中间或最终产物，供后续构建复用，减少重复计算 |
 | SHA-256 | 根据内容计算固定长度值的哈希算法；文档记录文件内容的 SHA-256 值，用于核对内容是否相同 |
 | 测试凭据（test credential） | 测试程序生成、仅由本地测试服务认可的凭据，没有真实 GitHub 权限 |
-| 安装令牌（installation access token） | GitHub 为 App 的某次安装签发的短期凭据，操作记在 App 身上；仓库和权限不能超出该次安装的授权 |
+| installation access token（简称 App token） | GitHub 为 App 的某次安装签发的短期凭据，操作记在 App 身上；仓库和权限不能超出该次安装的授权。文档首次写全名，后文统一用简称 |
 | 个人访问令牌（personal access token，PAT） | 与 GitHub 用户账号绑定的凭据，操作记在该用户身上；classic 按 scope 限权，fine-grained 按仓库和具体权限限权 |
 | 机器账号（machine account） | 专供自动化使用的普通 GitHub 用户账号；与 GitHub App 的 Bot 身份不同 |
 | 代码所有者（code owner） | GitHub 的 CODEOWNERS 文件为路径指定的审阅用户或团队；开启必审规则后，匹配路径的改动须获其中一个所有者批准 |

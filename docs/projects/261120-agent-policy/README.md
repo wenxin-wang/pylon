@@ -76,15 +76,16 @@ agent 策略分发，后者负责盒子运行与授权执行；接入由 v2 项�
 - 11/26：权限策略由 contained-agent-v2 读，第 2 步跟 v2 一起做，不给 uraj 的 v1 加来源。
 - 11/28：盒子策略的分法、格式和生效前的批准校验见 contained-agent-v2 的
   [box-design](../261126-contained-agent-v2/box-design.md)“盒子策略”一节。
-- 11/30：自己的个人和组织仓库用 GitHub App，私钥留在宿主上，盒子拿一小时的安装令牌；
+- 11/30：自己的个人和组织仓库用 GitHub App 的 installation access token（下文简称
+  App token），私钥留在宿主上，盒子拿一小时有效的 App token；
   公开上游贡献用无本仓写权限的机器账号和 `public_repo` 范围的 classic PAT。暂不支持
   CI 编辑：App 不给 Workflows，PAT 不给 `workflow`。也在 v2 里做，v1 的凭据不改。
   设计和权限边界见 [v2 的设计](../261126-contained-agent-v2/box-design.md#agent-的-github-身份)。
 - 11/30：支持 ruleset 的仓库要求人工代码所有者必审，覆盖全部文件和 CODEOWNERS 自身，
   新改动使旧批准失效；主机的生效前检查仍单独核对实际操作者。见
   [v2 的设计](../261126-contained-agent-v2/box-design.md#main-和-actions-secrets)。
-- 11/30：每盒的 App 安装令牌仓库范围写进盒子策略，增加权限走 PR；撤销停止续签，已有
-  安装令牌最多残留一小时。公开贡献 PAT 的范围和有效期另算，见
+- 11/30：每盒的 App token 仓库范围写进盒子策略，增加权限走 PR；撤销停止续签，已有
+  App token 最多残留一小时。公开贡献 PAT 的范围和有效期另算，见
   [v2 的设计](../261126-contained-agent-v2/box-design.md#agent-的-github-身份)。
 
 ## 文档

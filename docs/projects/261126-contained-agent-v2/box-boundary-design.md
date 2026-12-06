@@ -52,7 +52,7 @@ SQLite 要保留整个数据库目录及其 WAL、SHM、journal，避免把单�
 
 | 对象 | v1 已核对的行为 | v2 已定边界或待定项 |
 |---|---|---|
-| GitHub / Git HTTPS | 中央配置可把 token 文件单独只读挂入，helper 清空继承的凭据助手，gh 按当前仓库选 token；[凭据说明][v1-project] | **已定：** 自有仓库用 App、私钥留宿主，每盒 socket 按当前策略签发和续签；只向明确需要上游贡献且获准的盒子提供机器账号 PAT。具体启用清单另定；旧 public/personal/world 档不搬 |
+| GitHub / Git HTTPS | 中央配置可把 token 文件单独只读挂入，helper 清空继承的凭据助手，gh 按当前仓库选 token；[凭据说明][v1-project] | **已定：** 自有仓库用 GitHub App 的 installation access token（下文简称 App token），私钥留宿主，每盒 socket 按当前策略签发和续签；只向明确需要上游贡献且获准的盒子提供机器账号 PAT。具体启用清单另定；旧 public/personal/world 档不搬 |
 | SSH | 宿主专用 ssh-agent 持 key，盒内拿 socket、known_hosts 和 client config；key 可用 `ssh-add -h` 限制目标；[SSH 说明][v1-ssh] | **已定：** 先验证按盒提供专用 ssh-agent，目标与网络能力走盒子策略，进入目标后走当地 sudo；身份、主机信任和刷新细节在原型确定，见[SSH 凭据](#ssh-凭据) |
 | Provider key 和其他环境秘密 | 公共 specs 保留 `PASEO_.*`，各 agent 保留 `OPENAI_.*`、`ANTHROPIC_.*` 等前缀；中央 `(env ...)` 还能按文件注入；[公共 specs][v1-common]、[凭据说明][v1-project] | **已有要求：** 只提供获准秘密，区分 agent 自用和脚本额度 key；具体机制尚未定。不把宿主环境整体复制进去，也不沿用宽前缀就声称完成隔离；测试须同时检查子进程环境和可读的配置文件 |
 | Git 配置与 direnv | 生成会话自己的 `~/.gitconfig`，写 push/LFS/hooks 配置；复制获准 `.envrc` 的 direnv 记录，退出丢弃；[启动代码][v1-bootstrap] | **已定：** Git 在盒内独立仓库运行，manifest 在盒内加载不必申请。**待原型明确：** 盒内 Git 身份、配置初始化和 direnv 的本地使用方式；不再把项目 manifest 交主机求值 |
@@ -124,7 +124,7 @@ coding agent 与它运行的任意脚本已经相互隔离。额度 key 的方�
 
 ### 公开贡献 PAT
 
-只向明确需要上游贡献且获准的盒子提供；其他盒子仍只拿各自获准的 App 令牌。沿用
+只向明确需要上游贡献且获准的盒子提供；其他盒子仍只拿各自获准的 App token。沿用
 已接受的 PAT 范围和禁用取用后已交出的 PAT 仍可使用的风险，具体启用清单由人决定。
 
 ### 浏览器登录

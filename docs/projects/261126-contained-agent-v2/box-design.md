@@ -270,7 +270,7 @@ Paseo 的内置浏览器。
 
 - 放在 agent-policy 的 `boxes/<盒子名>.toml`，一个盒子一个文件（11/28）。没有文件的盒子
   只有默认授权。
-- 写的是这个盒子的授权：SSH 目标、GitHub 令牌的范围、设备、网络放行、共享路径等，具体
+- 写的是这个盒子的授权：SSH 目标、GitHub 凭据的范围、设备、网络放行、共享路径等，具体
   的键迁到各节时定。设备只写 `kvm` 这类名字，实际路径由 `box-manager` 在主机上查。暂不做
   共用授权，每个盒子把授权直接写在自己的文件里，真要复用时再加一种共用文件。
 - 它采用声明式配置：写明希望允许哪些访问，由盒子管理服务计算并执行所需调整；
@@ -278,6 +278,8 @@ Paseo 的内置浏览器。
   不在盒子策略里逐盒选择。能加载同一 skill，不代表各盒取得相同的资源权限。
 - 格式是 TOML，用 Python 标准库的 `tomllib` 读。严格校验：未知的键、类型不对都报错。
   校验代码在 pylon，主机上和 CI 里用的是同一份。
+- 首版 GitHub 开发仓库字段、省略行为与盒子策略格式检查接入见
+  [盒子策略首版格式](box-policy-design.md)；当前命令仍拒绝包含 `boxes` 的候选提交。
 - 盒内 agent 不用 clone agent-policy 或直接改策略；需要授权就向 agent-policy 提 issue，
   说明本盒和所需权限，由人在盒外修改策略并批准。
 
@@ -303,7 +305,7 @@ agent-policy 的新提交要过两道检查才在主机上生效。做在 `bin/p
 受管副本须无未提交改动；首次克隆要求变动记录一直查到 `main` 创建时，证据不全就
 删除临时克隆并拒绝。检查与应用使用同一固定提交，
 失败不改已安装文件、链接或 hook，用法与人工恢复边界见 [skills](../../skills.md#来源批准与恢复)。
-盒子策略字段的共享校验器仍待接入；当前只要候选提交存在 `boxes` 路径就拒绝，
+盒子策略格式检查仍待接入；当前只要候选提交存在 `boxes` 路径就拒绝，
 不提前开放未经校验的授权。共用全局策略的盒内分发、定时器、CI 与运行中应用盒子策略也仍待实现。
 
 触发（11/28）：每台主机上一个 Shepherd 定时器，每分钟用 `git ls-remote` 查一次 `main` 的
@@ -345,7 +347,7 @@ agent-policy 里另有一个 CI workflow：checkout 公开的 pylon，跑同一�
 
 - pylon 要先支持新的键，策略才能用；CI 用 pylon `main` 上的版本，主机上用本机装的那份。
 - [skills](../../skills.md)与 [boxes](../../boxes.md)均为 operate（能管），维护分工与
-  影响范围已登记；共享格式校验器保持一份，skills 可独立调用，boxes 读取策略时再次
+  影响范围已登记；盒子策略格式检查共用一份实现，skills 可独立调用，boxes 读取策略时再次
   校验，并按配置执行挂载、网络、设备与凭据授权；每次领取凭据时重新检查当前授权。
   来源批准代码归 skills，当前不依赖盒子管理服务。
 - agent 暂无 Workflows 写权限，不能发布新的 CI workflow 内容；仍能修改校验代码和被 CI
@@ -378,8 +380,8 @@ agent-policy 里另有一个 CI workflow：checkout 公开的 pylon，跑同一�
     `open_tree(OPEN_TREE_CLONE | AT_RECURSIVE)` 克隆主机目录，再进盒子的 user 和 mount
     namespace，`move_mount` 挂到目标路径；撤销用 `umount2(MNT_DETACH)`。
   - 网络：进盒子的 netns 改 nftables。
-  - 凭据：走 socket，处理新请求时查当前策略，无须等待管理服务调整运行状态。已经交给盒子的 GitHub 安装令牌
-    最多继续有效一小时，见“agent 的 GitHub 身份”。
+  - 凭据：走 socket，处理新请求时查当前策略，无须等待管理服务调整运行状态。GitHub 已发给
+    盒子的 installation access token（下文简称 App token）最多继续有效一小时，见“agent 的 GitHub 身份”。
 - 撤销（11/28）：卸载、删规则立刻做，但已经打开的文件描述符收不回。`box-manager` 报告哪个
   盒子撤了什么、要彻底收回得重建盒子；重不重建、什么时候重建，由人定。
 - 要 root 的操作（sudo、部署）不归 `box-manager`，走[目标机 sudo 与审批后端](#审批通道和-sudo)。
@@ -535,12 +537,12 @@ diff。测试主机 daemon 开了 relay，但记录没有确认 app 实际经 re
 
 ## agent 的 GitHub 身份
 
-自己的个人和组织仓库用 GitHub App 的安装令牌，私钥留在宿主上，盒子只拿一小时过期的
-令牌；公开上游贡献用独立机器账号和公开仓库范围的 PAT（11/30）。v1 的凭据不改；这套
+自己的个人和组织仓库用 App token，私钥留在宿主上，盒子只拿一小时有效的
+App token；公开上游贡献用独立机器账号和公开仓库范围的 PAT（11/30）。v1 的凭据不改；这套
 身份和盒子策略的生效前检查一起在 v2 做。
 
 为什么：v1 的 agent 用人的 token，GitHub 上的操作者也是人，无法据此区分人合并的 PR
-和 agent 自己推的提交。安装令牌的 API 操作记在 App 身上，人的批准才能由“生效前检查”
+和 agent 自己推的提交。App token 的 API 操作记在 App 身上，人的批准才能由“生效前检查”
 核实。这个区别来自请求使用的凭据，不来自 git commit 的 author 或 committer；后两者
 可以由 agent 自己填写。[GitHub 的安装身份说明][github-installation-auth]确认操作归属 App。
 
@@ -553,17 +555,17 @@ diff。测试主机 daemon 开了 relay，但记录没有确认 app 实际经 re
   申请授权另需 Issues 写权限（12/01）。不给 Workflows，暂不支持 CI 编辑；遇到实际需求
   再讨论，不自动扩权。不给 Administration，不让 App 修改仓库设置或分支规则。权限的
   含义见 [GitHub 权限文档][github-app-permissions]。
-- 每盒列出能拿令牌的仓库，运行中新增私有仓库或写权限走盒子策略 PR（11/30），和其他
+- 每盒列出能领取 App token 的仓库，运行中新增私有仓库或写权限走盒子策略 PR（11/30），和其他
   授权用同一个流程。清单写在盒子策略的 `github.repositories`，每项是 `owner/repo` 全名；
-  没有这一项或清单为空，就不签发开发仓库令牌。公开仓库的只读 clone 不需要 GitHub 凭据，盒子
+  没有这一项或清单为空，就不签发用于开发仓库的 App token。公开仓库的只读 clone 不需要 GitHub 凭据，盒子
   已放行公网，不用为此申请授权。
 - 每个盒子都要能向 agent-policy 提授权申请 issue，无须先取得该仓库的代码读取或写入
-  权限。主机为这个用途单独签发限定该仓库、只含 Issues 权限的安装令牌，不混进开发仓库的
-  代码令牌，也不给 Contents 或 Pull requests 权限。此用途与 `github.repositories` 的开发
+  权限。主机为这个用途单独签发限定该仓库、只含 Issues 权限的 App token，不混进用于开发
+  仓库的 App token，也不给 Contents 或 Pull requests 权限。此用途与 `github.repositories` 的开发
   仓库清单分开，不能因开发清单为空而堵住权限申请。GitHub 的
   [创建 issue 接口][github-issues]要求 Issues 写权限；公开贡献 PAT 不能访问这个私有仓库。
   具体凭据接口在实现时核对，不因此在盒子里 clone agent-policy；主机仍只接受人的批准。
-- 主机特权操作的审批页仓库不向盒子发写令牌（uraj 11/16），见
+- 主机特权操作的审批页仓库不向盒子提供有写权限的 App token（uraj 11/16），见
   [审批通道和 sudo](#审批通道和-sudo)；人的 sudo 与 agent 共用审批后端。
 
 人的其他组织里的私有仓库，沿用同一条 App 授权路径：
@@ -577,30 +579,30 @@ diff。测试主机 daemon 开了 relay，但记录没有确认 app 实际经 re
    前者称为 public App；它允许别人安装这个 App，不会使已授权的私有仓库公开，也不要求
    上架 Marketplace。见 [App 的安装范围][github-own-app]和[可见性说明][github-app-visibility]。
 3. 把 `组织名/仓库名` 加入对应盒子策略的 `github.repositories`，经人的策略 PR 批准后
-   才给该盒子签发令牌。组织里安装 App 不会自动授权所有盒子。
+   才给该盒子签发 App token。组织里安装 App 不会自动授权所有盒子。
 
 不同个人账号和组织的安装各有 installation ID。宿主根据目标仓库找到对应安装，并按当前
-盒子策略缩小仓库范围；跨组织不能把一枚安装令牌当成通用令牌。Git credential helper 和
-gh 的取凭据逻辑须按目标仓库选择安装，见 [令牌签发说明][github-installation-token]。
+盒子策略缩小仓库范围；跨组织不能把一枚 App token 当成通用凭据。Git credential helper 和
+gh 的取凭据逻辑须按目标仓库选择安装，见 [App token 签发说明][github-installation-token]。
 
-### 宿主怎样给盒子令牌
+### 宿主怎样提供 App token
 
-沿用 uraj 11/16 的做法，由 `box-manager` 持有宿主上的 App 私钥，向 GitHub 换安装令牌，
+沿用 uraj 11/16 的做法，由 `box-manager` 持有宿主上的 App 私钥，向 GitHub 换 App token，
 经每盒独立的凭据 socket 交给盒子。私钥由宿主的 SOPS 秘密管理提供，不挂进盒子。请求来源由
 挂给哪个盒子的 socket 决定，不信请求里自报的盒子名。
 
-开发仓库令牌每次签发都读当前生效的盒子策略，显式指定仓库和权限；没有授权或清单为空
+用于开发仓库的 App token 每次签发都读当前生效的盒子策略，显式指定仓库和权限；没有授权或清单为空
 就拒绝。申请权限的 issue 用途按上面的独立范围签发；两种用途都不省略参数来退回整个
-安装的范围。GitHub 允许签发时缩小安装令牌的仓库和权限，不能扩大到
-App 没有的范围，令牌一小时后过期，见 [GitHub 的签发说明][github-installation-token]。
+安装的范围。GitHub 允许签发时缩小 App token 的仓库和权限，不能扩大到
+App 没有的范围，App token 一小时后过期，见 [GitHub 的签发说明][github-installation-token]。
 
-盒子里的 Git credential helper 和 gh 调用凭据 socket 取令牌，过期后重新取，不把令牌写进
+盒子里的 Git credential helper 和 gh 调用凭据 socket 取 App token，过期后重新取，不把 App token 写进
 远端 URL 或持久配置。具体怎样给 gh 续签，在第 3 步实测；不能靠启动时设一次环境变量，
 那样一小时后就失效了。
 
-撤销只停止签发和续签，已经交给盒子的令牌最多继续有效一小时（11/30）。运行中的策略
-缩小后，新签发的令牌按新范围给；旧令牌等它自行过期。选择这个方案是因为实现简单，
-不用在宿主上持久保存每枚令牌并管理主动吊销。代价是旧令牌在到期前仍可使用，不能承诺立即收回。
+撤销只停止签发和续签，已经交给盒子的 App token 最多继续有效一小时（11/30）。运行中的策略
+缩小后，新签发的 App token 按新范围给；旧 App token 等它自行过期。选择这个方案是因为实现简单，
+不用在宿主上持久保存每枚 App token 并管理主动吊销。代价是旧 App token 在到期前仍可使用，不能承诺立即收回。
 GitHub 虽有 [主动吊销接口][github-revoke-token]，本方案暂不使用。
 
 ### main 和 Actions secrets
@@ -622,7 +624,7 @@ Contents 写权限又允许调用[合并接口][github-merge-pr]。
 可满足批准的所有者，也不能只加文件而不开必审规则。见 [代码所有者说明][github-codeowners]。
 
 免费账号的私有仓库用不了 ruleset（[套餐限制][github-rulesets]）。这些仓库里“agent 不推
-main、不合 PR”仍是行为规则，安装令牌在技术上有写权限；agent-policy 靠主机上的 activity
+main、不合 PR”仍是行为规则，App token 在技术上有写权限；agent-policy 靠主机上的 activity
 检查拒绝 App 造成的变动，已经在“盒子策略”一节定下。这只能防止策略生效，不能阻止
 GitHub 上的分支被改，也不能保护其他仓库的 `main`。
 
@@ -654,13 +656,13 @@ environment secrets；Pro 的私有仓库能限部署分支，但 required revie
 
 ### 给别人的仓库贡献
 
-安装令牌只覆盖 App 已获授权的仓库，不能当成旧 `world` 档那样通用的用户凭据。GitHub 的
-[fork 接口][github-forks]支持安装令牌，但要求 App 在来源账号有源仓库权限，在目标账号
+App token 只覆盖 App 已获授权的仓库，不能当成旧 `world` 档那样通用的用户凭据。GitHub 的
+[fork 接口][github-forks]支持 App token，但要求 App 在来源账号有源仓库权限，在目标账号
 能访问全部仓库；不能据此认为它能任意 fork 上游项目。
 
 公开贡献用专用机器账号，自动 fork、开 issue、提 PR（11/30）。开 issue 不需要先 fork，
 [issue 接口][github-issues]允许有读取权限的用户创建 issue，但凭据仍须能在该仓库操作，
-给安装令牌加 Issues 权限不能扩大安装范围。
+给 App token 加 Issues 权限不能扩大安装范围。
 
 自己的仓库继续用 App；对外贡献的机器账号只给 `public_repo` scope 的 classic PAT，
 不给 `repo` 或 `workflow`，不给账号人的仓库写权限。GitHub 的 [scope 说明][github-scopes]
@@ -671,7 +673,7 @@ environment secrets；Pro 的私有仓库能限部署分支，但 required revie
 这条路径使用普通用户身份，agent 可通过常规 Git 和 gh 完成公开项目的 fork、推分支、提
 PR、开 issue，无需每次由人 fork。只把人的 token 缩到 `public_repo` 仍会覆盖人有写权限的
 公开仓库，并把操作记在人身上；独立账号才把这部分身份和人的批准分开。成本是人一次性
-创建账号和 PAT，并管理到期、撤销；PAT 没有安装令牌的每盒仓库限制和一小时自动过期，
+创建账号和 PAT，并管理到期、撤销；PAT 没有 App token 的每盒仓库限制和一小时自动过期，
 仍可在任意公开项目发言，不能直接套用 App 的授权承诺。
 
 PAT 留在宿主，只给获准使用公开贡献身份的盒子取用，哪些盒子获准在第 2 步的边界清单中
@@ -686,7 +688,7 @@ PAT 留在宿主，只给获准使用公开贡献身份的盒子取用，哪些�
 
 11/30 人提出收紧大多数盒子的代码写权限：先把分支推到本地，再由一个相对特权的角色
 发布远端分支和 PR。同时明确保留普通盒子只读访问其他 GitLab 仓库、自主开 issue 的
-能力。下面是设计候选，还没有取代上面每盒取得 App 写令牌和公开贡献 PAT 的方案。
+能力。下面是设计候选，还没有取代上面每盒取得有写权限的 App token 和公开贡献 PAT 的方案。
 
 以后若采用这个候选，可让这个角色使用代码发布服务，写凭据只交给程序；即使由 agent
 协调发布，agent 也只调用受限接口。把同一枚宽权限令牌转交另一个可执行任意命令的
@@ -713,7 +715,7 @@ GitLab 的具体只读与 issue 授权，按目标实例的版本和能力选择
 
 这两条都不需要人先 fork 才能开 issue。新增私有仓库的读取或 issue 授权仍走策略 PR；
 公开仓库只读 clone 不增加审批。令牌期限和撤销按实际 GitLab 凭据设计，不能套用 GitHub
-安装令牌的一小时约定。
+App token 的一小时约定。
 
 本地接收仓库由独立服务拥有，只向盒子开放 Git 协议，不把仓库目录可写挂进盒子。Git
 接收时会执行服务端 hooks（[git-receive-pack][git-receive-pack]）；若盒子能改仓库配置或
@@ -738,13 +740,13 @@ hooks，发布进程就可能执行盒子写入的命令。接收进程与持有
 - 用真实 App 跑 HTTPS clone、fetch、push、gh 提 PR、读 CI 和审查；按实际 API 核对是否
   还缺读取权限，再由人定。其他私有仓库的 issue、Actions 日志等不能假定已有权限。
 - 在盒子没有 agent-policy clone、开发仓库授权清单为空时，仍能提交权限申请 issue；
-  该用途的令牌不能 clone、push 或提策略 PR。issue 提交或关闭不改变授权；人在盒外批准
+  该用途的 App token 不能 clone、push 或提策略 PR。issue 提交或关闭不改变授权；人在盒外批准
   策略 PR 后，主机才校验并生效。
 - 同盒内访问个人账号和不同组织的已授权仓库，按目标选择正确安装，只能取得相应安装中
-  盒子策略已授权的仓库令牌。新 session 沿用盒子授权，不能要求人逐 session 配置。
-- 连续工作超过一小时，Git 和 gh 能续取令牌；同盒不同 session 都可用，其他盒子的 socket
-  和仓库令牌拿不到。
-- 开发仓库未授权或清单为空时拒绝签发代码令牌；缩小策略后新的令牌范围正确，旧令牌过期后不能再用，
+  盒子策略已授权仓库的 App token。新 session 沿用盒子授权，不能要求人逐 session 配置。
+- 连续工作超过一小时，Git 和 gh 能续取 App token；同盒不同 session 都可用，其他盒子的 socket
+  和获准仓库的 App token 拿不到。
+- 开发仓库未授权或清单为空时拒绝签发用于开发仓库的 App token；缩小策略后新 App token 的范围正确，旧 App token 过期后不能再用，
   也不能按旧范围续签。
 - App 改 `main` 的 activity 操作者和“生效前检查”的拒绝；有 ruleset 的仓库另测推分支、
   提 PR 可用，以及直推 `main`、缺少规则要求的批准时合并被拒绝。普通批准数不代表人的
@@ -825,7 +827,7 @@ SSH 登录本身不授予 root，sudo 继续检查目标机器的规则和操作
 请求放在静态页 URL 的 fragment 中；页面展示内容，以原始请求字节的 SHA-256 作
 WebAuthn challenge，通过通知回复通道返回签名。验签按 [W3C 步骤][webauthn-verification]
 检查 credential、challenge、origin、RP ID 和用户在场、用户验证条件。审批页、登记公钥
-及信任配置由盒外管理，不给盒子审批页仓库的写令牌。页面显示与实际签名内容必须一致。
+及信任配置由盒外管理，不给盒子审批页仓库有写权限的 App token。页面显示与实际签名内容必须一致。
 
 fragment 不随页面 HTTP 请求送到托管方，但页面脚本和承载链接的通知中转仍可读取；
 它不是保密机制，见 [RFC 3986][uri-fragment]。沿用 uraj 11/16–11/17 的决定：请求内容
