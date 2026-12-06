@@ -77,6 +77,8 @@ Guix 的既有术语可直接用英文原名，如 profile、generation、GC roo
 | 盒内家目录（box home directory） | 盒子独立保存的用户主目录；沿用宿主的路径，内容由本盒数据和获准挂载组成，配置、登录和会话跨重建保留 |
 | 路线 C（route C） | 每个盒子跑自己的 Paseo daemon，主机 daemon 用 Paseo 自带的 connected hosts 连各盒子，app 只和主机 daemon 配对 |
 | 盒子管理服务（box manager） | 主机上用户级的服务，起停盒子，在运行中给盒子加、撤授权（挂载、网络规则、设备、凭据） |
+| 回环地址（loopback address） | 用于连接自身网络环境内服务的本机地址，如 `127.0.0.1`；本项目中宿主和盒子有各自的网络环境，盒内的 `127.0.0.1` 指盒子自身 |
+| 服务器公钥记录（known_hosts） | SSH 客户端保存的目标服务器公钥记录，用于核对所连接的服务器身份；正式目标的公钥或指纹先由人核对，再提供给盒子 |
 | 审批通道（approval channel） | 人在盒外查看请求并批准或拒绝的通道；手机批准用 passkey 签名绑定请求内容，通知本身不算批准 |
 | store 产物（store artifact） | Guix 构建或导入到 `/gnu/store` 的对象，以固定路径标识；任务产物可提供执行入口并引用所需软件依赖 |
 | 派生（derivation） | Guix 的构建描述，以 `.drv` store 文件记录构建器、输入和输出等信息；派生身份相同不等于已经检查产物逐字节可复现 |
@@ -97,7 +99,7 @@ Guix 的既有术语可直接用英文原名，如 profile、generation、GC roo
 | 个人访问令牌（personal access token，PAT） | 与 GitHub 用户账号绑定的凭据，操作记在该用户身上；classic 按 scope 限权，fine-grained 按仓库和具体权限限权 |
 | 机器账号（machine account） | 专供自动化使用的普通 GitHub 用户账号；与 GitHub App 的 Bot 身份不同 |
 | 代码所有者（code owner） | GitHub 的 CODEOWNERS 文件为路径指定的审阅用户或团队；开启必审规则后，匹配路径的改动须获其中一个所有者批准 |
-| 代码托管平台（forge） | 托管 Git 仓库，并提供 issue、PR、账号权限等协作功能的平台，如 GitHub、GitLab、Forgejo |
+| 代码托管平台（forge） | 托管 Git 仓库，并提供 issue、PR、账号权限等协作功能的平台，如 GitHub、GitLab、Forgejo；选择凭据时，平台的域名（如 `github.com`）标识要访问的代码托管服务 |
 | 本地接收仓库（local receiving repository） | 接收盒子所推分支的本地 Git 仓库，由独立服务管理；盒子不能直接改它的配置、hooks 或其他盒子的引用 |
 | 代码发布服务（code publishing service） | 持有远端代码写凭据，按策略把本地指定提交推到远端工作分支并创建或更新 PR 的受限程序 |
 
