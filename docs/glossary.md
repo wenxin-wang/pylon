@@ -4,7 +4,7 @@
 
 一个东西只有一个名字，一个名字只指一个东西。新词先在这里登记再用；
 编号前必须带语义名。中文文档用中文名，英文文档用英文名，二者都登记。
-代码标识符跟着术语走。
+Guix 的既有术语可直接用英文原名，如 profile、generation、GC root。代码标识符跟着术语走。
 
 ## 工作方式
 
@@ -103,7 +103,8 @@
 
 | 术语 | 含义 |
 |---|---|
-| Guix profile（profile） | 一组 Guix 软件包组成的环境，有独立的代际和回滚入口；提供软件和搜索路径，本身不启动服务，也不提供进程或权限隔离 |
+| Guix profile（profile） | 一组 Guix 软件包组成的环境，有独立的 generation 和回滚入口；提供软件和搜索路径，本身不启动服务，也不提供进程或权限隔离 |
+| generation（代际） | Guix 为 profile 或 Guix Home 保存的一次版本；当前选中的 generation 与运行进程实际使用的 generation 可以不同，切换时须分别核对；应用数据另行保留 |
 | Guix Home | 声明和部署一个用户的软件 profile、环境变量、配置文件和用户服务的 Guix 工具；可以独立部署，也可以嵌入 Guix System |
 | 环境组合（environment composition） | 用 Guix profile、程序启动入口和宿主配置组合出可运行的环境；profile 可以由 Guix Home 管理或单独安装，按实际更新范围划分部署单位 |
 

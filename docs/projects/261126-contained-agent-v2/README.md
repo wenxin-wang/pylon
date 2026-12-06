@@ -100,8 +100,8 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   B：等 v2 可用后按实测边界补充。建议 B，现阶段由本项目保存设计，不改变现有工作方式。
 - **盒子环境的接入细节。** 每盒持久 HOME、共用全局 agent 策略和先验证专用 SSH agent
   的方向已定，见[已定处理方式](box-boundary-design.md#已定的处理方式)。具体磁盘路径、
-  共用全局 agent 策略的正式分发、SSH 身份和信任刷新在接入时明确；配置所有者、Git/gh 取凭据及失败
-  处理的建议见[正式接入提议](home-init-design.md#正式接入提议)，其中新增方案仍待确认。
+  共用全局 agent 策略的正式分发、SSH 身份和信任刷新在接入时明确；谁负责更新配置、
+  Git/gh 取凭据及失败处理的建议见[正式接入提议](home-init-design.md#正式接入提议)，其中新增方案仍待确认。
   [盒内添加 skill 与临时软件](home-init-design.md#盒内添加-skill-与临时软件)保留可写
   安装位置；不同仓库的凭据由宿主按远端与用途映射，再受本盒授权限制。
   [固定清单快照原型](home-init-design.md#固定清单快照原型)供验证内容更新与本盒安装，
@@ -170,8 +170,12 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
 
 ## 决定
 
+- 12/06：文件准备、读取和更新按具体动作说明，配置明确谁负责更新；Guix 既有术语可直接
+  使用 profile、generation、GC root。用词见[术语表](../../glossary.md)，配置与文件更新见
+  [家目录初始化](home-init-design.md#谁负责更新配置)，服务使用的 generation 见
+  [环境组合约定](../../resources/guix-environment-composition.md#更新回滚与回收)。
 - 12/05：所有盒子共用相同的已批准全局偏好和 skills，盒子策略只区分资源权限；
-  不设每盒导出清单、默认清单继承或每盒覆盖。共用内容与原型边界见
+  不设每盒文件选择清单、默认清单继承或每盒覆盖。共用内容与原型边界见
   [agent 策略怎样提供](home-init-design.md#agent-策略怎样提供)，权限执行采用
   [声明式配置](box-design.md#盒子策略)。
 - 12/05：整体目录布局称盒内文件树，HOME 称盒内家目录；来源仓库的检查明确写出宿主
@@ -310,11 +314,11 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
 - [同盒多仓库主机实测](home-layout-host-measure-20261204.md)：sketchpad 与 pylon 两仓库
   沿用宿主路径、修改跨重建和宿主来源独立等 59 项离线检查及清理；链接 namespace 记录。
 - [家目录初始化主机实测](home-init-host-measure-20261204.md)：此前单仓库版本在
-  rootless Podman 下的离线 agent 策略导出、真实 Codex 发现与合成认证跨重建检查；链接先前
-  namespace 与 TUI 登录界面记录。
+  rootless Podman 下的检查覆盖盒子使用的 agent 策略文件准备、真实 Codex 发现与合成认证
+  跨重建保留；链接先前 namespace 与 TUI 登录界面记录。
 - [专用 SSH agent 实测](ssh-agent-measure-20261203.md)：临时密钥下的身份选择、刷新
   失败、到期和 socket 重建；真实盒子与目标机接入另验。
-- [SSH 密钥增量更新实测](ssh-agent-incremental-measure-20261203.md)：只增删宿主投放的
+- [SSH 密钥增量更新实测](ssh-agent-incremental-measure-20261203.md)：只增删宿主提供的
   key，保留自加 key，以及失败和中断重试的处理。
 - [Codex 跨重建主机实测](codex-home-host-measure-20261203.md)：rootless Podman 下真实
   客户端的配置、信任、session 与索引上下文；链接先前 namespace 实测，模型端使用本地
