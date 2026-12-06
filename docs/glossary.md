@@ -91,6 +91,8 @@ Guix 的既有术语可直接用英文原名，如 profile、generation、GC roo
 | 生效前检查（pre-apply check） | 来源仓库的新提交在宿主上生效前的两道检查：来源更新由获准账号操作，盒子策略格式有效；实际操作者检查不等同于核验 PR 审阅 |
 | 共享路径（shared path） | 不进盒子的仓库副本、直接从主机挂进盒子同一路径的目录，是盒子策略里的一类授权 |
 | 构建缓存（build cache） | 构建工具保存的中间或最终产物，供后续构建复用，减少重复计算 |
+| SHA-256 | 根据内容计算固定长度值的哈希算法；文档记录文件内容的 SHA-256 值，用于核对内容是否相同 |
+| 测试凭据（test credential） | 测试程序生成、仅由本地测试服务认可的凭据，没有真实 GitHub 权限 |
 | 安装令牌（installation access token） | GitHub 为 App 的某次安装签发的短期凭据，操作记在 App 身上；仓库和权限不能超出该次安装的授权 |
 | 个人访问令牌（personal access token，PAT） | 与 GitHub 用户账号绑定的凭据，操作记在该用户身上；classic 按 scope 限权，fine-grained 按仓库和具体权限限权 |
 | 机器账号（machine account） | 专供自动化使用的普通 GitHub 用户账号；与 GitHub App 的 Bot 身份不同 |

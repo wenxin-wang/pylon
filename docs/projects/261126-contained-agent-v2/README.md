@@ -170,6 +170,11 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
 
 ## 决定
 
+- 12/06：权限执行、检查时机和更新锁的作用按具体动作说明；文件核对用 SHA-256 值，
+  凭据测试写明测试凭据没有真实 GitHub 权限，服务按用途称接口或地址。取凭据失败就报告并停止本次请求，
+  不自动换用其他身份，不自动重试可能已经成功的写操作；撤销与清理分别列明仍有效的
+  token、仍打开的文件、尚未结束的会话和未删除的文件，见[维护标准](../../boxes.md)与
+  [凭据验证范围](box-maintenance-design.md#已定的凭据实现范围)。
 - 12/06：文件准备、读取和更新按具体动作说明，配置明确谁负责更新；Guix 既有术语可直接
   使用 profile、generation、GC root。用词见[术语表](../../glossary.md)，配置与文件更新见
   [家目录初始化](home-init-design.md#谁负责更新配置)，服务使用的 generation 见
@@ -184,7 +189,7 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
 - 12/05：维护责任按 [boxes](../../boxes.md)与 [skills](../../skills.md)分工，均为 operate；
   标准与影响范围在领域入口维护，接入边界见[维护责任](box-maintenance-design.md)。
 - 12/05：GitHub 凭据由调用方明确指定仓库与用途，宿主检查当前授权并自动领取、续期，
-  入口调用原生 gh，不解析 gh 子命令；先用合成凭据验证，见
+  入口调用原生 gh，不解析 gh 子命令；先用测试凭据验证，见
   [显式目标取凭据原型](home-init-design.md#显式目标取凭据原型)。
 - 12/04：采用 agent 策略（agent policy）与 agent 策略快照（agent policy snapshot）的命名，
   具体文件版本与兼容边界见[家目录初始化](home-init-design.md#agent-策略怎样提供)。
@@ -206,7 +211,7 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
 - 12/03：可供其他服务复用的环境组合另由
   [guix-profile-composition](../../archive/projects/261203-guix-profile-composition/README.md)项目先验证；
   裸运行首例不改变本项目已定的主机 daemon 和盒子边界。
-- 12/01：删除盒子后，第一版在 Paseo app 手动清理残留连接，验证可行后再考虑自动化。
+- 12/01：删除盒子后，第一版在 Paseo app 手动清理已删除盒子的连接记录，验证可行后再考虑自动化。
   桌面和手机的清理入口尚未实测，见[删除后的 app 记录](box-design.md#删除后的-app-记录)。
 - 12/01：先接受现有 GitHub 方案的残余权限风险，沿用 App 和公开贡献机器账号，保留已定
   的人工必审及禁写 CI；集中代码发布、分支部署和平台迁移以后再讨论。接受风险不改变
@@ -225,7 +230,7 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   只指定人或纯人工团队，新提交改变 diff 时取消旧批准，逐仓库配置并验收。见
   [box-design 的“main 和 Actions secrets”](box-design.md#main-和-actions-secrets)。
 - 11/30：App 安装令牌按盒列仓库，新增私有仓库或写权限走盒子策略 PR，公开仓库只读 clone
-  不用申请；撤销只停止签发和续签，接受已有令牌最多残留一小时。公开贡献 PAT 的范围和
+  不用申请；撤销只停止签发和续签，接受已有令牌最多继续有效一小时。公开贡献 PAT 的范围和
   有效期另算，见
   [box-design](box-design.md#agent-的-github-身份)。
 - 11/28：盒子策略放在 agent-policy，一个盒子一个 TOML 文件；新提交在主机上生效前由
@@ -288,10 +293,10 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   已定边界、待定方案及接入验证。
 - [正式接入的维护责任](box-maintenance-design.md)：领域入口、共享实现的接入边界，
   以及显式目标、自动领取与续期、调用原生 gh 的已定凭据范围。
-- [GitHub 凭据实测](github-credentials-measure-20261205.md)：本地签发端点、每盒 socket、
+- [GitHub 凭据实测](github-credentials-measure-20261205.md)：本地测试签发接口、每盒 socket、
   显式目标入口与 Git helper，以及独立 namespace 中的原生客户端和重建检查。
-- [GitHub 凭据主机实测](github-credentials-host-measure-20261205.md)：合成凭据原型的
-  Podman 检查、原生 gh/Git 接线、跨重建保留及清理核对；真实 GitHub 接入另验。
+- [GitHub 凭据主机实测](github-credentials-host-measure-20261205.md)：测试凭据原型的
+  Podman 检查、原生 gh/Git 取用测试凭据、跨重建保留及清理核对；真实 GitHub 接入另验。
 - [家目录初始化](home-init-design.md)：首次配置、agent 策略与凭据清单，临时初始化/进入入口，
   以及真实登录与人的首次信任流程；工作目录在
   [`exp/261126-contained-agent-v2/`](../../../exp/261126-contained-agent-v2/)。
