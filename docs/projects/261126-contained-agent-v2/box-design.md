@@ -585,8 +585,6 @@ App token；公开上游贡献用独立机器账号和公开仓库范围的 PAT�
 盒子策略缩小仓库范围；跨组织不能把一枚 App token 当成通用凭据。Git credential helper 和
 gh 的取凭据逻辑须按目标仓库选择安装，见 [App token 签发说明][github-installation-token]。
 
-<a id="宿主怎样给盒子令牌"></a>
-
 ### 宿主怎样提供 App token
 
 沿用 uraj 11/16 的做法，由 `box-manager` 持有宿主上的 App 私钥，向 GitHub 换 App token，
