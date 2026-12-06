@@ -190,7 +190,7 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   标准与影响范围在领域入口维护，接入边界见[维护责任](box-maintenance-design.md)。
 - 12/05：GitHub 凭据由调用方明确指定仓库与用途，宿主检查当前授权并自动领取、续期，
   入口调用原生 gh，不解析 gh 子命令；先用测试凭据验证，见
-  [显式目标取凭据原型](home-init-design.md#显式目标取凭据原型)。
+  [指定仓库和用途取凭据的原型](home-init-design.md#指定仓库和用途取凭据的原型)。
 - 12/04：采用 agent 策略（agent policy）与 agent 策略快照（agent policy snapshot）的命名，
   具体文件版本与兼容边界见[家目录初始化](home-init-design.md#agent-策略怎样提供)。
 - 12/03：认可[盒子环境的推荐方向](box-boundary-design.md#已定的处理方式)：每盒独立
@@ -277,8 +277,8 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   监听 unix socket，agent 用 CLI 配合 skill，不依赖 Paseo MCP 注入，不启用终端 agent
   hooks。见 [box-design 的“agent 的状态和工具”](box-design.md#agent-的状态和工具)。
 - 12/01：盒子里的服务按需发布，agent 返回宿主电脑和同一局域网手机可直接打开的链接，
-  不用人逐次配转发；保留主机回环入口，局域网以外访问以后再讨论。沿用 pesto／socat
-  路径，见[服务访问设计与验收](box-design.md#访问盒子里的服务)。
+  不用人逐次配转发；保留仅供宿主本机访问的入口，局域网以外访问以后再讨论。
+  沿用 pesto／socat 路径，见[服务访问设计与验收](box-design.md#访问盒子里的服务)。
 
 ## 文档
 
@@ -292,9 +292,9 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
 - [盒子边界清单](box-boundary-design.md)：v1 挂载、HOME、凭据与设备如何对应到 v2，
   已定边界、待定方案及接入验证。
 - [正式接入的维护责任](box-maintenance-design.md)：领域入口、共享实现的接入边界，
-  以及显式目标、自动领取与续期、调用原生 gh 的已定凭据范围。
+  以及调用者指定仓库和用途、自动领取与续期、调用原生 gh 的已定凭据范围。
 - [GitHub 凭据实测](github-credentials-measure-20261205.md)：本地测试签发接口、每盒 socket、
-  显式目标入口与 Git helper，以及独立 namespace 中的原生客户端和重建检查。
+  指定仓库和用途的入口与 Git helper，以及独立 namespace 中的原生客户端和重建检查。
 - [GitHub 凭据主机实测](github-credentials-host-measure-20261205.md)：测试凭据原型的
   Podman 检查、原生 gh/Git 取用测试凭据、跨重建保留及清理核对；真实 GitHub 接入另验。
 - [家目录初始化](home-init-design.md)：首次配置、agent 策略与凭据清单，临时初始化/进入入口，
