@@ -110,8 +110,9 @@ hook 定义改变须重新审阅，见 OpenAI Docs 的 [Hooks](https://learn.cha
 
 agent 策略建议仍走既有来源同步流程：按
 [生效前检查](box-design.md#生效前检查)验证来源提交，再从该提交准备共用的全局偏好
-和全部全局 skills。记录来源提交、文件清单和内容摘要，不带来源 Git 历史；重用现有的
-文件复制与链接检查，补查 skill 正文引用的外部依赖。当前 `pylon-skills` 已接来源批准检查
+和全部全局 skills。记录来源提交、文件清单和文件内容的 SHA-256 值，用于核对内容是否
+相同，不带来源 Git 历史；重用现有的文件复制与链接检查，补查 skill 正文引用的外部依赖。
+当前 `pylon-skills` 已接来源批准检查
 与宿主安装；盒子策略共享校验器、向盒子提供和更新全局策略文件的流程仍未接入，候选提交存在
 `boxes` 路径时一律拒绝，不能把 `update` 成功当作已经完成盒子策略生效或盒内文件更新。
 
@@ -164,7 +165,7 @@ GitHub 上是谁 push、提 PR、review，取决于请求使用的凭据。署�
 
 | 凭据用途 | 提供与续期 | 撤销或失效后的行为 |
 |---|---|---|
-| 自有开发仓库的 GitHub App 令牌 | 宿主保留私钥；每盒 socket 按目标仓库选安装，按当前策略签发短期令牌 | 停止签发与续签；已发令牌最多残留一小时，沿用已定取舍 |
+| 自有开发仓库的 GitHub App 令牌 | 宿主保留私钥；每盒 socket 按目标仓库选安装，按当前策略签发短期令牌 | 停止签发与续签；已发令牌最多继续有效一小时，沿用已定取舍 |
 | 权限申请 issue | 同一宿主服务单独提供仅限策略仓库、Issues 写权限的令牌 | 开发仓库清单为空仍可申请；不能取得代码或策略 PR 权限，issue 关闭不代表获准 |
 | 公开上游贡献 PAT | 宿主保管，只向明确获准的盒子提供机器账号凭据 | 禁用取用不会收回已交出的 PAT；到期或在 GitHub 撤销另行管理，不套用 App 的一小时边界 |
 | SSH 登录 | 宿主解锁获准 key，加载到每盒专用 agent；盒内只拿专用 socket 与信任资料 | 宿主只增删自己提供的 key；停止新签名不关闭既有 SSH 会话，也不撤销已取得的 sudo 权限 |
@@ -211,7 +212,8 @@ App 续期由宿主服务完成：Git/gh 下一次调用取用前重新检查授
   其余命令参数原样传递；权限申请走独立用途。
   [gh 环境说明](https://cli.github.com/manual/gh_help_environment)确认环境 token 优先于
   已保存的凭据；这只能解决调用开始时取凭据，不能给运行超过有效期的单次调用自动续签。
-  对这类调用先报告失败，不盲目重放可能已成功的写操作。要支持的 gh 子命令和跨仓库
+  对这类调用先报告失败，不自动重试可能已经成功的写操作。例如创建 issue 的请求超时，
+  服务端可能已经创建成功，再提交可能产生重复 issue。要支持的 gh 子命令和跨仓库
   fork/PR 操作需逐项实测，不能仅凭入口启动就承诺全部操作的权限均已满足。
 
 两个客户端共用宿主的授权判断；helper 和 wrapper 只方便取用，不是盒内不可绕过的限制。
@@ -219,7 +221,7 @@ App 续期由宿主服务完成：Git/gh 下一次调用取用前重新检查授
 环境也可读；取用与错误日志只记录用途、范围、到期时间和结果，不记录凭据或完整环境。
 
 SSH 沿用[只增删宿主提供的 key 的规则](box-boundary-design.md#ssh-凭据)，接入实验先用临时加密 key 和
-测试 SSH 端点验证解锁、目标约束与 socket 重建，再选真实目标。主机密钥指纹须经人
+测试 SSH 服务验证解锁、目标约束与 socket 重建，再选真实目标。主机密钥指纹须经人
 核对后提供；未知或变化时报告，不自动接受扫描到的 key。SSH 登录与 sudo 授权分别验收。
 
 OpenAI Docs 的[认证说明](https://learn.chatgpt.com/docs/auth)列出文件存储和正常使用时
@@ -233,7 +235,8 @@ OpenAI Docs 的[认证说明](https://learn.chatgpt.com/docs/auth)列出文件�
 策略来源与生效前检查归 [skills](../../skills.md)。
 宿主侧 [`github_credentials.py`](../../../exp/261126-contained-agent-v2/github_credentials.py)
 接受调用者提供的已生效策略加载函数和 token 签发函数，不读取真实宿主凭据，也不实现
-来源批准检查、JWT 签名或 App 安装发现。实验使用合成策略和本地 HTTP 签发端点。
+来源批准检查、JWT 签名或 App 安装发现。实验使用测试策略与本地 HTTP 测试签发接口；
+接口返回的测试凭据没有真实 GitHub 权限。
 它不意味着真实 GitHub 凭据服务已经可部署。
 
 每盒独立 socket 由宿主指定身份，只将本盒 socket 的父目录只读挂到
@@ -246,10 +249,10 @@ OpenAI Docs 的[认证说明](https://learn.chatgpt.com/docs/auth)列出文件�
 权限，申请 issue 只允许 Issues 写权限。当前实验不提供公开贡献 PAT 或 SSH token。
 
 宿主缓存只在进程内保存，以盒子、仓库、用途、来源和权限作为身份；每次命中前仍查
-授权。离到期不足五分钟时重新签发，同步请求串行，避免并发重复签发。签发返回后
-再核对授权是否已变；失败不回退旧 token 或其他来源。重启宿主服务会丢掉缓存，
+授权。离到期不足五分钟时重新签发，同一时间只处理一个请求，避免并发重复签发。签发返回后
+再核对授权是否已变；失败就报告并停止，不改用旧 token 或其他凭据来源。重启宿主服务会丢掉缓存，
 后续请求重新签发；签发函数返回的非法 token 或过短期限会拒绝。
-缓存失效不主动吊销旧 token，沿用旧令牌最多残留一小时的取舍。
+缓存失效不主动吊销旧 token，沿用旧令牌最多继续有效一小时的取舍。
 
 盒内入口 [`github_credential_client.py`](../../../exp/261126-contained-agent-v2/github_credential_client.py)
 用法如下。`SOCKET` 须是上述实验服务已提供的本盒接口，示例不是生产服务启动命令：
@@ -262,7 +265,7 @@ python3 exp/261126-contained-agent-v2/github_credential_client.py \
 
 入口替换继承的 GitHub token 环境变量，设置 `GH_TOKEN`、`GH_HOST=github.com`、
 `GH_REPO=github.com/owner/repo`，然后直接 `exec` 原生程序；标准输入、
-退出状态与信号照常传递，不经 shell 拼接，不自动重放命令。`GH_REPO` 提供默认目标，
+退出状态与信号照常传递，不经 shell 拼接，命令失败后不自动重试。`GH_REPO` 提供默认目标，
 原生 gh 显式参数仍可能选择另一个仓库；入口不检查或改写这些参数，也不阻止子进程
 直接使用 token。真正的访问范围由 token 决定。跨安装不能用一枚 token 完成全部操作，
 需分别选择目标并执行；公开贡献的跨仓库操作仍另验。
@@ -281,7 +284,7 @@ git -c credential.helper= -c credential.useHttpPath=true \
 helper 只处理 Git 传入的 HTTPS `github.com` 和完整仓库路径。`get` 返回短期凭据及
 到期时间；`store` 不保存 token；`erase` 只清掉该盒该目标的宿主缓存。缺路径或被拒时
 返回 `quit=true`，停止继续取其他凭据；已有其他 helper 要先清空。它不为失败的 Git
-操作自动换身份或主动重放写操作。
+操作自动换身份或重新执行写操作。
 
 这条流程沿用已有持续有效到撤销的仓库授权，不增加“两天到期”的盒子策略字段。
 单枚 App token 的一小时由 GitHub 规定，自动领取处理其续期，不要求人逐小时批准。
@@ -295,8 +298,9 @@ helper 只处理 Git 传入的 HTTPS `github.com` 和完整仓库路径。`get` 
 
 ### 验证顺序与共享缓存首例
 
-建议分两段取证：先用合成凭据、本地端点与独立测试 HOME 验证失败行为，再选真实
-GitHub 安装、SSH 目标与登录会话验证。原始报告留在 git 外，公开记录只保留可复用结论。
+建议分两段取证：先用没有真实 GitHub 权限的测试凭据、本地测试签发接口与独立测试
+HOME 验证失败行为，再选真实 GitHub 安装、SSH 目标与登录会话验证。原始报告留在 git 外，
+公开记录只保留可复用结论。
 以下保留完整验证范围，已有证据与未覆盖部分以 [TODO](TODO.md) 为准；
 它不替代项目近期验收范围的确认。
 
@@ -307,7 +311,7 @@ GitHub 安装、SSH 目标与登录会话验证。原始报告留在 git 外，�
 | 本盒安装 skill 与软件 | 盒内新增 skill 并调用依赖程序，记录安装后刷新或重启要求；宿主更新不覆盖本地目录，同名冲突报告；重建后保留，另一盒不可见；临时 binary 的执行与卸载另验 |
 | Git 与 gh 选凭据 | 两个账号/安装及不同来源按仓库取正确身份，helper 与 gh 一致；区分上游 fetch 与 fork push；未知仓库、来源歧义、自报其他盒子、空授权均拒绝；写操作不因重试重复发生 |
 | 权限申请用途 | 没有开发仓库授权仍能提 issue，代码读取、push 和策略 PR 被拒；人的策略批准通过检查后才启用新增范围 |
-| 到期、撤销与断网 | 本地模拟到期和重试，真实 App 令牌到期后重新取用；撤销后的新请求拒绝，旧令牌的残留另记；不静默回退到其他身份 |
+| 到期、撤销与断网 | 本地模拟到期和重试，真实 App 令牌到期后重新取用；撤销后的新请求拒绝，仍有效的旧令牌另记；取凭据失败就报告并停止，不自动换用其他身份 |
 | SSH 与 Codex | 临时加密 key 的解锁失败、按授权增删宿主 key 并保留盒内自加 key、socket 重建；真实目标认证另验；Codex 用真实刷新事件加成功模型请求证明续期 |
 | 持久状态与范围 | 两 session 共用本盒 HOME，worktree 分开；重建保留配置、数据库和 profile，停止与清理不改宿主来源或其他盒子状态 |
 
@@ -381,7 +385,7 @@ python3 exp/261126-contained-agent-v2/home_init.py \
 两个来源路径都须事先存在，示例的 revision 是调用者提供的标识，不是批准检查。
 每次更新须给出全部相同名称的 skills，偏好文件的有无也不变。增删偏好或 skill 会报错，
 不能用此入口宣称已经撤权。版本位于 `STATE/agent-policy/versions/<快照版本>`，
-`manifest.json` 保存 revision、文件摘要、权限和链接目标；检查复制后的内部链接可达，
+`manifest.json` 保存 revision、文件内容的 SHA-256 值、权限和链接目标；检查复制后的内部链接可达，
 暂存目录在挂载父目录之外，文件准备完整后先移入版本目录，再通过一次改名替换 `current` 链接。
 替换链接这一步是原子的，不保证进程分次读取的文件来自同一版本，也不更新旧 session 已加载的内容。
 清单不证明正文引用的外部文件、binary 已齐全，
@@ -500,7 +504,7 @@ guix shell podman openssh python coreutils git bubblewrap ripgrep findutils -- \
 并只读挂系统 CA bundle，默认 `/etc/ssl/certs/ca-certificates.crt`；该路径不存在或需要
 专用 CA 时显式加 `--ca-bundle FILE`。这条临时路径还没有 v2 的目的地址限制，不是完整盒子边界。
 真实登录和 TUI 的主机 Podman 证据见 [TODO](TODO.md)。独立网络检查入口已通过
-认证与模型端点的[主机 pasta 实测](first-use-followup-host-measure-20261204.md#主机运行与清理)。
+认证与模型服务地址的[主机 pasta 实测](first-use-followup-host-measure-20261204.md#主机运行与清理)。
 
 ## 登录前的网络检查
 
@@ -528,12 +532,12 @@ DNS/TLS 成功只说明该主机的连接与证书检查通过；认证和真实
 
 [本地检查记录](network-check-measure-20261204.md)覆盖临时证书的正反例、入口超时清理
 及原有离线回归；[主机实测](first-use-followup-host-measure-20261204.md)另覆盖真实
-认证与模型端点，两次均退出 0、清理通过。
+认证与模型服务地址，两次均退出 0、清理通过。
 
 ## 真实首次使用的下一轮
 
 1. 12/04 人选择本轮先用 ChatGPT 设备码登录。使用默认 provider，不导入宿主认证或
-   网关配置。先按上节检查认证与模型端点的网络；选择其他 provider 时另选非秘密配置，
+   网关配置。先按上节检查认证与模型服务地址的网络；选择其他 provider 时另选非秘密配置，
    使用 OpenAI 认证的 provider 设 `requires_openai_auth = true`。
 2. 人在测试目录对应的盒内登录：在上面的 `enter` 命令中加 `--network`，末尾换成
    `-- login --device-auth`，在浏览器完成设备码确认。按 OpenAI Docs，需要先在 ChatGPT
@@ -574,7 +578,7 @@ pylon 的 hook 审阅和浏览器登录由人操作，不通过配置接口代�
 - [Hooks](https://learn.chatgpt.com/docs/hooks)：项目与精确 hook 定义分别信任，CLI `/hooks`。
 - [Build skills](https://learn.chatgpt.com/docs/build-skills)：用户和仓库目录、链接与变动发现。
 - [Connect to a gateway](https://learn.chatgpt.com/docs/enterprise/connect-to-a-gateway)：
-  ChatGPT 凭据的上游模型端点为 `https://chatgpt.com/backend-api/codex`；端点的 TLS
+  ChatGPT 凭据的上游模型服务地址为 `https://chatgpt.com/backend-api/codex`；该地址的 TLS
   检查不代替真实模型请求。
 - [Git credentials](https://git-scm.com/docs/gitcredentials)：仓库路径匹配与 helper 链。
 - [Git identity configuration](https://git-scm.com/docs/git-config#Documentation/git-config.txt-useruseConfigOnly)：

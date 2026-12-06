@@ -30,6 +30,15 @@ Guix 既有术语可直接用 profile、generation、GC root；分别核对当�
 通过；14 个原有命令和配置代码块逐字比对未变，`git diff --check` 通过。固定清单原型与
 实测记录未改；这些检查只验证文档，不作为正式分发或服务切换的运行证据。
 
+12/06 人确认第三批用词：写清按配置执行哪些授权、何时再次校验格式或检查当前授权，
+以及锁如何避免同时更新。文件内容用 SHA-256 值核对；凭据测试使用没有真实 GitHub
+权限的测试凭据，接口与地址按用途命名，直接说明 Git 和 gh 怎样取得并使用测试凭据。
+取凭据失败就报告并停止本次请求，不自动换用其他身份，不自动重试可能已经成功的写操作；未清理的
+文件、仍有效的 token、仍打开的文件与尚未结束的会话分别说明。领域与设计文档已同步，
+代码、命令示例与已写定的实测记录未改，第 2 步实现继续暂缓。
+9 份 Markdown 文档的 279 个本地链接（其中 121 个指向章节）及 TOML 示例检查通过；
+14 个原有命令和配置代码块逐字比对未变，`git diff --check` 通过。这些检查只验证文档。
+
 12/01 已定[包和用户服务的部署](box-design.md#包和用户服务的部署)：v2 用独立
 Guix profile 和用户 Shepherd 服务运行，不等 uraj 的 system/Home 或其他模块迁移。
 12/05 接收环境组合首例的[验收与交接](../../archive/projects/261203-guix-profile-composition/TODO.md#首例验收汇总)。
@@ -92,7 +101,7 @@ workspace、终端、文件和 diff，创建 agent 尚未验证；正式实现�
    [不用 Paseo 时怎么进盒子](box-design.md#不用-paseo-时怎么进盒子)、
    [审批通道和 sudo](box-design.md#审批通道和-sudo)。
    生命周期的请求与确认摘要仍待定，见 [README 待定](README.md#待定)。
-   app 残留连接已定第一版手动清理，桌面和手机交互留到第 3 步实测。
+   app 仍保存的已删除盒子连接已定第一版手动清理，桌面和手机交互留到第 3 步实测。
    第 1 步接着讨论 [README 待定](README.md#待定)：近期验收范围、生命周期确认摘要和
    请求管理细节；SSH＋sudo 接入和审计存储结合原型细化。正式维护分工已确定，标准与
    影响范围见 [boxes](../../boxes.md)与 [skills](../../skills.md)，均为 operate。
@@ -114,7 +123,7 @@ workspace、终端、文件和 diff，创建 agent 尚未验证；正式实现�
    12/03 人确认先在 [#62](https://github.com/wenxin-wang/pylon/pull/62) 实现增量更新。
    [增量实测](ssh-agent-incremental-measure-20261203.md)的 21 项检查通过，覆盖
    “宿主 A＋agent X → 宿主 B＋agent X”、约束替换、缺文件、加载与撤销失败、中断重试、
-   更新串行及进程重建；原有 13 项行为检查也通过。宿主只管理自己投放的 key，新增失败
+   同一专用 agent 一次只有一个宿主更新程序执行及进程重建；原有 13 项行为检查也通过。宿主只管理自己投放的 key，新增失败
    保留其他有效 key，撤销或管理状态无法核实时停止专用 agent。代码仍在 `exp/`，没有正式
    `box-manager` 或部署。
    12/03 [HOME 与 SSH 挂载实测](home-ssh-box-measure-20261203.md)：最小原型在 bubblewrap
@@ -123,12 +132,12 @@ workspace、终端、文件和 diff，创建 agent 尚未验证；正式实现�
    socket 重建。初始化清单见[边界设计](box-boundary-design.md#最小原型的初始化清单)。
    [#63](https://github.com/wenxin-wang/pylon/pull/63) 的[最终主机实测](home-ssh-box-host-measure-20261203.md)
    已由人在普通主机终端跑通：rootless Podman 的 21 项检查与最终清理全部通过，两次失败
-   遗留目录也已清掉。残留清单确认 Podman 退出时会重建调用人所有的存储锁目录，采用
+   遗留目录也已清掉。未清理的目录和文件清单确认 Podman 退出时会重建调用人所有的存储锁目录，采用
    “映射内删除、Podman 退出后再删控制文件”的处理有效。SSH 工具选择、清理失败报告和
    退出时重建目录的 3 项本地回归也通过；先前故障与记录由最终实测链接保留。
    12/03 [Codex 跨重建实测](codex-home-measure-20261203.md)：真实 Codex 0.163.0 app-server
    在 bubblewrap 中通过 52 项断言及清理，验证项目与精确 hook 的信任、配置、真实 SQLite
-   数据和 session 跨重建保留。新 session、手动压缩后与恢复旧 session 都向本地测试端点
+   数据和 session 跨重建保留。新 session、手动压缩后与恢复旧 session 都向本地测试模型服务
    发送了新生成的 wiki 索引；未信任项目、未信任 hook、改动后 hook 与独立 HOME 的反例
    也通过。模型回复是固定的，不涉及远端模型或登录凭据。原 HOME/SSH 的 3 项回归及
    21 项 namespace 检查仍通过。
@@ -193,9 +202,9 @@ workspace、终端、文件和 diff，创建 agent 尚未验证；正式实现�
    本轮首次使用工作见 [#69](https://github.com/wenxin-wang/pylon/pull/69)。
    [首次使用后续主机实测](first-use-followup-host-measure-20261204.md)：人完成四次
    rootless Podman 运行，均退出 0、清理通过，临时目录已删除。独立检查的认证与模型
-   端点 DNS/TCP/TLS 均通过；sketchpad 恢复原会话并直接完成沙箱只读任务。pylon
+   服务地址的 DNS/TCP/TLS 均通过；sketchpad 恢复原会话并直接完成沙箱只读任务。pylon
    仅本次 CLI 临时设 24000 token 阈值，日志确认 `PreTurn` 自动压缩，随后实际注入
-   19 页索引，沙箱读取直接成功。两个 clone 无工作区改动，持久用户配置摘要未变。
+   19 页索引，沙箱读取直接成功。两个 clone 无工作区改动，持久用户配置文件的 SHA-256 值未变。
    Codex 的持久信任、启动/恢复与真实自动压缩后索引已完成原型验收；正式入口仍待接入。
    本轮证据与收尾见 [#72](https://github.com/wenxin-wang/pylon/pull/72)。
    12/04 人确认先做设计，补齐[正式接入提议](home-init-design.md#正式接入提议)：配置
@@ -223,14 +232,14 @@ workspace、终端、文件和 diff，创建 agent 尚未验证；正式实现�
    三次运行均退出 0、清理通过，stderr 为空，最终合成状态已删除。
    固定清单快照原型的主机验证完成；旧格式和普通初始化未在本轮全部主机复跑。
    12/05 人选择显式目标、自动领取与续期后启动原生 gh，不实现 gh 命令解析。
-   [凭据实测](github-credentials-measure-20261205.md)用合成策略与本地 HTTP 签发端点验证
-   授权、缓存、到期重取、撤销、并发、失败无回退，77 项断言通过；原生 gh 和 Git
+   [凭据实测](github-credentials-measure-20261205.md)用测试策略与本地 HTTP 测试签发接口验证
+   授权、缓存、到期重取、撤销、并发、失败时停止且不改用旧 token 或其他身份，77 项断言通过；原生 gh 和 Git
    在独立 namespace 中使用本盒 socket，HOME 跨 rootfs 重建保留，三次运行退出 0，
    清理通过。原型见 [#79](https://github.com/wenxin-wang/pylon/pull/79)，限制见记录。
    随后的[凭据主机实测](github-credentials-host-measure-20261205.md)由人在普通主机终端
    跑通同一组 77 项 rootless Podman 检查。三阶段盒内 6、7、6 项与总报告一致，
    原生 gh 2.102.0 和 Git 使用本盒凭据，三次容器运行退出 0，stderr 为空，临时目录与
-   socket 清理通过。合成凭据原型的主机验证完成；真实签名、GitHub 操作仍未验证。
+   socket 清理通过。测试凭据原型的主机验证完成；真实签名、GitHub 操作仍未验证。
    12/05 人确认[维护分工](box-maintenance-design.md)：登记 [boxes](../../boxes.md)，
    扩展 [skills](../../skills.md)的来源批准、格式检查与 agent 策略分发责任，两者均为 operate；
    领域表、标准、影响范围和共享实现边界已更新，代码与运行行为未改。
