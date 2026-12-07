@@ -40,15 +40,15 @@ agent 领取短期登录后直接执行原生 gh 和 Git，不需要逐命令经
 ## 前台运行与停止
 
 以下路径、App ID 和盒子名是待替换的输入，接入实际宿主前先确认目标、授权范围与私钥路径。
-`bot-review` 对应来源中的 `boxes/bot-review.toml`。socket 目录只放本盒的凭据 socket，
+以下以 `system-dev` 为例，对应来源中的 `boxes/system-dev.toml`。socket 目录只放本盒的凭据 socket，
 不得与私钥、其他盒子的 socket 或受管来源共用。
 
 ```sh
-credential_socket_dir="$HOME/.local/state/pylon/box-credentials/bot-review"
+credential_socket_dir="$HOME/.local/state/pylon/box-credentials/system-dev"
 install -d -m 0700 "$credential_socket_dir"
 guix shell python openssl git -- \
   bin/pylon github-credentials --socket "$credential_socket_dir/credentials.sock" serve \
-    --box bot-review --app-id APP_ID --private-key /absolute/path/to/app.pem
+    --box system-dev --app-id APP_ID --private-key /absolute/path/to/app.pem
 ```
 
 程序先检查私钥和来源，再创建 `0600` socket；已有同名路径会拒绝，不能覆盖仍在运行的服务。
