@@ -1,0 +1,29 @@
+#!/usr/bin/env python3
+"""Check box policy files in one or more local source directories."""
+
+import argparse
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src/python"))
+
+from pylon import box_policy  # noqa: E402
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("command", choices=["check"])
+    parser.add_argument("sources", nargs="+", type=Path)
+    args = parser.parse_args()
+    try:
+        policies = box_policy.combine((str(path), box_policy.from_directory(path))
+                                      for path in args.sources)
+    except box_policy.Error as error:
+        print(error, file=sys.stderr)
+        return 1
+    print(f"box policy format valid: {len(policies)} box(es)")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

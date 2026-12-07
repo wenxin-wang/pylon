@@ -1,0 +1,244 @@
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest import mock
+
+from pylon import box_policy, skills
+
+
+class PolicyTest(unittest.TestCase):
+    def parse(self, text):
+        return box_policy.parse(text.encode(), source="example", path="boxes/task.toml")
+
+    def test_empty_development_and_canonical_repositories(self):
+        for text in ["version = 1", "version = 1\n[github]",
+                     "version = 1\n[github]\nrepositories = []"]:
+            self.assertEqual(self.parse(text), box_policy.Policy())
+        self.assertEqual(self.parse('version = 1\n[github]\n'
+                                    'repositories = ["Example-Owner/Example.Repo"]'),
+                         box_policy.Policy(("example-owner/example.repo",)))
+
+    def test_bad_versions_types_and_unknown_fields_are_rejected(self):
+        documents = ["", "version = true", "version = 1.0", 'version = "1"', "version = 2",
+                     "version = 1\nagent_policy = []", "version = 1\ngithub = []",
+                     "version = 1\ngithub = false", "version = 1\n[github]\nunknown = 1",
+                     'version = 1\n[github]\nrepositories = "owner/repo"',
+                     "version = 1\n[github]\nrepositories = [1]",
+                     "version = 1\n[github.repositories]\nrepo = true"]
+        for text in documents:
+            with self.subTest(text=text), self.assertRaises(box_policy.Error):
+                self.parse(text)
+
+    def test_repositories_reject_urls_paths_wildcards_suffixes_and_duplicates(self):
+        for name in ["owner/*", "https://github.com/owner/repo", "/tmp/repo", "owner/",
+                     "/repo", "owner/repo.git", "owner/Repo.GIT", "owner/.", "owner/..",
+                     "owner/repo/other", "owner/repo name", "../repo"]:
+            with self.subTest(name=name), self.assertRaises(box_policy.Error):
+                self.parse(f'version = 1\n[github]\nrepositories = ["{name}"]')
+        with self.assertRaisesRegex(box_policy.Error, "duplicate"):
+            self.parse('version = 1\n[github]\nrepositories = ["Owner/Repo", "owner/repo"]')
+
+    def test_no_raw_input_values_in_errors(self):
+        for data in [b'version = "private-value"', b'version = \xff',
+                     b'password = "private-value', b'version = 1\n[github]\n'
+                     b'repositories = ["private-value"]']:
+            with self.assertRaises(box_policy.Error) as error:
+                box_policy.parse(data, source="example", path="boxes/task.toml")
+            self.assertIn("example: boxes/task.toml:", str(error.exception))
+            self.assertNotIn("private-value", str(error.exception))
+
+    def test_duplicate_boxes_never_merge_even_equal_or_empty_grants(self):
+        empty = {"task": box_policy.Policy()}
+        self.assertEqual(box_policy.combine([("one", empty), ("two", {})]), empty)
+        with self.assertRaisesRegex(box_policy.Error, "also declared by one"):
+            box_policy.combine([("one", empty), ("two", empty)])
+
+
+class ReaderTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.source = self.root / "source"
+        self.source.mkdir()
+        self.boxes = self.source / "boxes"
+        self.boxes.mkdir()
+        self.policy = self.boxes / "task.toml"
+        self.policy.write_text('version = 1\n[github]\nrepositories = ["Owner/Repo"]\n')
+        skills.git(self.source, "init", "-q", "-b", "main")
+        skills.git(self.source, "config", "user.name", "synthetic human")
+        skills.git(self.source, "config", "user.email", "human@example.invalid")
+
+    def commit(self):
+        skills.git(self.source, "add", "-A")
+        skills.git(self.source, "commit", "-qm", "synthetic policy")
+        return skills.git(self.source, "rev-parse", "HEAD")
+
+    def read_both(self):
+        commit = self.commit()
+        return (box_policy.from_directory(self.source), box_policy.from_git(self.source, commit))
+
+    def test_local_and_committed_readers_return_the_same_canonical_policy(self):
+        self.assertEqual(self.read_both(), ({"task": box_policy.Policy(("owner/repo",))},) * 2)
+
+    def test_missing_or_empty_boxes_directory(self):
+        self.policy.unlink()
+        self.boxes.rmdir()
+        (self.source / "preferences.md").write_text("synthetic preferences")
+        self.assertEqual(self.read_both(), ({}, {}))
+        self.boxes.mkdir()
+        self.assertEqual(box_policy.from_directory(self.source), {})
+
+    def test_bad_names_and_nested_directories(self):
+        for name in ["Task.toml", "-task.toml", "task--one.toml", "task-.toml", ".toml",
+                     "task.txt", "task.TOML", "a_b.toml", "a\nb.toml"]:
+            path = self.boxes / name
+            self.policy.rename(path)
+            try:
+                commit = self.commit()
+                for read in [lambda: box_policy.from_directory(self.source),
+                             lambda: box_policy.from_git(self.source, commit)]:
+                    with self.subTest(name=name), self.assertRaises(box_policy.Error):
+                        read()
+            finally:
+                path.rename(self.policy)
+        self.policy.unlink()
+        self.policy.mkdir()
+        (self.policy / "nested").write_text("not a regular policy file")
+        for read in [lambda: box_policy.from_directory(self.source),
+                     lambda: box_policy.from_git(self.source, self.commit())]:
+            with self.assertRaises(box_policy.Error):
+                read()
+
+    def test_linked_files_and_linked_boxes_are_rejected_without_reading_targets(self):
+        outside = self.root / "outside"
+        outside.write_text("private-value")
+        self.policy.unlink()
+        self.policy.symlink_to(outside)
+        commit = self.commit()
+        for read in [lambda: box_policy.from_directory(self.source),
+                     lambda: box_policy.from_git(self.source, commit)]:
+            with self.assertRaises(box_policy.Error) as error:
+                read()
+            self.assertNotIn("private-value", str(error.exception))
+        self.policy.unlink()
+        self.boxes.rmdir()
+        self.boxes.symlink_to(self.root / "missing")
+        commit = self.commit()
+        for read in [lambda: box_policy.from_directory(self.source),
+                     lambda: box_policy.from_git(self.source, commit)]:
+            with self.assertRaises(box_policy.Error):
+                read()
+
+    def test_boxes_file_invalid_encoding_and_invalid_toml(self):
+        for data in [b"\xff", b"version = 1\n[[", b""]:
+            self.policy.write_bytes(data)
+            commit = self.commit()
+            for read in [lambda: box_policy.from_directory(self.source),
+                         lambda: box_policy.from_git(self.source, commit)]:
+                with self.subTest(data=data), self.assertRaises(box_policy.Error):
+                    read()
+        self.policy.unlink()
+        self.boxes.rmdir()
+        self.boxes.write_text("not a directory")
+        commit = self.commit()
+        for read in [lambda: box_policy.from_directory(self.source),
+                     lambda: box_policy.from_git(self.source, commit)]:
+            with self.assertRaises(box_policy.Error):
+                read()
+
+    def test_fifo_is_rejected_without_blocking(self):
+        self.policy.unlink()
+        os.mkfifo(self.policy)
+        with self.assertRaises(box_policy.Error):
+            box_policy.from_directory(self.source)
+
+    def test_read_failure_is_an_error_rather_than_an_empty_grant(self):
+        with mock.patch("pylon.box_policy.os.open", side_effect=PermissionError):
+            with self.assertRaises(box_policy.Error):
+                box_policy.from_directory(self.source)
+
+    def test_observed_worktree_change_stops_local_check(self):
+        parse = box_policy.parse
+        def changing_parse(*args, **kwargs):
+            result = parse(*args, **kwargs)
+            self.policy.write_text("version = 2\n")
+            return result
+        with mock.patch("pylon.box_policy.parse", side_effect=changing_parse):
+            with self.assertRaisesRegex(box_policy.Error, "changed during check"):
+                box_policy.from_directory(self.source)
+
+    def test_directory_change_stops_local_check(self):
+        parse = box_policy.parse
+        def add_file(*args, **kwargs):
+            result = parse(*args, **kwargs)
+            (self.boxes / "new.toml").write_text("version = 1\n")
+            return result
+        with mock.patch("pylon.box_policy.parse", side_effect=add_file):
+            with self.assertRaisesRegex(box_policy.Error, "changed during check"):
+                box_policy.from_directory(self.source)
+
+    def test_gitlink_is_not_a_regular_policy_file(self):
+        original = self.commit()
+        skills.git(self.source, "update-index", "--add", "--cacheinfo",
+                   f"160000,{original},boxes/task.toml")
+        skills.git(self.source, "commit", "-qm", "synthetic gitlink")
+        commit = skills.git(self.source, "rev-parse", "HEAD")
+        with self.assertRaisesRegex(box_policy.Error, "regular file"):
+            box_policy.from_git(self.source, commit)
+
+    def test_update_command_compares_each_source_with_the_other_installed_sources(self):
+        root = self.root / "installed"
+        sources = {"one": "https://github.com/human/one.git",
+                   "two": "https://github.com/human/two.git"}
+        with mock.patch.object(skills, "update_checkout") as update:
+            skills.update_sources(root, sources)
+        self.assertEqual(update.call_args_list, [
+            mock.call(root / "one", sources["one"], other_checkouts=[root / "two"]),
+            mock.call(root / "two", sources["two"], other_checkouts=[root / "one"])])
+
+    def test_git_reader_uses_fixed_objects_despite_worktree_and_ref_changes(self):
+        original = self.commit()
+        self.policy.write_text("version = 2\n")
+        self.commit()
+        self.assertEqual(box_policy.from_git(self.source, original),
+                         {"task": box_policy.Policy(("owner/repo",))})
+        with self.assertRaisesRegex(box_policy.Error, "full commit ID"):
+            box_policy.from_git(self.source, "main")
+
+    def test_conflicting_candidate_is_not_applied(self):
+        self.commit()
+        installed = self.root / "installed"
+        other = self.root / "other"
+        approve = lambda *args: None
+        skills.update_checkout(installed, str(self.source), approve=approve)
+        skills.update_checkout(other, str(self.source), approve=approve)
+        before = skills.git(installed, "rev-parse", "HEAD")
+        self.policy.write_text("version = 1\n")
+        self.commit()
+        with self.assertRaisesRegex(skills.Error, "also declared"):
+            skills.update_checkout(installed, str(self.source), approve=approve,
+                                   other_checkouts=[other])
+        self.assertEqual(skills.git(installed, "rev-parse", "HEAD"), before)
+
+    def test_cli_checks_multiple_sources_and_reports_nonzero_on_failure(self):
+        command = Path(__file__).resolve().parents[3] / "bin/pylon-box-policy"
+        def run(*sources):
+            return subprocess.run(["python3", str(command), "check", *map(str, sources)],
+                                  capture_output=True, text=True)
+        result = run(self.source)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("1 box(es)", result.stdout)
+        result = run(self.source, self.source)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("also declared", result.stderr)
+        self.policy.write_text('version = "private-value"')
+        result = run(self.source)
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("private-value", result.stdout + result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

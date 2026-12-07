@@ -21,8 +21,7 @@ def main():
     problems = []
     try:
         if args.command == "update":
-            for name, remote in skills.SOURCES.items():
-                skills.update_checkout(skills.CHECKOUTS / name, remote)
+            skills.update_sources(skills.CHECKOUTS, skills.SOURCES)
             problems += skills.link_skills(checkouts, skills.TOOL_DIRS)
             problems += skills.link_preferences(policy, skills.GLOBAL_FILES)
             wanted, found = skills.skill_hooks(checkouts, skill_dir)

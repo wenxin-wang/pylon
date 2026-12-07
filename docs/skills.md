@@ -48,21 +48,29 @@ Claude Code；来源更新经过批准与盒子策略格式检查，所有盒子
 
 ## 用法
 
-当前正式命令提供来源批准检查、快进与宿主链接、hook 安装。盒子策略格式检查
-尚未接入，因此来源的候选提交中只要存在 `boxes` 路径（目录、文件或链接），`update`
-就拒绝应用整个候选提交，保留宿主受管副本、链接和 hook 的上一版；同一提交中的新
-skills 和偏好也不会更新。在格式检查接入前，真实来源不加入 `boxes`，就不会触发这项
-限制；这条规则已经适用于宿主更新，不以 v2 上线为起点。盒内的全局策略分发、定时同步和通知 boxes
+当前正式命令提供来源批准、盒子策略格式检查、快进与宿主链接、hook 安装。来源可包含
+`boxes/<盒子名>.toml`，首版支持 `version = 1` 与 `github.repositories`，规则见
+[盒子策略首版格式](projects/261126-contained-agent-v2/box-policy-design.md)。批准与格式
+检查读取同一个固定提交，通过后才更新宿主受管副本。格式错误或与其他已安装来源的盒子
+重名时，拒绝本来源的候选提交，保留其上一版及现有链接、hook；不会部分采用该提交里的授权。
+多个来源依次更新，较早通过的来源不会因后一个来源失败而回滚；链接和 hook 安装只在所有
+来源检查通过后执行。格式检查不签发凭据或应用授权；盒内全局策略分发、定时同步和通知 boxes
 仍待接入，进度见 [contained-agent-v2 TODO](projects/261126-contained-agent-v2/TODO.md)。
 
 ```sh
-bin/pylon-skills update   # 检查来源批准，拒绝尚不支持的盒子策略；通过后快进、安装链接和 hook
+bin/pylon-skills update   # 检查来源批准与盒子策略格式；通过后快进、安装链接和 hook
 bin/pylon-skills status   # 各检出在哪个提交，各工具目录里有哪些链接，各配置文件里有哪些 skill 的 hook
 bin/pylon-skills remove   # 删掉所有链接（包括全局说明文件）和装的 hook，检出保留
+bin/pylon-box-policy check /path/to/source  # 只检查待审工作目录，不同步、不签发凭据
 ```
 
 从任何一份 pylon 检出运行都行，链接总是指向 `~/.local/share/agent-policies/<来源>`。
 来源合并新的 skill 后跑一次 `update`；agent 新开的 session 才会读到。
+
+`pylon-box-policy check` 可同时传入多个来源目录，检查每盒文件并拒绝跨来源重名；无
+`boxes` 的来源也可通过。命令不联网，不执行来源脚本，错误只报告来源、文件、字段与原因，
+不回显策略内容。检查期间观察到本地文件或目录变化就停止；此检查不批准来源，也不替代
+`update` 对提交的检查。
 
 ### 来源批准与恢复
 
@@ -82,7 +90,7 @@ bin/pylon-skills remove   # 删掉所有链接（包括全局说明文件）和�
 
 - **已有检出**：以宿主受管副本中已经接受的 `main` 版本为信任的基础，检查此后的新增
   变动。受管副本须无未提交改动，`origin` 须与配置来源一致，只允许快进；干净不代表
-  程序证明该版本安全。没有新提交时不请求 API，但仍拒绝含 `boxes` 的版本。
+  程序证明该版本安全。没有新提交时不请求 API，但仍检查盒子策略格式与跨来源重名。
 - **首次克隆**：先克隆到宿主临时目录，不检出文件；变动记录须一直查到 `main` 创建时。
   GitHub 用全零的 `before` 值表示此前没有这个分支，它不是一个真实提交。通过后才
   检出并发布到宿主受管路径。失败删除临时克隆，不创建工具链接或安装 hook。
@@ -104,6 +112,7 @@ PYTHONPATH=src/python python3 -m unittest discover -s test/python/pylon
   - `~/.local/share/agent-policies/<来源>`：每个来源的检出，只在 `main` 上快进。检出不在
     `main` 或有本地改动时，`update` 报错退出，不动它。fetch 可以更新 Git 对象和远端跟踪
     引用，只有检查通过才改本地 `main` 和工作文件；批准失败不修改现有链接与 hook。
+    来源根目录中的 `.update.lock` 串行化命令的多来源更新，使重名检查读取其他来源的已安装版本；
     旁边的 `.<来源>.update.lock` 保证同一来源一次只有一个更新程序执行；初次克隆的临时
     目录成功或失败后删除。
   - `~/.claude/skills/<name>`、`~/.agents/skills/<name>`：符号链接，指向某个检出里的

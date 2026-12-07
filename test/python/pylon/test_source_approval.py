@@ -225,19 +225,54 @@ class CheckoutApprovalTest(unittest.TestCase):
             self.assertFalse(new.exists())
             self.assertEqual([p.name for p in new.parent.iterdir()], [".policy.update.lock"])
 
-    def test_box_tree_is_rejected_even_with_human_approval(self):
+    def test_invalid_box_tree_is_rejected_even_with_human_approval(self):
         boxes = self.remote / "boxes"
         boxes.mkdir()
         (boxes / "example.toml").write_text('[github]\nrepositories = ["human/example"]\n')
         self.advance()
-        with self.assertRaisesRegex(skills.Error, "not supported"):
+        with self.assertRaisesRegex(skills.Error, "version"):
             self.update()
         self.assert_old()
         # A new clone has the same restriction, before it is made visible.
         new = self.tmp / "new/policy"
-        with self.assertRaisesRegex(skills.Error, "not supported"):
+        with self.assertRaisesRegex(skills.Error, "version"):
             skills.update_checkout(new, str(self.remote), approve=self.approve)
         self.assertFalse(new.exists())
+
+    def test_valid_box_policy_is_accepted_on_update_and_first_clone(self):
+        boxes = self.remote / "boxes"
+        boxes.mkdir()
+        (boxes / "example.toml").write_text(
+            'version = 1\n[github]\nrepositories = ["human/example"]\n')
+        candidate = self.advance()
+        self.update()
+        self.assertEqual(self.git(self.checkout, "rev-parse", "HEAD"), candidate)
+        new = self.tmp / "new/policy"
+        skills.update_checkout(new, str(self.remote), approve=self.approve)
+        self.assertEqual(self.git(new, "rev-parse", "HEAD"), candidate)
+
+    def test_bad_policy_keeps_existing_preferences_links_and_hooks(self):
+        (self.remote / "preferences.md").write_text("old preferences")
+        self.commit("approved initial skill\n")
+        skills.update_checkout(self.checkout, str(self.remote), approve=lambda *args: None)
+        before = self.git(self.checkout, "rev-parse", "HEAD")
+        boxes = self.remote / "boxes"
+        boxes.mkdir()
+        (boxes / "example.toml").write_text("version = true\n")
+        self.commit("candidate skill\n")
+        tools = [self.tmp / "tool/skills"]
+        preferences = [self.tmp / "tool/preferences"]
+        settings = self.tmp / "tool/settings.json"
+        skills.link_skills([self.checkout], tools)
+        skills.link_preferences(self.checkout, preferences)
+        settings.write_text('{"hooks": {"SessionStart": []}}\n')
+        old_settings = settings.read_bytes()
+        with self.assertRaises(skills.Error):
+            skills.update_checkout(self.checkout, str(self.remote), approve=lambda *args: None)
+        self.assertEqual(self.git(self.checkout, "rev-parse", "HEAD"), before)
+        self.assertEqual((tools[0] / "example/SKILL.md").read_text(), "approved initial skill\n")
+        self.assertEqual(preferences[0].read_text(), "old preferences")
+        self.assertEqual(settings.read_bytes(), old_settings)
 
     def test_origin_mismatch_does_not_even_fetch(self):
         candidate = self.advance()
@@ -286,7 +321,7 @@ class CommandTest(unittest.TestCase):
         command = importlib.util.module_from_spec(spec)
         loader.exec_module(command)
         with mock.patch("sys.argv", [str(path), "update"]), \
-                mock.patch.object(skills, "update_checkout", side_effect=skills.Error("approval failed")), \
+                mock.patch.object(skills, "update_sources", side_effect=skills.Error("approval failed")), \
                 mock.patch.object(skills, "link_skills") as links, \
                 mock.patch.object(skills, "link_preferences") as preferences, \
                 mock.patch.object(skills, "sync_hooks") as hooks, \
