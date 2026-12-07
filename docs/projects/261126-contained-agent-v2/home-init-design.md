@@ -22,7 +22,7 @@
 | 全局 skills | 所有盒子都能发现和按需加载同一套已批准的全局 skills，含配套脚本、hook 定义和资源；不带无关检出和 Git 历史 | 原型仍需显式 `--skill NAME=DIRECTORY`，复制选定目录，只读挂载；默认整目录链接，快照原型逐 skill 链接 |
 | 项目 | 按已有仓库来源设计 clone，只带已提交内容，沿用宿主目录布局；一盒可放多个仓库 | 重复传入本地 `--repository PATH`，以 `--no-hardlinks --dissociate` clone 到盒内相同绝对路径；本例同盒放 sketchpad 与 pylon |
 | 项目信任、hook 信任 | 全新 HOME 中由人首次分别确认；同盒重启、重建和恢复会话保留 | 初始化不写任何信任，也不传 bypass；人通过 TUI 和 `/hooks` 审阅 |
-| Codex 登录 | 首次按人的选择在盒内登录，或从宿主复制一次；认证状态随 HOME 保留 | 可执行原生 `login`；复制由调用者在盒外显式完成，尚无统一导入选项。文件存储用于这个临时实验，不据此决定全部 provider 的秘密提供方式 |
+| Codex 登录 | 首次按人的选择在盒内登录，或从宿主复制一次；认证状态随 HOME 保留 | `--box-config FILE` 的 `codex.auth` 选择 `login` 或 `copy-host`；复制由初始化代码执行。文件存储用于这个临时实验，不据此决定全部 provider 的秘密提供方式 |
 | Git 配置 | 明确盒内身份和所需 helper；不继承人的全局凭据配置 | clone 时不加载宿主全局 Git 配置；保留来源的远端 `origin`，没有远端时移除临时本地 `origin`；身份和凭据 helper 尚未初始化 |
 | SSH | 专用 agent、获准身份、经人核对的服务器公钥记录（`known_hosts`）与 SSH 客户端配置；宿主只增删自己提供的 key，保留盒内自行添加的 key | 每次进入只有空的专用 agent，无真实 key 和目标。真实管理目标仍待接入 |
 | session 笔记 | 按已定要求可读写挂入宿主的 `~/.local/state/agents/`，是共享数据 | 可显式 `--notes DIRECTORY`；离线检查只使用生成的共享目录 |
@@ -466,7 +466,9 @@ python3 exp/261126-contained-agent-v2/home_init.py \
 clone 失败会移除本次初始化的半成品。来源中的未提交、未跟踪文件不带入。
 
 若要提供初始模型配置，加 `--codex-config FILE`；提供全局偏好则加
-`--preferences FILE`。不自动复制宿主 Codex 配置或认证。入口需要 Guix store 中的原生
+`--preferences FILE`。认证来源另由 `--box-config FILE` 选择，见
+[复用宿主 Codex 登录](#复用宿主-codex-登录)；省略时等待盒内登录，不复制宿主认证。
+初始化不导入宿主 Codex 配置。入口需要 Guix store 中的原生
 Codex ELF，不接受人的宿主包装脚本。以下路径是本次验证的 0.174.0；在其他机器上用
 已安装原生程序的路径。此前 0.163.0 缺少共享 daemon 所需的完整本地包布局，TUI 首次
 启动曾报错；临时入口保留 `--no-daemon`，使用前台运行路径，适用于新开、resume 和
@@ -558,17 +560,56 @@ DNS/TLS 成功只说明该主机的连接与证书检查通过；认证和真实
 
 Codex 支持在盒内单独登录，也支持复制已有的文件认证缓存，见
 [OpenAI Docs](https://learn.chatgpt.com/docs/auth#fallback-authenticate-locally-and-copy-your-auth-cache)。
-临时入口已能执行原生 `login`，尚无统一的认证来源选项；复制需要调用者在盒外显式完成。
-`system-dev` 按人的选择使用复制方式，配置继续使用默认 provider 和文件存储。
+认证来源由盒子初始化配置选择，和 Codex 自己的 `config.toml`、agent-policy 中的资源
+授权文件分开。当前配置只接受 `codex.auth`；其他字段、类型或取值报错。
+`system-dev` 的配置保存在
+[`system-dev.toml`](../../../exp/261126-contained-agent-v2/system-dev.toml)：
 
-复制前确认宿主当前使用的认证保存在 `$CODEX_HOME/auth.json`（未指定 `CODEX_HOME`
-时为 `~/.codex/auth.json`），与本盒所选模型服务匹配。若凭据只在操作系统密钥存储中，
-仅复制这个文件的方法不适用。持有本盒 `entry.lock`、确认没有入口运行后，只在本盒
-`STATE/home/.codex/auth.json` 不存在时创建独立副本，权限为 `0600`；不复制整个
-`.codex`、配置、会话或项目与 hook 信任，不打印文件内容。
+```toml
+[codex]
+auth = "copy-host"
+```
+
+| `codex.auth` | 初始化行为 |
+|---|---|
+| `login`（省略配置或字段时的默认值） | 不读取宿主认证，不发起登录；人通过盒内原生 `codex login` 选择 ChatGPT 或 stdin API key 等方式 |
+| `copy-host` | 初始化时复制宿主文件凭据；已有盒内认证时保留原文件，不读取宿主凭据 |
+
+创建新盒子时传入配置，复制自动作为初始化的一部分执行：
+
+```sh
+python3 exp/261126-contained-agent-v2/home_init.py \
+  --state out/system-dev init \
+  --repository "$HOME/src/pylon" \
+  --box-config exp/261126-contained-agent-v2/system-dev.toml
+```
+
+仓库、偏好和 skills 继续使用[临时入口](#临时入口)中的显式参数，示例只展示认证配置。
+初始化成功后，所选值写入 `STATE/fixture.json` 的 `codex_auth`；后续改输入文件本身
+不改变已有盒子。给已准备的 HOME 显式应用配置，使用：
+
+```sh
+python3 exp/261126-contained-agent-v2/home_init.py \
+  --state out/system-dev configure-codex-auth \
+  --box-config exp/261126-contained-agent-v2/system-dev.toml
+```
+
+这个入口持有本盒 `entry.lock`，入口运行时拒绝配置变更。`copy-host` 的结果为 `copied`
+或 `retained`；选择 `login` 不删除已有认证，也不改变本盒 Codex 配置。普通 `enter`
+不执行复制，因此盒内 logout 后不会因下次进入而自动恢复宿主登录。
+
+复制逻辑由 [`pylon.codex_auth`](../../../src/python/pylon/codex_auth.py) 共用实现，
+当前调用者为 `home_init.py` 的初始化和显式配置入口；正式盒子管理服务仍待接入。
+来源为调用环境中 `$CODEX_HOME/auth.json`；未指定时使用宿主用户的 `~/.codex/auth.json`。
+要求宿主采用文件存储；显式配置为 `keyring`、`auto` 或 `ephemeral` 时拒绝，避免读取
+另一存储方式留下的旧缓存。来源缺失、不安全、损坏或无可复制凭据时报错，初始化失败
+清理本次 HOME，不自动换登录方式。源文件与盒内目标须为本用户私有的普通文件；拒绝
+链接与特殊文件，写入完整副本后再发布到 `auth.json`，权限为 `0600`，已有目标不覆盖。
+只复制认证文件，不复制配置、会话或项目与 hook 信任，错误和输出不包含凭据内容。
 
 这次复制只用于首次提供认证。以后进入或重建 rootfs 均保留本盒文件，不从宿主重新
 覆盖，也不回写宿主。盒内使用相同的模型账号和额度；后续认证更新由本盒 Codex 保存。
+认证文件不决定模型服务地址；非默认 provider 仍须明确提供匹配的模型配置。
 原生 `login status` 能检查登录缓存是否被识别，真实请求和刷新仍须分别验证。
 项目与 hook 首次信任继续由人操作；证据和下一项见 [TODO](TODO.md)。
 

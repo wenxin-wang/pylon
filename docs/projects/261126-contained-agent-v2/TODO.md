@@ -28,14 +28,23 @@
    保留盒内调用证据；独立 gh 命令复用已领登录。验收结束后停止临时进程并检查 socket 清理，
    已发 token 仍按原期限失效。
 
-12/07 人选择 `system-dev` 从宿主复制 Codex 认证。宿主已有文件认证，盒内原先没有
-`auth.json`，两边使用默认 provider；本次只向盒内持久 HOME 复制一份独立文件，权限
-`0600`，没有复制宿主配置、会话或信任。原生 Codex 0.174.0 在两次新建的 bwrap rootfs
-中运行断网 `login status`，均识别为 ChatGPT 登录、退出 0，临时资源清理通过。
-复制后及两次检查后，宿主和盒内认证文件均保持相同内容；凭据内容未输出或加入 git。
-这证明当前临时入口可使用复制的登录缓存，不证明真实请求或 token 刷新成功；
-正式凭据导入选项、联网模型请求、项目与 hook 信任和 Bot review 仍待接入验收。
-复制与保留规则见[复用宿主 Codex 登录](home-init-design.md#复用宿主-codex-登录)。
+12/07 人选择 `system-dev` 从宿主复制 Codex 认证；12/08 要求把选择接入配置和初始化流程。
+共用实现为 `pylon.codex_auth`，初始化配置 `codex.auth` 支持 `login`（默认）与 `copy-host`；
+临时入口的 `init --box-config FILE` 自动处理，已有 HOME 可用 `configure-codex-auth`
+显式应用，所选值保存到状态元数据。配置采用
+[`system-dev.toml`](../../../exp/261126-contained-agent-v2/system-dev.toml)，现有 `system-dev`
+已应用配置并返回 `retained`，保留本盒认证。普通进入和 rootfs 重建不读宿主凭据；
+来源缺失或损坏、非文件存储、危险路径或运行中配置变更会报错，不自动切换登录方式。
+
+验证：Python 全套 124 项通过、无跳过，包含新增的 11 项认证配置与复制测试。
+105 项首次使用离线检查通过，覆盖实际 CLI 从配置初始化、已有 HOME 配置、错误回滚、
+入口锁、真实 Codex 在两代 rootfs 中识别复制的合成登录，以及原有 GitHub 凭据集成。
+固定清单快照的 58 项回归通过。测试中的宿主认证均为隔离的合成文件。
+现有 `system-dev` 此前已复制真实 ChatGPT 文件认证，权限 `0600`；两次 bwrap rootfs
+中的断网 `login status` 均识别成功、退出 0、清理通过。应用配置后再次断网检查仍识别
+ChatGPT 登录，宿主和盒内认证文件均未改变，清理通过。没有复制宿主配置、会话或信任，
+凭据内容未输出或加入 git；真实请求、token 刷新、项目与 hook 信任和 Bot review 仍待验收。
+配置、命令与复制保留规则见[复用宿主 Codex 登录](home-init-design.md#复用宿主-codex-登录)。
 
 当前仅完成接入准备与复制认证的离线识别检查；没有以 PR 合入、离线测试或人的审阅评论替代真实 Bot review。
 只在临时盒子中运行 gh 发布预先写好的 review，只能验证凭据与发布身份，不能代替

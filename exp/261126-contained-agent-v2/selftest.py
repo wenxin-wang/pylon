@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import ExitStack
+import fcntl
 import hashlib
 import json
 import os
@@ -103,6 +104,81 @@ def main():
                       run_git("-C", clone, "remote").stdout.strip() == "")
                 shutil.rmtree(local_state)
             run_git("-C", sketchpad, "remote", "add", "origin", "https://example.invalid/sketchpad.git")
+            # Exercise the actual config/CLI path with an isolated synthetic host
+            # cache, then let real Codex read the result in two new rootfs trees.
+            host_codex = inputs / "host-codex"
+            host_codex.mkdir(mode=0o700)
+            host_auth = host_codex / "auth.json"
+            original_auth = b'{"OPENAI_API_KEY":"sk-pylon-synthetic-not-a-real-key"}\n'
+            host_auth.write_bytes(original_auth)
+            host_auth.chmod(0o600)
+            box_config = inputs / "box.toml"
+            box_config.write_text('[codex]\nauth = "copy-host"\n')
+            auth_state = output / "configured-auth"
+            command = [sys.executable, str(Path(__file__).with_name("home_init.py"))]
+
+            def auth_command(target, *arguments, success=True):
+                environment = dict(os.environ, CODEX_HOME=str(host_codex))
+                result = subprocess.run([*command, "--state", str(target), *map(str, arguments)],
+                    env=environment, text=True, capture_output=True, timeout=60)
+                (output / "auth-cli.stdout").write_text(result.stdout)
+                (output / "auth-cli.stderr").write_text(result.stderr)
+                check("auth CLI returns expected result", (result.returncode == 0) == success)
+                return result
+
+            auth_command(auth_state, "init", "--repository", sketchpad, "--box-config", box_config)
+            copied_auth = auth_state / "home/.codex/auth.json"
+            check("box config copies only independent private auth and records selection",
+                  copied_auth.read_bytes() == original_auth
+                  and copied_auth.stat().st_ino != host_auth.stat().st_ino
+                  and copied_auth.stat().st_mode & 0o777 == 0o600
+                  and json.loads((auth_state / "fixture.json").read_text())["codex_auth"] == "copy-host")
+            host_auth.write_bytes(b'{"OPENAI_API_KEY":"sk-synthetic-host-changed"}')
+            for phase in ("first", "rebuilt"):
+                result = enter(auth_state, args.backend, args.codex, ["--no-daemon", "login", "status"],
+                               podman=args.podman, capture=True, timeout=30)
+                (output / f"auth-{phase}.stdout").write_text(result.stdout)
+                (output / f"auth-{phase}.stderr").write_text(result.stderr)
+                check(f"{phase}: real Codex reads copied auth without recopying changed host cache",
+                      result.returncode == 0 and copied_auth.read_bytes() == original_auth
+                      and host_auth.read_bytes() != original_auth)
+            reports = [json.loads(path.read_text()) for path in (auth_state / "runs").glob("*/report.json")]
+            check("copied-auth runtime cleanup passes twice", len(reports) == 2
+                  and all(row.get("cleanup", {}).get("status") == "passed" for row in reports))
+            host_auth.unlink()
+            result = auth_command(auth_state, "configure-codex-auth", "--box-config", box_config)
+            check("explicit reconfiguration retains auth even with missing host cache",
+                  json.loads(result.stdout)["status"] == "retained" and copied_auth.read_bytes() == original_auth)
+            auth_command(auth_state, "init", "--repository", sketchpad, "--box-config", box_config, success=False)
+            check("repeat configured init preserves box auth", copied_auth.read_bytes() == original_auth)
+            with (auth_state / "entry.lock").open("r+") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                auth_command(auth_state, "configure-codex-auth", "--box-config", box_config, success=False)
+                check("reconfiguration refuses an active entry without changing auth", copied_auth.read_bytes() == original_auth)
+            missing_state = output / "missing-host-auth"
+            auth_command(missing_state, "init", "--repository", sketchpad, "--box-config", box_config, success=False)
+            check("missing host auth rolls back the whole configured initialization", not missing_state.exists())
+            login_state = output / "login-auth"
+            auth_command(login_state, "init", "--repository", sketchpad)
+            check("default login mode does not require or copy host credentials",
+                  not (login_state / "home/.codex/auth.json").exists()
+                  and json.loads((login_state / "fixture.json").read_text())["codex_auth"] == "login")
+            before = (login_state / "fixture.json").read_bytes()
+            auth_command(login_state, "configure-codex-auth", "--box-config", box_config, success=False)
+            check("failed reconfiguration preserves previous settings", (login_state / "fixture.json").read_bytes() == before)
+            host_auth.write_bytes(original_auth)
+            host_auth.chmod(0o600)
+            result = auth_command(login_state, "configure-codex-auth", "--box-config", box_config)
+            check("existing idle HOME can explicitly import once",
+                  json.loads(result.stdout)["status"] == "copied"
+                  and (login_state / "home/.codex/auth.json").read_bytes() == original_auth)
+            invalid_config = inputs / "invalid-box.toml"
+            invalid_config.write_text('[codex]\nauth = "unexpected"\n')
+            invalid_state = output / "invalid-auth"
+            auth_command(invalid_state, "init", "--repository", sketchpad, "--box-config", invalid_config, success=False)
+            check("invalid auth choice fails before state creation", not invalid_state.exists())
+            shutil.rmtree(auth_state)
+            shutil.rmtree(login_state)
             for label, paths in (
                     ("duplicate targets", [sketchpad, sketchpad]),
                     ("nested targets", [sketchpad, sketchpad / "nested"]),

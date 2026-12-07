@@ -42,6 +42,10 @@
 凭据实现位于 `src/python/pylon/`，从 skills 维护的已接受来源读取授权，并复用盒子策略
 字段检查；不自行批准或推进来源。
 
+Codex 认证初始化使用 `pylon.codex_auth`；由初始化配置选择盒内登录或从宿主复制一次，
+保留已有认证。当前已接入临时 HOME 初始化和显式配置入口，配置与用法见
+[复用宿主 Codex 登录](projects/261126-contained-agent-v2/home-init-design.md#复用宿主-codex-登录)。
+
 正式盒子管理服务与部署入口尚未提供。当前可复跑的临时入口及其限制在
 [家目录初始化设计](projects/261126-contained-agent-v2/home-init-design.md)；它们仍是项目实验。
 实际接入路径、命令、启停、更新和恢复指南随正式实现及实测补齐。

@@ -24,6 +24,9 @@ from agent_policy_snapshots import copy_skill, policy_paths, selected_skills
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "home-ssh-box_20261203"))
 from run import Probe
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
+from pylon import codex_auth
+
 
 def native(path):
     if path is None:
@@ -87,8 +90,9 @@ def home_path(path):
 
 
 def prepare(state, repositories, *, preferences=None, skills=(), config=None,
-            agent_policy_snapshots=False, source_revision="unverified"):
+            agent_policy_snapshots=False, source_revision="unverified", box_config=None):
     seed = config_seed(config)
+    auth_mode = codex_auth.read_config(box_config)
     owner_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
     targets = [home_path(path) for path in repositories]
     if not targets:
@@ -154,14 +158,46 @@ def prepare(state, repositories, *, preferences=None, skills=(), config=None,
                 run_git("-C", destination, "remote", "set-url", "origin", url)
             else:
                 run_git("-C", destination, "remote", "remove", "origin")
+        codex_auth.initialize(home, auth_mode)
         (state / "fixture.json").write_text(json.dumps({"format": layout_format,
             "repositories": list(map(str, targets)),
-            "skills": sorted(selected), "preferences": bool(preferences)}) + "\n")
+            "skills": sorted(selected), "preferences": bool(preferences), "codex_auth": auth_mode}) + "\n")
         (state / "runs").mkdir(mode=0o700)
         (state / "entry.lock").touch(mode=0o600)
     except BaseException:
         shutil.rmtree(state)
         raise
+
+
+def configure_codex_auth(state, config):
+    """Explicitly apply first-use auth settings to an already prepared HOME."""
+    mode = codex_auth.read_config(config)
+    info = state.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ValueError("expected this user's private fixture directory")
+    with (state / "entry.lock").open("r+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        metadata = json.loads((state / "fixture.json").read_text())
+        # The runtime relies on file storage; do not change the box's user config.
+        try:
+            settings = tomllib.loads((state / "home/.codex/config.toml").read_text())
+        except (UnicodeError, tomllib.TOMLDecodeError):
+            raise ValueError("invalid box Codex configuration") from None
+        if settings.get("cli_auth_credentials_store", "file") != "file":
+            raise ValueError("box Codex must use file credential storage")
+        result = codex_auth.initialize(state / "home", mode)
+        metadata["codex_auth"] = mode
+        with tempfile.NamedTemporaryFile(mode="w", dir=state, prefix=".fixture-", delete=False) as stream:
+            temporary = Path(stream.name)
+            try:
+                json.dump(metadata, stream)
+                stream.write("\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+                temporary.replace(state / "fixture.json")
+            finally:
+                temporary.unlink(missing_ok=True)
+        return mode, result
 
 
 def enter(state, backend, binary, arguments, *, podman=None, network=False,
@@ -316,9 +352,12 @@ def main():
     init.add_argument("--preferences", type=Path)
     init.add_argument("--skill", action="append", default=[], metavar="NAME=DIRECTORY")
     init.add_argument("--codex-config", type=Path)
+    init.add_argument("--box-config", type=Path, help="TOML initialization settings; codex.auth = login or copy-host")
     init.add_argument("--agent-policy-snapshots", action="store_true",
                       help="opt into fixed-selection snapshots and writable skills directories")
     init.add_argument("--source-revision", default="unverified", help="provenance label; no approval check")
+    auth = commands.add_parser("configure-codex-auth", help="apply explicit auth settings to an idle existing HOME; never overwrite credentials")
+    auth.add_argument("--box-config", type=Path, required=True)
     update = commands.add_parser("update-agent-policy", help="publish a complete snapshot of the same exports")
     update.add_argument("--preferences", type=Path)
     update.add_argument("--skill", action="append", default=[], metavar="NAME=DIRECTORY")
@@ -352,12 +391,17 @@ def main():
                 skills.append((name, Path(path)))
             if args.action == "init":
                 prepare(state, args.repository, preferences=args.preferences, skills=skills, config=args.codex_config,
-                        agent_policy_snapshots=args.agent_policy_snapshots, source_revision=args.source_revision)
+                        agent_policy_snapshots=args.agent_policy_snapshots, source_revision=args.source_revision,
+                        box_config=args.box_config)
                 print(json.dumps({"state": str(state), "status": "initialized"}))
             else:
                 from agent_policy_snapshots import publish
                 generation = publish(state, skills, args.preferences, args.source_revision)
                 print(json.dumps({"state": str(state), "status": "published", "generation": generation}))
+            return 0
+        if args.action == "configure-codex-auth":
+            mode, result = configure_codex_auth(state, args.box_config)
+            print(json.dumps({"state": str(state), "codex_auth": mode, "status": result}))
             return 0
         if args.action == "prune-agent-policy":
             from agent_policy_snapshots import prune
