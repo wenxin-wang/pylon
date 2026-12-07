@@ -22,7 +22,7 @@
 | 全局 skills | 所有盒子都能发现和按需加载同一套已批准的全局 skills，含配套脚本、hook 定义和资源；不带无关检出和 Git 历史 | 原型仍需显式 `--skill NAME=DIRECTORY`，复制选定目录，只读挂载；默认整目录链接，快照原型逐 skill 链接 |
 | 项目 | 按已有仓库来源设计 clone，只带已提交内容，沿用宿主目录布局；一盒可放多个仓库 | 重复传入本地 `--repository PATH`，以 `--no-hardlinks --dissociate` clone 到盒内相同绝对路径；本例同盒放 sketchpad 与 pylon |
 | 项目信任、hook 信任 | 全新 HOME 中由人首次分别确认；同盒重启、重建和恢复会话保留 | 初始化不写任何信任，也不传 bypass；人通过 TUI 和 `/hooks` 审阅 |
-| Codex 登录 | 首次在本盒内完成；认证状态随 HOME 保留 | 可执行原生 `login`。文件存储用于这个临时实验，不据此决定全部 provider 的秘密提供方式 |
+| Codex 登录 | 首次按人的选择在盒内登录，或从宿主复制一次；认证状态随 HOME 保留 | 可执行原生 `login`；复制由调用者在盒外显式完成，尚无统一导入选项。文件存储用于这个临时实验，不据此决定全部 provider 的秘密提供方式 |
 | Git 配置 | 明确盒内身份和所需 helper；不继承人的全局凭据配置 | clone 时不加载宿主全局 Git 配置；保留来源的远端 `origin`，没有远端时移除临时本地 `origin`；身份和凭据 helper 尚未初始化 |
 | SSH | 专用 agent、获准身份、经人核对的服务器公钥记录（`known_hosts`）与 SSH 客户端配置；宿主只增删自己提供的 key，保留盒内自行添加的 key | 每次进入只有空的专用 agent，无真实 key 和目标。真实管理目标仍待接入 |
 | session 笔记 | 按已定要求可读写挂入宿主的 `~/.local/state/agents/`，是共享数据 | 可显式 `--notes DIRECTORY`；离线检查只使用生成的共享目录 |
@@ -178,7 +178,7 @@ GitHub App 提供的短期凭据称为 installation access token（下文简称 
 | 权限申请 issue | 同一宿主服务单独提供仅限策略仓库、Issues 写权限的 App token | 开发仓库清单为空仍可申请；不能取得代码或策略 PR 权限，issue 关闭不代表获准 |
 | 公开上游贡献 PAT | 宿主保管，只向明确获准的盒子提供机器账号凭据 | 禁用取用不会收回已交出的 PAT；到期或在 GitHub 撤销另行管理，不套用 App 的一小时边界 |
 | SSH 登录 | 宿主解锁获准 key，加载到每盒专用 agent；盒内通过专用 socket 请求签名，并取得 `known_hosts` 与 SSH 客户端配置 | 宿主只增删自己提供的 key；停止新签名不关闭既有 SSH 会话，也不撤销已取得的 sudo 权限 |
-| Codex 的 ChatGPT 登录 | 建议先沿用本轮设备码登录和本盒文件存储，由 Codex 负责刷新 | 刷新失败报告并要求重新登录，不复制宿主登录文件或自动换其他 key |
+| Codex 的 ChatGPT 登录 | 本盒文件存储，首次可单独登录或按人的选择从宿主复制一次，由 Codex 负责刷新 | 刷新失败报告并要求重新登录；不自动从宿主重拷或换其他 key |
 | provider 自用 key 与脚本额度 key | 仍需选择真正的隔离机制，再验证两个 key 同时存在时的选择 | 去掉环境变量或换成 helper，不足以证明同用户脚本无法读取；额度耗尽按既有要求报告并停止 |
 
 宿主按代码托管平台的域名（如 `github.com`）、远端仓库和操作用途选择凭据。域名标识
@@ -554,9 +554,30 @@ DNS/TLS 成功只说明该主机的连接与证书检查通过；认证和真实
 及原有离线回归；[主机实测](first-use-followup-host-measure-20261204.md)另覆盖真实
 认证与模型服务地址，两次均退出 0、清理通过。
 
+## 复用宿主 Codex 登录
+
+Codex 支持在盒内单独登录，也支持复制已有的文件认证缓存，见
+[OpenAI Docs](https://learn.chatgpt.com/docs/auth#fallback-authenticate-locally-and-copy-your-auth-cache)。
+临时入口已能执行原生 `login`，尚无统一的认证来源选项；复制需要调用者在盒外显式完成。
+`system-dev` 按人的选择使用复制方式，配置继续使用默认 provider 和文件存储。
+
+复制前确认宿主当前使用的认证保存在 `$CODEX_HOME/auth.json`（未指定 `CODEX_HOME`
+时为 `~/.codex/auth.json`），与本盒所选模型服务匹配。若凭据只在操作系统密钥存储中，
+仅复制这个文件的方法不适用。持有本盒 `entry.lock`、确认没有入口运行后，只在本盒
+`STATE/home/.codex/auth.json` 不存在时创建独立副本，权限为 `0600`；不复制整个
+`.codex`、配置、会话或项目与 hook 信任，不打印文件内容。
+
+这次复制只用于首次提供认证。以后进入或重建 rootfs 均保留本盒文件，不从宿主重新
+覆盖，也不回写宿主。盒内使用相同的模型账号和额度；后续认证更新由本盒 Codex 保存。
+原生 `login status` 能检查登录缓存是否被识别，真实请求和刷新仍须分别验证。
+项目与 hook 首次信任继续由人操作；证据和下一项见 [TODO](TODO.md)。
+
 ## 真实首次使用的下一轮
 
-1. 12/04 人选择本轮先用 ChatGPT 设备码登录。使用默认 provider，不导入宿主认证或
+以下是 12/04 首次使用验证采用的设备码流程；`system-dev` 使用
+[复制宿主认证](#复用宿主-codex-登录)，跳过设备码步骤，继续验证信任和真实请求。
+
+1. 12/04 人选择先用 ChatGPT 设备码登录。使用默认 provider，不导入宿主认证或
    网关配置。先按上节检查认证与模型服务地址的网络；选择其他 provider 时另选非秘密配置，
    使用 OpenAI 认证的 provider 设 `requires_openai_auth = true`。
 2. 人在测试目录对应的盒内登录：在上面的 `enter` 命令中加 `--network`，末尾换成
