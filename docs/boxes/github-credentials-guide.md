@@ -2,7 +2,7 @@
 
 领域： [boxes](../boxes.md)。
 
-`pylon-github-credentials` 提供宿主上的前台凭据服务，以及盒内的原生 gh 调用入口和
+`pylon github-credentials` 提供宿主上的前台凭据服务，以及盒内的原生 gh 调用入口和
 Git HTTPS helper。它解决盒子使用独立 Bot 身份、按当前授权领取凭据的问题。
 宿主用 OpenSSL 签名，向 GitHub 领取 installation access token（下文简称 App token）；
 盒子通过自己的 Unix socket 取用，私钥留在宿主。
@@ -34,7 +34,7 @@ Git HTTPS helper。它解决盒子使用独立 Bot 身份、按当前授权领�
   服务不 fetch、不推进来源版本，也不自行建立新的信任起点。
 
 宿主自己的来源批准与初始版本仍按 [skills 的恢复规则](../skills.md#来源批准与恢复)处理。
-新授权应由人在盒外批准策略 PR，再经 `pylon-skills update` 生效；手动编辑受管副本会
+新授权应由人在盒外批准策略 PR，再经 `pylon skills update` 生效；手动编辑受管副本会
 使本入口拒绝签发。Git 的 commit author/committer 不用于证明来源获准。
 
 ## 前台运行与停止
@@ -47,7 +47,7 @@ Git HTTPS helper。它解决盒子使用独立 Bot 身份、按当前授权领�
 credential_socket_dir="$HOME/.local/state/pylon/box-credentials/bot-review"
 install -d -m 0700 "$credential_socket_dir"
 guix shell python openssl git -- \
-  bin/pylon-github-credentials --socket "$credential_socket_dir/credentials.sock" serve \
+  bin/pylon github-credentials --socket "$credential_socket_dir/credentials.sock" serve \
     --box bot-review --app-id APP_ID --private-key /absolute/path/to/app.pem
 ```
 
@@ -67,9 +67,9 @@ guix shell python openssl git -- \
 先读选定 PR，再在实际审阅后发送一次 review；仓库、PR 编号和正文文件由本次任务明确选择：
 
 ```sh
-pylon-github-credentials run --repository OWNER/REPO -- \
+pylon github-credentials run --repository OWNER/REPO -- \
   gh pr view PR_NUMBER --repo OWNER/REPO
-pylon-github-credentials run --repository OWNER/REPO -- \
+pylon github-credentials run --repository OWNER/REPO -- \
   gh pr review PR_NUMBER --repo OWNER/REPO --comment --body-file /tmp/review.md
 ```
 
@@ -81,7 +81,7 @@ Git HTTPS 可逐次显式启用 helper，不写入持久配置：
 
 ```sh
 git -c credential.helper= \
-  -c 'credential.helper=!pylon-github-credentials git' \
+  -c 'credential.helper=!pylon github-credentials git' \
   -c credential.useHttpPath=true fetch origin
 ```
 

@@ -235,19 +235,19 @@ def enter(state, backend, binary, arguments, *, podman=None, network=False,
                 gh = native(gh or shutil.which("gh"))
                 client_bin = root / "github-client"
                 client_bin.mkdir()
-                launcher = client_bin / "pylon-github-credentials"
+                launcher = client_bin / "pylon"
                 launcher.write_text(f"#!{probe.python}\nimport runpy\n"
-                    'runpy.run_path("/run/pylon/bin/pylon-github-credentials", run_name="__main__")\n')
+                    'runpy.run_path("/run/pylon/bin/pylon", run_name="__main__")\n')
                 launcher.chmod(0o755)
                 mounts.extend([
                     (github_credentials.resolve(strict=True), "/run/box-credentials", True),
                     (repository / "src/python", "/run/pylon/src/python", True),
-                    (repository / "bin/pylon-github-credentials", "/run/pylon/bin/pylon-github-credentials", True),
+                    (repository / "bin/pylon", "/run/pylon/bin/pylon", True),
                     (client_bin, "/run/pylon/client-bin", True)])
                 environment["PATH"] = os.pathsep.join([
                     "/run/pylon/client-bin", str(gh.parent), environment["PATH"]])
                 probe.report["github_credentials"] = {"socket": "/run/box-credentials/credentials.sock",
-                    "client": "/run/pylon/client-bin/pylon-github-credentials", "gh": str(gh)}
+                    "client": "/run/pylon/client-bin/pylon", "gh": str(gh)}
                 probe.save()
             if network:
                 # TLS roots are an explicit system input, never the user's keyring.

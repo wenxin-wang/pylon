@@ -3,11 +3,15 @@
 
 import argparse
 from pathlib import Path
+import signal
 import sys
+import threading
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src/python"))
 
-from pylon import box_policy, skills  # noqa: E402
+from pylon import box_policy, github_credential_client as client, skills  # noqa: E402
+from pylon.github_app import AppIssuer, AppSigner  # noqa: E402
+from pylon.github_credentials import Broker, CredentialError, PublishedPolicy, serve  # noqa: E402
 
 
 def skills_command(args):
@@ -51,6 +55,36 @@ def box_policy_command(args):
     return 0
 
 
+def github_credentials_command(args):
+    try:
+        if args.action == "serve":
+            def stop(signum, frame):
+                raise KeyboardInterrupt
+            signal.signal(signal.SIGTERM, stop)
+            signer = AppSigner(args.app_id, args.private_key, openssl=args.openssl)
+            signer.jwt()  # Validate key access and signing before creating a listener.
+            load = PublishedPolicy(args.sources_root, args.box, args.app_id,
+                                   permission_issue=args.permission_issue)
+            load()
+            broker = Broker(load, AppIssuer(signer))
+            with serve(broker, args.box, args.socket):
+                print(f"GitHub credential service ready for box {args.box}", flush=True)
+                threading.Event().wait()
+        elif args.action == "run":
+            client.run(args.socket, args.repository, args.purpose, args.command)
+        else:
+            client.git(args.socket, args.operation)
+    except KeyboardInterrupt:
+        return 0
+    except (CredentialError, OSError, ValueError) as error:
+        if args.action == "git" and args.operation == "get":
+            print("quit=true\n")
+        code = str(error) if isinstance(error, CredentialError) else "credential_command_failed"
+        print(f"GitHub credential request failed: {code}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="group", required=True)
@@ -63,6 +97,24 @@ def main():
     policy.add_argument("command", choices=["check"])
     policy.add_argument("sources", nargs="+", type=Path)
     policy.set_defaults(run=box_policy_command)
+
+    credentials = commands.add_parser("github-credentials", help="serve and use per-box GitHub credentials")
+    credentials.set_defaults(run=github_credentials_command)
+    credentials.add_argument("--socket", type=Path, default=Path("/run/box-credentials/credentials.sock"))
+    actions = credentials.add_subparsers(dest="action", required=True)
+    host = actions.add_parser("serve", help="foreground host service; use only locally accepted sources")
+    host.add_argument("--box", required=True)
+    host.add_argument("--app-id", type=int, required=True)
+    host.add_argument("--private-key", type=Path, required=True)
+    host.add_argument("--openssl", default="openssl")
+    host.add_argument("--sources-root", type=Path, default=skills.CHECKOUTS)
+    host.add_argument("--permission-issue", help="explicit issue-only policy repository; requires App Issues write")
+    run = actions.add_parser("run", help="get credentials for an explicit target, then exec a native command")
+    run.add_argument("--repository", required=True)
+    run.add_argument("--purpose", choices=("development", "permission-issue"), default="development")
+    run.add_argument("command", nargs=argparse.REMAINDER)
+    git = actions.add_parser("git", help="Git HTTPS credential-helper protocol")
+    git.add_argument("operation")
 
     args = parser.parse_args()
     return args.run(args)

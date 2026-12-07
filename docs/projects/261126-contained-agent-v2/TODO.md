@@ -10,18 +10,19 @@
 接入与验收，第 1 步的其余范围和请求细节仍未定。
 
 12/07 人确认签名采用 OpenSSL。已从凭据原型提取宿主服务和 Git/gh 客户端到 `src/python/pylon/`，
-新增 `pylon-github-credentials serve/run/git`：读取已接受来源的固定提交，每次取用重查
+新增统一入口下的 `pylon github-credentials serve/run/git`：读取已接受来源的固定提交，每次取用重查
 本盒授权，使用 OpenSSL 生成 App 签名，按仓库发现安装并显式限制 token 的仓库与权限；
 返回范围过宽、重定向、签发期间撤销与故障均拒绝。临时 HOME 增加显式只读 socket 和
 原生 gh 参数，不导入宿主身份包装脚本，不改已有 HOME 的 Git 配置或 Codex 权限。
-Python 全套 105 项通过（含真实临时 RSA 签名、本地 HTTP、原生 gh/Git、独立 namespace、
+Python 全套 107 项通过（含真实临时 RSA 签名、本地 HTTP、原生 gh/Git、独立 namespace、
 两代 HOME 和 SIGTERM 清理）；首次使用入口的新增凭据路径另通过 76 项离线检查。
 其中默认网络关闭的 Codex 0.174.0 命令沙箱拒绝 Unix socket，外层仍离线、内层测试命令
 临时获准网络后可取用。没有据此放宽真实 session 的权限；真实 GitHub 操作仍走网络审批。
 测试仅使用临时密钥与测试 token，没有真实 App 签发、真实 GitHub 写入或部署宿主服务；
 真实等待超过一小时的续签也未覆盖。用法与恢复见
-[GitHub 凭据入口](../../boxes/github-credentials-guide.md)。下一项由人确认安装及本轮仓库范围，
-安排宿主私钥输入和具体运行方案，再取得真实 Bot review 的身份、提交与盒内调用证据。
+[GitHub 凭据入口](../../boxes/github-credentials-guide.md)。人已确认本轮 App 仅安装 pylon，
+私钥输入已安排，按人的决定暂时保留。下一项准备来源授权、经批准更新宿主，并确认临时
+前台服务与 review 目标后，取得真实 Bot review 的身份、提交与盒内调用证据。
 
 12/07 人确认本轮先取得真实 Bot review。首版盒子策略格式检查已实现为 `pylon.box_policy`，
 `pylon skills update` 在批准后从同一固定提交的 Git 对象检查，合法首版策略可更新；

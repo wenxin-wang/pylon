@@ -59,10 +59,10 @@ def run(binary, phase, hidden, sketchpad, pylon, credentials=""):
     check("host credential and proxy environment is absent", not any(name in os.environ for name in
         ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GH_TOKEN", "HTTPS_PROXY", "CODEX_AUTH_TOKEN")))
     if credentials:
-        client = shutil.which("pylon-github-credentials")
+        client = shutil.which("pylon")
         gh = shutil.which("gh")
         check("explicit GitHub client and native gh are available", bool(client and gh))
-        request = [client, "run", "--repository", "fixture-owner/one", "--", gh,
+        request = [client, "github-credentials", "run", "--repository", "fixture-owner/one", "--", gh,
                    "auth", "token", "--hostname", "github.com"]
         result = subprocess.run(request, text=True, capture_output=True, timeout=15)
         check("native gh receives credentials only from this box socket",
@@ -80,7 +80,7 @@ def run(binary, phase, hidden, sketchpad, pylon, credentials=""):
             sys.stderr.write(result.stderr)
         check("network-enabled Codex sandbox reaches the box credential socket",
               result.returncode == 0 and result.stdout.strip() == "synthetic-box-token" and not result.stderr)
-        result = subprocess.run([client, "run", "--repository", "other/repo", "--", gh, "auth", "token"],
+        result = subprocess.run([client, "github-credentials", "run", "--repository", "other/repo", "--", gh, "auth", "token"],
                                 text=True, capture_output=True, timeout=15)
         check("unapproved repository is denied before starting gh",
               result.returncode == 1 and not result.stdout and "denied" in result.stderr)

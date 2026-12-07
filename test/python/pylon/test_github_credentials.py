@@ -26,7 +26,7 @@ from pylon.github_app import AppIssuer, AppSigner, GitHubAPI, NoRedirect
 from pylon.github_credentials import Broker, Credential, CredentialError, PublishedPolicy, Route, serve
 
 ROOT = Path(__file__).resolve().parents[3]
-COMMAND = ROOT / "bin/pylon-github-credentials"
+COMMAND = ROOT / "bin/pylon"
 PERMISSIONS = (("contents", "write"), ("pull_requests", "write"))
 ONE = Route("fixture-owner/one", "development", "99", PERMISSIONS)
 TWO = Route("fixture-org/two", "development", "99", PERMISSIONS)
@@ -376,13 +376,13 @@ class IntegrationTest(RSAFixture):
                "GH_TOKEN": "wrong-old-identity", "GITHUB_TOKEN": "wrong-old-identity"}
         gh = native_gh()
         expected = client.request(self.socket, ONE.repository).token
-        launch = [sys.executable, str(COMMAND), "--socket", str(self.socket), "run", "--repository",
+        launch = [sys.executable, str(COMMAND), "github-credentials", "--socket", str(self.socket), "run", "--repository",
                   ONE.repository, "--"]
         result = subprocess.run(launch + [gh, "auth", "token", "--hostname", "github.com"],
                                 env=env, capture_output=True, text=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(), expected)
-        helper = "!" + shlex.join([sys.executable, str(COMMAND), "--socket", str(self.socket), "git"])
+        helper = "!" + shlex.join([sys.executable, str(COMMAND), "github-credentials", "--socket", str(self.socket), "git"])
         result = subprocess.run([shutil.which("git"), "-c", "credential.helper=", "-c",
                                  "credential.helper=" + helper, "-c", "credential.useHttpPath=true",
                                  "credential", "fill"], input="protocol=https\nhost=github.com\n"
@@ -399,7 +399,7 @@ class IntegrationTest(RSAFixture):
         self.assertEqual(counter.read_text(), "x")
 
     def test_helper_denial_stops_fallback_and_unknown_operations_are_silent(self):
-        command = [sys.executable, str(COMMAND), "--socket", str(self.socket), "git"]
+        command = [sys.executable, str(COMMAND), "github-credentials", "--socket", str(self.socket), "git"]
         result = subprocess.run(command + ["get"], input="protocol=https\nhost=github.com\n\n",
                                 capture_output=True, text=True, timeout=15)
         self.assertEqual(result.returncode, 1)
@@ -425,7 +425,7 @@ class IntegrationTest(RSAFixture):
         directory = self.root / "foreground"
         directory.mkdir(mode=0o700)
         path = directory / "credentials.sock"
-        process = subprocess.Popen([sys.executable, str(COMMAND), "--socket", str(path), "serve",
+        process = subprocess.Popen([sys.executable, str(COMMAND), "github-credentials", "--socket", str(path), "serve",
                                     "--box", "a", "--app-id", "99", "--private-key", str(self.key),
                                     "--openssl", self.openssl, "--sources-root", str(checkout.parent)],
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -454,7 +454,7 @@ class IntegrationTest(RSAFixture):
         probe = self.root / "probe.py"
         probe.write_text('''import json, os, pathlib, shlex, subprocess, sys
 python, gh, git, hidden_key = sys.argv[1:]
-command = [python, "/pylon/bin/pylon-github-credentials"]
+command = [python, "/pylon/bin/pylon", "github-credentials"]
 result = subprocess.run(command + ["run", "--repository", "fixture-owner/one", "--", gh,
                                   "auth", "token", "--hostname", "github.com"], capture_output=True, text=True)
 assert result.returncode == 0, result.stderr
@@ -481,7 +481,7 @@ print(json.dumps({"native_gh": True, "native_git": True, "denied": True,
                 "--dir", "/bin", "--ro-bind", shell, "/bin/sh",
                 "--ro-bind", str(self.socket.parent), "/run/box-credentials",
                 "--ro-bind", str(ROOT / "src/python"), "/pylon/src/python",
-                "--ro-bind", str(COMMAND), "/pylon/bin/pylon-github-credentials",
+                "--ro-bind", str(COMMAND), "/pylon/bin/pylon",
                 "--ro-bind", str(probe), "/probe.py", "--bind", str(home), "/box-home",
                 "--chdir", "/box-home", "--", python, "/probe.py", python, gh, git, str(self.key)]
         env = {"PATH": ":".join(str(Path(tool).parent) for tool in (python, gh, git)),
