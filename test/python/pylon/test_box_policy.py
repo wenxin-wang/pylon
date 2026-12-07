@@ -224,9 +224,9 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual(skills.git(installed, "rev-parse", "HEAD"), before)
 
     def test_cli_checks_multiple_sources_and_reports_nonzero_on_failure(self):
-        command = Path(__file__).resolve().parents[3] / "bin/pylon-box-policy"
+        command = Path(__file__).resolve().parents[3] / "bin/pylon"
         def run(*sources):
-            return subprocess.run(["python3", str(command), "check", *map(str, sources)],
+            return subprocess.run(["python3", str(command), "box-policy", "check", *map(str, sources)],
                                   capture_output=True, text=True)
         result = run(self.source)
         self.assertEqual(result.returncode, 0, result.stderr)

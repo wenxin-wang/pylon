@@ -285,7 +285,7 @@ Paseo 的内置浏览器。
 
 ### 生效前检查
 
-agent-policy 的新提交要过两道检查才在主机上生效。做在 `bin/pylon-skills update` 里，
+agent-policy 的新提交要过两道检查才在主机上生效。做在 `bin/pylon skills update` 里，
 它本来就在维护 agent-policy 那份只跟 `main` 的检出：
 
 这里的来源仓库是 agent-policy，受管副本位于宿主（Host），与盒内开发仓库分开。
@@ -330,7 +330,7 @@ agent-policy 里另有一个 CI workflow：checkout 公开的 pylon，跑同一�
   值。JSON 不能写注释；YAML 标准库里没有。
 - 校验在 pylon，不在 agent-policy：策略里每个键都要 `box-manager` 去执行，加一个新授权，
   pylon 本来就要先改；只有一份规则，CI、主机上的检查和 `box-manager` 才不会对不上。
-- 检查放进 `pylon-skills update`，不另写一个同步程序：偏好和 skill 带的 hook 也用人的
+- 检查放进 `pylon skills update`，不另写一个同步程序：偏好和 skill 带的 hook 也用人的
   权限跑，本来就该过同一道检查。
 - 用 activity API：agent-policy 是免费账号下的私有仓库，用不了 ruleset 和分支保护（11/28
   读 ruleset 接口，GitHub 回答要升级 Pro）；activity API 在这个仓库上能用（11/27 试过，
@@ -373,7 +373,7 @@ agent-policy 里另有一个 CI workflow：checkout 公开的 pylon，跑同一�
 - 盒内 agent 需要权限时向 agent-policy 提 issue（12/01），说明盒子、目标资源、所需权限和
   用途，不在盒子里 clone 策略仓库。人在盒外改盒子策略，经 PR 批准合并；加、撤授权仍以
   这份策略为准，不另设授权确认卡片。issue 是申请，不是批准，关闭 issue 也不触发授权。
-- 生效：生效前检查通过、快进之后，`pylon-skills update` 让 `box-manager` 拿新策略和每个
+- 生效：生效前检查通过、快进之后，`pylon skills update` 让 `box-manager` 拿新策略和每个
   运行中盒子的现状比较，按配置增加缺少的访问、撤销多出的访问（11/28）。`box-manager` 没在跑就跳过；没运行的盒子
   下次启动时按当时的策略起。
 - 做法（uraj 11/15 定）：`box-manager` 以普通用户身份完成，不用 root。

@@ -1,6 +1,7 @@
 import importlib.machinery
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -314,13 +315,36 @@ class CheckoutApprovalTest(unittest.TestCase):
 
 
 class CommandTest(unittest.TestCase):
+    def test_help_and_invalid_arguments_do_not_modify_home(self):
+        path = Path(__file__).resolve().parents[3] / "bin/pylon"
+        cases = [(["--help"], 0), (["skills", "--help"], 0),
+                 (["box-policy", "--help"], 0), ([], 2), (["unknown"], 2),
+                 (["skills"], 2), (["skills", "unknown"], 2),
+                 (["box-policy", "check"], 2), (["box-policy", "unknown", "/tmp"], 2)]
+        with tempfile.TemporaryDirectory() as directory:
+            for arguments, expected in cases:
+                with self.subTest(arguments=arguments):
+                    result = subprocess.run([str(path), *arguments], capture_output=True, text=True,
+                                            env={**os.environ, "HOME": directory})
+                    self.assertEqual(result.returncode, expected, result.stderr)
+                    self.assertEqual(list(Path(directory).iterdir()), [])
+
+    def test_skills_status_uses_the_isolated_home_without_writing(self):
+        path = Path(__file__).resolve().parents[3] / "bin/pylon"
+        with tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run([str(path), "skills", "status"], capture_output=True, text=True,
+                                    env={**os.environ, "HOME": directory})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(str(Path(directory) / ".agents/skills"), result.stdout)
+            self.assertEqual(list(Path(directory).iterdir()), [])
+
     def test_update_error_exits_before_installing_any_links_or_hooks(self):
-        path = Path(__file__).resolve().parents[3] / "bin/pylon-skills"
-        loader = importlib.machinery.SourceFileLoader("pylon_skills_cli", str(path))
+        path = Path(__file__).resolve().parents[3] / "bin/pylon"
+        loader = importlib.machinery.SourceFileLoader("pylon_cli", str(path))
         spec = importlib.util.spec_from_loader(loader.name, loader)
         command = importlib.util.module_from_spec(spec)
         loader.exec_module(command)
-        with mock.patch("sys.argv", [str(path), "update"]), \
+        with mock.patch("sys.argv", [str(path), "skills", "update"]), \
                 mock.patch.object(skills, "update_sources", side_effect=skills.Error("approval failed")), \
                 mock.patch.object(skills, "link_skills") as links, \
                 mock.patch.object(skills, "link_preferences") as preferences, \

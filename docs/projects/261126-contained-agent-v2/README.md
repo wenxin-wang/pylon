@@ -249,7 +249,7 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   有效期另算，见
   [box-design](box-design.md#agent-的-github-身份)。
 - 11/28：盒子策略放在 agent-policy，一个盒子一个 TOML 文件；新提交在主机上生效前由
-  `pylon-skills update` 查批准和格式，每台主机上的定时器每分钟触发一次；agent-policy 的
+  `pylon skills update` 查批准和格式，每台主机上的定时器每分钟触发一次；agent-policy 的
   CI 跑同一份校验。见
   [box-design](box-design.md) 的“盒子策略”。
 - 12/01：盒内 agent 缺权限就向 agent-policy 提 issue，不在盒子里另行 clone 策略仓库。

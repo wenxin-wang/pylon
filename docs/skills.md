@@ -34,7 +34,7 @@ Claude Code；来源更新经过批准与盒子策略格式检查，所有盒子
 [boxes](boxes.md)负责运行盒子、执行授权和收到通知后应用盒子策略。
 全局 skills 都可被各盒发现和按需加载；资源访问权限仍由盒子策略决定。
 
-- 批准与格式检查放在现有 `pylon-skills update`，两道都过才推进生效来源；失败保留
+- 批准与格式检查放在现有 `pylon skills update`，两道都过才推进生效来源；失败保留
   上一版，不另建同步程序。格式校验与 boxes 共用一份实现，至少按 operate 维护，
   校验入口不要求先启动管理服务。
 - 从已核实的固定提交准备完整偏好、全局 skills 及其配套文件，检查通过后再供盒子读取，
@@ -48,6 +48,8 @@ Claude Code；来源更新经过批准与盒子策略格式检查，所有盒子
 
 ## 用法
 
+所有命令共用 `bin/pylon` 入口，`bin/pylon --help` 列出子命令。
+
 当前正式命令提供来源批准、盒子策略格式检查、快进与宿主链接、hook 安装。来源可包含
 `boxes/<盒子名>.toml`，首版支持 `version = 1` 与 `github.repositories`，规则见
 [盒子策略首版格式](projects/261126-contained-agent-v2/box-policy-design.md)。批准与格式
@@ -58,16 +60,16 @@ Claude Code；来源更新经过批准与盒子策略格式检查，所有盒子
 仍待接入，进度见 [contained-agent-v2 TODO](projects/261126-contained-agent-v2/TODO.md)。
 
 ```sh
-bin/pylon-skills update   # 检查来源批准与盒子策略格式；通过后快进、安装链接和 hook
-bin/pylon-skills status   # 各检出在哪个提交，各工具目录里有哪些链接，各配置文件里有哪些 skill 的 hook
-bin/pylon-skills remove   # 删掉所有链接（包括全局说明文件）和装的 hook，检出保留
-bin/pylon-box-policy check /path/to/source  # 只检查待审工作目录，不同步、不签发凭据
+bin/pylon skills update   # 检查来源批准与盒子策略格式；通过后快进、安装链接和 hook
+bin/pylon skills status   # 各检出在哪个提交，各工具目录里有哪些链接，各配置文件里有哪些 skill 的 hook
+bin/pylon skills remove   # 删掉所有链接（包括全局说明文件）和装的 hook，检出保留
+bin/pylon box-policy check /path/to/source  # 只检查待审工作目录，不同步、不签发凭据
 ```
 
 从任何一份 pylon 检出运行都行，链接总是指向 `~/.local/share/agent-policies/<来源>`。
 来源合并新的 skill 后跑一次 `update`；agent 新开的 session 才会读到。
 
-`pylon-box-policy check` 可同时传入多个来源目录，检查每盒文件并拒绝跨来源重名；无
+`pylon box-policy check` 可同时传入多个来源目录，检查每盒文件并拒绝跨来源重名；无
 `boxes` 的来源也可通过。命令不联网，不执行来源脚本，错误只报告来源、文件、字段与原因，
 不回显策略内容。检查期间观察到本地文件或目录变化就停止；此检查不批准来源，也不替代
 `update` 对提交的检查。
@@ -150,7 +152,7 @@ PYTHONPATH=src/python python3 -m unittest discover -s test/python/pylon
   副本留在备份目录里，见上。
 - **坏了会怎样**：所有 agent 新开的 session 同时受影响；已经开着的 session 不受影响，
   hook 除外，见上。
-- **怎么关掉**：`bin/pylon-skills remove` 删掉所有链接和装的 hook；配置文件改坏了，把
+- **怎么关掉**：`bin/pylon skills remove` 删掉所有链接和装的 hook；配置文件改坏了，把
   备份目录里的文件拷回原路径；要回到旧版本，在检出里
   `git checkout <提交>`，下次 `update` 会因为不在 `main` 而停下，直到人切回 `main`。
 - **容器**：容器里要只读挂载 `~/.local/share/agent-policies`、`~/.agents`，用 Codex 的话还有

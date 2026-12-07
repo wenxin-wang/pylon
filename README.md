@@ -11,6 +11,9 @@ human's approval.
 
 Pylon is licensed under [MIT](LICENSE).
 
+Run commands from a checkout with `bin/pylon`; `bin/pylon --help` lists the
+available subcommands. The entry point uses Python 3.11 or later.
+
 ## Areas
 
 The human should be able to explain every row in their own words.

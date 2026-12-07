@@ -6,8 +6,8 @@
 [agent 策略分发设计](home-init-design.md#agent-策略怎样提供)提供，不由这份文件选择。
 已有决定见 [README](README.md#决定)，基础边界见[盒子策略](box-design.md#盒子策略)。
 
-`pylon-skills update` 在来源批准后检查本页格式，通过后更新宿主上的全局偏好和 skills。
-`pylon-box-policy check` 可独立检查一个或多个待审来源目录；两者使用同一份字段检查。
+`pylon skills update` 在来源批准后检查本页格式，通过后更新宿主上的全局偏好和 skills。
+`pylon box-policy check` 可独立检查一个或多个待审来源目录；两者使用同一份字段检查。
 格式错误或跨来源盒子重名时拒绝更新，不签发凭据或应用授权。正式能力见
 [skills](../../skills.md#用法)，进度只记在 [TODO](TODO.md)。
 
