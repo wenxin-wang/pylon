@@ -279,13 +279,13 @@ Paseo 的内置浏览器。
 - 格式是 TOML，用 Python 标准库的 `tomllib` 读。严格校验：未知的键、类型不对都报错。
   校验代码在 pylon，主机上和 CI 里用的是同一份。
 - 首版 GitHub 开发仓库字段、省略行为与盒子策略格式检查接入见
-  [盒子策略首版格式](box-policy-design.md)；当前命令仍拒绝包含 `boxes` 的候选提交。
+  [盒子策略首版格式](box-policy-design.md)；更新命令检查通过后接受受支持的字段。
 - 盒内 agent 不用 clone agent-policy 或直接改策略；需要授权就向 agent-policy 提 issue，
   说明本盒和所需权限，由人在盒外修改策略并批准。
 
 ### 生效前检查
 
-agent-policy 的新提交要过两道检查才在主机上生效。做在 `bin/pylon-skills update` 里，
+agent-policy 的新提交要过两道检查才在主机上生效。做在 `bin/pylon skills update` 里，
 它本来就在维护 agent-policy 那份只跟 `main` 的检出：
 
 这里的来源仓库是 agent-policy，受管副本位于宿主（Host），与盒内开发仓库分开。
@@ -305,8 +305,9 @@ agent-policy 的新提交要过两道检查才在主机上生效。做在 `bin/p
 受管副本须无未提交改动；首次克隆要求变动记录一直查到 `main` 创建时，证据不全就
 删除临时克隆并拒绝。检查与应用使用同一固定提交，
 失败不改已安装文件、链接或 hook，用法与人工恢复边界见 [skills](../../skills.md#来源批准与恢复)。
-盒子策略格式检查仍待接入；当前只要候选提交存在 `boxes` 路径就拒绝，
-不提前开放未经校验的授权。共用全局策略的盒内分发、定时器、CI 与运行中应用盒子策略也仍待实现。
+盒子策略格式检查共用 `pylon.box_policy`，读取同一提交的 tree 和 blob，拒绝未知字段、
+非法文件和跨来源盒子重名；独立命令可检查待审工作目录。共用全局策略的盒内分发、定时器、
+CI、变更报告与运行中应用盒子策略仍待实现。
 
 触发（11/28）：每台主机上一个 Shepherd 定时器，每分钟用 `git ls-remote` 查一次 `main` 的
 提交号，变了才跑完整的 `update`；没变就只通知 `box-manager` 检查策略版本，已应用过该版本就不重复修改。
@@ -329,7 +330,7 @@ agent-policy 里另有一个 CI workflow：checkout 公开的 pylon，跑同一�
   值。JSON 不能写注释；YAML 标准库里没有。
 - 校验在 pylon，不在 agent-policy：策略里每个键都要 `box-manager` 去执行，加一个新授权，
   pylon 本来就要先改；只有一份规则，CI、主机上的检查和 `box-manager` 才不会对不上。
-- 检查放进 `pylon-skills update`，不另写一个同步程序：偏好和 skill 带的 hook 也用人的
+- 检查放进 `pylon skills update`，不另写一个同步程序：偏好和 skill 带的 hook 也用人的
   权限跑，本来就该过同一道检查。
 - 用 activity API：agent-policy 是免费账号下的私有仓库，用不了 ruleset 和分支保护（11/28
   读 ruleset 接口，GitHub 回答要升级 Pro）；activity API 在这个仓库上能用（11/27 试过，
@@ -372,7 +373,7 @@ agent-policy 里另有一个 CI workflow：checkout 公开的 pylon，跑同一�
 - 盒内 agent 需要权限时向 agent-policy 提 issue（12/01），说明盒子、目标资源、所需权限和
   用途，不在盒子里 clone 策略仓库。人在盒外改盒子策略，经 PR 批准合并；加、撤授权仍以
   这份策略为准，不另设授权确认卡片。issue 是申请，不是批准，关闭 issue 也不触发授权。
-- 生效：生效前检查通过、快进之后，`pylon-skills update` 让 `box-manager` 拿新策略和每个
+- 生效：生效前检查通过、快进之后，`pylon skills update` 让 `box-manager` 拿新策略和每个
   运行中盒子的现状比较，按配置增加缺少的访问、撤销多出的访问（11/28）。`box-manager` 没在跑就跳过；没运行的盒子
   下次启动时按当时的策略起。
 - 做法（uraj 11/15 定）：`box-manager` 以普通用户身份完成，不用 root。

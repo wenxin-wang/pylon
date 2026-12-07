@@ -27,7 +27,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from pylon import source_approval
+from pylon import box_policy, source_approval
 
 CHECKOUTS = Path.home() / ".local/share/agent-policies"
 # Source name -> remote. The checkout is CHECKOUTS / name.
@@ -64,15 +64,21 @@ def git(checkout, *args):
     return result.stdout.strip()
 
 
-def check_candidate(checkout, remote, before, after, approve):
+def check_candidate(checkout, remote, before, after, approve, other_checkouts, source_name):
     try:
         approve(remote, before, after)
     except source_approval.Error as error:
         raise Error(f"{checkout}: source approval failed: {error}") from None
-    # Box policy keys are still being defined. Never publish unchecked grants
-    # while only the source-approval half of pre-apply checking is available.
-    if git(checkout, "ls-tree", after, "--", "boxes"):
-        raise Error("box policies are not supported by this updater yet; source was not applied")
+    try:
+        found = [(source_name, box_policy.from_git(checkout, after, source=source_name))]
+        for other in other_checkouts:
+            if other.exists():
+                require_clean_main(other)
+                found.append((other.name, box_policy.from_git(
+                    other, git(other, "rev-parse", "HEAD"), source=other.name)))
+        box_policy.combine(found)
+    except box_policy.Error as error:
+        raise Error(f"box policy format check failed: {error}") from None
 
 
 def require_clean_main(checkout):
@@ -82,7 +88,7 @@ def require_clean_main(checkout):
         raise Error(f"{checkout} has local changes; fix it by hand")
 
 
-def update_checkout(checkout, remote, *, approve=source_approval.check):
+def update_checkout(checkout, remote, *, approve=source_approval.check, other_checkouts=()):
     """Verify the fixed fetched commit before checking it out or fast-forwarding.
 
     Existing clean main is the locally trusted baseline. A new checkout needs
@@ -100,7 +106,8 @@ def update_checkout(checkout, remote, *, approve=source_approval.check):
                 if result.returncode != 0:
                     raise Error(f"git clone: {result.stderr.strip()}")
                 after = git(staging, "rev-parse", "HEAD")
-                check_candidate(staging, remote, "0" * len(after), after, approve)
+                check_candidate(staging, remote, "0" * len(after), after, approve,
+                                other_checkouts, checkout.name)
                 git(staging, "reset", "--hard", after)
                 staging.rename(checkout)
             return
@@ -117,11 +124,23 @@ def update_checkout(checkout, remote, *, approve=source_approval.check):
         except Error:
             raise Error(f"{checkout}: fetched main is not a fast-forward; "
                         "kept the installed version") from None
-        check_candidate(checkout, remote, before, after, approve)
+        check_candidate(checkout, remote, before, after, approve, other_checkouts, checkout.name)
         require_clean_main(checkout)
         if git(checkout, "rev-parse", "HEAD") != before:
             raise Error(f"{checkout}: main changed during approval; retry")
         git(checkout, "merge", "--ff-only", after)
+
+
+def update_sources(root, sources):
+    """Serialize source updates so duplicate box checks see other installed sources."""
+    root.mkdir(parents=True, exist_ok=True)
+    with (root / ".update.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        checkouts = [root / name for name in sources]
+        for name, remote in sources.items():
+            checkout = root / name
+            update_checkout(checkout, remote,
+                            other_checkouts=[other for other in checkouts if other != checkout])
 
 
 def skills_in(checkout):
