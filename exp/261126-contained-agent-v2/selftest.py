@@ -1,6 +1,7 @@
 """Exercise first-use initialization and real Codex discovery without network."""
 
 import argparse
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -10,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import traceback
+import time
 from unittest.mock import patch
 
 from home_init import config_seed, enter, native, prepare
@@ -24,6 +26,8 @@ def main():
     parser.add_argument("--workshop", type=Path, default=Path.home() / ".agents/skills/workshop")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--legacy-layout", action="store_true", help="check persisted format 2 HOME compatibility")
+    parser.add_argument("--github-credentials", action="store_true", help="test maintained client with a synthetic per-box socket")
+    parser.add_argument("--gh", type=Path, help="native gh ELF for credential integration")
     args = parser.parse_args()
     output = args.output.resolve()
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
@@ -35,7 +39,7 @@ def main():
             raise AssertionError(name)
 
     try:
-        with tempfile.TemporaryDirectory(prefix=".pylon-init-inputs-", dir=Path.home()) as temporary:
+        with tempfile.TemporaryDirectory(prefix=".pylon-init-inputs-", dir=Path.home()) as temporary, ExitStack() as stack:
             inputs = Path(temporary)
             git = native(shutil.which("git"))
             git_environment = {"PATH": str(git.parent), "HOME": str(inputs), "LC_ALL": "C",
@@ -139,6 +143,16 @@ def main():
                 check("external skill link fails without leaving partial HOME", False)
             shared_notes = inputs / "notes"
             shared_notes.mkdir()
+            credentials = None
+            if args.github_credentials:
+                sys.path.insert(0, str(repository / "src/python"))
+                from pylon.github_credentials import Broker, Credential, Policy, Route, serve
+                credentials = inputs / "credentials"
+                credentials.mkdir(mode=0o700)
+                route = Route("fixture-owner/one", "development", "fixture", (("pull_requests", "write"),))
+                grants = Policy({"a": frozenset((route.repository,))}, (route,), "")
+                broker = Broker(lambda: grants, lambda route: Credential("synthetic-box-token", time.time() + 3600))
+                stack.enter_context(serve(broker, "a", credentials / "credentials.sock"))
             for name in ("check_home.py",):
                 shutil.copyfile(Path(__file__).with_name(name), state / "home" / name)
             shutil.copyfile(repository / "exp/codex-home_20261203/session.py", state / "home/session_client.py")
@@ -151,9 +165,10 @@ def main():
                         ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GH_TOKEN", "HTTPS_PROXY", "CODEX_AUTH_TOKEN")}):
                     result = enter(state, args.backend, args.codex,
                         ["-I", str(Path.home() / "check_home.py"), str(args.codex), phase,
-                         str(hidden), str(sketchpad), str(repository)],
+                         str(hidden), str(sketchpad), str(repository),
+                         "credentials" if args.github_credentials else ""],
                         podman=args.podman, program=Path(sys.executable), notes=shared_notes, capture=True,
-                        directory=repository if phase == "rebuilt" else None)
+                        directory=repository if phase == "rebuilt" else None, github_credentials=credentials, gh=args.gh)
                 (output / f"{phase}.stdout").write_text(result.stdout)
                 (output / f"{phase}.stderr").write_text(result.stderr)
                 check(f"{phase}: inside checks finish successfully", result.returncode == 0)

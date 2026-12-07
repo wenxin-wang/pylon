@@ -27,7 +27,13 @@
 | SSH | 专用 agent、获准身份、经人核对的服务器公钥记录（`known_hosts`）与 SSH 客户端配置；宿主只增删自己提供的 key，保留盒内自行添加的 key | 每次进入只有空的专用 agent，无真实 key 和目标。真实管理目标仍待接入 |
 | session 笔记 | 按已定要求可读写挂入宿主的 `~/.local/state/agents/`，是共享数据 | 可显式 `--notes DIRECTORY`；离线检查只使用生成的共享目录 |
 | Paseo、Guix、Podman 与缓存 | 保留各盒状态；软件及启动环境接环境组合项目，缓存与 GC root 另验 | 当前入口提供 Codex、Python、Git、shell 和 OpenSSH 等实验工具；显式暴露调用环境中已安装的原生 `bwrap`、`rg` 与 `find`。不启动 Paseo、不接 Guix daemon 或嵌套 Podman |
-| GitHub 凭据、浏览器登录、其他秘密 | 依既定授权逐项提供；公开贡献 PAT 仍须列获准盒子 | 此入口不提供这些数据，也不继承宿主 provider key、代理和其他环境变量 |
+| GitHub 凭据 | 通过本盒 socket 显式领取短期登录，私钥留在宿主；公开贡献 PAT 仍须列获准盒子 | `enter` 可显式接入本盒 socket、客户端和原生 gh；领取后独立 gh/Git 复用临时登录，重建后重新领取；PAT 尚未接入 |
+| 浏览器登录、其他秘密 | 依既定授权逐项提供 | 此入口尚未提供，也不继承宿主 provider key、代理和其他环境变量 |
+
+GitHub 凭据可在 `enter` 时显式添加 `--github-credentials DIRECTORY --gh NATIVE_GH`：
+只读挂入本盒 socket 和受维护的客户端，把原生 gh 放入 PATH，不复制宿主登录、私钥或
+身份包装脚本，不改持久 Git 配置。服务启动、原生 gh 调用与 Git helper 用法统一见
+[GitHub 凭据入口](../../boxes/github-credentials-guide.md)，其真实接入证据仍以 [TODO](TODO.md)为准。
 
 初始 Codex 配置只接受字符串形式的 `model`、`model_provider`、
 `model_reasoning_effort`、`web_search`、`personality`，以及 `features.hooks`。
@@ -203,31 +209,27 @@ PAT 仍保留它原本的仓库和权限范围，按目标选择凭据不会缩�
 [GitHub 签发文档](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app)
 确认省略限制会继承安装的相应范围，App token 一小时到期。
 
-App token 的续期由宿主服务完成：Git/gh 下一次调用取用前重新检查授权；App token
-已到期时，宿主用 App 私钥重新签发，盒内不需要人每小时登录，也不保存私钥或 refresh token。
-宿主不可达、App 安装失效或授权已撤销时报告失败；PAT 到期则由持有者在盒外替换，
-不能套用 App 的重新签发流程。已运行命令中的到期处理见下面的 gh 限制。
+App token 到期后，agent 主动向宿主重新领取；宿主仍保留 App 私钥并检查当前授权，
+已获准范围不需要人每小时登录或重新批准。宿主不可达、App 安装失效时报告失败；
+新增仓库或操作权限另走授权申请，人的策略批准和来源更新后再领取。PAT 到期由持有者
+在盒外替换，不能套用 App 的重新签发流程。
 
-客户端建议这样接：
+12/07 人选择平常直接使用原生 gh/Git，凭据缺失、失效或权限不足时由 agent 按操作说明
+主动领取或申请。盒内通过 `pylon github-credentials acquire` 指定目标仓库和用途，
+将短期登录写入盒子入口指定的专用临时 `GH_CONFIG_DIR`；后续独立命令可复用。
+Git 使用 `gh auth setup-git` 配置的标准 helper；删除逐命令启动入口、自写 Git helper 和
+宿主重复 token 缓存。用法、临时文件权限、目标切换与清理失败见
+[GitHub 凭据入口](../../boxes/github-credentials-guide.md)。
 
-- **Git HTTPS**：盒内 helper 仅向预定 GitHub 主机提供凭据，启用 `credential.useHttpPath`
-  以区分仓库，清空继承的 helper 后选用本盒 helper。按请求目标向 socket 取凭据；不写进
-  remote URL、`.git-credentials` 或全局配置。Git 的
-  [helper 文档](https://git-scm.com/docs/gitcredentials)说明了路径匹配和清空 helper 列表的行为。
-  fetch 与 push 按各自实际远端选择；上游与 fork 不同、设置了 push URL 或存在多个
-  remote 时分别解析，不把当前 worktree 的一个默认身份套给所有访问。
-- **gh**：12/05 人选择由调用方明确提供仓库和用途，入口每次取凭据后启动原生 gh，
-  不解析 gh 子命令。入口只向这次子进程提供 `GH_TOKEN`，设置选定主机和默认仓库，
-  其余命令参数原样传递；权限申请走独立用途。
-  [gh 环境说明](https://cli.github.com/manual/gh_help_environment)确认环境 token 优先于
-  已保存的凭据；这只能解决调用开始时取凭据，不能给运行超过有效期的单次调用自动续签。
-  对这类调用先报告失败，不自动重试可能已经成功的写操作。例如创建 issue 的请求超时，
-  服务端可能已经创建成功，再提交可能产生重复 issue。要支持的 gh 子命令和跨仓库
-  fork/PR 操作需逐项实测，不能仅凭入口启动就承诺全部操作的权限均已满足。
+每次领取只签发一个目标仓库和用途，当前运行期间只有一份生效登录；切换仓库或用途后
+原任务须重新领取，不自动解析 gh 子命令或为并发任务选择身份。容器重建后重新领取，
+不把短期登录带入持久 HOME；已运行命令不透明换 token。
+[gh 环境说明](https://cli.github.com/manual/gh_help_environment)确认环境 token 会覆盖配置登录，
+因此发现覆盖变量时报冲突，不静默使用另一身份。申请失败或上游错误须停止；写操作的
+实际结果不确定时先核对结果，不自动重试。例如创建 issue 超时可能已经成功。
 
-两个客户端共用宿主的授权判断；helper 和 wrapper 只方便取用，不是盒内不可绕过的限制。
-拒绝请求时不退回人的 token、不自动换公开贡献 PAT。token 可被同盒程序取到，子进程
-环境也可读；取用与错误日志只记录用途、范围、到期时间和结果，不记录凭据或完整环境。
+宿主每次领取都检查当前盒子授权，客户端配置只方便使用。App token 及临时文件可被
+同盒程序读取；日志只记录用途、范围、到期时间和结果，不记录凭据或完整环境。
 
 SSH 沿用[只增删宿主提供的 key 的规则](box-boundary-design.md#ssh-凭据)，接入实验先用临时加密 key 和
 测试 SSH 服务验证解锁、目标约束与 socket 重建，再选真实目标。主机密钥指纹须经人
@@ -241,6 +243,10 @@ OpenAI Docs 的[认证说明](https://learn.chatgpt.com/docs/auth)列出文件�
 <a id="显式目标取凭据原型"></a>
 
 ### 指定仓库和用途取凭据的原型
+
+原型保留供复现实验；当前受维护的前台服务与客户端见
+[GitHub 凭据入口](../../boxes/github-credentials-guide.md)。临时 HOME 可显式接入该客户端，
+真实宿主与 GitHub 验收分别记录，不用原型的合成结果替代。
 
 这是项目工作目录中的实验，使用 Python 标准库，验证调用者指定仓库和用途后，宿主按
 当前授权选取、缓存和重新签发测试凭据，以及 Git 和 gh 怎样通过本盒接口使用它们。

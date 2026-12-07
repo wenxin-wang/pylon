@@ -4,6 +4,7 @@ import errno
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -11,7 +12,7 @@ sys.path.insert(0, str(Path.home()))
 from session_client import Client
 
 
-def run(binary, phase, hidden, sketchpad, pylon):
+def run(binary, phase, hidden, sketchpad, pylon, credentials=""):
     home = Path.home()
     sketchpad, pylon = Path(sketchpad), Path(pylon)
     checks = []
@@ -57,6 +58,50 @@ def run(binary, phase, hidden, sketchpad, pylon):
               and (pylon / ".pylon-home-init-edit").read_text() == "session pylon edit\n")
     check("host credential and proxy environment is absent", not any(name in os.environ for name in
         ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GH_TOKEN", "HTTPS_PROXY", "CODEX_AUTH_TOKEN")))
+    if credentials:
+        client = shutil.which("pylon")
+        gh = shutil.which("gh")
+        check("explicit GitHub client and native gh are available", bool(client and gh))
+        check("entry supplies a temporary login directory", os.environ.get("GH_CONFIG_DIR") == "/tmp/pylon-gh")
+        token_command = [gh, "auth", "token", "--hostname", "github.com"]
+        result = subprocess.run(token_command, text=True, capture_output=True, timeout=15)
+        check("rebuilding starts without the previous runtime login", result.returncode != 0)
+        request = [client, "github-credentials", "acquire", "--repository", "fixture-owner/one"]
+        result = subprocess.run(request, text=True, capture_output=True, timeout=15)
+        check("acquisition succeeds without printing the token", result.returncode == 0
+              and "synthetic-box-token" not in result.stdout + result.stderr)
+        first = subprocess.run(token_command, text=True, capture_output=True, timeout=15)
+        second = subprocess.run(token_command, text=True, capture_output=True, timeout=15)
+        check("independent native gh commands reuse the acquired login",
+              first.returncode == second.returncode == 0
+              and first.stdout.strip() == second.stdout.strip() == "synthetic-box-token")
+        result = subprocess.run([*sandbox, *request], text=True, capture_output=True, timeout=30)
+        check("read-only network-disabled Codex sandbox refuses acquisition",
+              result.returncode == 1 and not result.stdout
+              and any(code in result.stderr for code in ("broker_unavailable_or_invalid", "login_cleanup_failed")))
+        # The outer fixture stays offline; only this test command can use its
+        # socket and temporary login directory inside the nested command sandbox.
+        allowed = [binary, "sandbox", "-c", 'sandbox_mode="workspace-write"',
+                   "-c", "sandbox_workspace_write.network_access=true", "--"]
+        result = subprocess.run([*allowed, *request], text=True, capture_output=True, timeout=30)
+        if result.returncode:
+            sys.stderr.write(result.stderr)
+        check("network-enabled Codex sandbox acquires a reusable login",
+              result.returncode == 0 and "synthetic-box-token" not in result.stdout + result.stderr)
+        result = subprocess.run([*sandbox, *token_command], text=True, capture_output=True, timeout=30)
+        check("native gh reads the login from a later sandboxed command", result.returncode == 0
+              and result.stdout.strip() == "synthetic-box-token")
+        result = subprocess.run([client, "github-credentials", "acquire", "--repository", "other/repo"],
+                                text=True, capture_output=True, timeout=15)
+        check("unapproved acquisition fails and clears the previous login",
+              result.returncode == 1 and not result.stdout and "denied" in result.stderr
+              and subprocess.run(token_command, capture_output=True).returncode != 0)
+        try:
+            Path("/run/box-credentials/forbidden").touch()
+        except OSError as error:
+            check("box cannot replace files in the host socket directory", error.errno == errno.EROFS)
+        else:
+            check("box cannot replace files in the host socket directory", False)
     check("host source and unselected material are absent", not Path(hidden).exists()
           and not (home / ".agents/skills/not-selected").exists()
           and not (home / ".agents/skills/approved-fixture/.git").exists())
