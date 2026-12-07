@@ -176,6 +176,8 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
 
 ## 决定
 
+- 12/07：真实 GitHub App 签名使用 OpenSSL 命令，作为凭据入口的运行依赖，不新增
+  Python 签名库；接口与宿主边界见 [GitHub 凭据入口](../../boxes/github-credentials-guide.md)。
 - 12/07：本轮先完成盒内 agent 用真实 App 身份发出一次 Bot review，再接新 Workspace
   的仓库操作与补授权；验收条件见[近期结果](#近期结果)。
 - 12/06：GitHub 的 installation access token（下文简称 App token）在相关活文档中统一

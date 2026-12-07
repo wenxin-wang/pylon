@@ -27,6 +27,11 @@
 | SSH | 专用 agent、获准身份、经人核对的服务器公钥记录（`known_hosts`）与 SSH 客户端配置；宿主只增删自己提供的 key，保留盒内自行添加的 key | 每次进入只有空的专用 agent，无真实 key 和目标。真实管理目标仍待接入 |
 | session 笔记 | 按已定要求可读写挂入宿主的 `~/.local/state/agents/`，是共享数据 | 可显式 `--notes DIRECTORY`；离线检查只使用生成的共享目录 |
 | Paseo、Guix、Podman 与缓存 | 保留各盒状态；软件及启动环境接环境组合项目，缓存与 GC root 另验 | 当前入口提供 Codex、Python、Git、shell 和 OpenSSH 等实验工具；显式暴露调用环境中已安装的原生 `bwrap`、`rg` 与 `find`。不启动 Paseo、不接 Guix daemon 或嵌套 Podman |
+
+GitHub 凭据可在 `enter` 时显式添加 `--github-credentials DIRECTORY --gh NATIVE_GH`：
+只读挂入本盒 socket 和受维护的客户端，把原生 gh 放入 PATH，不复制宿主登录、私钥或
+身份包装脚本，不改持久 Git 配置。服务启动、原生 gh 调用与 Git helper 用法统一见
+[GitHub 凭据入口](../../boxes/github-credentials-guide.md)，其真实接入证据仍以 [TODO](TODO.md)为准。
 | GitHub 凭据、浏览器登录、其他秘密 | 依既定授权逐项提供；公开贡献 PAT 仍须列获准盒子 | 此入口不提供这些数据，也不继承宿主 provider key、代理和其他环境变量 |
 
 初始 Codex 配置只接受字符串形式的 `model`、`model_provider`、
@@ -241,6 +246,10 @@ OpenAI Docs 的[认证说明](https://learn.chatgpt.com/docs/auth)列出文件�
 <a id="显式目标取凭据原型"></a>
 
 ### 指定仓库和用途取凭据的原型
+
+原型保留供复现实验；当前受维护的前台服务与客户端见
+[GitHub 凭据入口](../../boxes/github-credentials-guide.md)。临时 HOME 可显式接入该客户端，
+真实宿主与 GitHub 验收分别记录，不用原型的合成结果替代。
 
 这是项目工作目录中的实验，使用 Python 标准库，验证调用者指定仓库和用途后，宿主按
 当前授权选取、缓存和重新签发测试凭据，以及 Git 和 gh 怎样通过本盒接口使用它们。

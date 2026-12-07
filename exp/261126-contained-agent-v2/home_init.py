@@ -12,6 +12,7 @@ from pathlib import Path
 import pwd
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -165,7 +166,7 @@ def prepare(state, repositories, *, preferences=None, skills=(), config=None,
 
 def enter(state, backend, binary, arguments, *, podman=None, network=False,
           terminal=False, program=None, notes=None, capture=False, ca_bundle=None, directory=None,
-          timeout=None, network_check=False):
+          timeout=None, network_check=False, github_credentials=None, gh=None):
     metadata = json.loads((state / "fixture.json").read_text())
     if state.stat().st_uid != os.getuid() or state.stat().st_mode & 0o077:
         raise ValueError("expected this user's private fixture directory")
@@ -224,6 +225,30 @@ def enter(state, backend, binary, arguments, *, podman=None, network=False,
                 "XDG_STATE_HOME": str(probe.home / ".local/state"),
                 "XDG_CACHE_HOME": str(probe.home / ".cache"),
                 "TERM": "xterm-256color"}
+            if github_credentials is not None:
+                info = github_credentials.lstat()
+                if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+                        or info.st_mode & 0o077
+                        or not (github_credentials / "credentials.sock").is_socket()):
+                    raise ValueError("--github-credentials needs a private host-owned socket directory")
+                repository = Path(__file__).resolve().parents[2]
+                gh = native(gh or shutil.which("gh"))
+                client_bin = root / "github-client"
+                client_bin.mkdir()
+                launcher = client_bin / "pylon-github-credentials"
+                launcher.write_text(f"#!{probe.python}\nimport runpy\n"
+                    'runpy.run_path("/run/pylon/bin/pylon-github-credentials", run_name="__main__")\n')
+                launcher.chmod(0o755)
+                mounts.extend([
+                    (github_credentials.resolve(strict=True), "/run/box-credentials", True),
+                    (repository / "src/python", "/run/pylon/src/python", True),
+                    (repository / "bin/pylon-github-credentials", "/run/pylon/bin/pylon-github-credentials", True),
+                    (client_bin, "/run/pylon/client-bin", True)])
+                environment["PATH"] = os.pathsep.join([
+                    "/run/pylon/client-bin", str(gh.parent), environment["PATH"]])
+                probe.report["github_credentials"] = {"socket": "/run/box-credentials/credentials.sock",
+                    "client": "/run/pylon/client-bin/pylon-github-credentials", "gh": str(gh)}
+                probe.save()
             if network:
                 # TLS roots are an explicit system input, never the user's keyring.
                 certificates = ca_bundle or Path("/etc/ssl/certs/ca-certificates.crt")
@@ -306,6 +331,8 @@ def main():
     run.add_argument("--ca-bundle", type=Path, help="TLS CA bundle; default /etc/ssl/certs/ca-certificates.crt")
     run.add_argument("--notes", type=Path, help="explicit read/write shared session-notes directory")
     run.add_argument("--directory", type=Path, help="box working directory; default: first selected repository")
+    run.add_argument("--github-credentials", type=Path, help="explicit per-box socket directory, mounted read-only")
+    run.add_argument("--gh", type=Path, help="native gh ELF; required if the host gh is an identity wrapper")
     run.add_argument("arguments", nargs=argparse.REMAINDER, help="native Codex arguments after --")
     network = commands.add_parser("check-network", help="credential-free DNS/TCP/TLS check in Podman pasta")
     network.add_argument("--codex", type=Path, required=True)
@@ -361,6 +388,7 @@ def main():
         return enter(state, args.backend, args.codex, ["--no-daemon", *arguments], podman=args.podman,
                      network=args.network, notes=args.notes, ca_bundle=args.ca_bundle,
                      directory=args.directory,
+                     github_credentials=args.github_credentials, gh=args.gh,
                      terminal=sys.stdin.isatty() and sys.stdout.isatty()).returncode
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         parser.exit(1, f"{error}\n")

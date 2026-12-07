@@ -109,8 +109,8 @@ def entries(data, source):
     return found
 
 
-def from_git(checkout, commit, *, source=None):
-    """Read immutable tree/blob objects, never a moving ref or the worktree."""
+def from_git(checkout, commit, *, source=None, only=None):
+    """Read immutable objects; runtime callers may validate only their box's file."""
     source = str(checkout) if source is None else source
     if not isinstance(commit, str) or not OID.fullmatch(commit):
         fail(source, "boxes", "commit", "expected a full commit ID")
@@ -122,6 +122,8 @@ def from_git(checkout, commit, *, source=None):
     policies = {}
     for mode, kind, oid, filename in entries(
             git(checkout, source, "ls-tree", "-z", root[0][2]), source):
+        if only is not None and filename != f"{only}.toml":
+            continue
         name = box_name(filename, source)
         if kind != "blob" or mode not in ("100644", "100755"):
             fail(source, f"boxes/{filename}", "type", "expected a regular file")

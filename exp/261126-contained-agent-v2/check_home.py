@@ -4,6 +4,7 @@ import errno
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -11,7 +12,7 @@ sys.path.insert(0, str(Path.home()))
 from session_client import Client
 
 
-def run(binary, phase, hidden, sketchpad, pylon):
+def run(binary, phase, hidden, sketchpad, pylon, credentials=""):
     home = Path.home()
     sketchpad, pylon = Path(sketchpad), Path(pylon)
     checks = []
@@ -57,6 +58,38 @@ def run(binary, phase, hidden, sketchpad, pylon):
               and (pylon / ".pylon-home-init-edit").read_text() == "session pylon edit\n")
     check("host credential and proxy environment is absent", not any(name in os.environ for name in
         ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GH_TOKEN", "HTTPS_PROXY", "CODEX_AUTH_TOKEN")))
+    if credentials:
+        client = shutil.which("pylon-github-credentials")
+        gh = shutil.which("gh")
+        check("explicit GitHub client and native gh are available", bool(client and gh))
+        request = [client, "run", "--repository", "fixture-owner/one", "--", gh,
+                   "auth", "token", "--hostname", "github.com"]
+        result = subprocess.run(request, text=True, capture_output=True, timeout=15)
+        check("native gh receives credentials only from this box socket",
+              result.returncode == 0 and result.stdout.strip() == "synthetic-box-token" and not result.stderr)
+        result = subprocess.run([*sandbox, *request], text=True, capture_output=True, timeout=30)
+        check("default network-disabled Codex sandbox rejects the credential socket",
+              result.returncode == 1 and not result.stdout and "broker_unavailable_or_invalid" in result.stderr)
+        # The outer bwrap fixture remains offline. This checks the credential
+        # connection after the inner command's network permission is granted;
+        # it does not change the persistent Codex config or allow host egress.
+        allowed = [binary, "sandbox", "-c", 'sandbox_mode="workspace-write"',
+                   "-c", "sandbox_workspace_write.network_access=true", "--"]
+        result = subprocess.run([*allowed, *request], text=True, capture_output=True, timeout=30)
+        if result.returncode or result.stdout.strip() != "synthetic-box-token":
+            sys.stderr.write(result.stderr)
+        check("network-enabled Codex sandbox reaches the box credential socket",
+              result.returncode == 0 and result.stdout.strip() == "synthetic-box-token" and not result.stderr)
+        result = subprocess.run([client, "run", "--repository", "other/repo", "--", gh, "auth", "token"],
+                                text=True, capture_output=True, timeout=15)
+        check("unapproved repository is denied before starting gh",
+              result.returncode == 1 and not result.stdout and "denied" in result.stderr)
+        try:
+            Path("/run/box-credentials/forbidden").touch()
+        except OSError as error:
+            check("box cannot replace files in the host socket directory", error.errno == errno.EROFS)
+        else:
+            check("box cannot replace files in the host socket directory", False)
     check("host source and unselected material are absent", not Path(hidden).exists()
           and not (home / ".agents/skills/not-selected").exists()
           and not (home / ".agents/skills/approved-fixture/.git").exists())
