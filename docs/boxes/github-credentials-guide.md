@@ -110,6 +110,8 @@ gh issue create --repo OWNER/REPO --title '...' --body-file /tmp/permission-requ
 关闭不改变授权。PAT 与多个 App 的路由尚未接入。
 
 领取被拒绝或上游失败时清除上次受管登录，报告错误并停止本次领取，不改用其他身份。
+领取期间按 Ctrl-C（SIGINT）也会清除上次受管登录，报告 `acquisition_cancelled` 并以状态 130 退出；
+正常停止 `serve` 仍以状态 0 退出。
 若沙箱拒绝清理文件，会报告 `login_cleanup_failed`，旧登录可能仍在，须停止操作并处理
 文件权限。已经交给进程的 token 仍按原期限失效；失败的写操作先核对实际结果，不自动重放。
 

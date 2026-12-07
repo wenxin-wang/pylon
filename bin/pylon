@@ -76,7 +76,10 @@ def github_credentials_command(args):
             expiry = datetime.fromtimestamp(credential.expires_at, timezone(timedelta(hours=8)))
             print(f"GitHub credentials ready for {args.repository} ({args.purpose}); expires {expiry.isoformat()}")
     except KeyboardInterrupt:
-        return 0
+        if args.action == "serve":
+            return 0
+        print("GitHub credential request failed: acquisition_cancelled", file=sys.stderr)
+        return 130
     except (CredentialError, OSError, ValueError) as error:
         code = str(error) if isinstance(error, CredentialError) else "credential_command_failed"
         print(f"GitHub credential request failed: {code}", file=sys.stderr)

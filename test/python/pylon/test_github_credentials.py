@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import shutil
 import select
+import signal
 import socket
 import subprocess
 import sys
@@ -436,6 +437,54 @@ class IntegrationTest(RSAFixture):
         self.assertIn("github_api_503", result.stderr)
         self.assertNotIn("private-upstream-diagnostic", result.stdout + result.stderr)
         self.assertNotEqual(self.gh_token().returncode, 0)
+
+    def interrupt_acquisition(self, cleanup_denied=False):
+        self.assertEqual(self.acquire().returncode, 0)
+        old = self.gh_token().stdout.strip()
+        directory = self.root / "gh"
+        path = self.root / "pending.sock"
+        with socket.socket(socket.AF_UNIX) as listener:
+            listener.bind(str(path))
+            listener.listen(1)
+            listener.settimeout(10)
+            process = subprocess.Popen([sys.executable, str(COMMAND), "github-credentials", "--socket",
+                str(path), "acquire", "--repository", "fixture-owner/policy", "--purpose", "permission-issue"],
+                env=self.client_environment(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                connection, _ = listener.accept()
+                with connection:
+                    connection.settimeout(10)
+                    with connection.makefile("rb") as stream:
+                        self.assertEqual(json.loads(stream.readline()), {
+                            "host": "github.com", "repository": "fixture-owner/policy",
+                            "purpose": "permission-issue"})
+                        # Interrupt only after the request is received, while the
+                        # real client is waiting for its response.
+                        if cleanup_denied:
+                            directory.chmod(0o500)
+                        process.send_signal(signal.SIGINT)
+                        stdout, stderr = process.communicate(timeout=10)
+            finally:
+                directory.chmod(0o700)
+                if process.poll() is None:
+                    process.kill()
+                    process.communicate()
+        self.assertNotIn(old, stdout + stderr)
+        self.assertNotIn("credentials ready", stdout + stderr)
+        return subprocess.CompletedProcess(process.args, process.returncode, stdout, stderr)
+
+    def test_sigint_during_acquisition_fails_and_removes_previous_login(self):
+        result = self.interrupt_acquisition()
+        self.assertEqual(result.returncode, 130)
+        self.assertIn("acquisition_cancelled", result.stderr)
+        self.assertFalse((self.root / "gh/hosts.yml").exists())
+        self.assertNotEqual(self.gh_token().returncode, 0)
+
+    def test_sigint_during_acquisition_reports_failed_login_cleanup(self):
+        result = self.interrupt_acquisition(cleanup_denied=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("login_cleanup_failed", result.stderr)
+        self.assertTrue((self.root / "gh/hosts.yml").exists())
 
     def test_conflicting_token_environment_and_missing_directory_do_not_request_credentials(self):
         for name in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"):

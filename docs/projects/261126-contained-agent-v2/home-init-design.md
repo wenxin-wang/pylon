@@ -27,12 +27,13 @@
 | SSH | 专用 agent、获准身份、经人核对的服务器公钥记录（`known_hosts`）与 SSH 客户端配置；宿主只增删自己提供的 key，保留盒内自行添加的 key | 每次进入只有空的专用 agent，无真实 key 和目标。真实管理目标仍待接入 |
 | session 笔记 | 按已定要求可读写挂入宿主的 `~/.local/state/agents/`，是共享数据 | 可显式 `--notes DIRECTORY`；离线检查只使用生成的共享目录 |
 | Paseo、Guix、Podman 与缓存 | 保留各盒状态；软件及启动环境接环境组合项目，缓存与 GC root 另验 | 当前入口提供 Codex、Python、Git、shell 和 OpenSSH 等实验工具；显式暴露调用环境中已安装的原生 `bwrap`、`rg` 与 `find`。不启动 Paseo、不接 Guix daemon 或嵌套 Podman |
+| GitHub 凭据 | 通过本盒 socket 显式领取短期登录，私钥留在宿主；公开贡献 PAT 仍须列获准盒子 | `enter` 可显式接入本盒 socket、客户端和原生 gh；领取后独立 gh/Git 复用临时登录，重建后重新领取；PAT 尚未接入 |
+| 浏览器登录、其他秘密 | 依既定授权逐项提供 | 此入口尚未提供，也不继承宿主 provider key、代理和其他环境变量 |
 
 GitHub 凭据可在 `enter` 时显式添加 `--github-credentials DIRECTORY --gh NATIVE_GH`：
 只读挂入本盒 socket 和受维护的客户端，把原生 gh 放入 PATH，不复制宿主登录、私钥或
 身份包装脚本，不改持久 Git 配置。服务启动、原生 gh 调用与 Git helper 用法统一见
 [GitHub 凭据入口](../../boxes/github-credentials-guide.md)，其真实接入证据仍以 [TODO](TODO.md)为准。
-| GitHub 凭据、浏览器登录、其他秘密 | 依既定授权逐项提供；公开贡献 PAT 仍须列获准盒子 | 此入口不提供这些数据，也不继承宿主 provider key、代理和其他环境变量 |
 
 初始 Codex 配置只接受字符串形式的 `model`、`model_provider`、
 `model_reasoning_effort`、`web_search`、`personality`，以及 `features.hooks`。

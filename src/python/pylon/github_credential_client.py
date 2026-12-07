@@ -73,7 +73,7 @@ def acquire(path, repo, purpose="development"):
             stream.write(json.dumps(login) + "\n")
         temporary.replace(hosts)
         return credential
-    except (CredentialError, OSError):
+    except (CredentialError, OSError, KeyboardInterrupt):
         # Failed acquisition must not leave the previous login as a fallback.
         # Tokens already read by another process retain their original expiry.
         try:
