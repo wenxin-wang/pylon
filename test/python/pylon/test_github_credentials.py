@@ -7,7 +7,6 @@ import io
 import json
 import os
 from pathlib import Path
-import shlex
 import shutil
 import select
 import socket
@@ -277,16 +276,16 @@ class IntegrationTest(RSAFixture):
         skills.git(self.checkout, "add", "-A")
         skills.git(self.checkout, "commit", "-qm", "synthetic accepted policy")
 
-    def test_signed_http_issuance_selects_installation_and_caches(self):
+    def test_each_explicit_acquisition_signs_for_the_selected_installation(self):
         one = client.request(self.socket, "Fixture-Owner/One.git")
-        self.assertEqual(client.request(self.socket, ONE.repository), one)
-        self.assertEqual(len(self.calls), 2)
+        self.assertNotEqual(client.request(self.socket, ONE.repository).token, one.token)
+        self.assertEqual(len(self.calls), 4)
         two = client.request(self.socket, TWO.repository)
         self.assertNotEqual(one.token, two.token)
         self.assertEqual(self.calls[-1], ("POST", "/app/installations/202/access_tokens",
                                           {"repositories": ["two"], "permissions": dict(PERMISSIONS)}))
 
-    def test_cache_hit_rechecks_revocation_and_missing_file_denies_development(self):
+    def test_new_acquisition_rechecks_revocation_and_empty_policy_allows_only_issue_purpose(self):
         client.request(self.socket, ONE.repository)
         self.policy_file.unlink()
         self.commit()
@@ -305,7 +304,6 @@ class IntegrationTest(RSAFixture):
         self.broker.issue = revoke
         with self.assertRaisesRegex(CredentialError, "denied"):
             client.request(self.socket, ONE.repository)
-        self.assertFalse(self.broker.cache)
 
     def test_bad_or_dirty_policy_fails_closed(self):
         self.policy_file.write_text("version = true\n")
@@ -346,16 +344,14 @@ class IntegrationTest(RSAFixture):
         with self.assertRaises(box_policy.Error):
             box_policy.from_git(self.checkout, skills.git(self.checkout, "rev-parse", "HEAD"))
 
-    def test_concurrent_requests_issue_once_and_failure_does_not_reuse_stale_token(self):
+    def test_concurrent_acquisitions_each_issue_and_failure_never_returns_an_old_token(self):
         with ThreadPoolExecutor(max_workers=8) as pool:
             credentials = list(pool.map(lambda _: client.request(self.socket, ONE.repository), range(8)))
-        self.assertEqual(len({item.token for item in credentials}), 1)
-        self.assertEqual(len(self.calls), 2)
-        self.now[0] += 3400  # A token near expiry must be renewed, never reused on failure.
+        self.assertTrue(all(item.valid(self.now[0]) for item in credentials))
+        self.assertEqual(len(self.calls), 16)
         self.mode["fail"] = True
         with self.assertRaisesRegex(CredentialError, "github_api_503"):
             client.request(self.socket, ONE.repository)
-        self.assertFalse(self.broker.cache)
 
     def test_authorization_continues_across_token_expiry_without_manual_login(self):
         one = client.request(self.socket, ONE.repository)
@@ -370,49 +366,119 @@ class IntegrationTest(RSAFixture):
             client.request(self.socket, ONE.repository)
         self.assertEqual(len(self.calls), 1)
 
-    def test_native_gh_git_helper_and_failed_write_are_not_replayed(self):
-        env = {"PATH": os.environ["PATH"], "HOME": str(self.root), "GH_CONFIG_DIR": str(self.root / "gh"),
-               "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_TERMINAL_PROMPT": "0",
-               "GH_TOKEN": "wrong-old-identity", "GITHUB_TOKEN": "wrong-old-identity"}
-        gh = native_gh()
-        expected = client.request(self.socket, ONE.repository).token
-        launch = [sys.executable, str(COMMAND), "github-credentials", "--socket", str(self.socket), "run", "--repository",
-                  ONE.repository, "--"]
-        result = subprocess.run(launch + [gh, "auth", "token", "--hostname", "github.com"],
-                                env=env, capture_output=True, text=True, timeout=15)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.strip(), expected)
-        helper = "!" + shlex.join([sys.executable, str(COMMAND), "github-credentials", "--socket", str(self.socket), "git"])
-        result = subprocess.run([shutil.which("git"), "-c", "credential.helper=", "-c",
-                                 "credential.helper=" + helper, "-c", "credential.useHttpPath=true",
-                                 "credential", "fill"], input="protocol=https\nhost=github.com\n"
-                                 "path=fixture-owner/one.git\n\n", env=env,
-                                capture_output=True, text=True, timeout=15)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("password=" + expected, result.stdout)
-        counter = self.root / "calls"
-        script = "from pathlib import Path; import sys; p=Path(sys.argv[1]); " \
-                 "p.write_text(p.read_text()+'x' if p.exists() else 'x'); sys.exit(37)"
-        result = subprocess.run(launch + [sys.executable, "-c", script, str(counter)],
-                                env=env, capture_output=True, timeout=15)
-        self.assertEqual(result.returncode, 37)
-        self.assertEqual(counter.read_text(), "x")
+    def client_environment(self):
+        return {"PATH": os.environ["PATH"], "HOME": str(self.root),
+                "GH_CONFIG_DIR": str(self.root / "gh"), "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_TERMINAL_PROMPT": "0"}
 
-    def test_helper_denial_stops_fallback_and_unknown_operations_are_silent(self):
-        command = [sys.executable, str(COMMAND), "github-credentials", "--socket", str(self.socket), "git"]
-        result = subprocess.run(command + ["get"], input="protocol=https\nhost=github.com\n\n",
-                                capture_output=True, text=True, timeout=15)
+    def acquire(self, repo=ONE.repository, purpose="development", env=None):
+        return subprocess.run([sys.executable, str(COMMAND), "github-credentials", "--socket",
+            str(self.socket), "acquire", "--repository", repo, "--purpose", purpose],
+            env=self.client_environment() if env is None else env,
+            capture_output=True, text=True, timeout=15)
+
+    def gh_token(self):
+        return subprocess.run([native_gh(), "auth", "token", "--hostname", "github.com"],
+            env=self.client_environment(), capture_output=True, text=True, timeout=15)
+
+    def test_acquire_then_independent_native_gh_and_git_reuse_login_without_more_requests(self):
+        result = self.acquire()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        first, second = self.gh_token(), self.gh_token()
+        self.assertEqual((first.returncode, second.returncode), (0, 0))
+        self.assertEqual(first.stdout, second.stdout)
+        self.assertNotIn(first.stdout.strip(), result.stdout + result.stderr)
+        directory = self.root / "gh"
+        self.assertEqual(directory.stat().st_mode & 0o777, 0o700)
+        self.assertEqual((directory / "hosts.yml").stat().st_mode & 0o777, 0o600)
+        setup = subprocess.run([native_gh(), "auth", "setup-git", "--hostname", "github.com"],
+            env=self.client_environment(), capture_output=True, text=True, timeout=15)
+        self.assertEqual(setup.returncode, 0, setup.stderr)
+        result = subprocess.run(["git", "credential", "fill"],
+            input="protocol=https\nhost=github.com\npath=fixture-owner/one.git\n\n",
+            env=self.client_environment(), capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("password=" + first.stdout.strip(), result.stdout)
+        self.assertEqual(len(self.calls), 2)
+        self.assertFalse((self.root / ".config/gh").exists())
+
+    def test_explicit_reacquisition_after_expiry_updates_subsequent_native_gh(self):
+        self.assertEqual(self.acquire().returncode, 0)
+        old = self.gh_token().stdout
+        self.now[0] += 7200
+        self.assertEqual(self.acquire().returncode, 0)
+        new = self.gh_token()
+        self.assertEqual(new.returncode, 0)
+        self.assertNotEqual(new.stdout, old)
+        self.assertEqual(len(self.calls), 4)
+
+    def test_switching_repository_and_issue_purpose_replaces_the_active_login(self):
+        self.assertEqual(self.acquire().returncode, 0)
+        old = self.gh_token().stdout
+        self.assertEqual(self.acquire(TWO.repository).returncode, 0)
+        self.assertNotEqual(self.gh_token().stdout, old)
+        self.assertEqual(self.calls[-1][1], "/app/installations/202/access_tokens")
+        self.assertEqual(self.acquire("fixture-owner/policy", "permission-issue").returncode, 0)
+        self.assertEqual(self.calls[-1][2]["permissions"], {"issues": "write"})
+
+    def test_denied_or_failed_acquisition_removes_previous_login_without_leaking_it(self):
+        self.assertEqual(self.acquire().returncode, 0)
+        old = self.gh_token().stdout.strip()
+        result = self.acquire("other/repo")
         self.assertEqual(result.returncode, 1)
-        self.assertEqual(result.stdout, "quit=true\n\n")
-        result = subprocess.run(command + ["unknown"], capture_output=True, timeout=15)
-        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"", b""))
+        self.assertIn("denied", result.stderr)
+        self.assertNotIn(old, result.stdout + result.stderr)
+        self.assertNotEqual(self.gh_token().returncode, 0)
+        self.assertEqual(self.acquire().returncode, 0)
+        self.mode["fail"] = True
+        result = self.acquire()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("github_api_503", result.stderr)
+        self.assertNotIn("private-upstream-diagnostic", result.stdout + result.stderr)
+        self.assertNotEqual(self.gh_token().returncode, 0)
+
+    def test_conflicting_token_environment_and_missing_directory_do_not_request_credentials(self):
+        for name in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"):
+            with self.subTest(name=name):
+                result = self.acquire(env={**self.client_environment(), name: "synthetic-other-identity"})
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("github_token_environment_present", result.stderr)
+                self.assertNotIn("synthetic-other-identity", result.stdout + result.stderr)
+        env = self.client_environment()
+        env.pop("GH_CONFIG_DIR")
+        self.assertEqual(self.acquire(env=env).returncode, 1)
+        self.assertFalse(self.calls)
+        self.assertFalse((self.root / "gh").exists())
+
+    def test_unmanaged_login_and_unsafe_paths_are_preserved_without_issuing(self):
+        directory = self.root / "gh"
+        directory.mkdir(mode=0o700)
+        hosts = directory / "hosts.yml"
+        hosts.write_text("github.com:\n  oauth_token: synthetic-unmanaged-token\n")
+        hosts.chmod(0o600)
+        before = hosts.read_bytes()
+        self.assertEqual(self.acquire().returncode, 1)
+        self.assertEqual(hosts.read_bytes(), before)
+        hosts.unlink()
+        target = self.root / "unmanaged"
+        target.write_bytes(before)
+        hosts.symlink_to(target)
+        self.assertEqual(self.acquire().returncode, 1)
+        self.assertEqual(target.read_bytes(), before)
+        hosts.unlink()
+        directory.chmod(0o755)
+        self.assertEqual(self.acquire().returncode, 1)
+        directory.rmdir()
+        directory.symlink_to(self.root, target_is_directory=True)
+        self.assertEqual(self.acquire().returncode, 1)
+        self.assertFalse(self.calls)
 
     def test_socket_replacement_and_self_reported_identity_are_rejected(self):
         with self.assertRaises(OSError):
             with serve(self.broker, "other", self.socket):
                 self.fail("must not replace an existing listener")
         message = {"host": "github.com", "repository": ONE.repository, "purpose": "development",
-                   "action": "get", "box": "other"}
+                   "box": "other"}
         with socket.socket(socket.AF_UNIX) as connection:
             connection.connect(str(self.socket))
             connection.sendall(json.dumps(message).encode() + b"\n")
@@ -452,23 +518,27 @@ class IntegrationTest(RSAFixture):
         gh, git = native_gh(), str(Path(shutil.which("git")).resolve())
         shell = str(Path(shutil.which("sh")).resolve())
         probe = self.root / "probe.py"
-        probe.write_text('''import json, os, pathlib, shlex, subprocess, sys
+        probe.write_text('''import json, os, pathlib, subprocess, sys
 python, gh, git, hidden_key = sys.argv[1:]
-command = [python, "/pylon/bin/pylon", "github-credentials"]
-result = subprocess.run(command + ["run", "--repository", "fixture-owner/one", "--", gh,
-                                  "auth", "token", "--hostname", "github.com"], capture_output=True, text=True)
+command = [python, "/pylon/bin/pylon", "github-credentials", "acquire", "--repository"]
+token_command = [gh, "auth", "token", "--hostname", "github.com"]
+assert subprocess.run(token_command, capture_output=True).returncode != 0
+result = subprocess.run(command + ["fixture-owner/one"], capture_output=True, text=True)
 assert result.returncode == 0, result.stderr
-token = result.stdout.strip()
-assert token.startswith("synthetic-installation-token-")
-helper = "!" + shlex.join(command + ["git"])
-result = subprocess.run([git, "-c", "credential.helper=", "-c", "credential.helper=" + helper,
-    "-c", "credential.useHttpPath=true", "credential", "fill"], capture_output=True, text=True,
+first = subprocess.run(token_command, capture_output=True, text=True)
+second = subprocess.run(token_command, capture_output=True, text=True)
+assert first.returncode == second.returncode == 0
+assert first.stdout == second.stdout and first.stdout.startswith("synthetic-installation-token-")
+assert not (pathlib.Path.home() / ".config/gh").exists()
+result = subprocess.run([gh, "auth", "setup-git", "--hostname", "github.com"], capture_output=True, text=True)
+assert result.returncode == 0, result.stderr
+result = subprocess.run([git, "credential", "fill"], capture_output=True, text=True,
     input="protocol=https\\nhost=github.com\\npath=fixture-owner/one.git\\n\\n")
 assert result.returncode == 0, result.stderr
-assert "password=" + token in result.stdout
-result = subprocess.run(command + ["run", "--repository", "other/repo", "--", python, "-c",
-                                  "raise AssertionError('denied command must not start')"], capture_output=True, text=True)
+assert "password=" + first.stdout.strip() in result.stdout
+result = subprocess.run(command + ["other/repo"], capture_output=True, text=True)
 assert result.returncode == 1 and "denied" in result.stderr
+assert subprocess.run(token_command, capture_output=True).returncode != 0
 assert not pathlib.Path(hidden_key).exists()
 marker = pathlib.Path.home() / "marker"
 generation = int(marker.read_text()) + 1 if marker.exists() else 1
@@ -485,8 +555,8 @@ print(json.dumps({"native_gh": True, "native_git": True, "denied": True,
                 "--ro-bind", str(probe), "/probe.py", "--bind", str(home), "/box-home",
                 "--chdir", "/box-home", "--", python, "/probe.py", python, gh, git, str(self.key)]
         env = {"PATH": ":".join(str(Path(tool).parent) for tool in (python, gh, git)),
-               "HOME": "/box-home", "GH_CONFIG_DIR": "/box-home/gh", "GIT_CONFIG_NOSYSTEM": "1",
-               "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_TERMINAL_PROMPT": "0"}
+               "HOME": "/box-home", "GH_CONFIG_DIR": "/tmp/pylon-gh", "GIT_CONFIG_NOSYSTEM": "1",
+               "GIT_TERMINAL_PROMPT": "0"}
         for generation in (1, 2):
             result = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stderr)

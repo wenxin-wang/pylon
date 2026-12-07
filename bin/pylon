@@ -2,6 +2,7 @@
 """Manage approved agent policies and coding-agent boxes."""
 
 import argparse
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import signal
 import sys
@@ -70,15 +71,13 @@ def github_credentials_command(args):
             with serve(broker, args.box, args.socket):
                 print(f"GitHub credential service ready for box {args.box}", flush=True)
                 threading.Event().wait()
-        elif args.action == "run":
-            client.run(args.socket, args.repository, args.purpose, args.command)
         else:
-            client.git(args.socket, args.operation)
+            credential = client.acquire(args.socket, args.repository, args.purpose)
+            expiry = datetime.fromtimestamp(credential.expires_at, timezone(timedelta(hours=8)))
+            print(f"GitHub credentials ready for {args.repository} ({args.purpose}); expires {expiry.isoformat()}")
     except KeyboardInterrupt:
         return 0
     except (CredentialError, OSError, ValueError) as error:
-        if args.action == "git" and args.operation == "get":
-            print("quit=true\n")
         code = str(error) if isinstance(error, CredentialError) else "credential_command_failed"
         print(f"GitHub credential request failed: {code}", file=sys.stderr)
         return 1
@@ -109,12 +108,9 @@ def main():
     host.add_argument("--openssl", default="openssl")
     host.add_argument("--sources-root", type=Path, default=skills.CHECKOUTS)
     host.add_argument("--permission-issue", help="explicit issue-only policy repository; requires App Issues write")
-    run = actions.add_parser("run", help="get credentials for an explicit target, then exec a native command")
-    run.add_argument("--repository", required=True)
-    run.add_argument("--purpose", choices=("development", "permission-issue"), default="development")
-    run.add_argument("command", nargs=argparse.REMAINDER)
-    git = actions.add_parser("git", help="Git HTTPS credential-helper protocol")
-    git.add_argument("operation")
+    acquire = actions.add_parser("acquire", help="acquire a short-lived login for subsequent native gh/Git commands")
+    acquire.add_argument("--repository", required=True)
+    acquire.add_argument("--purpose", choices=("development", "permission-issue"), default="development")
 
     args = parser.parse_args()
     return args.run(args)

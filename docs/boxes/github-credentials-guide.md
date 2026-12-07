@@ -2,13 +2,13 @@
 
 领域： [boxes](../boxes.md)。
 
-`pylon github-credentials` 提供宿主上的前台凭据服务，以及盒内的原生 gh 调用入口和
-Git HTTPS helper。它解决盒子使用独立 Bot 身份、按当前授权领取凭据的问题。
+`pylon github-credentials` 提供宿主上的前台凭据服务，以及盒内的显式领取入口。
+agent 领取短期登录后直接执行原生 gh 和 Git，不需要逐命令经过 pylon。
 宿主用 OpenSSL 签名，向 GitHub 领取 installation access token（下文简称 App token）；
 盒子通过自己的 Unix socket 取用，私钥留在宿主。
 
-服务每次取用都读取宿主已接受的来源提交，检查该盒子的 `github.repositories`。
-缓存命中也检查授权，接近到期时重新签发；签发期间撤销授权则不交付 token。
+服务每次领取都读取宿主已接受的来源提交，检查该盒子的 `github.repositories`，
+再签发新 App token；签发期间撤销授权则不交付。宿主不另存 token 缓存。
 格式与更新入口见 [skills](../skills.md#用法)，字段见
 [盒子策略首版格式](../projects/261126-contained-agent-v2/box-policy-design.md)。
 
@@ -64,40 +64,60 @@ guix shell python openssl git -- \
 盒内客户端默认连接 `/run/box-credentials/credentials.sock`。宿主必须只把本盒的 socket
 目录只读挂入这个位置，不能把宿主私钥或其他盒子的凭据目录挂入。
 
-先读选定 PR，再在实际审阅后发送一次 review；仓库、PR 编号和正文文件由本次任务明确选择：
+盒子入口指定专用 `GH_CONFIG_DIR`。临时 HOME 入口使用 `/tmp/pylon-gh`，位于本次盒子
+运行的临时文件系统；容器重建后重新领取。领取一次后，后续独立执行的原生 gh 可复用：
 
 ```sh
-pylon github-credentials run --repository OWNER/REPO -- \
-  gh pr view PR_NUMBER --repo OWNER/REPO
-pylon github-credentials run --repository OWNER/REPO -- \
-  gh pr review PR_NUMBER --repo OWNER/REPO --comment --body-file /tmp/review.md
+pylon github-credentials acquire --repository OWNER/REPO
+gh pr view PR_NUMBER --repo OWNER/REPO
+gh pr review PR_NUMBER --repo OWNER/REPO --comment --body-file /tmp/review.md
 ```
 
-入口只在子进程环境设置本次 App token，清除继承的其他 GitHub token 变量；不解析 gh
-子命令，原参数原样交给原生 gh，不保存登录或 token。`GH_REPO` 只是默认目标，实际权限
-由 GitHub 上的 token 范围限制。review 命令选项见 [gh 官方用法](https://cli.github.com/manual/gh_pr_review)。
+agent 平常直接使用 gh。没有登录或 token 失效时主动领取；已授权仓库不需要人再次批准。
+只有缺少仓库或操作授权时才申请新增权限，人的策略批准与宿主来源更新完成后再领取。
+GitHub 403、404 也可能来自仓库规则、App 权限或其他原因，不能据此自动扩大授权。
 
-Git HTTPS 可逐次显式启用 helper，不写入持久配置：
+`acquire` 在显式 `GH_CONFIG_DIR` 内原子替换受管的 `hosts.yml`，只暂存 token 和受管标记；
+领取结果显示目标、用途和到期时间。目录为 `0700`、文件为 `0600`。程序不输出 token，不改默认 gh 登录目录，
+拒绝覆盖其他登录、链接文件和不安全权限；未设置专用目录也拒绝。该配置使用 JSON，
+原生 gh 按 YAML 读取其中的 `oauth_token`。同盒程序可读取临时登录；不提供同盒程序之间
+的秘密隔离。若环境已有 `GH_TOKEN` 等覆盖登录的变量，先报告冲突，不静默换身份。
+gh 的配置位置和环境变量优先级见 [官方说明](https://cli.github.com/manual/gh_help_environment)。
+
+当前每盒运行期间共用一份生效登录，只覆盖一次领取指定的仓库和用途。切换目标或领取
+权限申请用途会替换这份登录，返回原任务时须重新领取；不同目标的并发任务需要协调领取
+顺序，本入口不自动按命令切换身份。已有进程继续使用其读到的 token，不能透明更新。
+
+Git HTTPS 复用 gh 自带的 helper，在盒内设置一次，然后直接运行 Git：
 
 ```sh
-git -c credential.helper= \
-  -c 'credential.helper=!pylon github-credentials git' \
-  -c credential.useHttpPath=true fetch origin
+gh auth setup-git --hostname github.com
+git fetch origin
 ```
 
-Git 须提供完整仓库路径。取凭据失败时 helper 返回 `quit=true`，停止后续 helper 和交互回退。
-未授权、服务不可达、GitHub 故障或签发返回范围不符都会报错停止，不改用其他身份；失败的
-写操作不自动重放。下一次调用可重新取用，已经运行的单次 gh 进程不会透明更换 token。
+这一步只写本盒 Git 配置，不复制宿主配置；不把 token 写进远端 URL 或 Git 配置。
+原生 helper 的行为见 [gh 官方说明](https://cli.github.com/manual/gh_auth_setup-git)。
 
-可选 `serve --permission-issue OWNER/REPO` 把权限申请配置为独立用途，客户端用
-`run --purpose permission-issue` 领取仅含 Issues 写权限的 token。它不依赖开发仓库清单，
-但 App 须另有该仓库的安装与 Issues 写权限；没有配置该用途就拒绝，不自动扩权。
-PAT 与多个 App 的路由尚未接入。
+可选 `serve --permission-issue OWNER/REPO` 提供独立的申请用途，须另有 App 安装与 Issues
+写权限。开发仓库清单为空也可领取；该 token 不提供 Contents 或 Pull requests 权限：
+
+```sh
+pylon github-credentials acquire --repository OWNER/REPO --purpose permission-issue
+gh issue create --repo OWNER/REPO --title '...' --body-file /tmp/permission-request.md
+```
+
+申请通道未配置时报告所需授权，由人处理；不能自行安装 App 或改盒子策略。issue 的创建和
+关闭不改变授权。PAT 与多个 App 的路由尚未接入。
+
+领取被拒绝或上游失败时清除上次受管登录，报告错误并停止本次领取，不改用其他身份。
+若沙箱拒绝清理文件，会报告 `login_cleanup_failed`，旧登录可能仍在，须停止操作并处理
+文件权限。已经交给进程的 token 仍按原期限失效；失败的写操作先核对实际结果，不自动重放。
 
 ## 接现有临时 HOME
 
 `home_init.py enter` 可显式挂入本盒 socket 和只读客户端代码，并把原生 gh 加入 PATH；
-不修改已有 HOME 的 Git 配置或 Codex 权限。省略参数则沿用原来的无 GitHub 凭据入口。
+入口只增加临时 `GH_CONFIG_DIR`，不修改已有 HOME 的 Git 配置或 Codex 权限；
+盒内需要 Git 时再执行上述 `gh auth setup-git`。省略参数则沿用原来的无 GitHub 凭据入口。
 
 ```sh
 python3 exp/261126-contained-agent-v2/home_init.py --state /path/to/existing-state enter \
@@ -112,7 +132,8 @@ python3 exp/261126-contained-agent-v2/home_init.py --state /path/to/existing-sta
 
 本地实测 Codex 0.174.0 的网络关闭命令沙箱会拒绝创建 Unix socket。真实 GitHub 操作还需
 联网，应沿用 session 的网络审批流程，获准后再执行命令；本入口不自动修改持久权限。
-离线回归在外层仍不联网的条件下，临时开启内层测试命令的网络权限，已验证取用可行。
+离线回归在外层仍不联网的条件下，临时开启内层领取命令的网络权限，已验证领取可行；
+后续只读命令沙箱可直接运行原生 gh 读取已有登录。真实 GitHub 请求仍需联网。
 权限与命令沙箱的一般规则见 [OpenAI Docs](https://learn.chatgpt.com/docs/permissions)。
 
 ## 验证与故障
@@ -133,4 +154,7 @@ guix shell python openssl git gh bubblewrap -- env \
 常见错误：`invalid_policy` 先检查来源版本、分支、origin 和文件格式；`unsafe_private_key`
 检查文件归属与权限；`app_signing_failed` 检查 PEM 和 OpenSSL；`github_api_401`、`403`、
 `404`、`422` 检查 App ID、系统时钟、安装、仓库和权限。错误不回显 GitHub 响应正文或凭据。
-配置或授权故障应报告给人，不通过扩大 App 安装、改用个人 token 或跳过来源检查恢复。
+`missing_gh_config_dir` 检查盒子入口；`unmanaged_gh_login` 不覆盖其他登录；
+`github_token_environment_present` 检查覆盖变量的来源，不打印其值；`login_cleanup_failed`
+表示上次登录未能清理，应停止操作。配置或授权故障不通过扩大 App 安装、改用个人 token
+或跳过来源检查恢复。

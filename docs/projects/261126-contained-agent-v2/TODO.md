@@ -9,20 +9,26 @@
 完成后再验新 Workspace 的仓库操作与补授权；共用分发、服务访问和部署审批保留各自
 接入与验收，第 1 步的其余范围和请求细节仍未定。
 
-12/07 人确认签名采用 OpenSSL。已从凭据原型提取宿主服务和 Git/gh 客户端到 `src/python/pylon/`，
-新增统一入口下的 `pylon github-credentials serve/run/git`：读取已接受来源的固定提交，每次取用重查
-本盒授权，使用 OpenSSL 生成 App 签名，按仓库发现安装并显式限制 token 的仓库与权限；
-返回范围过宽、重定向、签发期间撤销与故障均拒绝。临时 HOME 增加显式只读 socket 和
-原生 gh 参数，不导入宿主身份包装脚本，不改已有 HOME 的 Git 配置或 Codex 权限。
-Python 全套 107 项通过（含真实临时 RSA 签名、本地 HTTP、原生 gh/Git、独立 namespace、
-两代 HOME 和 SIGTERM 清理）；首次使用入口的新增凭据路径另通过 76 项离线检查。
-其中默认网络关闭的 Codex 0.174.0 命令沙箱拒绝 Unix socket，外层仍离线、内层测试命令
-临时获准网络后可取用。没有据此放宽真实 session 的权限；真实 GitHub 操作仍走网络审批。
-测试仅使用临时密钥与测试 token，没有真实 App 签发、真实 GitHub 写入或部署宿主服务；
-真实等待超过一小时的续签也未覆盖。用法与恢复见
-[GitHub 凭据入口](../../boxes/github-credentials-guide.md)。人已确认本轮 App 仅安装 pylon，
-私钥输入已安排，按人的决定暂时保留。下一项准备来源授权、经批准更新宿主，并确认临时
-前台服务与 review 目标后，取得真实 Bot review 的身份、提交与盒内调用证据。
+12/07 人确认签名采用 OpenSSL，并选择平常直接使用原生 gh/Git，缺少或失效凭据时
+主动领取，缺少授权时再申请。宿主服务和客户端已提取到 `src/python/pylon/`，统一入口为
+`pylon github-credentials serve/acquire`：每次领取读取已接受来源的固定提交并核对本盒
+授权，签发只覆盖目标仓库和明确权限；签发期间撤销、范围过宽、重定向和上游故障均拒绝。
+删除逐命令 `run`、自写 Git helper、宿主 token 缓存与缓存失效协议。`acquire` 只向盒子
+入口指定的临时 `GH_CONFIG_DIR` 写入短期登录，后续独立原生 gh 命令可复用；Git 使用
+`gh auth setup-git`。领取失败清理上次登录，清理被沙箱拒绝时明确报错；拒绝环境覆盖、
+不安全路径和覆盖其他登录。同一运行期间只有一份生效登录，切换目标须重新领取。
+Python 全套 111 项通过（临时 RSA 签名、本地 HTTP、原生 gh/Git、不同安装与用途、
+主动重新领取、撤销、并发签发、独立 namespace、两代临时运行和 SIGTERM 清理）。
+首次使用入口另通过 84 项离线检查：新增凭据可跨独立命令复用，重建后不保留短期登录；
+已有 HOME 的 Git 配置和 Codex 权限不由入口修改。Codex 0.174.0 的只读、网络关闭命令
+沙箱拒绝领取；外层仍离线、内层领取命令临时获准写入和网络后可领取，之后的只读命令
+可读取登录。没有放宽真实 session 权限，实际 GitHub 请求仍走网络审批。
+测试只使用临时密钥和测试 token，没有真实 App 签发、GitHub 写入或部署宿主服务；
+真实等待超过一小时的续签未覆盖。用法与恢复见
+[GitHub 凭据入口](../../boxes/github-credentials-guide.md)，实现见
+[#89](https://github.com/wenxin-wang/pylon/pull/89)。人已确认本轮 App 仅安装 pylon，
+私钥按人的决定暂时保留。下一项准备来源授权，经批准更新宿主并确认临时运行方案与
+review 目标，再取得真实 Bot review 的身份、提交与盒内调用证据。
 
 12/07 人确认本轮先取得真实 Bot review。首版盒子策略格式检查已实现为 `pylon.box_policy`，
 `pylon skills update` 在批准后从同一固定提交的 Git 对象检查，合法首版策略可更新；

@@ -246,6 +246,7 @@ def enter(state, backend, binary, arguments, *, podman=None, network=False,
                     (client_bin, "/run/pylon/client-bin", True)])
                 environment["PATH"] = os.pathsep.join([
                     "/run/pylon/client-bin", str(gh.parent), environment["PATH"]])
+                environment["GH_CONFIG_DIR"] = "/tmp/pylon-gh"
                 probe.report["github_credentials"] = {"socket": "/run/box-credentials/credentials.sock",
                     "client": "/run/pylon/client-bin/pylon", "gh": str(gh)}
                 probe.save()

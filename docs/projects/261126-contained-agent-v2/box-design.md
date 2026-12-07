@@ -583,8 +583,8 @@ App token；公开上游贡献用独立机器账号和公开仓库范围的 PAT�
    才给该盒子签发 App token。组织里安装 App 不会自动授权所有盒子。
 
 不同个人账号和组织的安装各有 installation ID。宿主根据目标仓库找到对应安装，并按当前
-盒子策略缩小仓库范围；跨组织不能把一枚 App token 当成通用凭据。Git credential helper 和
-gh 的取凭据逻辑须按目标仓库选择安装，见 [App token 签发说明][github-installation-token]。
+盒子策略缩小仓库范围；跨组织不能把一枚 App token 当成通用凭据。盒内领取凭据时
+须按目标仓库选择安装，见 [App token 签发说明][github-installation-token]。
 
 ### 宿主怎样提供 App token
 
@@ -597,9 +597,10 @@ gh 的取凭据逻辑须按目标仓库选择安装，见 [App token 签发说�
 安装的范围。GitHub 允许签发时缩小 App token 的仓库和权限，不能扩大到
 App 没有的范围，App token 一小时后过期，见 [GitHub 的签发说明][github-installation-token]。
 
-盒子里的 Git credential helper 和 gh 调用凭据 socket 取 App token，过期后重新取，不把 App token 写进
-远端 URL 或持久配置。具体怎样给 gh 续签，在第 3 步实测；不能靠启动时设一次环境变量，
-那样一小时后就失效了。
+盒内 agent 指定目标仓库与用途，主动调用凭据 socket 领取 App token，写入本次盒子运行的
+专用临时 gh 登录目录；后续直接执行原生 gh/Git。到期后重新领取，缺少授权时另行申请。
+短期登录不写入远端 URL、Git 配置或持久 HOME，重建后重新领取。客户端用法与限制见
+[GitHub 凭据入口](../../boxes/github-credentials-guide.md)。
 
 撤销只停止签发和续签，已经交给盒子的 App token 最多继续有效一小时（11/30）。运行中的策略
 缩小后，新签发的 App token 按新范围给；旧 App token 等它自行过期。选择这个方案是因为实现简单，

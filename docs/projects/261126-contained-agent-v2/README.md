@@ -205,9 +205,9 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   见 [skills](../../skills.md#来源批准与恢复)。网页地址直接按用途说明。
 - 12/05：维护责任按 [boxes](../../boxes.md)与 [skills](../../skills.md)分工，均为 operate；
   标准与影响范围在领域入口维护，接入边界见[维护责任](box-maintenance-design.md)。
-- 12/05：GitHub 凭据由调用方明确指定仓库与用途，宿主检查当前授权并自动领取、续期，
-  入口调用原生 gh，不解析 gh 子命令；先用测试凭据验证，见
-  [指定仓库和用途取凭据的原型](home-init-design.md#指定仓库和用途取凭据的原型)。
+- 12/07：GitHub 凭据的领取与申请采用[当前客户端约定](home-init-design.md#凭据的取得续期与撤销)，
+  平常直接使用原生 gh/Git，缺少凭据或凭据失效时主动领取，缺少授权时再申请；
+  删除逐命令包装入口和重复缓存。
 - 12/04：采用 agent 策略（agent policy）与 agent 策略快照（agent policy snapshot）的命名，
   具体文件版本与兼容边界见[家目录初始化](home-init-design.md#agent-策略怎样提供)。
 - 12/03：认可[盒子环境的推荐方向](box-boundary-design.md#已定的处理方式)：每盒独立

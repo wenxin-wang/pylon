@@ -1,4 +1,4 @@
-"""Per-box GitHub credential sockets, authorization and in-memory token caching."""
+"""Per-box GitHub credential sockets, authorization and explicit issuance."""
 
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -45,11 +45,11 @@ class Credential:
     token: str = field(repr=False)
     expires_at: float
 
-    def valid(self, now, margin=0):
+    def valid(self, now):
         return (isinstance(self.token, str) and 0 < len(self.token) < MAX_MESSAGE // 2
                 and all(33 <= ord(char) <= 126 for char in self.token)
                 and type(self.expires_at) in (int, float) and math.isfinite(self.expires_at)
-                and self.expires_at > now + margin)
+                and self.expires_at > now)
 
 
 @dataclass(frozen=True)
@@ -92,46 +92,30 @@ class Policy:
 
 
 class Broker:
-    def __init__(self, load_policy, issue, *, clock=time.time, renew_before=300):
+    def __init__(self, load_policy, issue, *, clock=time.time):
         self.load_policy, self.issue, self.clock = load_policy, issue, clock
-        self.renew_before = renew_before
-        self.cache = {}
-        self.lock = threading.Lock()
 
     def request(self, box, message):
         if (not isinstance(message, dict)
-                or message.keys() != {"host", "repository", "purpose", "action"}
+                or message.keys() != {"host", "repository", "purpose"}
                 or message["host"] != "github.com"
-                or message["purpose"] not in ("development", "permission-issue")
-                or message["action"] not in ("get", "forget")):
+                or message["purpose"] not in ("development", "permission-issue")):
             raise CredentialError("invalid_request")
         repo = repository(message["repository"])
-        with self.lock:
-            # Check on every request, including cache hits. The listener supplies
-            # box identity; neither box nor source may be selected in a message.
-            route = self.load_policy().resolve(box, repo, message["purpose"])
-            key = (box, route)
-            if message["action"] == "forget":
-                self.cache.pop(key, None)
-                return {"status": "forgotten"}
-            credential = self.cache.get(key)
-            if credential is None or not credential.valid(self.clock(), self.renew_before):
-                self.cache.pop(key, None)
-                try:
-                    credential = self.issue(route)
-                except CredentialError as error:
-                    code = str(error) if str(error) in PUBLIC_ERRORS else "issuer_unavailable"
-                    raise CredentialError(code) from None
-                except Exception:
-                    raise CredentialError("issuer_unavailable") from None
-                if not isinstance(credential, Credential) or not credential.valid(self.clock(), self.renew_before):
-                    raise CredentialError("invalid_credential")
-                # Revocation or a route change during issuance must prevent the
-                # newly minted token being returned or cached for this request.
-                if self.load_policy().resolve(box, repo, message["purpose"]) != route:
-                    raise CredentialError("policy_changed")
-                self.cache[key] = credential
-            return {"token": credential.token, "expires_at": credential.expires_at}
+        route = self.load_policy().resolve(box, repo, message["purpose"])
+        try:
+            credential = self.issue(route)
+        except CredentialError as error:
+            code = str(error) if str(error) in PUBLIC_ERRORS else "issuer_unavailable"
+            raise CredentialError(code) from None
+        except Exception:
+            raise CredentialError("issuer_unavailable") from None
+        if not isinstance(credential, Credential) or not credential.valid(self.clock()):
+            raise CredentialError("invalid_credential")
+        # Revocation or a route change during issuance prevents delivery.
+        if self.load_policy().resolve(box, repo, message["purpose"]) != route:
+            raise CredentialError("policy_changed")
+        return {"token": credential.token, "expires_at": credential.expires_at}
 
 
 class Handler(socketserver.StreamRequestHandler):

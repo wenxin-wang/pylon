@@ -26,9 +26,12 @@ sources:
   - https://git-scm.com/docs/gitcredentials
   - https://git-scm.com/docs/git-credential
   - https://cli.github.com/manual/gh_help_environment
+  - https://cli.github.com/manual/gh_auth_login
+  - https://cli.github.com/manual/gh_auth_setup-git
+  - https://raw.githubusercontent.com/cli/cli/v2.102.0/internal/config/config.go
   - https://docs.github.com/en/rest/repos/repos#list-repository-activities
   - https://cli.github.com/manual/gh_api
-checked: 2026-12-05
+checked: 2026-12-07
 ---
 
 # GitHub App installation tokens
@@ -102,12 +105,30 @@ not otherwise specified, and `GH_REPO` supplies a repository for commands that
 otherwise infer one from local Git state. See the
 [gh environment reference](https://cli.github.com/manual/gh_help_environment).
 
-Inference: a caller can resolve a target and obtain a fresh token before each gh
-invocation, instead of keeping one token in a long-lived parent environment. This
-does not refresh the token inside an already-running gh process or prove every gh
-subcommand uses the intended repository. Tokens in a child environment are still
-available to processes with sufficient access; helper/wrapper configuration is
-client convenience, while server-side issuance controls the granted scope.
+Checked on 2026-12-07: native gh 2.102.0 reads `oauth_token` from a host entry in
+`GH_CONFIG_DIR/hosts.yml`. Its YAML reader also accepts JSON, allowing a small
+standard-library writer without a YAML dependency. Additional scalar keys can
+record the selected repository, purpose and expiry. See the pinned
+[config implementation](https://raw.githubusercontent.com/cli/cli/v2.102.0/internal/config/config.go).
+An isolated local check confirmed two independent `gh auth token` invocations read
+the same synthetic login, and `gh auth setup-git` followed by native Git's
+credential protocol uses that login without another issuer request. These are
+local client checks, not live GitHub authentication evidence.
+
+The [login manual](https://cli.github.com/manual/gh_auth_login) documents
+`--with-token` for classic PATs with user scopes; do not assume that flow is an
+installation-token login mechanism. The
+[setup-git command](https://cli.github.com/manual/gh_auth_setup-git) installs gh's
+standard Git credential helper, so a second custom helper is unnecessary when
+both clients should share the selected login.
+
+Inference: callers can explicitly acquire a login into a dedicated temporary
+configuration directory, then run ordinary gh/Git commands until reacquisition is
+needed. A token environment variable still takes precedence over the file.
+Replacing the file updates subsequent commands, not a token already read by a
+running process. One host entry selects one active token; repository switching
+and concurrent tasks need coordination. Client configuration is convenience;
+server-side issuance controls scope. Tokens remain readable by same-user programs.
 
 ## Revocation and branch protection
 
