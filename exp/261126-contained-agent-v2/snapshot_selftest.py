@@ -75,6 +75,9 @@ def main():
                 '[model_providers.fixture]\nname = "Offline fixture"\n'
                 'base_url = "http://127.0.0.1:9/v1"\nwire_api = "responses"\n')
             state = output / "fixture"
+            # Snapshot checks do not need model credentials from the real host.
+            box_config = inputs / "box.toml"
+            box_config.write_text('[codex]\nauth = "login"\n')
 
             def cli(label, *arguments):
                 command = [sys.executable, str(Path(__file__).with_name("home_init.py")),
@@ -88,7 +91,7 @@ def main():
 
             initialized = cli("cli-init", "init", "--repository", repository, "--preferences", first[1],
                 "--skill", f"approved-fixture={first[0]}", "--codex-config", seed,
-                "--agent-policy-snapshots", "--source-revision", "synthetic-one")
+                "--agent-policy-snapshots", "--source-revision", "synthetic-one", "--box-config", box_config)
             check("CLI creates the opt-in snapshot layout", initialized["status"] == "initialized"
                   and json.loads((state / "fixture.json").read_text())["format"] == 5
                   and os.readlink(state / "home/.codex/AGENTS.md") == "/run/box-agent-policy/current/preferences.md")
@@ -203,12 +206,12 @@ def main():
             checks.extend(worker(state, "rebuilt"))
             other = output / "other"
             prepare(other, [repository], preferences=second[1], skills=[("approved-fixture", second[0])],
-                    config=seed, agent_policy_snapshots=True)
+                    config=seed, agent_policy_snapshots=True, box_config=box_config)
             if args.legacy_layout:
                 legacy_policy_fixture(other)
             checks.extend(worker(other, "other"))
             legacy = output / "legacy"
-            prepare(legacy, [repository])
+            prepare(legacy, [repository], box_config=box_config)
             if args.legacy_layout:
                 legacy_policy_fixture(legacy)
             refused("snapshot update refuses a non-snapshot layout and preserves current",

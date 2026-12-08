@@ -1,4 +1,4 @@
-"""Initialize a box's Codex file credentials from an explicit local choice.
+"""Initialize a box's Codex file credentials from its configured local source.
 
 Callers serialize initialization with other users of the box HOME. Ordinary box
 entry must not call this module: logout and refreshed credentials belong to Codex.
@@ -20,7 +20,7 @@ MAX_AUTH_SIZE = 1024 * 1024
 def read_config(path=None):
     """Read initialization settings, separate from Codex's own config.toml."""
     if path is None:
-        return "login"
+        return "copy-host"
     try:
         document = tomllib.loads(Path(path).read_text())
     except (UnicodeError, tomllib.TOMLDecodeError):
@@ -28,7 +28,7 @@ def read_config(path=None):
     codex = document.get("codex", {})
     if document.keys() - {"codex"} or not isinstance(codex, dict) or codex.keys() - {"auth"}:
         raise ValueError("box configuration accepts only codex.auth")
-    mode = codex.get("auth", "login")
+    mode = codex.get("auth", "copy-host")
     if mode not in MODES:
         raise ValueError("codex.auth must be login or copy-host")
     return mode

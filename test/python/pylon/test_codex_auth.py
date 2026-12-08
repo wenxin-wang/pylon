@@ -30,10 +30,11 @@ class CodexAuthTest(unittest.TestCase):
     def initialize(self):
         return codex_auth.initialize(self.home, "copy-host", host_home=self.host)
 
-    def test_file_config_and_default_never_enable_copy_implicitly(self):
-        self.assertEqual(codex_auth.read_config(), "login")
+    def test_configuration_defaults_to_copy_host_and_accepts_explicit_login(self):
+        self.assertEqual(codex_auth.read_config(), "copy-host")
         config = self.root / "box.toml"
-        for text, mode in (("", "login"), ('[codex]\nauth="login"', "login"),
+        for text, mode in (("", "copy-host"), ("[codex]", "copy-host"),
+                           ('[codex]\nauth="login"', "login"),
                            ('[codex]\nauth="copy-host"', "copy-host")):
             config.write_text(text)
             self.assertEqual(codex_auth.read_config(config), mode)

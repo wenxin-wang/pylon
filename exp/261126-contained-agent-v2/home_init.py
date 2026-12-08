@@ -352,7 +352,7 @@ def main():
     init.add_argument("--preferences", type=Path)
     init.add_argument("--skill", action="append", default=[], metavar="NAME=DIRECTORY")
     init.add_argument("--codex-config", type=Path)
-    init.add_argument("--box-config", type=Path, help="TOML initialization settings; codex.auth = login or copy-host")
+    init.add_argument("--box-config", type=Path, help="TOML initialization settings; codex.auth = copy-host (default) or login")
     init.add_argument("--agent-policy-snapshots", action="store_true",
                       help="opt into fixed-selection snapshots and writable skills directories")
     init.add_argument("--source-revision", default="unverified", help="provenance label; no approval check")

@@ -467,7 +467,7 @@ clone 失败会移除本次初始化的半成品。来源中的未提交、未�
 
 若要提供初始模型配置，加 `--codex-config FILE`；提供全局偏好则加
 `--preferences FILE`。认证来源另由 `--box-config FILE` 选择，见
-[复用宿主 Codex 登录](#复用宿主-codex-登录)；省略时等待盒内登录，不复制宿主认证。
+[复用宿主 Codex 登录](#复用宿主-codex-登录)；省略时默认从宿主复制认证一次。
 初始化不导入宿主 Codex 配置。入口需要 Guix store 中的原生
 Codex ELF，不接受人的宿主包装脚本。以下路径是本次验证的 0.174.0；在其他机器上用
 已安装原生程序的路径。此前 0.163.0 缺少共享 daemon 所需的完整本地包布局，TUI 首次
@@ -572,10 +572,10 @@ auth = "copy-host"
 
 | `codex.auth` | 初始化行为 |
 |---|---|
-| `login`（省略配置或字段时的默认值） | 不读取宿主认证，不发起登录；人通过盒内原生 `codex login` 选择 ChatGPT 或 stdin API key 等方式 |
-| `copy-host` | 初始化时复制宿主文件凭据；已有盒内认证时保留原文件，不读取宿主凭据 |
+| `copy-host`（省略配置或字段时的默认值） | 初始化时复制宿主文件凭据；已有盒内认证时保留原文件，不读取宿主凭据 |
+| `login`（需显式选择） | 不读取宿主认证，不发起登录；人通过盒内原生 `codex login` 选择 ChatGPT 或 stdin API key 等方式 |
 
-创建新盒子时传入配置，复制自动作为初始化的一部分执行：
+创建新盒子时默认复制宿主认证，也可以通过下面的参数显式传入配置：
 
 ```sh
 python3 exp/261126-contained-agent-v2/home_init.py \
@@ -584,6 +584,8 @@ python3 exp/261126-contained-agent-v2/home_init.py \
   --box-config exp/261126-contained-agent-v2/system-dev.toml
 ```
 
+省略 `--box-config`、提供空配置或只写空的 `[codex]` 表时，都采用 `copy-host`；
+宿主没有可复制凭据时初始化报错，需要盒内登录则显式设置 `auth = "login"`。
 仓库、偏好和 skills 继续使用[临时入口](#临时入口)中的显式参数，示例只展示认证配置。
 初始化成功后，所选值写入 `STATE/fixture.json` 的 `codex_auth`；后续改输入文件本身
 不改变已有盒子。给已准备的 HOME 显式应用配置，使用：

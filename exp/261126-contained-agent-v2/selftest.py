@@ -83,8 +83,12 @@ def main():
             state = output / "fixture"
             repository = Path(__file__).resolve().parents[2]
             repositories = [sketchpad, repository]
+            # Discovery fixtures must never read the real host's model credentials.
+            login_config = inputs / "login.toml"
+            login_config.write_text('[codex]\nauth = "login"\n')
             prepare(state, repositories, preferences=preferences,
-                    skills=[("approved-fixture", skill), ("workshop", args.workshop)], config=seed)
+                    skills=[("approved-fixture", skill), ("workshop", args.workshop)], config=seed,
+                    box_config=login_config)
             policy = state / "agent-policy"
             check("new initialization uses agent policy paths", policy.is_dir()
                   and json.loads((state / "fixture.json").read_text())["format"] == 4
@@ -98,7 +102,7 @@ def main():
                 else:
                     run_git("-C", sketchpad, "remote", "set-url", "origin", url)
                 local_state = output / "local-origin"
-                prepare(local_state, [sketchpad])
+                prepare(local_state, [sketchpad], box_config=login_config)
                 clone = local_state / "home" / sketchpad.relative_to(Path.home())
                 check(f"{label} does not leave a self-referencing origin",
                       run_git("-C", clone, "remote").stdout.strip() == "")
@@ -126,9 +130,9 @@ def main():
                 check("auth CLI returns expected result", (result.returncode == 0) == success)
                 return result
 
-            auth_command(auth_state, "init", "--repository", sketchpad, "--box-config", box_config)
+            auth_command(auth_state, "init", "--repository", sketchpad)
             copied_auth = auth_state / "home/.codex/auth.json"
-            check("box config copies only independent private auth and records selection",
+            check("omitting box config defaults to an independent private host auth copy",
                   copied_auth.read_bytes() == original_auth
                   and copied_auth.stat().st_ino != host_auth.stat().st_ino
                   and copied_auth.stat().st_mode & 0o777 == 0o600
@@ -156,11 +160,11 @@ def main():
                 auth_command(auth_state, "configure-codex-auth", "--box-config", box_config, success=False)
                 check("reconfiguration refuses an active entry without changing auth", copied_auth.read_bytes() == original_auth)
             missing_state = output / "missing-host-auth"
-            auth_command(missing_state, "init", "--repository", sketchpad, "--box-config", box_config, success=False)
-            check("missing host auth rolls back the whole configured initialization", not missing_state.exists())
+            auth_command(missing_state, "init", "--repository", sketchpad, success=False)
+            check("missing host auth rolls back default initialization without falling back to login", not missing_state.exists())
             login_state = output / "login-auth"
-            auth_command(login_state, "init", "--repository", sketchpad)
-            check("default login mode does not require or copy host credentials",
+            auth_command(login_state, "init", "--repository", sketchpad, "--box-config", login_config)
+            check("explicit login mode does not require or copy host credentials",
                   not (login_state / "home/.codex/auth.json").exists()
                   and json.loads((login_state / "fixture.json").read_text())["codex_auth"] == "login")
             before = (login_state / "fixture.json").read_bytes()
@@ -186,13 +190,13 @@ def main():
                     ("outside-HOME target", [Path("/tmp/pylon-outside-home")])):
                 rejected = output / "rejected-paths"
                 try:
-                    prepare(rejected, paths)
+                    prepare(rejected, paths, box_config=login_config)
                 except ValueError:
                     check(f"refuses {label} without creating state", not rejected.exists())
                 else:
                     check(f"refuses {label} without creating state", False)
             try:
-                prepare(output / "partial", [sketchpad, inputs / "missing-repository"])
+                prepare(output / "partial", [sketchpad, inputs / "missing-repository"], box_config=login_config)
             except FileNotFoundError:
                 check("second clone failure removes the entire partial HOME", not (output / "partial").exists())
             else:
@@ -212,7 +216,7 @@ def main():
                     check(f"seed refuses {label}", False)
             (skill / "escape").symlink_to(hidden)
             try:
-                prepare(output / "rejected", repositories, skills=[("fixture", skill)])
+                prepare(output / "rejected", repositories, skills=[("fixture", skill)], box_config=login_config)
             except ValueError:
                 check("external skill link fails without leaving partial HOME", not (output / "rejected").exists())
             else:
@@ -266,7 +270,7 @@ def main():
             config = state / "home/.codex/config.toml"
             before = hashlib.sha256(config.read_bytes()).hexdigest()
             try:
-                prepare(state, repositories)
+                prepare(state, repositories, box_config=login_config)
             except FileExistsError:
                 check("repeat init refuses and preserves session-owned config", hashlib.sha256(config.read_bytes()).hexdigest() == before)
             else:
