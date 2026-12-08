@@ -116,6 +116,10 @@ def main():
             original_auth = b'{"OPENAI_API_KEY":"sk-pylon-synthetic-not-a-real-key"}\n'
             host_auth.write_bytes(original_auth)
             host_auth.chmod(0o600)
+            host_config = host_codex / "config.toml.openai"
+            host_settings = 'cli_auth_credentials_store="file"\nmodel="host-only-fixture"\n'
+            host_config.write_text(host_settings)
+            (host_codex / "config.toml").symlink_to(host_config.name)
             box_config = inputs / "box.toml"
             box_config.write_text('[codex]\nauth = "copy-host"\n')
             auth_state = output / "configured-auth"
@@ -137,6 +141,10 @@ def main():
                   and copied_auth.stat().st_ino != host_auth.stat().st_ino
                   and copied_auth.stat().st_mode & 0o777 == 0o600
                   and json.loads((auth_state / "fixture.json").read_text())["codex_auth"] == "copy-host")
+            check("initialization follows host config link without importing or changing host settings",
+                  (host_codex / "config.toml").is_symlink()
+                  and host_config.read_text() == host_settings
+                  and "host-only-fixture" not in (auth_state / "home/.codex/config.toml").read_text())
             host_auth.write_bytes(b'{"OPENAI_API_KEY":"sk-synthetic-host-changed"}')
             for phase in ("first", "rebuilt"):
                 result = enter(auth_state, args.backend, args.codex, ["--no-daemon", "login", "status"],

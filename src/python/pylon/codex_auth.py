@@ -65,10 +65,16 @@ def host_credentials(host_home):
     with directory(host_home) as parent:
         # A file cache left over from keyring/ephemeral login may be stale.
         try:
-            descriptor = os.open("config.toml", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
-                                 dir_fd=parent)
+            # Host configs may link to a selected profile or a managed file.
+            descriptor = os.open("config.toml", os.O_RDONLY | os.O_NONBLOCK, dir_fd=parent)
         except FileNotFoundError:
-            settings = {}
+            # Use defaults for an absent config, but report a broken link.
+            try:
+                os.stat("config.toml", dir_fd=parent, follow_symlinks=False)
+            except FileNotFoundError:
+                settings = {}
+            else:
+                raise
         else:
             with os.fdopen(descriptor, "rb") as stream:
                 if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):

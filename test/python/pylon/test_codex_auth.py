@@ -122,6 +122,50 @@ class CodexAuthTest(unittest.TestCase):
             self.initialize()
         self.assertNotIn("synthetic-secret", str(error.exception))
 
+    def test_host_config_symlinks_are_followed_without_importing_config(self):
+        config = self.host / "config.toml"
+        content = 'cli_auth_credentials_store="file"\nmodel="host-only-model"\n'
+        for destination in (Path("config.toml.openai"), self.root / "shared-config.toml"):
+            with self.subTest(destination=destination):
+                settings = self.host / destination
+                settings.write_text(content)
+                config.symlink_to(destination)
+                self.assertEqual(self.initialize(), "copied")
+                self.assertEqual(self.target.read_bytes(), self.content)
+                self.assertEqual(sorted(p.name for p in self.target.parent.iterdir()), ["auth.json"])
+                self.assertTrue(config.is_symlink())
+                self.assertEqual(settings.read_text(), content)
+                self.assertEqual(self.source.read_bytes(), self.content)
+            self.target.unlink(missing_ok=True)
+            config.unlink()
+
+    def test_linked_host_config_is_validated_before_copy(self):
+        settings = self.host / "config.toml.openai"
+        (self.host / "config.toml").symlink_to(settings.name)
+        for store in ("keyring", "auto", "ephemeral"):
+            settings.write_text(f'cli_auth_credentials_store="{store}"')
+            with self.subTest(store=store), self.assertRaisesRegex(ValueError, "file credential storage"):
+                self.initialize()
+            self.assertFalse(self.target.exists())
+        settings.write_text('secret="synthetic-secret"\n[invalid')
+        with self.assertRaisesRegex(ValueError, "invalid host Codex configuration") as error:
+            self.initialize()
+        self.assertNotIn("synthetic-secret", str(error.exception))
+        settings.unlink()
+        os.mkfifo(settings, 0o600)
+        with self.assertRaisesRegex(ValueError, "regular file"):
+            self.initialize()
+        self.assertEqual(list(self.target.parent.iterdir()), [])
+
+    def test_broken_or_looping_host_config_links_fail_without_copy(self):
+        config = self.host / "config.toml"
+        for destination in ("missing-config.toml", "config.toml"):
+            config.symlink_to(destination)
+            with self.subTest(destination=destination), self.assertRaises(OSError):
+                self.initialize()
+            self.assertEqual(list(self.target.parent.iterdir()), [])
+            config.unlink()
+
     def test_unsafe_source_and_destination_are_rejected(self):
         self.source.chmod(0o644)
         with self.assertRaisesRegex(ValueError, "private regular file"):
