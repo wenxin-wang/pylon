@@ -44,9 +44,6 @@ Use the workshop skill's default layout, with these pylon-specific details:
 
 - The code namespace is `pylon`: `src/<lang>/pylon/...`, with tests mirroring it at
   `test/<lang>/pylon/...`. `<lang>` is `c`, `python`, `guile`, or `guix`.
-- Python modules under `pylon/agent/` manage agent policies, credentials and
-  program startup. `pylon/skill/` holds Python implementations used by individual
-  skills, currently Browser Profile for the agent-browser skill.
 - Existing `exp/<name>_<yyyymmdd>/` directories keep their names.
 - `.claude/` and `.codex/` hold tool hooks (the llm-wiki index); Claude Code's local
   files are ignored.
