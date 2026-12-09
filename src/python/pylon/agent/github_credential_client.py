@@ -8,7 +8,7 @@ import stat
 import tempfile
 import time
 
-from pylon.github_credentials import (
+from pylon.agent.github_credentials import (
     Credential, CredentialError, MAX_MESSAGE, PUBLIC_ERRORS, TIMEOUT, repository,
 )
 

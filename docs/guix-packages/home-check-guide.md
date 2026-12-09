@@ -25,7 +25,7 @@ guix time-machine -C env/guix/channels-lock.scm -- \
 在 pylon 根目录运行：
 
 ```sh
-python3 test/python/pylon/check_paseo_home.py \
+python3 test/python/pylon/agent/check_paseo_home.py \
   --time-machine \
   --output /tmp/pylon-home-check
 ```

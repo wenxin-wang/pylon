@@ -162,7 +162,7 @@ exec " cage "/bin/cage -- " ungoogled-chromium
   (local-file
    (string-append (dirname (canonicalize-path
                            (search-path %load-path "pylon/packages/browser.scm")))
-                  "/../../../python/pylon/browser_profile.py")
+                  "/../../../python/pylon/skill/browser_profile.py")
    "browser-profile.py"))
 
 (define-public browser-profile

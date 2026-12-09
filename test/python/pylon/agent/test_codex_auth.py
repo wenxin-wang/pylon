@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from pylon import codex_auth
+from pylon.agent import codex_auth
 
 
 class CodexAuthTest(unittest.TestCase):

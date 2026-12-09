@@ -16,10 +16,10 @@
 ```sh
 guix time-machine -C env/guix/channels-lock.scm -- home build -L src/guix \
   env/guix/home/paseo-browser.scm
-python3 test/python/pylon/check_browser_home.py \
+python3 test/python/pylon/skill/check_browser_home.py \
   --generation /gnu/store/RETURNED-HOME \
   --output /tmp/pylon-browser-check
-python3 -m unittest discover -s test/python/pylon -p test_browser_profile.py
+python3 -m unittest discover -s test/python/pylon/skill -p test_browser_profile.py
 ```
 
 输出目录必须不存在；检查只访问 `https://example.com`，不使用登录快照。

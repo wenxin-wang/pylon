@@ -25,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "home-ssh-box_20261
 from run import Probe
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
-from pylon import codex_auth
+from pylon.agent import codex_auth
 
 
 def native(path):

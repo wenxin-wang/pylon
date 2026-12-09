@@ -153,7 +153,7 @@ v2 的独立 profile、用户服务、隔离和 v1 并存仍须自己的实测�
    修复。运行 skill 改述普通用户的持久状态与人操作的登录发布，未引入任何既有身份。
    包独立构建、浏览器 Home 构建、10 项生命周期测试和 skill 格式检查通过。
    最终 Home 为 `/gnu/store/mg3dj8q44ks0v1mq0p7p267cnr65xrb5-home`。
-   [browser-check.py](../../../../test/python/pylon/check_browser_home.py)
+   [browser-check.py](../../../../test/python/pylon/skill/check_browser_home.py)
    在本机和目标主机的独立临时 HOME 均通过公开页面、交互快照、PNG 截图、WebGL、
    dashboard session 与实际画面帧检查，清理均通过。目标主机渲染器为 Intel Vulkan，
    实际帧 48696 字节；本机为 AMD Vulkan。没有测试网站登录或发布真实快照。

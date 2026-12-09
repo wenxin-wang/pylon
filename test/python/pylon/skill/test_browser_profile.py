@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-SCRIPT = Path(__file__).resolve().parents[3] / "src/python/pylon/browser_profile.py"
+SCRIPT = Path(__file__).resolve().parents[4] / "src/python/pylon/skill/browser_profile.py"
 LOADER = importlib.machinery.SourceFileLoader("browser_profile", str(SCRIPT))
 SPEC = importlib.util.spec_from_loader(LOADER.name, LOADER)
 PROFILE = importlib.util.module_from_spec(SPEC)

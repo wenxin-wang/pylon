@@ -27,7 +27,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from pylon import box_policy, source_approval
+from pylon.agent import box_policy, source_approval
 
 CHECKOUTS = Path.home() / ".local/share/agent-policies"
 # Source name -> remote. The checkout is CHECKOUTS / name.

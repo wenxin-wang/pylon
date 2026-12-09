@@ -14,7 +14,7 @@
   (program-file
    "paseo-home"
    #~(apply execl #$(file-append python "/bin/python3") "python3" "-I"
-            #$(local-file "../../../src/python/pylon/paseo_home.py"
+            #$(local-file "../../../src/python/pylon/agent/paseo_home.py"
                           "paseo-home.py")
             (cdr (command-line)))))
 
