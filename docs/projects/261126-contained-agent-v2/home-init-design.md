@@ -600,7 +600,7 @@ python3 exp/261126-contained-agent-v2/home_init.py \
 或 `retained`；选择 `login` 不删除已有认证，也不改变本盒 Codex 配置。普通 `enter`
 不执行复制，因此盒内 logout 后不会因下次进入而自动恢复宿主登录。
 
-复制逻辑由 [`pylon.codex_auth`](../../../src/python/pylon/codex_auth.py) 共用实现，
+复制逻辑由 [`pylon.agent.codex_auth`](../../../src/python/pylon/agent/codex_auth.py) 共用实现，
 当前调用者为 `home_init.py` 的初始化和显式配置入口；正式盒子管理服务仍待接入。
 来源为调用环境中 `$CODEX_HOME/auth.json`；未指定时使用宿主用户的 `~/.codex/auth.json`。
 读取宿主 `config.toml` 时跟随符号链接，支持相对路径与指向其他目录的绝对路径；实际打开的

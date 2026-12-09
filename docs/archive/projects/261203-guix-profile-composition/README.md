@@ -107,8 +107,8 @@ System/Home、桌面环境或验证 NVIDIA transformation。
 | 内容 | 当前路径 |
 |---|---|
 | 精简 Home / 浏览器 Home | [paseo.scm](../../../../env/guix/home/paseo.scm) / [paseo-browser.scm](../../../../env/guix/home/paseo-browser.scm) |
-| 运行入口 | [paseo_home.py](../../../../src/python/pylon/paseo_home.py) |
+| 运行入口 | [paseo_home.py](../../../../src/python/pylon/agent/paseo_home.py) |
 | GC root 登记 | [register-root.scm](../../../../src/guix/pylon/register-root.scm) |
-| Home / 浏览器检查 | [check_paseo_home.py](../../../../test/python/pylon/check_paseo_home.py) / [check_browser_home.py](../../../../test/python/pylon/check_browser_home.py) |
+| Home / 浏览器检查 | [check_paseo_home.py](../../../../test/python/pylon/agent/check_paseo_home.py) / [check_browser_home.py](../../../../test/python/pylon/skill/check_browser_home.py) |
 
 本次路径整理不激活 Home，也不改动已部署的启动脚本、服务或应用状态。

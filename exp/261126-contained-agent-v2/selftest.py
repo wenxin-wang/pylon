@@ -234,7 +234,7 @@ def main():
             credentials = None
             if args.github_credentials:
                 sys.path.insert(0, str(repository / "src/python"))
-                from pylon.github_credentials import Broker, Credential, Policy, Route, serve
+                from pylon.agent.github_credentials import Broker, Credential, Policy, Route, serve
                 credentials = inputs / "credentials"
                 credentials.mkdir(mode=0o700)
                 route = Route("fixture-owner/one", "development", "fixture", (("pull_requests", "write"),))

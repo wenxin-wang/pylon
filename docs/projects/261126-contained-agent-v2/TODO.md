@@ -29,7 +29,7 @@
    已发 token 仍按原期限失效。
 
 12/07 人选择 `system-dev` 从宿主复制 Codex 认证；12/08 要求接入配置和初始化流程，并确定
-`copy-host` 为默认值，省略配置、空配置或省略字段时均采用。共用实现为 `pylon.codex_auth`，
+`copy-host` 为默认值，省略配置、空配置或省略字段时均采用。共用实现为 `pylon.agent.codex_auth`，
 初始化配置 `codex.auth` 支持 `copy-host` 与显式选择的 `login`；
 临时入口的 `init --box-config FILE` 自动处理，已有 HOME 可用 `configure-codex-auth`
 显式应用，所选值保存到状态元数据。配置采用
@@ -65,7 +65,7 @@ ChatGPT 登录，宿主和盒内认证文件均未改变，清理通过。没有
 本轮通过后只完成 Bot review 首例，其余近期结果继续按各自的验收要求推进。
 
 12/07 人确认签名采用 OpenSSL，并选择平常直接使用原生 gh/Git，缺少或失效凭据时
-主动领取，缺少授权时再申请。宿主服务和客户端已提取到 `src/python/pylon/`，统一入口为
+主动领取，缺少授权时再申请。宿主服务和客户端位于 `src/python/pylon/agent/`，统一入口为
 `pylon github-credentials serve/acquire`：每次领取读取已接受来源的固定提交并核对本盒
 授权，签发只覆盖目标仓库和明确权限；签发期间撤销、范围过宽、重定向和上游故障均拒绝。
 删除逐命令 `run`、自写 Git helper、宿主 token 缓存与缓存失效协议。`acquire` 只向盒子
@@ -90,7 +90,7 @@ Python 全套 113 项通过、无跳过（临时 RSA 签名、本地 HTTP、原�
 私钥按人的决定暂时保留。下一项准备来源授权，经批准更新宿主并确认临时运行方案与
 review 目标，再取得真实 Bot review 的身份、提交与盒内调用证据。
 
-12/07 人确认本轮先取得真实 Bot review。首版盒子策略格式检查已实现为 `pylon.box_policy`，
+12/07 人确认本轮先取得真实 Bot review。首版盒子策略格式检查已实现为 `pylon.agent.box_policy`，
 `pylon skills update` 在批准后从同一固定提交的 Git 对象检查，合法首版策略可更新；
 独立 `pylon box-policy check` 检查待审工作目录，并拒绝观察到的文件变化。非法字段、
 类型、仓库名、链接、子目录、编码与 TOML 均拒绝，跨来源盒子重名不合并授权。

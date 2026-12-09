@@ -13,7 +13,7 @@ Claude Code；来源更新经过批准与盒子策略格式检查，所有盒子
 - **全局 skill**：来自一个或多个来源仓库的 `skills/<name>/`（里面有 `SKILL.md`）。
   每个来源有一份只跟 `main` 的检出，所以人在自己的工作副本里切分支，不会改变 agent
   读到的 skill。来源都是策略仓库，现在只有一个：agent-policy；来源列表在
-  `src/python/pylon/skills.py` 的 `SOURCES`。
+  `src/python/pylon/agent/skills.py` 的 `SOURCES`。
 - **hook**：全局 skill 要工具在开工、压缩等时候跑它的脚本，就在自己目录里放一个
   `hooks.json`，格式和 Claude Code 配置里的 `"hooks"` 一样，Codex 的 `hooks.json` 也是这个
   格式。命令通过 `~/.agents/skills/<name>/` 跑脚本，两个工具都有这个链接。这个模块把它合并进
@@ -80,7 +80,7 @@ bin/pylon box-policy check /path/to/source  # 只检查待审工作目录，不�
 `~/.local/share/agent-policies/<来源>`；下面的 `main` 都指这个来源仓库的分支。
 它与盒内开发仓库、宿主上供人修改的工作副本分别保存。
 当前来源是个人 GitHub 仓库，固定配置为 `https://github.com/OWNER/REPO.git`。
-`src/python/pylon/source_approval.py` 通过 `gh api` 读取 `main` 的 activity，按最新到最旧
+`src/python/pylon/agent/source_approval.py` 通过 `gh api` 读取 `main` 的 activity，按最新到最旧
 逐页获取；不按操作者、类型或时间过滤。先固定本次 fetch 的提交，再从它向前核对
 `after`、`before` 首尾相接，直到宿主上已安装的来源提交；范围内每次变动的 `actor.type` 都须为
 `User`，`actor.login` 都须为配置 URL 中的 `OWNER`。App、其他账号、未知记录、断档、

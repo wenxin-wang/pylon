@@ -10,9 +10,9 @@ import threading
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src/python"))
 
-from pylon import box_policy, github_credential_client as client, skills  # noqa: E402
-from pylon.github_app import AppIssuer, AppSigner  # noqa: E402
-from pylon.github_credentials import Broker, CredentialError, PublishedPolicy, serve  # noqa: E402
+from pylon.agent import box_policy, github_credential_client as client, skills  # noqa: E402
+from pylon.agent.github_app import AppIssuer, AppSigner  # noqa: E402
+from pylon.agent.github_credentials import Broker, CredentialError, PublishedPolicy, serve  # noqa: E402
 
 
 def skills_command(args):

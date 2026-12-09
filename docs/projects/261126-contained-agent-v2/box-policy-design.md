@@ -83,7 +83,7 @@ Issues 写权限的 App token，开发仓库清单为空时也可领取；该用
 
 ## 盒子策略格式检查怎样接入
 
-维护一份 `pylon.box_policy` 实现，由 skills 的同步入口、独立校验命令和未来
+维护一份 `pylon.agent.box_policy` 实现，由 skills 的同步入口、独立校验命令和未来
 `box-manager` 共用。解析只用标准库 `tomllib`，校验不启动服务，也不执行来源里的脚本。
 
 - **固定输入。** 同步入口读取已经核对批准的同一提交中的 Git tree 和 blob，不先

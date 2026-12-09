@@ -11,7 +11,7 @@ import time
 from urllib.error import HTTPError
 from urllib.request import build_opener, HTTPRedirectHandler, Request
 
-from pylon.github_credentials import Credential, CredentialError, repository
+from pylon.agent.github_credentials import Credential, CredentialError, repository
 
 API_VERSION = "2026-03-10"
 MAX_RESPONSE = 1024 * 1024

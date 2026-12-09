@@ -39,10 +39,10 @@
 `pylon github-credentials` 提供前台凭据服务和显式领取入口；领取后原生 gh 复用本次盒子
 运行期间的临时登录，Git 使用 gh 自带 helper。用法、OpenSSL 依赖、宿主输入与停止恢复
 见 [GitHub 凭据入口](boxes/github-credentials-guide.md)。
-凭据实现位于 `src/python/pylon/`，从 skills 维护的已接受来源读取授权，并复用盒子策略
+凭据实现位于 `src/python/pylon/agent/`，从 skills 维护的已接受来源读取授权，并复用盒子策略
 字段检查；不自行批准或推进来源。
 
-Codex 认证初始化使用 `pylon.codex_auth`；默认从宿主复制一次，需盒内登录时由初始化
+Codex 认证初始化使用 `pylon.agent.codex_auth`；默认从宿主复制一次，需盒内登录时由初始化
 配置显式选择 `login`，已有认证保留。当前已接入临时 HOME 初始化和显式配置入口，配置与用法见
 [复用宿主 Codex 登录](projects/261126-contained-agent-v2/home-init-design.md#复用宿主-codex-登录)。
 

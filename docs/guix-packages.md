@@ -7,7 +7,7 @@
 自身需要的运行依赖由包定义携带，使用方选择软件与需要的工具。
 
 范围是 `src/guix/pylon/packages/` 的包与 helper、随浏览器包交付的
-`src/python/pylon/browser_profile.py`，以及 `env/guix/channels-lock.scm`
+`src/python/pylon/skill/browser_profile.py`，以及 `env/guix/channels-lock.scm`
 的构建环境。包运行时的账号、凭据、联网、服务和应用状态由使用方负责；下方的 Home
 示例和指南说明这些包的使用方式，实际 System/Home 部署与服务接入仍由使用方管理。
 
@@ -39,7 +39,8 @@ Paseo 入口仍需调用者准备 PATH。新增命令依赖按包声明。
 
 可选浏览器包位于 `(pylon packages browser)`：`agent-browser` 固定上游 0.45.0
 静态发行包和对应 skills；`browser-profile` 包含本仓库维护的
-`src/python/pylon/browser_profile.py`、私有 Cage/Wayland 显示入口和字体配置。
+`src/python/pylon/skill/browser_profile.py`、私有 Cage/Wayland 显示入口和字体配置。
+Browser Profile 是 agent-browser skill 的配套程序；skill 的使用说明由 Home 示例安装。
 Chromium 156.0.8078.47、Cage 0.3.1、Mesa 26.2.6 和字体版本随同一 channel
 锁文件固定。独立构建：
 
@@ -62,9 +63,10 @@ guix time-machine -C env/guix/channels-lock.scm -- build -L src/guix \
 | 独立服务账号的宿主接入与维护 | [系统启动指南](guix-packages/system-start-guide.md) |
 | 可选浏览器、登录快照与 dashboard | [浏览器指南](guix-packages/browser-guide.md) |
 
-示例位于 `env/guix/home/`，Home 运行入口位于 `src/python/pylon/paseo_home.py`，
+示例位于 `env/guix/home/`，Home 运行入口位于 `src/python/pylon/agent/paseo_home.py`，
 GC root 登记入口位于 `src/guix/pylon/register-root.scm`；检查脚本在
-`test/python/pylon/check_paseo_home.py`、`check_browser_home.py`。示例不含账号、
+`test/python/pylon/agent/check_paseo_home.py` 与
+`test/python/pylon/skill/check_browser_home.py`。示例不含账号、
 应用凭据或宿主服务声明，运行时只选择本用户的 Home，不是 v2 的部署实现。
 
 ## 更新与检查
