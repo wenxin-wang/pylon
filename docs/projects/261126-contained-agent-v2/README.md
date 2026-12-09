@@ -176,6 +176,12 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
 
 ## 决定
 
+- 12/08：Codex 认证初始化默认从宿主复制一次，需要盒内登录时显式选择 `login`；
+  `system-dev` 使用复制方式，后续启动保留盒内认证。配置、复制和已有 HOME 的处理见
+  [家目录初始化](home-init-design.md#复用宿主-codex-登录)，
+  项目和 hook 首次信任仍由人操作。
+- 12/07：新增系统开发盒子 `system-dev`，本轮 Bot review 也在该盒内验收；开发和
+  审查可由同盒不同 session 完成。
 - 12/07：真实 GitHub App 签名使用 OpenSSL 命令，作为凭据入口的运行依赖，不新增
   Python 签名库；接口与宿主边界见 [GitHub 凭据入口](../../boxes/github-credentials-guide.md)。
 - 12/07：本轮先完成盒内 agent 用真实 App 身份发出一次 Bot review，再接新 Workspace

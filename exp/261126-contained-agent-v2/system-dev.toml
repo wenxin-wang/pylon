@@ -1,0 +1,3 @@
+# First-use settings for the system development box. Contains no credentials.
+[codex]
+auth = "copy-host"
