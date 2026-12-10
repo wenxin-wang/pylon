@@ -314,6 +314,8 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
 - [box-design](box-design.md)：盒子的设计和理由。
 - [盒子策略首版格式](box-policy-design.md)：GitHub 开发仓库的 TOML 字段、省略行为、拒绝条件与
   盒子策略格式检查接入验收。
+- [system-dev 首次 Bot review 接入方案](bot-review-design.md)：来源更新、前台凭据进程、
+  盒内实际审查与停止清理的范围、顺序和验收要求。
 - [盒子边界清单](box-boundary-design.md)：v1 挂载、HOME、凭据与设备如何对应到 v2，
   已定边界、待定方案及接入验证。
 - [正式接入的维护责任](box-maintenance-design.md)：领域入口、共享实现的接入边界，
