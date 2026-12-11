@@ -35,8 +35,9 @@ SOURCES = {"agent-policy": "https://github.com/wenxin-wang/agent-policy.git"}
 POLICY = "agent-policy"
 # Claude Code and Codex read personal skills from these directories.
 TOOL_DIRS = [Path.home() / ".claude/skills", Path.home() / ".agents/skills"]
-# Claude Code and Codex load these files in every session.
-GLOBAL_FILES = [Path.home() / ".claude/CLAUDE.md", Path.home() / ".codex/AGENTS.md"]
+# Claude Code, Codex and OpenCode load these global instruction files.
+GLOBAL_FILES = [Path.home() / ".claude/CLAUDE.md", Path.home() / ".codex/AGENTS.md",
+                Path.home() / ".config/opencode/AGENTS.md"]
 # Claude Code reads user hooks from this file only. The human keeps variants
 # of it as settings.json.* and links settings.json to one of them.
 CLAUDE_SETTINGS = Path.home() / ".claude/settings.json"

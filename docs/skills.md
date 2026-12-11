@@ -2,7 +2,8 @@
 
 领域：skills（[领域表](../README.md#areas)）。
 
-把全局 skill、它们要的 hook 和人的偏好装给 Claude Code 和 Codex。
+把全局 skill 装给 Claude Code 和 Codex，声明的 hook 装进 Claude Code；
+人的偏好同时提供给 Claude Code、Codex 和 OpenCode。
 
 维护标准：获准来源的 `main` 上的全局 skill 和偏好在预定工具中可用，声明的 hook 装入
 Claude Code；来源更新经过批准与盒子策略格式检查，所有盒子能取得相同的获准 agent 策略。
@@ -61,13 +62,18 @@ Claude Code；来源更新经过批准与盒子策略格式检查，所有盒子
 
 ```sh
 bin/pylon skills update   # 检查来源批准与盒子策略格式；通过后快进、安装链接和 hook
-bin/pylon skills status   # 各检出在哪个提交，各工具目录里有哪些链接，各配置文件里有哪些 skill 的 hook
+bin/pylon skills status   # 来源提交、各工具的 skill 和全局偏好链接、配置文件中的 hook
 bin/pylon skills remove   # 删掉所有链接（包括全局说明文件）和装的 hook，检出保留
 bin/pylon box-policy check /path/to/source  # 只检查待审工作目录，不同步、不签发凭据
 ```
 
 从任何一份 pylon 检出运行都行，链接总是指向 `~/.local/share/agent-policies/<来源>`。
 来源合并新的 skill 后跑一次 `update`；agent 新开的 session 才会读到。
+
+OpenCode 的默认全局指令入口是 `~/.config/opencode/AGENTS.md`。`update` 把这个入口
+链接到同一份 `preferences.md`；`status` 报告链接状态，`remove` 只删除本程序创建的链接。
+入口已有其他文件或符号链接时，`update` 报告冲突并保留原内容。更新后可新开 OpenCode
+会话使用获准的偏好。此接入只安装 OpenCode 的全局偏好入口。
 
 `pylon box-policy check` 可同时传入多个来源目录，检查每盒文件并拒绝跨来源重名；无
 `boxes` 的来源也可通过。命令不联网，不执行来源脚本，错误只报告来源、文件、字段与原因，
@@ -120,8 +126,9 @@ PYTHONPATH=src/python python3 -m unittest discover -s test/python/pylon
   - `~/.claude/skills/<name>`、`~/.agents/skills/<name>`：符号链接，指向某个检出里的
     `skills/<name>`。同名的东西如果不是这个模块建的链接，就跳过并报错，不覆盖；
     两个来源有同名 skill 时，两边都不链接，报错；来源里删掉的 skill，链接也删掉。
-  - `~/.claude/CLAUDE.md`、`~/.codex/AGENTS.md`：符号链接，指向策略仓库的
-    `preferences.md`。已有的文件不覆盖，跳过并报错；`preferences.md` 删掉后链接也删掉。
+  - `~/.claude/CLAUDE.md`、`~/.codex/AGENTS.md`、`~/.config/opencode/AGENTS.md`：
+    符号链接，指向策略仓库的 `preferences.md`。父目录不存在时创建；已有的文件不覆盖，
+    跳过并报错；`preferences.md` 删掉后链接也删掉。
   - Claude Code 的配置：`~/.claude/settings.json`，和旁边所有 `settings.json.*` 变体。人用
     `settings.json` 链到其中一个来切换，所以链接本身不动，只顺着链接改真正的文件。只增删
     这个模块装的 hook：命令里跑的是 `~/.agents/skills/<name>/` 下的代码，而 `<name>` 是这个
@@ -191,3 +198,4 @@ reconfigure 慢，skill 和偏好要合并后马上生效，所以直接用只�
 - [GitHub repository activity API](https://docs.github.com/en/rest/repos/repos#list-repository-activities)：
   操作者、分支变动、读取权限和游标分页。
 - [gh api](https://cli.github.com/manual/gh_api)：认证、`--hostname` 与 `--paginate --slurp`。
+- [OpenCode instructions](https://opencode.ai/docs/instructions/)：默认全局指令入口与加载规则。
