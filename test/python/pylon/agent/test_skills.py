@@ -131,7 +131,7 @@ class PreferencesTest(unittest.TestCase):
         self.tmp = Path(tmp.name)
         self.checkout = self.tmp / "agent-policy"
         self.checkout.mkdir()
-        self.files = [self.tmp / "claude/CLAUDE.md", self.tmp / "codex/AGENTS.md"]
+        self.files = [self.tmp / path.relative_to(Path.home()) for path in skills.GLOBAL_FILES]
 
     def write_preferences(self):
         (self.checkout / "preferences.md").write_text("Beijing time.\n")
@@ -157,7 +157,20 @@ class PreferencesTest(unittest.TestCase):
         problems = skills.link_preferences(self.checkout, self.files)
         self.assertEqual(len(problems), 1)
         self.assertEqual(self.files[0].read_text(), "the human's own\n")
-        self.assertTrue(self.files[1].is_symlink())
+        for path in self.files[1:]:
+            self.assertTrue(path.is_symlink())
+
+    def test_leaves_existing_opencode_file_alone(self):
+        self.write_preferences()
+        path = self.tmp / ".config/opencode/AGENTS.md"
+        path.parent.mkdir(parents=True)
+        path.write_text("the human's OpenCode instructions\n")
+        problems = skills.link_preferences(self.checkout, self.files)
+        self.assertEqual(problems, [f"{path} exists and is not ours; skipped"])
+        self.assertFalse(path.is_symlink())
+        self.assertEqual(path.read_text(), "the human's OpenCode instructions\n")
+        skills.remove_preferences(self.checkout, self.files)
+        self.assertTrue(path.is_file())
 
     def test_remove_keeps_existing_file(self):
         self.write_preferences()
@@ -166,7 +179,9 @@ class PreferencesTest(unittest.TestCase):
         skills.link_preferences(self.checkout, self.files)
         skills.remove_preferences(self.checkout, self.files)
         self.assertTrue(self.files[0].is_file())
-        self.assertFalse(self.files[1].exists())
+        for path in self.files[1:]:
+            self.assertFalse(path.is_symlink())
+            self.assertFalse(path.exists())
 
 
 HOOK = "python3 ~/.agents/skills/notes/scripts/notes.py"
