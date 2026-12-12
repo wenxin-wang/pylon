@@ -105,16 +105,27 @@ def box_command(args):
             print(f"created box {meta['name']} (codex_auth={meta['codex_auth']}:{meta['codex_auth_result']})")
             if args.start:
                 started = box_manager.start_box(layout, args.name, host_profile=host_profile)
-                print(f"started box {started['name']} (network={started['network']}, github_credentials={started['github_credentials']})")
+                print(
+                    f"started box {started['name']} (network={started['network']}, "
+                    f"paseo={started['paseo']}, nested_podman={started['nested_podman']}, "
+                    f"gpu={len(started['gpu_devices'])}, github_credentials={started['github_credentials']})"
+                )
         elif args.action == "start":
             started = box_manager.start_box(
                 layout,
                 args.name,
                 network=not args.no_network,
                 github_credentials=not args.no_github_credentials,
+                paseo=not args.no_paseo,
+                nested_podman=not args.no_nested_podman,
+                gpu=not args.no_gpu,
                 host_profile=host_profile,
             )
-            print(f"started box {started['name']} (network={started['network']}, github_credentials={started['github_credentials']})")
+            print(
+                f"started box {started['name']} (network={started['network']}, "
+                f"paseo={started['paseo']}, nested_podman={started['nested_podman']}, "
+                f"gpu={len(started['gpu_devices'])}, github_credentials={started['github_credentials']})"
+            )
         elif args.action == "stop":
             stopped = box_manager.stop_box(layout, args.name, host_profile=host_profile)
             print(f"stopped box {stopped['name']}")
@@ -125,6 +136,9 @@ def box_command(args):
                 box_profile=args.box_profile,
                 network=not args.no_network,
                 github_credentials=not args.no_github_credentials,
+                paseo=not args.no_paseo,
+                nested_podman=not args.no_nested_podman,
+                gpu=not args.no_gpu,
                 host_profile=host_profile,
             )
             print(f"rebuilt box {rebuilt['name']} (profile={rebuilt['box_profile']})")
@@ -145,13 +159,15 @@ def box_command(args):
                 print("no boxes")
             for item in boxes:
                 creds = "creds:on" if item["github_credentials_running"] else "creds:off"
-                print(f"{item['name']}\t{item['state']}\t{creds}\t{item['box_profile']}")
+                paseo_state = "paseo:on" if item["paseo_ready"] else "paseo:off"
+                print(f"{item['name']}\t{item['state']}\t{paseo_state}\t{creds}\t{item['box_profile']}")
         elif args.action == "status":
             item = box_manager.box_status(layout, args.name, host_profile=host_profile)
             print(f"name: {item['name']}")
             print(f"state: {item['state']}")
             print(f"box_profile: {item['box_profile']}")
             print(f"codex_auth: {item['codex_auth']}")
+            print(f"paseo: {'ready (' + item['paseo_socket'] + ')' if item['paseo_ready'] else 'stopped'}")
             print(f"github_credentials: {'running' if item['github_credentials_running'] else 'stopped'}")
             for repo in item["repositories"]:
                 print(f"repo: {repo['target']} <- {repo['source']} ({repo['kind']})")
@@ -217,6 +233,12 @@ def main():
     b_start.add_argument("--no-network", action="store_true", help="disable pasta networking")
     b_start.add_argument("--no-github-credentials", action="store_true",
                          help="do not start the per-box GitHub credentials service")
+    b_start.add_argument("--no-paseo", action="store_true",
+                         help="do not start the in-box Paseo daemon (run sleep infinity instead)")
+    b_start.add_argument("--no-nested-podman", action="store_true",
+                         help="disable nested Podman setup and keep strict no-new-privileges")
+    b_start.add_argument("--no-gpu", action="store_true",
+                         help="do not expose /dev/dri/renderD* GPU render nodes")
 
     b_stop = box_actions.add_parser("stop", help="stop a running box and clean volatile runtime files")
     b_stop.add_argument("name")
@@ -226,6 +248,9 @@ def main():
     b_rebuild.add_argument("--box-profile", type=Path, help="switch box to a new guest profile")
     b_rebuild.add_argument("--no-network", action="store_true")
     b_rebuild.add_argument("--no-github-credentials", action="store_true")
+    b_rebuild.add_argument("--no-paseo", action="store_true")
+    b_rebuild.add_argument("--no-nested-podman", action="store_true")
+    b_rebuild.add_argument("--no-gpu", action="store_true")
 
     b_enter = box_actions.add_parser("enter", help="enter a running box via podman exec")
     b_enter.add_argument("name")

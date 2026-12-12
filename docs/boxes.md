@@ -36,6 +36,15 @@
 
 ## 用法与接入
 
+`pylon box`（实现位于 `src/python/pylon/agent/box_manager.py`，宿/盒双 profile 见
+`env/guix/manifests/box-host.scm` 与 `env/guix/manifests/box-guest.scm`）提供单盒生命周期管理：
+`create`、`start`、`enter`、`rebuild`、`stop`、`list`、`status`、`add-repo`。
+启动时默认挂载每盒持久 HOME 与 Podman 存储、共享只读 `agent-policy` 快照、`/dev/fuse` 与
+`/dev/net/tun`（嵌套 Podman）及 `/dev/dri/renderD*`（GPU render nodes），并在盒内拉起监听
+`unix:///run/box/paseo.sock` 的 Paseo daemon。宿主可选在 `~/.config/pylon/host.toml` 中配置
+`[github_app]`（自动启停每盒凭据服务）与 `[paseo]`（通过 `paseo host add` 幂等登记 connected
+hosts）。
+
 `pylon github-credentials` 提供前台凭据服务和显式领取入口；领取后原生 gh 复用本次盒子
 运行期间的临时登录，Git 使用 gh 自带 helper。用法、OpenSSL 依赖、宿主输入与停止恢复
 见 [GitHub 凭据入口](boxes/github-credentials-guide.md)。
@@ -43,12 +52,7 @@
 字段检查；不自行批准或推进来源。
 
 Codex 认证初始化使用 `pylon.agent.codex_auth`；默认从宿主复制一次，需盒内登录时由初始化
-配置显式选择 `login`，已有认证保留。当前已接入临时 HOME 初始化和显式配置入口，配置与用法见
-[复用宿主 Codex 登录](projects/261126-contained-agent-v2/home-init-design.md#复用宿主-codex-登录)。
-
-正式盒子管理服务与部署入口尚未提供。当前可复跑的临时入口及其限制在
-[家目录初始化设计](projects/261126-contained-agent-v2/home-init-design.md)；它们仍是项目实验。
-实际接入路径、命令、启停、更新和恢复指南随正式实现及实测补齐。
+配置显式选择 `login`，已有认证保留。
 
 盒子的边界与生命周期设计见
 [box-design](projects/261126-contained-agent-v2/box-design.md)。实现与验收由
