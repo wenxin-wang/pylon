@@ -18,7 +18,7 @@
 (define-public codex
   (package
     (name "codex")
-    (version "0.174.0")
+    (version "0.177.3")
     (source
      (origin
        (method url-fetch)
@@ -26,7 +26,7 @@
              "https://github.com/openai/codex/releases/download/rust-v"
              version "/codex-x86_64-unknown-linux-musl.tar.gz"))
        (sha256
-        (base32 "18dcakdfdmpqw63dvl3w4vdsmmxi2pga7m7pskj2ri790hr4097p"))))
+        (base32 "06hr7v4dcylnqbn93a7fa9r8cl8vfk6fr1ky50vggki50lm3z65x"))))
     (build-system copy-build-system)
     (supported-systems '("x86_64-linux"))
     (inputs
@@ -37,7 +37,7 @@
                  "https://github.com/openai/codex/releases/download/rust-v"
                  version "/codex-code-mode-host-x86_64-unknown-linux-musl.tar.gz"))
            (sha256
-            (base32 "0x0ys4ikdxvcz2qyl8qrsidj64h5h8hrwsl5c6mpqbpp6q7k3pcw"))))))
+            (base32 "1khj4l9ijsixpxq17bf1yzsg8c4qyidzvr05pfkrcdq9pdn6v87k"))))))
     (arguments
      (list
       #:strip-binaries? #f
