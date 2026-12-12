@@ -85,7 +85,7 @@ def check(generation, output, report):
     assert config_path.read_bytes() == fixture_bytes
 
     report["codex"] = invoke("codex-version", "codex", "--version")
-    assert "0.174.0" in report["codex"]
+    assert "0.177.3" in report["codex"]
     assert "0.19.1" in report["paseo"]
     invoke("git", "shell", "--noprofile", "--norc", "-c", "git init --quiet workspace")
 
