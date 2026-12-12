@@ -65,7 +65,7 @@ Use the workshop skill's default layout, with these pylon-specific details:
   `guix deploy`, `guix home reconfigure`, `herd restart`, etc.) unless the human
   explicitly asks in this session.
 - Never modify `vendor/`.
-- Reread `AGENTS.md` on `origin/main` before committing or opening a PR; old sessions
-  may miss new rules.
-- Confirm scope before starting; stop and ask where a change would overturn something
-  the human has decided.
+- In long or resumed sessions, reread `AGENTS.md` on `origin/main` before committing
+  or opening a PR.
+- Confirm unresolved scope before starting; stop and ask where a change would
+  overturn something the human has decided.
