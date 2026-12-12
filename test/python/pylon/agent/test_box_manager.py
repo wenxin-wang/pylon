@@ -1,0 +1,422 @@
+"""Unit tests for pylon.agent.box_manager."""
+
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+import tempfile
+import textwrap
+import unittest
+from unittest import mock
+
+from pylon.agent import box_manager
+
+
+def _run_git(cwd, *args):
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": str(cwd),
+        "LC_ALL": "C",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.com",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.com",
+    }
+    result = subprocess.run(
+        ["git", "-C", str(cwd), *args],
+        env=env, capture_output=True, text=True, check=True,
+    )
+    return result.stdout.strip()
+
+
+def _make_git_repo(path, *, remote=None, branch="main"):
+    path.mkdir(parents=True, exist_ok=True)
+    _run_git(path, "init", "-b", branch)
+    (path / "README.md").write_text("hello\n", encoding="utf-8")
+    _run_git(path, "add", "README.md")
+    _run_git(path, "commit", "-m", "init")
+    if remote:
+        _run_git(path, "remote", "add", "origin", remote)
+
+
+def _make_fake_guest_profile(path):
+    bin_dir = path / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    for name in ("bash", "sh", "env", "sleep"):
+        target = bin_dir / name
+        target.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        target.chmod(0o755)
+    certs = path / "etc/ssl/certs"
+    certs.mkdir(parents=True, exist_ok=True)
+    (certs / "ca-certificates.crt").write_text("dummy-ca\n", encoding="utf-8")
+    return path
+
+
+def _make_fake_podman(path, state_file, log_file):
+    script = textwrap.dedent(f"""\
+        #!/usr/bin/env python3
+        import json, sys
+        from pathlib import Path
+
+        state_path = Path({str(state_file)!r})
+        log_path = Path({str(log_file)!r})
+        argv = sys.argv[1:]
+        with log_path.open("a") as f:
+            f.write(json.dumps(argv) + "\\n")
+
+        # Strip global --root / --runroot flags
+        i = 0
+        while i < len(argv) and argv[i].startswith("--"):
+            i += 2
+        rest = argv[i:]
+        state = json.loads(state_path.read_text()) if state_path.exists() else {{}}
+
+        if rest[:2] == ["container", "inspect"]:
+            name = rest[-1]
+            if name not in state:
+                sys.exit(1)
+            print(state[name])
+            sys.exit(0)
+        elif rest and rest[0] == "run":
+            idx = rest.index("--name") + 1
+            name = rest[idx]
+            state[name] = "running"
+            state_path.write_text(json.dumps(state))
+            print("fake-container-id")
+            sys.exit(0)
+        elif rest and rest[0] == "rm":
+            name = rest[-1]
+            state.pop(name, None)
+            state_path.write_text(json.dumps(state))
+            sys.exit(0)
+        elif rest and rest[0] == "exec":
+            if "FAIL_CMD" in rest:
+                sys.exit(42)
+            sys.exit(0)
+        sys.exit(1)
+    """)
+    path.write_text(script, encoding="utf-8")
+    path.chmod(0o755)
+    return path
+
+
+def _make_fake_pylon_creds(path):
+    script = textwrap.dedent("""\
+        #!/usr/bin/env python3
+        import signal, socket, sys, time
+        from pathlib import Path
+
+        argv = sys.argv[1:]
+        sock_idx = argv.index("--socket") + 1
+        sock_path = Path(argv[sock_idx])
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.bind(str(sock_path))
+        s.listen(1)
+
+        def stop(signum, frame):
+            s.close()
+            sock_path.unlink(missing_ok=True)
+            sys.exit(0)
+
+        signal.signal(signal.SIGTERM, stop)
+        while True:
+            time.sleep(0.1)
+    """)
+    path.write_text(script, encoding="utf-8")
+    path.chmod(0o755)
+    return path
+
+
+class BoxManagerTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="pylon-box-test-"))
+        self.owner_home = self.tmp / "home/alice"
+        self.owner_home.mkdir(parents=True)
+        self.layout = box_manager.Layout(
+            state_root=self.tmp / "state/pylon",
+            runtime_root=self.tmp / "runtime/pylon/boxes",
+            host_config=self.tmp / "config/pylon/host.toml",
+            sources_root=self.tmp / "share/agent-policies",
+            session_notes_dir=self.tmp / "state/agents",
+            owner_home=self.owner_home,
+            owner_name="alice",
+            uid=os.getuid(),
+            gid=os.getgid(),
+        )
+        self.guest_profile = _make_fake_guest_profile(self.layout.guest_profile)
+        self.podman_state = self.tmp / "podman-state.json"
+        self.podman_log = self.tmp / "podman-log.jsonl"
+        self.fake_podman = _make_fake_podman(
+            self.tmp / "fake-podman", self.podman_state, self.podman_log
+        )
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_validate_box_name(self):
+        self.assertEqual(box_manager.validate_box_name("system-dev"), "system-dev")
+        self.assertEqual(box_manager.validate_box_name("a0-b1"), "a0-b1")
+        for bad in ("", "Upper", "-lead", "has space", "a/b", "a_b"):
+            with self.assertRaises(box_manager.BoxError):
+                box_manager.validate_box_name(bad)
+
+    def test_expand_owner_path_and_repo_spec(self):
+        self.assertEqual(
+            box_manager.expand_owner_path("~/src/pylon", self.owner_home, require_under_home=True),
+            self.owner_home / "src/pylon",
+        )
+        with self.assertRaises(box_manager.BoxError):
+            box_manager.expand_owner_path("~bob/src", self.owner_home)
+        with self.assertRaises(box_manager.BoxError):
+            box_manager.expand_owner_path("relative/path", self.owner_home)
+        with self.assertRaises(box_manager.BoxError):
+            box_manager.expand_owner_path("/tmp/outside", self.owner_home, require_under_home=True)
+
+        src, is_remote, tgt = box_manager.parse_repo_spec("~/src/pylon", self.owner_home)
+        self.assertFalse(is_remote)
+        self.assertEqual(src, str(self.owner_home / "src/pylon"))
+        self.assertEqual(tgt, self.owner_home / "src/pylon")
+
+        src, is_remote, tgt = box_manager.parse_repo_spec(
+            "https://github.com/wenxin-wang/pylon.git=~/src/pylon", self.owner_home
+        )
+        self.assertTrue(is_remote)
+        self.assertEqual(src, "https://github.com/wenxin-wang/pylon.git")
+        self.assertEqual(tgt, self.owner_home / "src/pylon")
+
+        with self.assertRaises(box_manager.BoxError):
+            box_manager.parse_repo_spec("https://github.com/wenxin-wang/pylon.git", self.owner_home)
+
+    def test_codex_seed_validation(self):
+        default_seed = box_manager.validate_codex_seed()
+        self.assertIn('cli_auth_credentials_store = "file"', default_seed)
+        self.assertIn("hooks = true", default_seed)
+
+        bad_cfg = self.tmp / "bad.toml"
+        bad_cfg.write_text('approval_policy = "never"\n', encoding="utf-8")
+        with self.assertRaises(box_manager.BoxError):
+            box_manager.validate_codex_seed(bad_cfg)
+
+        bad_url = self.tmp / "bad-url.toml"
+        bad_url.write_text('[model_providers.p]\nbase_url = "https://user:pass@example.com"\n', encoding="utf-8")
+        with self.assertRaises(box_manager.BoxError):
+            box_manager.validate_codex_seed(bad_url)
+
+    def test_read_host_config(self):
+        self.assertIsNone(box_manager.read_host_config(self.layout.host_config, self.owner_home).github_app)
+        self.layout.host_config.parent.mkdir(parents=True)
+        self.layout.host_config.write_text(
+            '[github_app]\napp_id = 42\nprivate_key = "~/keys/app.pem"\npermission_issue = "owner/policy"\n',
+            encoding="utf-8",
+        )
+        cfg = box_manager.read_host_config(self.layout.host_config, self.owner_home)
+        self.assertEqual(cfg.github_app.app_id, 42)
+        self.assertEqual(cfg.github_app.private_key, self.owner_home / "keys/app.pem")
+        self.assertEqual(cfg.github_app.permission_issue, "owner/policy")
+
+        self.layout.host_config.write_text("unknown = 1\n", encoding="utf-8")
+        with self.assertRaises(box_manager.BoxError):
+            box_manager.read_host_config(self.layout.host_config, self.owner_home)
+
+    def test_policy_snapshot_and_box_links(self):
+        policy_repo = self.layout.sources_root / "agent-policy"
+        _make_git_repo(policy_repo)
+        (policy_repo / "preferences.md").write_text("be concise\n", encoding="utf-8")
+        skill_dir = policy_repo / "skills/workshop"
+        skill_dir.mkdir(parents=True)
+        (skill_dir / "SKILL.md").write_text("# workshop\n", encoding="utf-8")
+        _run_git(policy_repo, "add", ".")
+        _run_git(policy_repo, "commit", "-m", "add policy")
+
+        first = box_manager.sync_agent_policy_snapshot(self.layout)
+        self.assertEqual(first, (["workshop"], True))
+        gen1 = os.readlink(self.layout.policy_snapshot_dir / "current")
+
+        # Unchanged source reuses existing generation.
+        second = box_manager.sync_agent_policy_snapshot(self.layout)
+        self.assertEqual(second, (["workshop"], True))
+        self.assertEqual(os.readlink(self.layout.policy_snapshot_dir / "current"), gen1)
+
+        box_home = self.tmp / "test-home"
+        box_home.mkdir()
+        # Local skill must survive sync.
+        local_skill = box_home / ".agents/skills/my-local"
+        local_skill.mkdir(parents=True)
+        (local_skill / "SKILL.md").write_text("# local\n", encoding="utf-8")
+
+        managed = box_manager.sync_box_policy_links(box_home, (), ["workshop"], True)
+        self.assertIn(".agents/skills/workshop", managed)
+        self.assertIn(".config/opencode/AGENTS.md", managed)
+        self.assertTrue(local_skill.is_dir())
+        self.assertEqual(
+            os.readlink(box_home / ".agents/skills/workshop"),
+            "/run/box-agent-policy/current/skills/workshop",
+        )
+
+        # Removing a skill from managed set unlinks it cleanly.
+        managed2 = box_manager.sync_box_policy_links(box_home, managed, [], True)
+        self.assertFalse((box_home / ".agents/skills/workshop").exists())
+        self.assertTrue(local_skill.is_dir())
+        self.assertNotIn(".agents/skills/workshop", managed2)
+
+        # Conflict with a local file is rejected.
+        (box_home / ".agents/skills/workshop").mkdir()
+        with self.assertRaises(box_manager.BoxError):
+            box_manager.sync_box_policy_links(box_home, managed2, ["workshop"], True)
+
+    def test_full_box_lifecycle(self):
+        # Prepare a local repo with a forge remote and one without.
+        repo_a = self.owner_home / "src/pylon"
+        _make_git_repo(repo_a, remote="https://github.com/wenxin-wang/pylon.git")
+        repo_b = self.owner_home / "src/local-only"
+        _make_git_repo(repo_b)
+
+        meta = box_manager.create_box(
+            self.layout,
+            "system-dev",
+            repos=["~/src/pylon"],
+            codex_auth_mode="login",
+        )
+        self.assertEqual(meta["name"], "system-dev")
+        self.assertEqual(meta["codex_auth"], "login")
+        cloned_a = self.layout.box_home("system-dev") / "src/pylon"
+        self.assertTrue((cloned_a / "README.md").is_file())
+        self.assertEqual(
+            _run_git(cloned_a, "remote", "get-url", "origin"),
+            "https://github.com/wenxin-wang/pylon.git",
+        )
+        # Mode of box HOME is private 0700.
+        self.assertEqual(stat.S_IMODE(self.layout.box_home("system-dev").stat().st_mode), 0o700)
+
+        # add-repo clones local-only and strips non-remote origin.
+        box_manager.add_repo(self.layout, "system-dev", "~/src/local-only")
+        cloned_b = self.layout.box_home("system-dev") / "src/local-only"
+        self.assertTrue((cloned_b / "README.md").is_file())
+        self.assertEqual(_run_git(cloned_b, "remote"), "")
+
+        # Overlapping repo target is rejected.
+        with self.assertRaises(box_manager.BoxError):
+            box_manager.add_repo(self.layout, "system-dev", "~/src/local-only", target="~/src/pylon/sub")
+
+        # Enter fails while stopped.
+        with self.assertRaises(box_manager.BoxError):
+            box_manager.enter_box(self.layout, "system-dev", podman_bin=self.fake_podman)
+
+        # Start box.
+        started = box_manager.start_box(
+            self.layout, "system-dev", podman_bin=self.fake_podman, github_credentials=False
+        )
+        self.assertEqual(started["network"], "pasta")
+        self.assertFalse(started["github_credentials"])
+        rootfs = self.layout.box_runtime("system-dev") / "rootfs"
+        self.assertTrue((rootfs / "etc/passwd").is_file())
+        self.assertTrue((rootfs / "bin/sh").is_symlink())
+        self.assertTrue((rootfs / "var/tmp").is_dir())
+
+        # Check podman run used isolated --root and expected mounts/env.
+        calls = [json.loads(line) for line in self.podman_log.read_text().splitlines()]
+        run_call = next(c for c in calls if "run" in c)
+        self.assertIn(str(self.layout.podman_root), run_call)
+        self.assertIn(f"GH_CONFIG_DIR={box_manager.GH_CONFIG_DIR}", run_call)
+        self.assertIn("--network=pasta", run_call)
+
+        # Enter succeeds and returns command exit code.
+        self.assertEqual(
+            box_manager.enter_box(
+                self.layout, "system-dev", directory="~/src/pylon",
+                command=["echo", "hi"], podman_bin=self.fake_podman,
+            ),
+            0,
+        )
+        self.assertEqual(
+            box_manager.enter_box(
+                self.layout, "system-dev", command=["FAIL_CMD"], podman_bin=self.fake_podman,
+            ),
+            42,
+        )
+
+        # Rebuild switches profile and preserves persistent HOME marker.
+        marker = self.layout.box_home("system-dev") / "keep.txt"
+        marker.write_text("persist\n", encoding="utf-8")
+        new_profile = _make_fake_guest_profile(self.tmp / "new-guest-profile")
+        rebuilt = box_manager.rebuild_box(
+            self.layout, "system-dev", box_profile=str(new_profile),
+            network=False, github_credentials=False, podman_bin=self.fake_podman,
+        )
+        self.assertEqual(rebuilt["box_profile"], str(new_profile))
+        self.assertEqual(rebuilt["network"], "none")
+        self.assertEqual(marker.read_text(encoding="utf-8"), "persist\n")
+
+        # Status and list reflect running state.
+        st = box_manager.box_status(self.layout, "system-dev", podman_bin=self.fake_podman)
+        self.assertEqual(st["state"], "running")
+        self.assertEqual(len(box_manager.list_boxes(self.layout, podman_bin=self.fake_podman)), 1)
+
+        # Stop removes container and cleans volatile rootfs, preserving HOME.
+        box_manager.stop_box(self.layout, "system-dev", podman_bin=self.fake_podman)
+        self.assertFalse((self.layout.box_runtime("system-dev") / "rootfs").exists())
+        self.assertTrue(marker.is_file())
+        self.assertEqual(
+            box_manager.box_status(self.layout, "system-dev", podman_bin=self.fake_podman)["state"],
+            "absent",
+        )
+
+    def test_auto_github_credentials_lifecycle(self):
+        fake_pylon = _make_fake_pylon_creds(self.tmp / "fake-pylon")
+        fake_openssl = self.tmp / "host-profile/bin/openssl"
+        fake_openssl.parent.mkdir(parents=True)
+        fake_openssl.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        fake_openssl.chmod(0o755)
+
+        self.layout.host_config.parent.mkdir(parents=True)
+        self.layout.host_config.write_text(
+            '[github_app]\napp_id = 99\nprivate_key = "/tmp/fake.pem"\n',
+            encoding="utf-8",
+        )
+        box_manager.create_box(self.layout, "cred-box", codex_auth_mode="login")
+
+        started = box_manager.start_box(
+            self.layout,
+            "cred-box",
+            podman_bin=self.fake_podman,
+            pylon_bin=fake_pylon,
+            host_profile=self.tmp / "host-profile",
+        )
+        self.assertTrue(started["github_credentials"])
+        sock = self.layout.box_runtime("cred-box") / "credentials/credentials.sock"
+        self.assertTrue(sock.exists())
+        st = box_manager.box_status(self.layout, "cred-box", podman_bin=self.fake_podman)
+        self.assertTrue(st["github_credentials_running"])
+
+        box_manager.stop_box(self.layout, "cred-box", podman_bin=self.fake_podman)
+        self.assertFalse(sock.exists())
+        self.assertFalse((self.layout.box_runtime("cred-box") / "credentials.pid").exists())
+
+    def test_remove_tree_falls_back_to_podman_unshare(self):
+        target = self.tmp / "subuid-leftover"
+        (target / "var/tmp").mkdir(parents=True)
+        real_rmtree = shutil.rmtree
+        calls = []
+
+        def fake_run(argv, **kwargs):
+            calls.append(argv)
+            real_rmtree(target)
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        with mock.patch.object(box_manager.shutil, "rmtree"), \
+             mock.patch.object(box_manager.subprocess, "run", side_effect=fake_run):
+            box_manager._remove_tree(target, self.layout, podman_bin=self.fake_podman)
+
+        self.assertFalse(target.exists())
+        self.assertEqual(
+            calls,
+            [[str(self.fake_podman), "unshare", "rm", "-rf", "--", str(target)]],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
