@@ -1,0 +1,66 @@
+;;; Copyright (c) 2026 Wenxin Wang.  SPDX-License-Identifier: MIT
+;;; See LICENSE at the repository root for the permission notice.
+
+(define-module (pylon packages pylon)
+  #:use-module (gnu packages bash)
+  #:use-module (gnu packages python)
+  #:use-module (guix build-system trivial)
+  #:use-module (guix gexp)
+  #:use-module ((guix licenses) #:prefix license:)
+  #:use-module (guix packages)
+  #:export (pylon))
+
+(define %pylon-root
+  (string-append (dirname (canonicalize-path
+                           (search-path %load-path "pylon/packages/pylon.scm")))
+                 "/../../../.."))
+
+(define (python-source? file stat)
+  (let ((base (basename file)))
+    (not (or (string=? base "__pycache__")
+             (string-suffix? ".pyc" base)))))
+
+(define pylon-bin-source
+  (local-file (string-append %pylon-root "/bin/pylon") "pylon-cli"))
+
+(define pylon-python-source
+  (local-file (string-append %pylon-root "/src/python/pylon")
+              "pylon-python"
+              #:recursive? #t
+              #:select? python-source?))
+
+;; Keep bin/pylon and src/python/pylon in their relative layout under share/pylon
+;; so `python3 -I` resolves the package cleanly without relying on PYTHONPATH.
+(define-public pylon
+  (package
+    (name "pylon")
+    (version "0.1.0")
+    (source #f)
+    (build-system trivial-build-system)
+    (arguments
+     (list
+      #:modules '((guix build utils))
+      #:builder
+      #~(begin
+          (use-modules (guix build utils))
+          (let ((bin (string-append #$output "/bin"))
+                (app-bin (string-append #$output "/share/pylon/bin"))
+                (app-python (string-append #$output "/share/pylon/src/python/pylon")))
+            (mkdir-p bin)
+            (mkdir-p app-bin)
+            (mkdir-p (dirname app-python))
+            (copy-file #$pylon-bin-source (string-append app-bin "/pylon"))
+            (chmod (string-append app-bin "/pylon") #o555)
+            (copy-recursively #$pylon-python-source app-python)
+            (call-with-output-file (string-append bin "/pylon")
+              (lambda (port)
+                (format port "#!~a/bin/sh\nexec ~a/bin/python3 -I ~a/pylon \"$@\"\n"
+                        #$bash-minimal #$python app-bin)))
+            (chmod (string-append bin "/pylon") #o555)))))
+    (inputs (list bash-minimal python))
+    (home-page "https://github.com/wenxin-wang/pylon")
+    (synopsis "Host configs, coding-agent boxes and policy tools")
+    (description
+     "Pylon manages approved agent policies, per-box GitHub App credentials and
+long-lived coding-agent boxes.")
+    (license license:expat)))

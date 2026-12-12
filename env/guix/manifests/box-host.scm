@@ -1,0 +1,23 @@
+;; Host-side profile for contained-agent v2 (~/.local/state/pylon/profiles/box-host).
+;; Build with:
+;;   guix time-machine -C env/guix/channels-lock.scm -- package -L src/guix \
+;;     -p ~/.local/state/pylon/profiles/box-host -m env/guix/manifests/box-host.scm
+(use-modules (gnu packages base)
+             (gnu packages containers)
+             (gnu packages nss)
+             (gnu packages python)
+             (gnu packages tls)
+             (gnu packages version-control)
+             (gnu packages virtualization)
+             (guix profiles)
+             (pylon packages pylon))
+
+(packages->manifest
+ (list pylon
+       podman
+       passt
+       openssl
+       git
+       python
+       coreutils
+       nss-certs))

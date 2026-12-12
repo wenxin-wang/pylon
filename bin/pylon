@@ -10,7 +10,8 @@ import threading
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src/python"))
 
-from pylon.agent import box_policy, github_credential_client as client, skills  # noqa: E402
+from pylon.agent import box_manager, box_policy, github_credential_client as client, skills  # noqa: E402
+from pylon.agent.box_manager import BoxError, Layout  # noqa: E402
 from pylon.agent.github_app import AppIssuer, AppSigner  # noqa: E402
 from pylon.agent.github_credentials import Broker, CredentialError, PublishedPolicy, serve  # noqa: E402
 
@@ -87,6 +88,89 @@ def github_credentials_command(args):
     return 0
 
 
+def box_command(args):
+    layout = Layout.default()
+    host_profile = args.host_profile
+    try:
+        if args.action == "create":
+            meta = box_manager.create_box(
+                layout,
+                args.name,
+                repos=args.repo,
+                codex_auth_mode=args.codex_auth,
+                codex_config=args.codex_config,
+                box_profile=args.box_profile,
+                host_profile=host_profile,
+            )
+            print(f"created box {meta['name']} (codex_auth={meta['codex_auth']}:{meta['codex_auth_result']})")
+            if args.start:
+                started = box_manager.start_box(layout, args.name, host_profile=host_profile)
+                print(f"started box {started['name']} (network={started['network']}, github_credentials={started['github_credentials']})")
+        elif args.action == "start":
+            started = box_manager.start_box(
+                layout,
+                args.name,
+                network=not args.no_network,
+                github_credentials=not args.no_github_credentials,
+                host_profile=host_profile,
+            )
+            print(f"started box {started['name']} (network={started['network']}, github_credentials={started['github_credentials']})")
+        elif args.action == "stop":
+            stopped = box_manager.stop_box(layout, args.name, host_profile=host_profile)
+            print(f"stopped box {stopped['name']}")
+        elif args.action == "rebuild":
+            rebuilt = box_manager.rebuild_box(
+                layout,
+                args.name,
+                box_profile=args.box_profile,
+                network=not args.no_network,
+                github_credentials=not args.no_github_credentials,
+                host_profile=host_profile,
+            )
+            print(f"rebuilt box {rebuilt['name']} (profile={rebuilt['box_profile']})")
+        elif args.action == "enter":
+            command = list(args.command)
+            if command and command[0] == "--":
+                command = command[1:]
+            return box_manager.enter_box(
+                layout,
+                args.name,
+                directory=args.dir,
+                command=command,
+                host_profile=host_profile,
+            )
+        elif args.action == "list":
+            boxes = box_manager.list_boxes(layout, host_profile=host_profile)
+            if not boxes:
+                print("no boxes")
+            for item in boxes:
+                creds = "creds:on" if item["github_credentials_running"] else "creds:off"
+                print(f"{item['name']}\t{item['state']}\t{creds}\t{item['box_profile']}")
+        elif args.action == "status":
+            item = box_manager.box_status(layout, args.name, host_profile=host_profile)
+            print(f"name: {item['name']}")
+            print(f"state: {item['state']}")
+            print(f"box_profile: {item['box_profile']}")
+            print(f"codex_auth: {item['codex_auth']}")
+            print(f"github_credentials: {'running' if item['github_credentials_running'] else 'stopped'}")
+            for repo in item["repositories"]:
+                print(f"repo: {repo['target']} <- {repo['source']} ({repo['kind']})")
+        elif args.action == "add-repo":
+            meta = box_manager.add_repo(
+                layout,
+                args.name,
+                args.source,
+                target=args.target,
+                host_profile=host_profile,
+            )
+            added = meta["repositories"][-1]
+            print(f"added repo to {args.name}: {added['target']} <- {added['source']}")
+    except (BoxError, OSError, ValueError) as error:
+        print(f"box {args.action} failed: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="group", required=True)
@@ -114,6 +198,49 @@ def main():
     acquire = actions.add_parser("acquire", help="acquire a short-lived login for subsequent native gh/Git commands")
     acquire.add_argument("--repository", required=True)
     acquire.add_argument("--purpose", choices=("development", "permission-issue"), default="development")
+
+    box = commands.add_parser("box", help="manage contained-agent v2 boxes")
+    box.set_defaults(run=box_command)
+    box.add_argument("--host-profile", type=Path, help="override host Guix profile path")
+    box_actions = box.add_subparsers(dest="action", required=True)
+
+    b_create = box_actions.add_parser("create", help="initialize a new box with persistent HOME")
+    b_create.add_argument("name")
+    b_create.add_argument("--repo", action="append", default=[], help="<source>[=<target>] (repeatable)")
+    b_create.add_argument("--codex-auth", choices=("copy-host", "login"), default="copy-host")
+    b_create.add_argument("--codex-config", type=Path)
+    b_create.add_argument("--box-profile", type=Path)
+    b_create.add_argument("--start", action="store_true", help="start the box immediately after creation")
+
+    b_start = box_actions.add_parser("start", help="start an existing box")
+    b_start.add_argument("name")
+    b_start.add_argument("--no-network", action="store_true", help="disable pasta networking")
+    b_start.add_argument("--no-github-credentials", action="store_true",
+                         help="do not start the per-box GitHub credentials service")
+
+    b_stop = box_actions.add_parser("stop", help="stop a running box and clean volatile runtime files")
+    b_stop.add_argument("name")
+
+    b_rebuild = box_actions.add_parser("rebuild", help="stop and recreate rootfs while preserving HOME")
+    b_rebuild.add_argument("name")
+    b_rebuild.add_argument("--box-profile", type=Path, help="switch box to a new guest profile")
+    b_rebuild.add_argument("--no-network", action="store_true")
+    b_rebuild.add_argument("--no-github-credentials", action="store_true")
+
+    b_enter = box_actions.add_parser("enter", help="enter a running box via podman exec")
+    b_enter.add_argument("name")
+    b_enter.add_argument("--dir", help="working directory inside the box")
+    b_enter.add_argument("command", nargs=argparse.REMAINDER)
+
+    box_actions.add_parser("list", help="list configured boxes")
+
+    b_status = box_actions.add_parser("status", help="show detailed status of a box")
+    b_status.add_argument("name")
+
+    b_add_repo = box_actions.add_parser("add-repo", help="clone an additional repository into a box")
+    b_add_repo.add_argument("name")
+    b_add_repo.add_argument("source")
+    b_add_repo.add_argument("--target")
 
     args = parser.parse_args()
     return args.run(args)
