@@ -10,10 +10,12 @@
              (gnu packages version-control)
              (gnu packages virtualization)
              (guix profiles)
+             (pylon packages llm)
              (pylon packages pylon))
 
 (packages->manifest
  (list pylon
+       paseo
        podman
        passt
        openssl
