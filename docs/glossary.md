@@ -105,6 +105,19 @@ GitHub 的 installation access token 首次写英文全名，后文简称 App to
 | 本地接收仓库（local receiving repository） | 接收盒子所推分支的本地 Git 仓库，由独立服务管理；盒子不能直接改它的配置、hooks 或其他盒子的引用 |
 | 代码发布服务（code publishing service） | 持有远端代码写凭据，按策略把本地指定提交推到远端工作分支并创建或更新 PR 的受限程序 |
 
+## Emacs
+
+| 术语 | 含义 |
+|---|---|
+| emacs | 负责 Emacs 编辑体验与配置的领域，级别为能讲；入口为 [emacs](emacs.md) |
+| 模式编辑（modal editing） | 同一个按键按当前编辑状态解释为输入或命令，例如输入状态的 `d` 输入字母，命令状态的 `d` 执行删除 |
+| 修饰键（modifier key） | 与其他键组合改变按键含义的键，例如 Ctrl、Alt、Shift；Emacs 记号中 `C-` 表示 Ctrl，`M-` 通常用 Alt 输入 |
+| 基本键位行（home row） | 触摸打字时手指停放的字母键一行；QWERTY 上是 `ASDFGHJKL;`，双手通常停在 `ASDF` 和 `JKL;` |
+| home-row mods | 让基本键位行的字母键兼任修饰键的重映射方式，例如短按 `L` 输入 `l`，按住 `L` 充当 Ctrl；实际判定规则由配置决定 |
+| 选区（region） | Emacs 中 point（当前编辑位置）与 mark（记下的另一个位置）之间的文本；选区是否处于活动状态影响命令怎样使用它 |
+| 选择器（selector） | Boon 中确定操作范围的命令，例如当前词或括号内部；与删除、复制、替换等操作组合 |
+| 中文分词（Chinese word segmentation） | 确定连续中文中的词语边界，使按词移动、选择和删除可以操作中文词语；与输入法的文字输入分别配置和验证 |
+
 ## Guix
 
 | 术语 | 含义 |
