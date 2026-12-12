@@ -29,6 +29,7 @@
 2. **盒内 Paseo daemon（路线 C）与嵌套 Podman**
    - 盒内 daemon 直接监听 `/run/box/paseo.sock`，主机 daemon 通过 connected hosts 连接，验证桌面与手机 app 的 workspace、agent 状态与完成通知。
    - 盒内开启嵌套 Podman（subordinate ID、seccomp、`/dev/fuse`）与 GPU render nodes，验证基本容器运行与端口透明访问。
+   - 评估盒内 OpenCode 运行、认证初始化（类似 `codex_auth` 按需复制宿主 `~/.local/share/opencode/auth.json` 或盒内登录），以及认证更新或升级后触发盒内 Paseo 刷新 OpenCode provider/模型快照，避免 v1 中 `opencode serve` 与 Paseo 快照滞后导致新登录的 provider/模型（如 Copilot 的 Gemini 4）不可见。
 3. **局域网网页预览转发与基本网络隔离**
    - 盒内服务按需发布，返回宿主电脑和同一局域网手机可直接打开的地址；停盒时释放监听。
    - 盒子 netns 配置 nftables，禁止主动访问宿主回环与内网地址，公网与 Paseo relay 正常。
