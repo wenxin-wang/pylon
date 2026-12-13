@@ -196,10 +196,31 @@ class AgentAuthTest(unittest.TestCase):
         sock_path = run_dir / PASEO_SOCKET_NAME
 
         stop_event = threading.Event()
+        ws_requests = []
         srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         srv.bind(str(sock_path))
         srv.listen(4)
         srv.settimeout(0.2)
+
+        def _read_exact(conn, buf, n):
+            while len(buf) < n:
+                chunk = conn.recv(4096)
+                if not chunk:
+                    return None
+                buf.extend(chunk)
+            out = bytes(buf[:n])
+            del buf[:n]
+            return out
+
+        def _send_ws_text(conn, obj):
+            payload = json.dumps(obj).encode("utf-8")
+            header = bytearray([0x81])
+            if len(payload) < 126:
+                header.append(len(payload))
+            else:
+                header.append(126)
+                header.extend(len(payload).to_bytes(2, "big"))
+            conn.sendall(bytes(header) + payload)
 
         def serve_ws():
             while not stop_event.is_set():
@@ -210,8 +231,63 @@ class AgentAuthTest(unittest.TestCase):
                 except OSError:
                     break
                 with conn:
-                    conn.recv(256)
+                    conn.settimeout(1.0)
+                    buf = bytearray()
+                    while b"\r\n\r\n" not in buf:
+                        try:
+                            chunk = conn.recv(4096)
+                        except OSError:
+                            break
+                        if not chunk:
+                            break
+                        buf.extend(chunk)
+                    if b"\r\n\r\n" not in buf:
+                        continue
+                    del buf[:buf.index(b"\r\n\r\n") + 4]
                     conn.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n")
+                    while True:
+                        try:
+                            head = _read_exact(conn, buf, 2)
+                            if head is None:
+                                break
+                            b1, b2 = head[0], head[1]
+                            masked = bool(b2 & 0x80)
+                            length = b2 & 0x7F
+                            if length == 126:
+                                ext = _read_exact(conn, buf, 2)
+                                if ext is None:
+                                    break
+                                length = int.from_bytes(ext, "big")
+                            mask = _read_exact(conn, buf, 4) if masked else None
+                            payload = _read_exact(conn, buf, length)
+                            if payload is None:
+                                break
+                            if mask is not None:
+                                payload = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+                            if (b1 & 0x0F) == 1:
+                                msg = json.loads(payload.decode("utf-8"))
+                                ws_requests.append(msg)
+                                if isinstance(msg, dict) and msg.get("type") == "hello":
+                                    _send_ws_text(conn, {
+                                        "type": "session",
+                                        "message": {"type": "status", "payload": {"status": "server_info"}},
+                                    })
+                                    continue
+                                inner = msg.get("message") if isinstance(msg, dict) else None
+                                if isinstance(inner, dict) and inner.get("type") == "refresh_providers_snapshot_request":
+                                    _send_ws_text(conn, {
+                                        "type": "session",
+                                        "message": {
+                                            "type": "refresh_providers_snapshot_response",
+                                            "payload": {
+                                                "acknowledged": True,
+                                                "requestId": inner.get("requestId"),
+                                            },
+                                        },
+                                    })
+                                    break
+                        except OSError:
+                            break
 
         thread = threading.Thread(target=serve_ws, daemon=True)
         thread.start()
@@ -223,6 +299,8 @@ class AgentAuthTest(unittest.TestCase):
             mode=0o755,
         )
         paseo_log = self.root / "paseo.log"
+        agents_file = self.root / "agents.json"
+        agents_file.write_text(json.dumps([]), encoding="utf-8")
         fake_paseo = self.root / "fake-paseo"
         _write_file(
             fake_paseo,
@@ -232,6 +310,8 @@ from pathlib import Path
 Path({str(paseo_log)!r}).open("a").write(" ".join(sys.argv[1:]) + "\\n")
 if sys.argv[1] == "restart":
     print(json.dumps({{"restarted": True}}))
+elif sys.argv[1] == "ls":
+    print(Path({str(agents_file)!r}).read_text())
 elif sys.argv[1] == "provider":
     print(json.dumps([{{"id": "claude", "status": "ready"}}, {{"id": "opencode", "status": "ready"}}]))
 """,
@@ -239,6 +319,7 @@ elif sys.argv[1] == "provider":
         )
 
         try:
+            # 1) Updating opencode when idle automatically restarts Paseo.
             _write_file(
                 self.host_home / ".local/share/opencode/auth.json",
                 json.dumps({"github-copilot": {"type": "oauth", "access": "v2"}}),
@@ -255,6 +336,7 @@ elif sys.argv[1] == "provider":
             )
             self.assertEqual(synced["agents"], {"opencode": "copied"})
             self.assertTrue(synced["paseo_refreshed"])
+            self.assertEqual(synced["paseo_refresh_mode"], "restart")
             self.assertEqual(len(synced["providers"]), 2)
 
             updated = json.loads(
@@ -262,14 +344,79 @@ elif sys.argv[1] == "provider":
             )
             self.assertEqual(updated["github-copilot"]["access"], "v2")
 
-            refreshed = refresh_paseo(
+            # 2) Updating claude only uses non-disruptive WS refresh without restart.
+            _write_file(
+                self.host_home / ".claude/.credentials.json",
+                json.dumps({"claudeAiOauth": {"accessToken": "tok-1"}}),
+                mode=0o600,
+            )
+            paseo_log.write_text("", encoding="utf-8")
+            ws_requests.clear()
+            synced_claude = sync_auth(
                 layout,
                 "dev-multi",
+                agents=("claude",),
+                force=True,
+                host_home=self.host_home,
                 podman_bin=fake_podman,
                 paseo_bin=fake_paseo,
             )
-            self.assertEqual(len(refreshed["providers"]), 2)
+            self.assertEqual(synced_claude["paseo_refresh_mode"], "soft")
+            calls = paseo_log.read_text(encoding="utf-8").splitlines()
+            self.assertFalse(any(line.startswith("restart ") for line in calls))
+            self.assertTrue(any(
+                isinstance(m.get("message"), dict)
+                and m["message"].get("type") == "refresh_providers_snapshot_request"
+                for m in ws_requests
+            ))
 
+            # 3) Updating opencode while an agent is running defers restart and soft-refreshes instead.
+            agents_file.write_text(
+                json.dumps([{"id": "agent-1", "shortId": "a1", "status": "running"}]),
+                encoding="utf-8",
+            )
+            paseo_log.write_text("", encoding="utf-8")
+            ws_requests.clear()
+            synced_busy = sync_auth(
+                layout,
+                "dev-multi",
+                agents=("opencode",),
+                force=True,
+                host_home=self.host_home,
+                podman_bin=fake_podman,
+                paseo_bin=fake_paseo,
+            )
+            self.assertEqual(synced_busy["paseo_refresh_mode"], "soft_deferred")
+            self.assertEqual(len(synced_busy["running_agents"]), 1)
+            calls = paseo_log.read_text(encoding="utf-8").splitlines()
+            self.assertFalse(any(line.startswith("restart ") for line in calls))
+
+            # 4) refresh_paseo refuses restart when an agent is running unless --force or --soft.
+            with self.assertRaisesRegex(BoxError, "running agent"):
+                refresh_paseo(
+                    layout,
+                    "dev-multi",
+                    podman_bin=fake_podman,
+                    paseo_bin=fake_paseo,
+                )
+
+            soft_res = refresh_paseo(
+                layout,
+                "dev-multi",
+                restart=False,
+                podman_bin=fake_podman,
+                paseo_bin=fake_paseo,
+            )
+            self.assertEqual(soft_res["mode"], "soft")
+
+            forced_res = refresh_paseo(
+                layout,
+                "dev-multi",
+                force=True,
+                podman_bin=fake_podman,
+                paseo_bin=fake_paseo,
+            )
+            self.assertEqual(forced_res["mode"], "restart")
             calls = paseo_log.read_text(encoding="utf-8").splitlines()
             self.assertTrue(any(line.startswith("restart --host unix://") for line in calls))
             self.assertTrue(any(line.startswith("provider ls --host unix://") for line in calls))

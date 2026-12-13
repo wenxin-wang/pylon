@@ -55,10 +55,11 @@ hosts）。
 Codex 认证初始化使用 `pylon.box.codex_auth`；Claude Code 与 OpenCode 认证初始化和显式同步使用
 `pylon.box.agent_auth`。建盒时默认按需从宿主复制认证（Claude Code 仅提取认证与模型配置，不复制宿主
 `hooks`；OpenCode 复制 `auth.json` 与 `opencode.json`），也可通过 `--codex-auth` / `--claude-auth` /
-`--opencode-auth` 显式选择 `login` 在盒内独立登录；已有认证保留。宿主更新认证后可通过
-`pylon box sync-auth <name> --force` 同步进盒子，并自动调用 `paseo restart` 刷新运行中盒子的
-provider/模型快照（包括 `opencode serve`）；盒内直接登录后也可执行 `pylon box refresh-paseo <name>`
-手动刷新。
+`--opencode-auth` 显式选择 `login` 在盒内独立登录；已有认证保留。宿主更新认证后可通过 `pylon box sync-auth <name> --force` 同步进盒子并自动刷新运行中盒子的
+provider/模型快照：仅更新 Claude/Codex 时通过 Paseo WebSocket 发送无损 `refresh_providers_snapshot_request`
+（不重启 daemon，不中断运行中的会话）；更新 OpenCode 时仅在盒内无运行中 agent 时自动执行 `paseo restart`
+以重载 `opencode.json`，若检测到运行中 agent 则降级为无损刷新并提示空闲后执行
+`pylon box refresh-paseo <name>`（盒内直接登录后也可手动执行，`--soft` 仅无损刷新，`--force` 强制重启）。
 
 盒子的边界与生命周期设计见
 [box-design](projects/261126-contained-agent-v2/box-design.md)。实现与验收由

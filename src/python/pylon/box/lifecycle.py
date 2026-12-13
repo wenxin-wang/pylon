@@ -722,12 +722,15 @@ def refresh_paseo(
     layout,
     name,
     *,
+    restart=True,
+    force=False,
+    providers=None,
     timeout=30.0,
     host_profile=None,
     podman_bin=None,
     paseo_bin=None,
 ):
-    """Restart the in-box Paseo daemon worker to reload provider and model snapshots."""
+    """Refresh in-box Paseo provider/model snapshots (restarting only when safe or forced)."""
     validate_box_name(name)
     with box_lock(layout, name):
         metadata = load_meta(layout, name)
@@ -738,10 +741,13 @@ def refresh_paseo(
         if not paseo_sock.exists():
             raise BoxError(f"in-box Paseo socket not found for {name!r}: {paseo_sock}")
         guest_profile = Path(metadata["box_profile"])
-        providers = box_paseo.refresh_paseo(
+        provider_list = box_paseo.refresh_paseo(
             layout,
             name,
             paseo_sock,
+            restart=restart,
+            force=force,
+            providers=providers,
             timeout=timeout,
             paseo_bin=paseo_bin,
             podman_bin=podman_bin,
@@ -750,8 +756,9 @@ def refresh_paseo(
         )
         return {
             "name": name,
+            "mode": "restart" if restart else "soft",
             "paseo_socket": str(paseo_sock),
-            "providers": providers,
+            "providers": provider_list,
         }
 
 
@@ -762,13 +769,14 @@ def sync_auth(
     agents=None,
     force=False,
     refresh_paseo_daemon=True,
+    force_restart=False,
     timeout=30.0,
     host_home=None,
     host_profile=None,
     podman_bin=None,
     paseo_bin=None,
 ):
-    """Copy updated host credentials into an existing box and optionally refresh Paseo."""
+    """Copy updated host credentials into an existing box and safely refresh Paseo."""
     validate_box_name(name)
     if agents is None:
         selected = agent_auth.AGENTS
@@ -810,29 +818,73 @@ def sync_auth(
             metadata[f"{agent}_auth_result"] = status
         atomic_write_json(layout.box_meta(name), metadata)
 
+        copied_agents = [agent for agent, status in results.items() if status == "copied"]
         paseo_refreshed = False
+        refresh_mode = "skipped"
+        running_agents = []
         providers = None
-        if refresh_paseo_daemon:
+        if refresh_paseo_daemon and copied_agents:
             paseo_sock = layout.box_runtime(name) / "run" / PASEO_SOCKET_NAME
             state = container_state(layout, name, podman_bin=podman_bin, host_profile=host_profile)
             if state == "running" and paseo_sock.exists():
                 guest_profile = Path(metadata["box_profile"])
-                providers = box_paseo.refresh_paseo(
-                    layout,
-                    name,
-                    paseo_sock,
-                    timeout=timeout,
-                    paseo_bin=paseo_bin,
-                    podman_bin=podman_bin,
-                    host_profile=host_profile,
-                    guest_profile=guest_profile if guest_profile.is_dir() else None,
-                )
-                paseo_refreshed = True
+                guest_dir = guest_profile if guest_profile.is_dir() else None
+                needs_restart = "opencode" in copied_agents
+                if needs_restart:
+                    if not force_restart:
+                        running_agents = box_paseo.list_running_agents(
+                            layout,
+                            paseo_sock,
+                            paseo_bin=paseo_bin,
+                            host_profile=host_profile,
+                            guest_profile=guest_dir,
+                        )
+                    if not running_agents or force_restart:
+                        providers = box_paseo.refresh_paseo(
+                            layout,
+                            name,
+                            paseo_sock,
+                            restart=True,
+                            force=True,
+                            timeout=timeout,
+                            paseo_bin=paseo_bin,
+                            podman_bin=podman_bin,
+                            host_profile=host_profile,
+                            guest_profile=guest_dir,
+                        )
+                        paseo_refreshed = True
+                        refresh_mode = "restart"
+                    else:
+                        providers = box_paseo.soft_refresh_paseo(
+                            layout,
+                            paseo_sock,
+                            providers=copied_agents,
+                            timeout=timeout,
+                            paseo_bin=paseo_bin,
+                            host_profile=host_profile,
+                            guest_profile=guest_dir,
+                        )
+                        paseo_refreshed = True
+                        refresh_mode = "soft_deferred"
+                else:
+                    providers = box_paseo.soft_refresh_paseo(
+                        layout,
+                        paseo_sock,
+                        providers=copied_agents,
+                        timeout=timeout,
+                        paseo_bin=paseo_bin,
+                        host_profile=host_profile,
+                        guest_profile=guest_dir,
+                    )
+                    paseo_refreshed = True
+                    refresh_mode = "soft"
 
         return {
             "name": name,
             "agents": results,
             "paseo_refreshed": paseo_refreshed,
+            "paseo_refresh_mode": refresh_mode,
+            "running_agents": running_agents,
             "providers": providers,
         }
 

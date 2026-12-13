@@ -200,15 +200,25 @@ def box_command(args):
                 agents=agents,
                 force=args.force,
                 refresh_paseo_daemon=not args.no_refresh_paseo,
+                force_restart=args.force_restart,
                 host_profile=host_profile,
             )
             summary = ", ".join(f"{k}={v}" for k, v in synced["agents"].items())
-            refreshed = "yes" if synced["paseo_refreshed"] else "no"
-            print(f"synced auth for {synced['name']} ({summary}; paseo_refreshed={refreshed})")
+            mode = synced["paseo_refresh_mode"]
+            print(f"synced auth for {synced['name']} ({summary}; paseo_refresh={mode})")
+            if mode == "soft_deferred":
+                count = len(synced["running_agents"])
+                print(
+                    f"note: skipped Paseo restart because {count} agent(s) are running; "
+                    f"run 'pylon box refresh-paseo {synced['name']}' when idle to reload opencode.json",
+                    file=sys.stderr,
+                )
         elif args.action == "refresh-paseo":
             refreshed = box.refresh_paseo(
                 layout,
                 args.name,
+                restart=not args.soft,
+                force=args.force,
                 timeout=args.timeout,
                 host_profile=host_profile,
             )
@@ -217,7 +227,7 @@ def box_command(args):
                 for p in (refreshed["providers"] or [])
                 if isinstance(p, dict)
             )
-            print(f"refreshed Paseo for {refreshed['name']} ({providers or 'ready'})")
+            print(f"refreshed Paseo for {refreshed['name']} ({refreshed['mode']}; {providers or 'ready'})")
     except (BoxError, OSError, ValueError) as error:
         print(f"box {args.action} failed: {error}", file=sys.stderr)
         return 1
@@ -308,19 +318,25 @@ def main():
 
     b_sync_auth = box_actions.add_parser(
         "sync-auth",
-        help="copy updated host agent credentials into a box and refresh running Paseo",
+        help="copy updated host agent credentials into a box and safely refresh running Paseo",
     )
     b_sync_auth.add_argument("name")
     b_sync_auth.add_argument("--agent", choices=("all", "codex", "claude", "opencode"), default="all")
     b_sync_auth.add_argument("--force", action="store_true", help="overwrite existing in-box credentials")
     b_sync_auth.add_argument("--no-refresh-paseo", action="store_true",
-                             help="do not restart the in-box Paseo daemon after syncing")
+                             help="do not refresh the in-box Paseo daemon after syncing")
+    b_sync_auth.add_argument("--force-restart", action="store_true",
+                             help="restart Paseo even if agents are currently running (interrupts active turns)")
 
     b_refresh = box_actions.add_parser(
         "refresh-paseo",
-        help="restart the in-box Paseo worker so provider/model snapshots reload",
+        help="refresh in-box Paseo provider/model snapshots (restarting only when no agents are running)",
     )
     b_refresh.add_argument("name")
+    b_refresh.add_argument("--soft", action="store_true",
+                           help="refresh provider snapshots via WebSocket without restarting Paseo")
+    b_refresh.add_argument("--force", action="store_true",
+                           help="restart Paseo even if agents are currently running (interrupts active turns)")
     b_refresh.add_argument("--timeout", type=float, default=30.0)
 
     args = parser.parse_args()
