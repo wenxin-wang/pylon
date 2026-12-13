@@ -46,10 +46,16 @@ def _make_git_repo(path, *, remote=None, branch="main"):
 def _make_fake_guest_profile(path):
     bin_dir = path / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
-    for name in ("bash", "sh", "env", "sleep"):
+    for name in ("bash", "sh", "env", "sleep", "python3", "paseo",
+                 "newuidmap", "newgidmap", "fuse-overlayfs"):
         target = bin_dir / name
         target.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         target.chmod(0o755)
+    sbin_dir = path / "sbin"
+    sbin_dir.mkdir(parents=True, exist_ok=True)
+    setcap = sbin_dir / "setcap"
+    setcap.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    setcap.chmod(0o755)
     certs = path / "etc/ssl/certs"
     certs.mkdir(parents=True, exist_ok=True)
     (certs / "ca-certificates.crt").write_text("dummy-ca\n", encoding="utf-8")
@@ -96,6 +102,10 @@ def _make_fake_podman(path, state_file, log_file):
         elif rest and rest[0] == "exec":
             if "FAIL_CMD" in rest:
                 sys.exit(42)
+            sys.exit(0)
+        elif rest and rest[0] == "unshare":
+            sys.exit(0)
+        elif rest and rest[0] == "logs":
             sys.exit(0)
         sys.exit(1)
     """)
@@ -210,13 +220,20 @@ class BoxManagerTest(unittest.TestCase):
         self.assertIsNone(box_manager.read_host_config(self.layout.host_config, self.owner_home).github_app)
         self.layout.host_config.parent.mkdir(parents=True)
         self.layout.host_config.write_text(
-            '[github_app]\napp_id = 42\nprivate_key = "~/keys/app.pem"\npermission_issue = "owner/policy"\n',
+            '[github_app]\napp_id = 42\nprivate_key = "~/keys/app.pem"\npermission_issue = "owner/policy"\n'
+            '[paseo]\nhost = "unix:///tmp/host-paseo.sock"\nhome = "~/.paseo"\n',
             encoding="utf-8",
         )
         cfg = box_manager.read_host_config(self.layout.host_config, self.owner_home)
         self.assertEqual(cfg.github_app.app_id, 42)
         self.assertEqual(cfg.github_app.private_key, self.owner_home / "keys/app.pem")
         self.assertEqual(cfg.github_app.permission_issue, "owner/policy")
+        self.assertEqual(cfg.paseo.host, "unix:///tmp/host-paseo.sock")
+        self.assertEqual(cfg.paseo.home, self.owner_home / ".paseo")
+
+        self.layout.host_config.write_text("[paseo]\n", encoding="utf-8")
+        with self.assertRaises(box_manager.BoxError):
+            box_manager.read_host_config(self.layout.host_config, self.owner_home)
 
         self.layout.host_config.write_text("unknown = 1\n", encoding="utf-8")
         with self.assertRaises(box_manager.BoxError):
@@ -306,12 +323,15 @@ class BoxManagerTest(unittest.TestCase):
         with self.assertRaises(box_manager.BoxError):
             box_manager.enter_box(self.layout, "system-dev", podman_bin=self.fake_podman)
 
-        # Start box.
+        # Start box (minimal mode: no Paseo, no nested Podman, no GPU).
         started = box_manager.start_box(
-            self.layout, "system-dev", podman_bin=self.fake_podman, github_credentials=False
+            self.layout, "system-dev", podman_bin=self.fake_podman,
+            github_credentials=False, paseo=False, nested_podman=False, gpu=False,
         )
         self.assertEqual(started["network"], "pasta")
         self.assertFalse(started["github_credentials"])
+        self.assertFalse(started["paseo"])
+        self.assertFalse(started["nested_podman"])
         rootfs = self.layout.box_runtime("system-dev") / "rootfs"
         self.assertTrue((rootfs / "etc/passwd").is_file())
         self.assertTrue((rootfs / "bin/sh").is_symlink())
@@ -323,6 +343,7 @@ class BoxManagerTest(unittest.TestCase):
         self.assertIn(str(self.layout.podman_root), run_call)
         self.assertIn(f"GH_CONFIG_DIR={box_manager.GH_CONFIG_DIR}", run_call)
         self.assertIn("--network=pasta", run_call)
+        self.assertIn("--security-opt=no-new-privileges", run_call)
 
         # Enter succeeds and returns command exit code.
         self.assertEqual(
@@ -345,7 +366,8 @@ class BoxManagerTest(unittest.TestCase):
         new_profile = _make_fake_guest_profile(self.tmp / "new-guest-profile")
         rebuilt = box_manager.rebuild_box(
             self.layout, "system-dev", box_profile=str(new_profile),
-            network=False, github_credentials=False, podman_bin=self.fake_podman,
+            network=False, github_credentials=False, paseo=False,
+            nested_podman=False, gpu=False, podman_bin=self.fake_podman,
         )
         self.assertEqual(rebuilt["box_profile"], str(new_profile))
         self.assertEqual(rebuilt["network"], "none")
@@ -382,6 +404,9 @@ class BoxManagerTest(unittest.TestCase):
         started = box_manager.start_box(
             self.layout,
             "cred-box",
+            paseo=False,
+            nested_podman=False,
+            gpu=False,
             podman_bin=self.fake_podman,
             pylon_bin=fake_pylon,
             host_profile=self.tmp / "host-profile",
@@ -416,6 +441,144 @@ class BoxManagerTest(unittest.TestCase):
             calls,
             [[str(self.fake_podman), "unshare", "rm", "-rf", "--", str(target)]],
         )
+
+    def test_paseo_config_preserves_user_keys(self):
+        box_home = self.tmp / "paseo-home"
+        box_home.mkdir()
+        box_manager._ensure_paseo_config(box_home)
+        cfg_path = box_home / ".paseo/config.json"
+        data = json.loads(cfg_path.read_text(encoding="utf-8"))
+        self.assertEqual(data["daemon"]["listen"], box_manager.PASEO_LISTEN_URI)
+        self.assertFalse(data["daemon"]["relay"]["enabled"])
+        self.assertFalse(data["daemon"]["enableTerminalAgentHooks"])
+        self.assertFalse(data["features"]["dictation"]["enabled"])
+        self.assertFalse(data["features"]["voiceMode"]["enabled"])
+
+        # User customizations must be preserved while listen/relay stay enforced.
+        data["custom"] = "keep-me"
+        data["daemon"]["listen"] = "127.0.0.1:6767"
+        data["daemon"]["relay"]["enabled"] = True
+        cfg_path.write_text(json.dumps(data), encoding="utf-8")
+        box_manager._ensure_paseo_config(box_home)
+        updated = json.loads(cfg_path.read_text(encoding="utf-8"))
+        self.assertEqual(updated["custom"], "keep-me")
+        self.assertEqual(updated["daemon"]["listen"], box_manager.PASEO_LISTEN_URI)
+        self.assertFalse(updated["daemon"]["relay"]["enabled"])
+
+    def test_nested_podman_paseo_and_gpu_start(self):
+        box_manager.create_box(self.layout, "full-box", codex_auth_mode="login")
+        fake_gpu_dev = Path("/dev/dri/renderD128")
+        fake_pci_dir = Path("/sys/devices/pci0000:00/0000:63:00.0")
+
+        with mock.patch.object(box_manager, "_paseo_socket_ready", return_value=True), \
+             mock.patch.object(
+                 box_manager,
+                 "_discover_gpu_mounts",
+                 return_value=(
+                     [fake_gpu_dev],
+                     [
+                         (Path("/sys/dev/char"), "/sys/dev/char", True),
+                         (fake_pci_dir, str(fake_pci_dir), True),
+                     ],
+                 ),
+             ):
+            started = box_manager.start_box(
+                self.layout,
+                "full-box",
+                github_credentials=False,
+                paseo=True,
+                nested_podman=True,
+                gpu=True,
+                podman_bin=self.fake_podman,
+            )
+
+        self.assertTrue(started["paseo"])
+        self.assertTrue(started["nested_podman"])
+        self.assertEqual(started["gpu_devices"], [str(fake_gpu_dev)])
+
+        rootfs = self.layout.box_runtime("full-box") / "rootfs"
+        self.assertEqual(
+            (rootfs / "etc/subuid").read_text(encoding="utf-8"),
+            f"alice:{box_manager.NESTED_SUBID_START}:{box_manager.NESTED_SUBID_COUNT}\n",
+        )
+        self.assertTrue((rootfs / "etc/containers/policy.json").is_file())
+        self.assertIn("ignore_chown_errors", (rootfs / "etc/containers/storage.conf").read_text(encoding="utf-8"))
+        self.assertTrue((rootfs / "etc/pylon-box-init.py").is_file())
+
+        calls = [json.loads(line) for line in self.podman_log.read_text().splitlines()]
+        chown_call = next(c for c in calls if c[:2] == ["unshare", "chown"])
+        self.assertEqual(chown_call[2], "1:1")
+        run_call = next(c for c in calls if "run" in c)
+        self.assertIn("--user=0:0", run_call)
+        self.assertIn("--group-add=keep-groups", run_call)
+        self.assertIn("--security-opt=unmask=/proc/*", run_call)
+        self.assertIn(f"--tmpfs={box_manager.BOX_HELPERS_MOUNT}:rw,suid,exec,mode=755", run_call)
+        self.assertIn("--tmpfs=/var/tmp:rw,mode=1777", run_call)
+        self.assertIn(f"--device={fake_gpu_dev}", run_call)
+        # Paths with colons (PCI sysfs) must use --mount instead of --volume.
+        self.assertIn(f"type=bind,source={fake_pci_dir},destination={fake_pci_dir},readonly=true", run_call)
+
+    def test_register_paseo_host_idempotent(self):
+        paseo_cfg = box_manager.HostPaseo(host="unix:///tmp/host-paseo.sock")
+        sock = self.tmp / "run/paseo.sock"
+        sock.parent.mkdir(parents=True)
+        sock.touch()
+        target = f"unix://{sock.resolve()}"
+        fake_paseo = self.tmp / "fake-paseo"
+        fake_paseo.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        fake_paseo.chmod(0o755)
+
+        # Case 1: absent -> added
+        with mock.patch.object(
+            box_manager.subprocess,
+            "run",
+            side_effect=[
+                subprocess.CompletedProcess([], 0, "[]", ""),
+                subprocess.CompletedProcess([], 0, '{"registrationId": "hst_1"}', ""),
+            ],
+        ) as mrun:
+            res = box_manager._register_paseo_host(
+                self.layout, "dev-box", paseo_cfg, sock, paseo_bin=fake_paseo
+            )
+        self.assertEqual(res, "added")
+        self.assertIn("add", mrun.call_args_list[1].args[0])
+
+        # Case 2: existing with matching targetDescription -> unchanged
+        existing = [{
+            "registrationId": "hst_1",
+            "metadata": {"sourceKey": "dev-box"},
+            "targetDescription": target,
+        }]
+        with mock.patch.object(
+            box_manager.subprocess,
+            "run",
+            return_value=subprocess.CompletedProcess([], 0, json.dumps(existing), ""),
+        ) as mrun:
+            res = box_manager._register_paseo_host(
+                self.layout, "dev-box", paseo_cfg, sock, paseo_bin=fake_paseo
+            )
+        self.assertEqual(res, "unchanged")
+        self.assertEqual(mrun.call_count, 1)
+
+        # Case 3: existing with different targetDescription -> updated
+        stale = [{
+            "registrationId": "hst_1",
+            "metadata": {"sourceKey": "dev-box"},
+            "targetDescription": "unix:///tmp/old.sock",
+        }]
+        with mock.patch.object(
+            box_manager.subprocess,
+            "run",
+            side_effect=[
+                subprocess.CompletedProcess([], 0, json.dumps(stale), ""),
+                subprocess.CompletedProcess([], 0, '{"registrationId": "hst_1"}', ""),
+            ],
+        ) as mrun:
+            res = box_manager._register_paseo_host(
+                self.layout, "dev-box", paseo_cfg, sock, paseo_bin=fake_paseo
+            )
+        self.assertEqual(res, "updated")
+        self.assertIn("update", mrun.call_args_list[1].args[0])
 
 
 if __name__ == "__main__":

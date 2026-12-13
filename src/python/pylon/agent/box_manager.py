@@ -18,6 +18,7 @@ import pwd
 import re
 import shutil
 import signal
+import socket
 import stat
 import subprocess
 import sys
@@ -37,7 +38,12 @@ SCP_REMOTE_RE = re.compile(r"^[^/:\s]+:[^:\s].*$")
 POLICY_MOUNT = Path("/run/box-agent-policy")
 CREDENTIALS_MOUNT = Path("/run/box-credentials")
 BOX_RUN_MOUNT = Path("/run/box")
+BOX_HELPERS_MOUNT = Path("/run/box-helpers")
+PASEO_SOCKET_NAME = "paseo.sock"
+PASEO_LISTEN_URI = f"unix://{BOX_RUN_MOUNT / PASEO_SOCKET_NAME}"
 GH_CONFIG_DIR = "/tmp/pylon-gh"
+NESTED_SUBID_START = 1001
+NESTED_SUBID_COUNT = 64535
 
 RESERVED_HOME_DIRS = (
     ".codex",
@@ -71,8 +77,15 @@ class HostGitHubApp:
 
 
 @dataclass(frozen=True)
+class HostPaseo:
+    host: str | None = None
+    home: Path | None = None
+
+
+@dataclass(frozen=True)
 class HostConfig:
     github_app: HostGitHubApp | None = None
+    paseo: HostPaseo | None = None
 
 
 @dataclass(frozen=True)
@@ -269,35 +282,57 @@ def read_host_config(path, owner_home):
         data = tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, tomllib.TOMLDecodeError) as error:
         raise BoxError(f"invalid host config {path}: {error}") from None
-    unknown_top = set(data) - {"github_app"}
+    unknown_top = set(data) - {"github_app", "paseo"}
     if unknown_top:
         raise BoxError(f"unknown keys in {path}: {', '.join(sorted(unknown_top))}")
+
+    github_app = None
     raw_app = data.get("github_app")
-    if raw_app is None:
-        return HostConfig()
-    if not isinstance(raw_app, dict):
-        raise BoxError(f"[github_app] in {path} must be a table")
-    unknown_app = set(raw_app) - {"app_id", "private_key", "permission_issue"}
-    if unknown_app:
-        raise BoxError(f"unknown keys in [github_app]: {', '.join(sorted(unknown_app))}")
-    app_id = raw_app.get("app_id")
-    if not isinstance(app_id, int) or isinstance(app_id, bool) or app_id <= 0:
-        raise BoxError("[github_app].app_id must be a positive integer")
-    raw_key = raw_app.get("private_key")
-    if not isinstance(raw_key, str) or not raw_key:
-        raise BoxError("[github_app].private_key must be a non-empty path")
-    private_key = expand_owner_path(raw_key, owner_home)
-    permission_issue = raw_app.get("permission_issue")
-    if permission_issue is not None:
-        if not isinstance(permission_issue, str) or not REPO_NAME_RE.fullmatch(permission_issue):
-            raise BoxError("[github_app].permission_issue must be OWNER/REPO")
-    return HostConfig(
-        github_app=HostGitHubApp(
+    if raw_app is not None:
+        if not isinstance(raw_app, dict):
+            raise BoxError(f"[github_app] in {path} must be a table")
+        unknown_app = set(raw_app) - {"app_id", "private_key", "permission_issue"}
+        if unknown_app:
+            raise BoxError(f"unknown keys in [github_app]: {', '.join(sorted(unknown_app))}")
+        app_id = raw_app.get("app_id")
+        if not isinstance(app_id, int) or isinstance(app_id, bool) or app_id <= 0:
+            raise BoxError("[github_app].app_id must be a positive integer")
+        raw_key = raw_app.get("private_key")
+        if not isinstance(raw_key, str) or not raw_key:
+            raise BoxError("[github_app].private_key must be a non-empty path")
+        private_key = expand_owner_path(raw_key, owner_home)
+        permission_issue = raw_app.get("permission_issue")
+        if permission_issue is not None:
+            if not isinstance(permission_issue, str) or not REPO_NAME_RE.fullmatch(permission_issue):
+                raise BoxError("[github_app].permission_issue must be OWNER/REPO")
+        github_app = HostGitHubApp(
             app_id=app_id,
             private_key=private_key,
             permission_issue=permission_issue,
         )
-    )
+
+    paseo_cfg = None
+    raw_paseo = data.get("paseo")
+    if raw_paseo is not None:
+        if not isinstance(raw_paseo, dict):
+            raise BoxError(f"[paseo] in {path} must be a table")
+        unknown_paseo = set(raw_paseo) - {"host", "home"}
+        if unknown_paseo:
+            raise BoxError(f"unknown keys in [paseo]: {', '.join(sorted(unknown_paseo))}")
+        paseo_host = raw_paseo.get("host")
+        if paseo_host is not None and (not isinstance(paseo_host, str) or not paseo_host.strip()):
+            raise BoxError("[paseo].host must be a non-empty string")
+        raw_paseo_home = raw_paseo.get("home")
+        paseo_home = None
+        if raw_paseo_home is not None:
+            if not isinstance(raw_paseo_home, str) or not raw_paseo_home.strip():
+                raise BoxError("[paseo].home must be a non-empty path")
+            paseo_home = expand_owner_path(raw_paseo_home, owner_home)
+        if paseo_host is None and paseo_home is None:
+            raise BoxError("[paseo] requires at least one of host or home")
+        paseo_cfg = HostPaseo(host=paseo_host.strip() if paseo_host else None, home=paseo_home)
+
+    return HostConfig(github_app=github_app, paseo=paseo_cfg)
 
 
 def _atomic_write_json(path, data):
@@ -345,18 +380,23 @@ def _load_meta(layout, name):
     return data
 
 
-def _resolve_tool(name, *profile_dirs, allow_path=False):
+def _resolve_tool(name, *profile_dirs, allow_path=False, subdirs=("bin",)):
     for profile in profile_dirs:
         if profile is None:
             continue
-        candidate = Path(profile) / "bin" / name
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            return candidate.resolve()
+        for subdir in subdirs:
+            candidate = Path(profile) / subdir / name
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                return candidate.resolve()
     if allow_path:
         found = shutil.which(name)
         if found:
             return Path(found).resolve()
-    searched = [str(Path(p) / "bin" / name) for p in profile_dirs if p is not None]
+    searched = [
+        str(Path(p) / subdir / name)
+        for p in profile_dirs if p is not None
+        for subdir in subdirs
+    ]
     raise BoxError(f"required tool {name!r} not found (searched: {', '.join(searched) or 'PATH'})")
 
 
@@ -618,6 +658,146 @@ def _clone_repository(git_bin, home, owner_home, source, is_remote, target):
         raise
 
 
+def _ensure_paseo_config(home):
+    """Create or update minimal per-box Paseo config without clobbering user settings."""
+    paseo_dir = home / ".paseo"
+    paseo_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    cfg_path = paseo_dir / "config.json"
+    data = {}
+    if cfg_path.is_file():
+        try:
+            loaded = json.loads(cfg_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                data = loaded
+        except (OSError, ValueError) as error:
+            raise BoxError(f"invalid Paseo config {cfg_path}: {error}") from None
+
+    daemon = data.setdefault("daemon", {})
+    if not isinstance(daemon, dict):
+        daemon = {}
+        data["daemon"] = daemon
+    daemon["listen"] = PASEO_LISTEN_URI
+    relay = daemon.setdefault("relay", {})
+    if not isinstance(relay, dict):
+        relay = {}
+        daemon["relay"] = relay
+    relay["enabled"] = False
+    daemon.setdefault("enableTerminalAgentHooks", False)
+
+    features = data.setdefault("features", {})
+    if not isinstance(features, dict):
+        features = {}
+        data["features"] = features
+    dictation = features.setdefault("dictation", {})
+    if not isinstance(dictation, dict):
+        dictation = {}
+        features["dictation"] = dictation
+    dictation.setdefault("enabled", False)
+    voice = features.setdefault("voiceMode", {})
+    if not isinstance(voice, dict):
+        voice = {}
+        features["voiceMode"] = voice
+    voice.setdefault("enabled", False)
+
+    _atomic_write_json(cfg_path, data)
+    cfg_path.chmod(0o600)
+
+
+def _discover_gpu_mounts(dev_dri=Path("/dev/dri"), sys_dev_char=Path("/sys/dev/char")):
+    """Discover /dev/dri/renderD* devices and minimal read-only sysfs paths for Mesa."""
+    if not dev_dri.is_dir():
+        return [], []
+    devices = []
+    sysfs_dirs = []
+    seen_sysfs = set()
+    for entry in sorted(dev_dri.iterdir()):
+        if not entry.name.startswith("renderD"):
+            continue
+        try:
+            st = entry.stat()
+        except OSError:
+            continue
+        if not stat.S_ISCHR(st.st_mode):
+            continue
+        devices.append(entry)
+        major = os.major(st.st_rdev)
+        minor = os.minor(st.st_rdev)
+        char_link = sys_dev_char / f"{major}:{minor}"
+        if char_link.exists():
+            resolved = char_link.resolve()
+            device_dir = resolved.parent.parent if resolved.parent.name == "drm" else resolved.parent
+            if device_dir.is_dir() and str(device_dir) not in seen_sysfs:
+                seen_sysfs.add(str(device_dir))
+                sysfs_dirs.append(device_dir)
+    mounts = []
+    if devices and sys_dev_char.is_dir():
+        mounts.append((sys_dev_char, str(sys_dev_char), True))
+        for directory in sysfs_dirs:
+            mounts.append((directory, str(directory), True))
+    return devices, mounts
+
+
+def _render_box_init_script(
+    *,
+    uid,
+    gid,
+    owner_home,
+    nested_podman,
+    newuidmap_bin=None,
+    newgidmap_bin=None,
+    setcap_bin=None,
+    paseo_bin=None,
+    sleep_bin=None,
+):
+    """Generate the in-box init script that sets up nested Podman helpers, drops privileges, and execs."""
+    return f"""#!/usr/bin/env python3
+import os
+from pathlib import Path
+import shutil
+import subprocess
+
+UID = {uid}
+GID = {gid}
+OWNER_HOME = Path({str(owner_home)!r})
+HELPERS_DIR = Path({str(BOX_HELPERS_MOUNT)!r})
+PASEO_SOCK = Path({str(BOX_RUN_MOUNT / PASEO_SOCKET_NAME)!r})
+NESTED_PODMAN = {bool(nested_podman)!r}
+NEWUIDMAP = {str(newuidmap_bin) if newuidmap_bin else None!r}
+NEWGIDMAP = {str(newgidmap_bin) if newgidmap_bin else None!r}
+SETCAP = {str(setcap_bin) if setcap_bin else None!r}
+PASEO_BIN = {str(paseo_bin) if paseo_bin else None!r}
+SLEEP_BIN = {str(sleep_bin) if sleep_bin else None!r}
+
+
+def setup_nested_podman():
+    HELPERS_DIR.mkdir(mode=0o755, parents=True, exist_ok=True)
+    for src, cap in ((NEWUIDMAP, "cap_setuid=ep"), (NEWGIDMAP, "cap_setgid=ep")):
+        src_path = Path(src)
+        dst = HELPERS_DIR / src_path.name
+        shutil.copyfile(src_path, dst)
+        os.chown(dst, 0, 0)
+        os.chmod(dst, 0o755)
+        subprocess.run([SETCAP, cap, str(dst)], check=True)
+
+
+def main():
+    if NESTED_PODMAN and os.geteuid() == 0:
+        setup_nested_podman()
+    if os.geteuid() == 0:
+        os.setgid(GID)
+        os.setuid(UID)
+    if PASEO_BIN:
+        (OWNER_HOME / ".paseo/paseo.pid").unlink(missing_ok=True)
+        PASEO_SOCK.unlink(missing_ok=True)
+        os.execv(PASEO_BIN, [PASEO_BIN, "daemon", "run", "--home", str(OWNER_HOME / ".paseo")])
+    os.execv(SLEEP_BIN, [SLEEP_BIN, "infinity"])
+
+
+if __name__ == "__main__":
+    main()
+"""
+
+
 def create_box(
     layout,
     name,
@@ -664,8 +844,11 @@ def create_box(
         home.mkdir(mode=0o700)
         layout.box_podman_dir(name).mkdir(mode=0o700)
         for rel in (".codex", ".claude", ".agents/skills", ".claude/skills",
-                    ".config/opencode", ".local/state/agents", ".local/bin"):
+                    ".config/opencode", ".local/state/agents", ".local/bin",
+                    ".local/share/containers/storage", ".paseo"):
             (home / rel).mkdir(mode=0o700, parents=True, exist_ok=True)
+
+        _ensure_paseo_config(home)
 
         codex_cfg = home / ".codex/config.toml"
         codex_cfg.write_text(seed, encoding="utf-8")
@@ -757,24 +940,65 @@ def _remove_tree(path, layout, *, podman_bin=None, host_profile=None):
         raise BoxError(f"failed to remove {path}: {detail}")
 
 
-def _build_rootfs(rootfs, guest_profile, layout, *, ca_bundle=None, podman_bin=None, host_profile=None):
+def _chown_rootfs_etc(rootfs, paths, layout, *, podman_bin=None, host_profile=None):
+    """Set rootfs /etc system files to be owned by in-box root (0:0) via podman unshare.
+
+    Under rootless Podman with --userns=keep-id, host UID maps to the same UID inside the
+    container while the first subordinate ID (uid 1 in 'podman unshare') maps to container 0:0.
+    """
+    if not paths:
+        return
+    profile = Path(host_profile) if host_profile else (
+        layout.host_profile if layout.host_profile.exists() else None
+    )
+    binary = Path(podman_bin) if podman_bin else _resolve_tool("podman", profile, allow_path=profile is None)
+    result = subprocess.run(
+        [str(binary), "unshare", "chown", "1:1", "--", *(str(p) for p in paths)],
+        env=_podman_env(layout, host_profile=host_profile),
+        capture_output=True, text=True,
+    )
+    if result.returncode != 0:
+        detail = result.stderr.strip() or f"exit code {result.returncode}"
+        raise BoxError(f"failed to chown rootfs system files: {detail}")
+
+
+def _build_rootfs(
+    rootfs,
+    guest_profile,
+    layout,
+    *,
+    ca_bundle=None,
+    podman_bin=None,
+    host_profile=None,
+    nested_podman=False,
+    fuse_overlayfs_bin=None,
+    init_script=None,
+    extra_mount_dirs=(),
+    chown_root_files=False,
+):
     _remove_tree(rootfs, layout, podman_bin=podman_bin, host_profile=host_profile)
     rootfs.mkdir(mode=0o755, parents=True)
-    for rel in (
+    dirs = [
         "etc",
+        "etc/containers",
         "etc/ssl/certs",
         "bin",
         "usr/bin",
         "gnu/store",
         str(layout.owner_home).lstrip("/"),
         str(BOX_RUN_MOUNT).lstrip("/"),
+        str(BOX_HELPERS_MOUNT).lstrip("/"),
         str(POLICY_MOUNT).lstrip("/"),
         str(CREDENTIALS_MOUNT).lstrip("/"),
         "tmp",
         "var/tmp",
         "proc",
+        "sys",
         "dev",
-    ):
+    ]
+    for mount_dir in extra_mount_dirs:
+        dirs.append(str(mount_dir).lstrip("/"))
+    for rel in dirs:
         (rootfs / rel).mkdir(parents=True, exist_ok=True)
 
     shell = guest_profile / "bin/bash"
@@ -789,15 +1013,36 @@ def _build_rootfs(rootfs, guest_profile, layout, *, ca_bundle=None, podman_bin=N
     if env_bin.exists():
         (rootfs / "usr/bin/env").symlink_to(env_bin.resolve())
 
-    (rootfs / "etc/passwd").write_text(
+    root_owned = []
+    passwd_path = rootfs / "etc/passwd"
+    passwd_path.write_text(
         f"root:x:0:0:root:/root:{shell_resolved}\n"
         f"{layout.owner_name}:x:{layout.uid}:{layout.gid}:box:{layout.owner_home}:{shell_resolved}\n",
         encoding="utf-8",
     )
-    (rootfs / "etc/group").write_text(
+    root_owned.append(passwd_path)
+
+    group_path = rootfs / "etc/group"
+    group_path.write_text(
         f"root:x:0:\n{layout.owner_name}:x:{layout.gid}:\n",
         encoding="utf-8",
     )
+    root_owned.append(group_path)
+
+    subuid_path = rootfs / "etc/subuid"
+    subuid_path.write_text(
+        f"{layout.owner_name}:{NESTED_SUBID_START}:{NESTED_SUBID_COUNT}\n",
+        encoding="utf-8",
+    )
+    root_owned.append(subuid_path)
+
+    subgid_path = rootfs / "etc/subgid"
+    subgid_path.write_text(
+        f"{layout.owner_name}:{NESTED_SUBID_START}:{NESTED_SUBID_COUNT}\n",
+        encoding="utf-8",
+    )
+    root_owned.append(subgid_path)
+
     (rootfs / "etc/nsswitch.conf").write_text(
         "passwd: files\ngroup: files\nhosts: files dns\n",
         encoding="utf-8",
@@ -806,8 +1051,45 @@ def _build_rootfs(rootfs, guest_profile, layout, *, ca_bundle=None, podman_bin=N
         "127.0.0.1 localhost\n::1 localhost\n",
         encoding="utf-8",
     )
+
+    if nested_podman:
+        (rootfs / "etc/containers/policy.json").write_text(
+            '{"default": [{"type": "insecureAcceptAnything"}]}\n',
+            encoding="utf-8",
+        )
+        (rootfs / "etc/containers/registries.conf").write_text(
+            'unqualified-search-registries = ["docker.io"]\n',
+            encoding="utf-8",
+        )
+        storage_lines = [
+            '[storage]',
+            'driver = "overlay"',
+            '',
+            '[storage.options]',
+            'ignore_chown_errors = "true"',
+        ]
+        if fuse_overlayfs_bin is not None:
+            storage_lines += [
+                '',
+                '[storage.options.overlay]',
+                f'mount_program = "{fuse_overlayfs_bin}"',
+            ]
+        (rootfs / "etc/containers/storage.conf").write_text(
+            "\n".join(storage_lines) + "\n",
+            encoding="utf-8",
+        )
+
+    if init_script is not None:
+        init_path = rootfs / "etc/pylon-box-init.py"
+        init_path.write_text(init_script, encoding="utf-8")
+        init_path.chmod(0o755)
+        root_owned.append(init_path)
+
     if ca_bundle is not None:
         (rootfs / "etc/ssl/certs/ca-certificates.crt").touch()
+
+    if chown_root_files:
+        _chown_rootfs_etc(rootfs, root_owned, layout, podman_bin=podman_bin, host_profile=host_profile)
 
 
 def _find_ca_bundle(guest_profile):
@@ -938,15 +1220,152 @@ def _stop_credentials_server(layout, name):
         sock_path.unlink(missing_ok=True)
 
 
+def _paseo_socket_ready(sock_path):
+    """Return True when the Paseo worker accepts WebSocket upgrades on /ws."""
+    if not sock_path.exists():
+        return False
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+            conn.settimeout(1.0)
+            conn.connect(str(sock_path))
+            conn.sendall(
+                b"GET /ws HTTP/1.1\r\n"
+                b"Host: localhost\r\n"
+                b"Upgrade: websocket\r\n"
+                b"Connection: Upgrade\r\n"
+                b"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+                b"Sec-WebSocket-Version: 13\r\n\r\n"
+            )
+            head = conn.recv(64)
+    except OSError:
+        return False
+    if not head:
+        return False
+    first_line = head.split(b"\r\n", 1)[0]
+    parts = first_line.split(b" ", 2)
+    return len(parts) >= 2 and parts[0].startswith(b"HTTP/") and parts[1] == b"101"
+
+
+def _wait_for_paseo_socket(layout, name, sock_path, *, timeout=20.0, podman_bin=None, host_profile=None):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if _paseo_socket_ready(sock_path):
+            return
+        state = _container_state(layout, name, podman_bin=podman_bin, host_profile=host_profile)
+        if state != "running":
+            cmd = _podman_base_cmd(layout, name, podman_bin=podman_bin, host_profile=host_profile)
+            logs = subprocess.run(
+                [*cmd, "logs", "--tail", "15", container_name(name)],
+                env=_podman_env(layout, host_profile=host_profile),
+                capture_output=True, text=True,
+            )
+            detail = (logs.stderr or logs.stdout).strip() or f"container state={state}"
+            raise BoxError(f"in-box Paseo daemon exited before creating {sock_path}: {detail}")
+        time.sleep(0.1)
+    raise BoxError(f"timed out waiting for in-box Paseo socket at {sock_path}")
+
+
+def _paseo_host_base_args(paseo_cfg):
+    args = []
+    if paseo_cfg.host:
+        args += ["--host", paseo_cfg.host]
+    if paseo_cfg.home:
+        args += ["--home", str(paseo_cfg.home)]
+    return args
+
+
+def _parse_paseo_hosts_json(raw):
+    data = json.loads(raw) if raw.strip() else []
+    if isinstance(data, list):
+        return data
+    if isinstance(data, dict):
+        for key in ("hosts", "items", "registrations"):
+            if isinstance(data.get(key), list):
+                return data[key]
+    return []
+
+
+def _register_paseo_host(layout, name, paseo_cfg, sock_path, *, paseo_bin=None, host_profile=None):
+    """Idempotently register the box's unix socket on the host Paseo daemon via connected hosts."""
+    profile = Path(host_profile) if host_profile else (
+        layout.host_profile if layout.host_profile.exists() else None
+    )
+    binary = Path(paseo_bin) if paseo_bin else _resolve_tool("paseo", profile, allow_path=True)
+    target = f"unix://{sock_path.resolve()}"
+    base_args = _paseo_host_base_args(paseo_cfg)
+    env = _podman_env(layout, host_profile=host_profile)
+
+    listed = subprocess.run(
+        [str(binary), "host", "ls", "--json", *base_args],
+        env=env, capture_output=True, text=True,
+    )
+    if listed.returncode != 0:
+        detail = (listed.stderr or listed.stdout).strip() or f"exit code {listed.returncode}"
+        raise BoxError(f"failed to list host Paseo connected hosts: {detail}")
+
+    existing = None
+    for item in _parse_paseo_hosts_json(listed.stdout):
+        if not isinstance(item, dict):
+            continue
+        meta = item.get("meta") or item.get("metadata") or {}
+        if isinstance(meta, dict) and meta.get("sourceKey") == name:
+            existing = item
+            break
+
+    if existing is None:
+        result = subprocess.run(
+            [
+                str(binary), "host", "add", target,
+                "--label", name,
+                "--meta", f"sourceKey={name}",
+                "--json",
+                *base_args,
+            ],
+            env=env, capture_output=True, text=True,
+        )
+        if result.returncode != 0:
+            detail = (result.stderr or result.stdout).strip() or f"exit code {result.returncode}"
+            raise BoxError(f"failed to register box {name!r} with host Paseo: {detail}")
+        return "added"
+
+    reg_id = existing.get("registrationId") or existing.get("id")
+    current_conn = (
+        existing.get("targetDescription")
+        or existing.get("connection")
+        or existing.get("target")
+    )
+    if reg_id and current_conn != target:
+        result = subprocess.run(
+            [
+                str(binary), "host", "update", str(reg_id),
+                "--connection", target,
+                "--label", name,
+                "--meta", f"sourceKey={name}",
+                "--json",
+                *base_args,
+            ],
+            env=env, capture_output=True, text=True,
+        )
+        if result.returncode != 0:
+            detail = (result.stderr or result.stdout).strip() or f"exit code {result.returncode}"
+            raise BoxError(f"failed to update box {name!r} on host Paseo: {detail}")
+        return "updated"
+    return "unchanged"
+
+
 def start_box(
     layout,
     name,
     *,
     network=True,
     github_credentials=True,
+    paseo=True,
+    nested_podman=True,
+    gpu=True,
     host_profile=None,
     podman_bin=None,
     pylon_bin=None,
+    paseo_bin=None,
 ):
     validate_box_name(name)
     with _box_lock(layout, name):
@@ -965,9 +1384,23 @@ def start_box(
         guest_profile = Path(metadata["box_profile"])
         if not guest_profile.is_dir():
             raise BoxError(f"guest profile not found: {guest_profile}")
-        sleep_bin = _resolve_tool("sleep", guest_profile)
+
+        python_bin = _resolve_tool("python3", guest_profile)
+        paseo_guest_bin = _resolve_tool("paseo", guest_profile) if paseo else None
+        sleep_bin = None if paseo else _resolve_tool("sleep", guest_profile)
+        newuidmap_bin = newgidmap_bin = setcap_bin = fuse_overlayfs_bin = None
+        if nested_podman:
+            newuidmap_bin = _resolve_tool("newuidmap", guest_profile)
+            newgidmap_bin = _resolve_tool("newgidmap", guest_profile)
+            setcap_bin = _resolve_tool("setcap", guest_profile, subdirs=("bin", "sbin"))
+            fuse_overlayfs_bin = _resolve_tool("fuse-overlayfs", guest_profile)
 
         home = layout.box_home(name)
+        (home / ".local/share/containers/storage").mkdir(mode=0o700, parents=True, exist_ok=True)
+        layout.box_podman_dir(name).mkdir(mode=0o700, parents=True, exist_ok=True)
+        if paseo:
+            _ensure_paseo_config(home)
+
         snapshot = sync_agent_policy_snapshot(layout)
         if snapshot is not None:
             skill_names, has_preferences = snapshot
@@ -983,12 +1416,35 @@ def start_box(
         runtime.mkdir(mode=0o700, parents=True, exist_ok=True)
         run_dir = runtime / "run"
         run_dir.mkdir(mode=0o700, exist_ok=True)
+        paseo_sock = run_dir / PASEO_SOCKET_NAME
+        paseo_sock.unlink(missing_ok=True)
         rootfs = runtime / "rootfs"
 
+        gpu_devices, gpu_sysfs_mounts = _discover_gpu_mounts() if gpu else ([], [])
         ca_bundle = _find_ca_bundle(guest_profile) if network else None
+        init_script = _render_box_init_script(
+            uid=layout.uid,
+            gid=layout.gid,
+            owner_home=layout.owner_home,
+            nested_podman=nested_podman,
+            newuidmap_bin=newuidmap_bin,
+            newgidmap_bin=newgidmap_bin,
+            setcap_bin=setcap_bin,
+            paseo_bin=paseo_guest_bin,
+            sleep_bin=sleep_bin,
+        )
         _build_rootfs(
-            rootfs, guest_profile, layout,
-            ca_bundle=ca_bundle, podman_bin=podman_bin, host_profile=host_profile,
+            rootfs,
+            guest_profile,
+            layout,
+            ca_bundle=ca_bundle,
+            podman_bin=podman_bin,
+            host_profile=host_profile,
+            nested_podman=nested_podman,
+            fuse_overlayfs_bin=fuse_overlayfs_bin,
+            init_script=init_script,
+            extra_mount_dirs=[dst for _, dst, _ in gpu_sysfs_mounts],
+            chown_root_files=nested_podman,
         )
 
         host_cfg = read_host_config(layout.host_config, layout.owner_home)
@@ -999,10 +1455,13 @@ def start_box(
                 pylon_bin=pylon_bin, host_profile=host_profile,
             )
 
+        container_started = False
         try:
             mounts = [
                 (Path("/gnu/store"), "/gnu/store", True),
                 (home.resolve(), str(layout.owner_home), False),
+                (layout.box_podman_dir(name).resolve(),
+                 str(layout.owner_home / ".local/share/containers/storage"), False),
                 (layout.session_notes_dir.resolve(), str(layout.owner_home / ".local/state/agents"), False),
                 (run_dir.resolve(), str(BOX_RUN_MOUNT), False),
             ]
@@ -1012,13 +1471,21 @@ def start_box(
                 mounts.append((cred_dir.resolve(), str(CREDENTIALS_MOUNT), True))
             if ca_bundle is not None:
                 mounts.append((ca_bundle, "/etc/ssl/certs/ca-certificates.crt", True))
+            mounts.extend(gpu_sysfs_mounts)
+
+            path_entries = [str(layout.owner_home / ".local/bin")]
+            if nested_podman:
+                path_entries.append(str(BOX_HELPERS_MOUNT))
+            path_entries.append(str(guest_profile.resolve() / "bin"))
 
             box_env = {
                 "HOME": str(layout.owner_home),
                 "USER": layout.owner_name,
-                "PATH": f"{layout.owner_home / '.local/bin'}:{guest_profile.resolve() / 'bin'}",
+                "PATH": ":".join(path_entries),
                 "GH_CONFIG_DIR": GH_CONFIG_DIR,
                 "PYLON_BOX_NAME": name,
+                "PASEO_HOME": str(layout.owner_home / ".paseo"),
+                "PASEO_LISTEN": PASEO_LISTEN_URI,
                 "TERM": os.environ.get("TERM", "xterm-256color"),
             }
             if ca_bundle is not None:
@@ -1030,23 +1497,50 @@ def start_box(
                 *cmd, "run", "-d", "--init",
                 "--name", container_name(name),
                 "--userns=keep-id",
-                f"--user={layout.uid}:{layout.gid}",
+                "--group-add=keep-groups",
                 f"--network={'pasta' if network else 'none'}",
                 "--cgroups=disabled",
                 "--read-only",
-                "--cap-drop=ALL",
-                "--security-opt=no-new-privileges",
                 "--tmpfs=/tmp:rw,mode=1777",
+                "--tmpfs=/var/tmp:rw,mode=1777",
                 "--tmpfs=/run:rw,mode=755",
             ]
+            if nested_podman:
+                argv += [
+                    "--user=0:0",
+                    "--cap-drop=ALL",
+                    "--cap-add=SETUID",
+                    "--cap-add=SETGID",
+                    "--cap-add=SETFCAP",
+                    "--cap-add=CHOWN",
+                    "--cap-add=DAC_OVERRIDE",
+                    "--security-opt=seccomp=unconfined",
+                    "--security-opt=unmask=/proc/*",
+                    f"--tmpfs={BOX_HELPERS_MOUNT}:rw,suid,exec,mode=755",
+                ]
+                if Path("/dev/fuse").exists():
+                    argv += ["--device=/dev/fuse"]
+                if Path("/dev/net/tun").exists():
+                    argv += ["--device=/dev/net/tun"]
+            else:
+                argv += [
+                    f"--user={layout.uid}:{layout.gid}",
+                    "--cap-drop=ALL",
+                    "--security-opt=no-new-privileges",
+                ]
+            for device in gpu_devices:
+                argv += [f"--device={device}"]
             for src, dst, readonly in mounts:
-                argv += ["--volume", f"{src}:{dst}:{'ro' if readonly else 'rw'}"]
+                spec = f"type=bind,source={src},destination={dst}"
+                if readonly:
+                    spec += ",readonly=true"
+                argv += ["--mount", spec]
             for key, value in box_env.items():
                 argv += ["--env", f"{key}={value}"]
             argv += [
                 "--workdir", str(layout.owner_home),
                 "--rootfs", str(rootfs),
-                str(sleep_bin), "infinity",
+                str(python_bin), "/etc/pylon-box-init.py",
             ]
             result = subprocess.run(
                 argv,
@@ -1055,14 +1549,40 @@ def start_box(
             )
             if result.returncode != 0:
                 raise BoxError(f"podman run failed: {result.stderr.strip()}")
+            container_started = True
+
+            paseo_registered = None
+            if paseo:
+                _wait_for_paseo_socket(
+                    layout, name, paseo_sock,
+                    podman_bin=podman_bin, host_profile=host_profile,
+                )
+                if host_cfg.paseo is not None:
+                    paseo_registered = _register_paseo_host(
+                        layout, name, host_cfg.paseo, paseo_sock,
+                        paseo_bin=paseo_bin, host_profile=host_profile,
+                    )
+
             return {
                 "name": name,
                 "container": container_name(name),
                 "network": "pasta" if network else "none",
                 "github_credentials": cred_dir is not None,
+                "paseo": paseo,
+                "paseo_socket": str(paseo_sock) if paseo else None,
+                "paseo_registered": paseo_registered,
+                "nested_podman": nested_podman,
+                "gpu_devices": [str(d) for d in gpu_devices],
                 "box_profile": str(guest_profile),
             }
         except BaseException:
+            if container_started:
+                cmd = _podman_base_cmd(layout, name, podman_bin=podman_bin, host_profile=host_profile)
+                subprocess.run(
+                    [*cmd, "rm", "-f", "-t", "5", container_name(name)],
+                    env=_podman_env(layout, host_profile=host_profile),
+                    capture_output=True, text=True,
+                )
             if cred_dir is not None:
                 _stop_credentials_server(layout, name)
             raise
@@ -1084,6 +1604,7 @@ def stop_box(layout, name, *, host_profile=None, podman_bin=None):
                 raise BoxError(f"podman rm failed: {result.stderr.strip()}")
         _stop_credentials_server(layout, name)
         runtime = layout.box_runtime(name)
+        (runtime / "run" / PASEO_SOCKET_NAME).unlink(missing_ok=True)
         _remove_tree(runtime / "rootfs", layout, podman_bin=podman_bin, host_profile=host_profile)
         _remove_tree(runtime / "runroot", layout, podman_bin=podman_bin, host_profile=host_profile)
         return {"name": name, "stopped": state != "absent"}
@@ -1096,9 +1617,13 @@ def rebuild_box(
     box_profile=None,
     network=True,
     github_credentials=True,
+    paseo=True,
+    nested_podman=True,
+    gpu=True,
     host_profile=None,
     podman_bin=None,
     pylon_bin=None,
+    paseo_bin=None,
 ):
     validate_box_name(name)
     if box_profile is not None:
@@ -1113,9 +1638,13 @@ def rebuild_box(
         name,
         network=network,
         github_credentials=github_credentials,
+        paseo=paseo,
+        nested_podman=nested_podman,
+        gpu=gpu,
         host_profile=host_profile,
         podman_bin=podman_bin,
         pylon_bin=pylon_bin,
+        paseo_bin=paseo_bin,
     )
 
 
@@ -1172,12 +1701,15 @@ def box_status(layout, name, *, host_profile=None, podman_bin=None):
             cred_running = _pid_alive(int(pid_path.read_text(encoding="utf-8").strip()))
         except ValueError:
             cred_running = False
+    paseo_sock = layout.box_runtime(name) / "run" / PASEO_SOCKET_NAME
     return {
         "name": name,
         "state": state,
         "box_profile": metadata["box_profile"],
         "codex_auth": metadata.get("codex_auth"),
         "github_credentials_running": cred_running,
+        "paseo_ready": state == "running" and paseo_sock.exists(),
+        "paseo_socket": str(paseo_sock),
         "repositories": metadata.get("repositories", []),
     }
 

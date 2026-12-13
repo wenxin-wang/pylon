@@ -2,8 +2,12 @@
 ;; Build with:
 ;;   guix time-machine -C env/guix/channels-lock.scm -- package -L src/guix \
 ;;     -p ~/.local/state/pylon/profiles/box-guest -m env/guix/manifests/box-guest.scm
-(use-modules (gnu packages base)
+(use-modules (gnu packages admin)
+             (gnu packages base)
              (gnu packages bash)
+             (gnu packages containers)
+             (gnu packages file-systems)
+             (gnu packages linux)
              (gnu packages nss)
              (gnu packages python)
              (gnu packages rust-apps)
@@ -21,6 +25,12 @@
        github-cli
        git
        openssh
+       podman
+       passt
+       fuse-overlayfs
+       shadow
+       libcap
+       util-linux
        python
        bash
        coreutils
