@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from pylon.agent import skills, source_approval
+from pylon.policy import skills, source_approval
 
 A, B, C, D = (char * 40 for char in "abcd")
 ZERO = "0" * 40
@@ -96,7 +96,7 @@ class ApprovalTest(unittest.TestCase):
 
 
 class ApiTest(unittest.TestCase):
-    @mock.patch("pylon.agent.source_approval.subprocess.run")
+    @mock.patch("pylon.policy.source_approval.subprocess.run")
     def test_cursor_pages_are_read_without_approval_hiding_filters(self, run):
         run.return_value = subprocess.CompletedProcess([], 0, json.dumps(
             [[event(B, C, identity=2)], [event(A, B)]]), "")
@@ -109,19 +109,19 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(command[-1], "repos/human/policies/activity"
                          "?ref=refs%2Fheads%2Fmain&direction=desc&per_page=100")
 
-    @mock.patch("pylon.agent.source_approval.subprocess.run")
+    @mock.patch("pylon.policy.source_approval.subprocess.run")
     def test_second_page_bot_is_rejected(self, run):
         run.return_value = subprocess.CompletedProcess([], 0, json.dumps(
             [[event(B, C, identity=2)], [event(A, B, login="bot", actor_type="Bot")]]), "")
         with self.assertRaises(source_approval.Error):
             source_approval.check(REMOTE, A, C)
 
-    @mock.patch("pylon.agent.source_approval.subprocess.run")
+    @mock.patch("pylon.policy.source_approval.subprocess.run")
     def test_no_change_needs_no_api(self, run):
         source_approval.check(REMOTE, A, A)
         run.assert_not_called()
 
-    @mock.patch("pylon.agent.source_approval.subprocess.run")
+    @mock.patch("pylon.policy.source_approval.subprocess.run")
     def test_api_failures_never_include_the_response_or_credentials(self, run):
         marker = "synthetic-private-response"
         failures = [subprocess.CompletedProcess([], 1, marker, marker),
@@ -140,7 +140,7 @@ class ApiTest(unittest.TestCase):
                 source_approval.check(REMOTE, A, B)
             self.assertNotIn(marker, str(caught.exception))
 
-    @mock.patch("pylon.agent.source_approval.subprocess.run")
+    @mock.patch("pylon.policy.source_approval.subprocess.run")
     def test_only_configured_github_https_shape_is_supported(self, run):
         for remote in ["https://other.example/human/policies.git", "/local/repo",
                        "https://github.com/human/policies.git?token=secret"]:

@@ -17,7 +17,7 @@ ROOT = HERE.parents[3]
 MODULES = ROOT / "src/guix"
 CHANNEL_LOCK = ROOT / "env/guix/channels-lock.scm"
 HOME_DECLARATION = ROOT / "env/guix/home/paseo.scm"
-HOME_ENTRY = ROOT / "src/python/pylon/agent/paseo_home.py"
+HOME_ENTRY = ROOT / "src/python/pylon/box/paseo_home.py"
 REGISTER_ROOT = MODULES / "pylon/register-root.scm"
 
 

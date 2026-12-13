@@ -1,0 +1,421 @@
+"""Shared constants, layout, host config, validation and Podman helpers for boxes."""
+
+from contextlib import contextmanager
+from dataclasses import dataclass
+import fcntl
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import shutil
+import subprocess
+import tempfile
+import tomllib
+from urllib.parse import urlsplit
+
+from pylon.policy import skills
+
+BOX_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
+REPO_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+REMOTE_URL_RE = re.compile(r"^(?:https?|ssh|git)://")
+SCP_REMOTE_RE = re.compile(r"^[^/:\s]+:[^:\s].*$")
+
+POLICY_MOUNT = Path("/run/box-agent-policy")
+CREDENTIALS_MOUNT = Path("/run/box-credentials")
+BOX_RUN_MOUNT = Path("/run/box")
+BOX_HELPERS_MOUNT = Path("/run/box-helpers")
+PASEO_SOCKET_NAME = "paseo.sock"
+PASEO_LISTEN_URI = f"unix://{BOX_RUN_MOUNT / PASEO_SOCKET_NAME}"
+GH_CONFIG_DIR = "/tmp/pylon-gh"
+NESTED_SUBID_START = 1001
+NESTED_SUBID_COUNT = 64535
+
+RESERVED_HOME_DIRS = (
+    ".codex",
+    ".claude",
+    ".agents",
+    ".config",
+    ".cache",
+    ".paseo",
+    ".local/state/agents",
+)
+
+CODEX_SEED_SCALARS = frozenset({
+    "model",
+    "model_provider",
+    "model_reasoning_effort",
+    "web_search",
+    "personality",
+    "cli_auth_credentials_store",
+})
+
+
+class BoxError(Exception):
+    """Raised when a box operation fails validation or runtime checks."""
+
+
+@dataclass(frozen=True)
+class HostGitHubApp:
+    app_id: int
+    private_key: Path
+    permission_issue: str | None = None
+
+
+@dataclass(frozen=True)
+class HostPaseo:
+    host: str | None = None
+    home: Path | None = None
+
+
+@dataclass(frozen=True)
+class HostConfig:
+    github_app: HostGitHubApp | None = None
+    paseo: HostPaseo | None = None
+
+
+@dataclass(frozen=True)
+class Layout:
+    state_root: Path
+    runtime_root: Path
+    host_config: Path
+    sources_root: Path
+    session_notes_dir: Path
+    owner_home: Path
+    owner_name: str
+    uid: int
+    gid: int
+
+    @classmethod
+    def default(cls):
+        pw = pwd.getpwuid(os.getuid())
+        owner_home = Path(pw.pw_dir)
+        xdg_state = os.environ.get("XDG_STATE_HOME")
+        state_base = Path(xdg_state) if xdg_state else owner_home / ".local/state"
+        xdg_config = os.environ.get("XDG_CONFIG_HOME")
+        config_base = Path(xdg_config) if xdg_config else owner_home / ".config"
+        xdg_runtime = os.environ.get("XDG_RUNTIME_DIR")
+        runtime_base = (Path(xdg_runtime) if xdg_runtime
+                        else Path(f"/tmp/pylon-runtime-{os.getuid()}"))
+        return cls(
+            state_root=state_base / "pylon",
+            runtime_root=runtime_base / "pylon/boxes",
+            host_config=config_base / "pylon/host.toml",
+            sources_root=skills.CHECKOUTS,
+            session_notes_dir=state_base / "agents",
+            owner_home=owner_home,
+            owner_name=pw.pw_name,
+            uid=os.getuid(),
+            gid=os.getgid(),
+        )
+
+    @property
+    def host_profile(self):
+        return self.state_root / "profiles/box-host"
+
+    @property
+    def guest_profile(self):
+        return self.state_root / "profiles/box-guest"
+
+    @property
+    def policy_snapshot_dir(self):
+        return self.state_root / "agent-policy-snapshot"
+
+    @property
+    def policy_snapshot_lock(self):
+        return self.state_root / "agent-policy-snapshot.lock"
+
+    @property
+    def podman_root(self):
+        return self.state_root / "podman"
+
+    @property
+    def boxes_dir(self):
+        return self.state_root / "boxes"
+
+    def box_dir(self, name):
+        return self.boxes_dir / name
+
+    def box_home(self, name):
+        return self.box_dir(name) / "home"
+
+    def box_podman_dir(self, name):
+        return self.box_dir(name) / "podman"
+
+    def box_meta(self, name):
+        return self.box_dir(name) / "box.json"
+
+    def box_lock(self, name):
+        return self.box_dir(name) / "box.lock"
+
+    def box_runtime(self, name):
+        return self.runtime_root / name
+
+
+def validate_box_name(name):
+    if not isinstance(name, str) or not BOX_NAME_RE.fullmatch(name):
+        raise BoxError(f"invalid box name {name!r}: use lowercase letters, digits and hyphens")
+    return name
+
+
+def container_name(name):
+    return f"pylon-box-{validate_box_name(name)}"
+
+
+def expand_owner_path(value, owner_home, *, require_under_home=False):
+    text = str(value)
+    if not text:
+        raise BoxError("path must not be empty")
+    if text == "~":
+        expanded = owner_home
+    elif text.startswith("~/"):
+        expanded = owner_home / text[2:]
+    elif text.startswith("~"):
+        raise BoxError(f"named-user HOME expansion is not supported: {text}")
+    else:
+        expanded = Path(text)
+        if not expanded.is_absolute():
+            raise BoxError(f"expected an absolute path or ~/...: {text}")
+    normalized = Path(os.path.abspath(expanded))
+    if require_under_home and (normalized == owner_home or not normalized.is_relative_to(owner_home)):
+        raise BoxError(f"path must be below {owner_home}: {normalized}")
+    return normalized
+
+
+def is_remote_url(source):
+    text = str(source)
+    if REMOTE_URL_RE.match(text):
+        return True
+    if "://" not in text and not text.startswith(("file:", "/", "~", ".")) and SCP_REMOTE_RE.fullmatch(text):
+        return True
+    return False
+
+
+def parse_repo_spec(spec, owner_home, *, explicit_target=None):
+    """Parse '<source>[=<target>]' or explicit source+target into (source, is_remote, target)."""
+    if explicit_target is not None:
+        source_raw, target_raw = spec, explicit_target
+    elif "=" in spec and not is_remote_url(spec):
+        source_raw, target_raw = spec.split("=", 1)
+    elif "=" in spec and is_remote_url(spec):
+        # Allow https://.../repo.git=~/src/repo without splitting query strings (none expected).
+        source_raw, target_raw = spec.rsplit("=", 1)
+    else:
+        source_raw, target_raw = spec, None
+
+    if is_remote_url(source_raw):
+        if not target_raw:
+            raise BoxError(f"remote repository requires an explicit target path: {source_raw}")
+        target = expand_owner_path(target_raw, owner_home, require_under_home=True)
+        return source_raw, True, target
+
+    local_source = expand_owner_path(source_raw, owner_home, require_under_home=False)
+    if target_raw is None:
+        target = expand_owner_path(local_source, owner_home, require_under_home=True)
+    else:
+        target = expand_owner_path(target_raw, owner_home, require_under_home=True)
+    return str(local_source), False, target
+
+
+def validate_codex_seed(path=None):
+    """Validate optional Codex initial config; import only non-secret model/provider settings."""
+    text = Path(path).read_text(encoding="utf-8") if path is not None else ""
+    try:
+        data = tomllib.loads(text)
+    except (UnicodeError, tomllib.TOMLDecodeError) as error:
+        raise BoxError(f"invalid Codex config seed: {error}") from None
+
+    if data.keys() - CODEX_SEED_SCALARS - {"features", "model_providers"}:
+        raise BoxError("Codex config seed may contain only model/provider settings, features.hooks and file auth storage")
+    if any(not isinstance(data[key], str) for key in data.keys() & CODEX_SEED_SCALARS):
+        raise BoxError("Codex config seed model settings must be strings")
+    if data.get("cli_auth_credentials_store", "file") != "file":
+        raise BoxError("box Codex config must use cli_auth_credentials_store = 'file'")
+
+    features = data.get("features", {})
+    if (not isinstance(features, dict) or features.keys() - {"hooks"}
+            or any(not isinstance(value, bool) for value in features.values())):
+        raise BoxError("Codex config seed features may contain only hooks = true/false")
+
+    providers = data.get("model_providers", {})
+    if not isinstance(providers, dict):
+        raise BoxError("Codex config seed model_providers must be a table")
+    for provider in providers.values():
+        if (not isinstance(provider, dict)
+                or provider.keys() - {"name", "base_url", "wire_api", "requires_openai_auth"}):
+            raise BoxError("Codex config seed provider accepts only name, base_url, wire_api and requires_openai_auth")
+        for key, value in provider.items():
+            expected = bool if key == "requires_openai_auth" else str
+            if not isinstance(value, expected):
+                raise BoxError(f"invalid Codex provider setting type for {key}")
+        url = urlsplit(provider.get("base_url", "https://api.openai.com/v1"))
+        if (url.scheme not in ("http", "https") or not url.hostname
+                or url.username or url.password or url.query or url.fragment):
+            raise BoxError("Codex provider base_url must be HTTP(S) without credentials, query or fragment")
+
+    if "cli_auth_credentials_store" not in data:
+        text = 'cli_auth_credentials_store = "file"\n' + text
+    if "features" not in data:
+        text += "\n[features]\nhooks = true\n"
+    return text
+
+
+def read_host_config(path, owner_home):
+    """Read non-secret host configuration (~/.config/pylon/host.toml)."""
+    if not path.exists():
+        return HostConfig()
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, tomllib.TOMLDecodeError) as error:
+        raise BoxError(f"invalid host config {path}: {error}") from None
+    unknown_top = set(data) - {"github_app", "paseo"}
+    if unknown_top:
+        raise BoxError(f"unknown keys in {path}: {', '.join(sorted(unknown_top))}")
+
+    github_app = None
+    raw_app = data.get("github_app")
+    if raw_app is not None:
+        if not isinstance(raw_app, dict):
+            raise BoxError(f"[github_app] in {path} must be a table")
+        unknown_app = set(raw_app) - {"app_id", "private_key", "permission_issue"}
+        if unknown_app:
+            raise BoxError(f"unknown keys in [github_app]: {', '.join(sorted(unknown_app))}")
+        app_id = raw_app.get("app_id")
+        if not isinstance(app_id, int) or isinstance(app_id, bool) or app_id <= 0:
+            raise BoxError("[github_app].app_id must be a positive integer")
+        raw_key = raw_app.get("private_key")
+        if not isinstance(raw_key, str) or not raw_key:
+            raise BoxError("[github_app].private_key must be a non-empty path")
+        private_key = expand_owner_path(raw_key, owner_home)
+        permission_issue = raw_app.get("permission_issue")
+        if permission_issue is not None:
+            if not isinstance(permission_issue, str) or not REPO_NAME_RE.fullmatch(permission_issue):
+                raise BoxError("[github_app].permission_issue must be OWNER/REPO")
+        github_app = HostGitHubApp(
+            app_id=app_id,
+            private_key=private_key,
+            permission_issue=permission_issue,
+        )
+
+    paseo_cfg = None
+    raw_paseo = data.get("paseo")
+    if raw_paseo is not None:
+        if not isinstance(raw_paseo, dict):
+            raise BoxError(f"[paseo] in {path} must be a table")
+        unknown_paseo = set(raw_paseo) - {"host", "home"}
+        if unknown_paseo:
+            raise BoxError(f"unknown keys in [paseo]: {', '.join(sorted(unknown_paseo))}")
+        paseo_host = raw_paseo.get("host")
+        if paseo_host is not None and (not isinstance(paseo_host, str) or not paseo_host.strip()):
+            raise BoxError("[paseo].host must be a non-empty string")
+        raw_paseo_home = raw_paseo.get("home")
+        paseo_home = None
+        if raw_paseo_home is not None:
+            if not isinstance(raw_paseo_home, str) or not raw_paseo_home.strip():
+                raise BoxError("[paseo].home must be a non-empty path")
+            paseo_home = expand_owner_path(raw_paseo_home, owner_home)
+        if paseo_host is None and paseo_home is None:
+            raise BoxError("[paseo] requires at least one of host or home")
+        paseo_cfg = HostPaseo(host=paseo_host.strip() if paseo_host else None, home=paseo_home)
+
+    return HostConfig(github_app=github_app, paseo=paseo_cfg)
+
+
+def atomic_write_json(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}.", delete=False
+    ) as stream:
+        tmp = Path(stream.name)
+        try:
+            json.dump(data, stream, indent=2, sort_keys=True)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+            tmp.replace(path)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
+@contextmanager
+def box_lock(layout, name):
+    lock_path = layout.box_lock(name)
+    if not lock_path.exists():
+        raise BoxError(f"box {name!r} does not exist")
+    with lock_path.open("r+") as stream:
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise BoxError(f"box {name!r} is busy with another operation") from None
+        try:
+            yield
+        finally:
+            fcntl.flock(stream, fcntl.LOCK_UN)
+
+
+def load_meta(layout, name):
+    meta_path = layout.box_meta(name)
+    if not meta_path.is_file():
+        raise BoxError(f"box {name!r} does not exist")
+    try:
+        data = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise BoxError(f"corrupt metadata for box {name!r}: {error}") from None
+    if data.get("format") != 1 or data.get("name") != name:
+        raise BoxError(f"unsupported metadata format for box {name!r}")
+    return data
+
+
+def resolve_tool(name, *profile_dirs, allow_path=False, subdirs=("bin",)):
+    for profile in profile_dirs:
+        if profile is None:
+            continue
+        for subdir in subdirs:
+            candidate = Path(profile) / subdir / name
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                return candidate.resolve()
+    if allow_path:
+        found = shutil.which(name)
+        if found:
+            return Path(found).resolve()
+    searched = [
+        str(Path(p) / subdir / name)
+        for p in profile_dirs if p is not None
+        for subdir in subdirs
+    ]
+    raise BoxError(f"required tool {name!r} not found (searched: {', '.join(searched) or 'PATH'})")
+
+
+def podman_base_cmd(layout, name, *, podman_bin=None, host_profile=None):
+    profile = Path(host_profile) if host_profile else (
+        layout.host_profile if layout.host_profile.exists() else None
+    )
+    binary = Path(podman_bin) if podman_bin else resolve_tool("podman", profile, allow_path=profile is None)
+    layout.podman_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    runroot = layout.box_runtime(name) / "runroot"
+    runroot.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return [str(binary), "--root", str(layout.podman_root), "--runroot", str(runroot)]
+
+
+def podman_env(layout, *, host_profile=None):
+    profile = Path(host_profile) if host_profile else (
+        layout.host_profile if layout.host_profile.exists() else None
+    )
+    env = dict(os.environ)
+    if profile is not None:
+        env["PATH"] = f"{profile / 'bin'}:{env.get('PATH', '')}"
+    return env
+
+
+def container_state(layout, name, *, podman_bin=None, host_profile=None):
+    """Return 'running', 'stopped', or 'absent' for the box container."""
+    cmd = podman_base_cmd(layout, name, podman_bin=podman_bin, host_profile=host_profile)
+    env = podman_env(layout, host_profile=host_profile)
+    result = subprocess.run(
+        [*cmd, "container", "inspect", "--format", "{{.State.Status}}", container_name(name)],
+        env=env, capture_output=True, text=True,
+    )
+    if result.returncode != 0:
+        return "absent"
+    status = result.stdout.strip()
+    return "running" if status == "running" else "stopped"

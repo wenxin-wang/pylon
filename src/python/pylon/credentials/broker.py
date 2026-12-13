@@ -12,7 +12,7 @@ import stat
 import threading
 import time
 
-from pylon.agent import box_policy, skills
+from pylon.policy import box_policy, skills
 
 MAX_MESSAGE = 16384
 TIMEOUT = 45

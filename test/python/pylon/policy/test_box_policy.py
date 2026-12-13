@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from pylon.agent import box_policy, skills
+from pylon.policy import box_policy, skills
 
 
 class PolicyTest(unittest.TestCase):
@@ -156,7 +156,7 @@ class ReaderTest(unittest.TestCase):
             box_policy.from_directory(self.source)
 
     def test_read_failure_is_an_error_rather_than_an_empty_grant(self):
-        with mock.patch("pylon.agent.box_policy.os.open", side_effect=PermissionError):
+        with mock.patch("pylon.policy.box_policy.os.open", side_effect=PermissionError):
             with self.assertRaises(box_policy.Error):
                 box_policy.from_directory(self.source)
 
@@ -166,7 +166,7 @@ class ReaderTest(unittest.TestCase):
             result = parse(*args, **kwargs)
             self.policy.write_text("version = 2\n")
             return result
-        with mock.patch("pylon.agent.box_policy.parse", side_effect=changing_parse):
+        with mock.patch("pylon.policy.box_policy.parse", side_effect=changing_parse):
             with self.assertRaisesRegex(box_policy.Error, "changed during check"):
                 box_policy.from_directory(self.source)
 
@@ -176,7 +176,7 @@ class ReaderTest(unittest.TestCase):
             result = parse(*args, **kwargs)
             (self.boxes / "new.toml").write_text("version = 1\n")
             return result
-        with mock.patch("pylon.agent.box_policy.parse", side_effect=add_file):
+        with mock.patch("pylon.policy.box_policy.parse", side_effect=add_file):
             with self.assertRaisesRegex(box_policy.Error, "changed during check"):
                 box_policy.from_directory(self.source)
 

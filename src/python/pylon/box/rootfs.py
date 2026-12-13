@@ -1,0 +1,298 @@
+"""Generate disposable box rootfs, in-box init script, nested Podman config and GPU mounts."""
+
+import os
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+
+from pylon.box.config import (
+    BOX_HELPERS_MOUNT,
+    BOX_RUN_MOUNT,
+    BoxError,
+    CREDENTIALS_MOUNT,
+    NESTED_SUBID_COUNT,
+    NESTED_SUBID_START,
+    PASEO_SOCKET_NAME,
+    POLICY_MOUNT,
+    podman_env,
+    resolve_tool,
+)
+
+
+def discover_gpu_mounts(dev_dri=Path("/dev/dri"), sys_dev_char=Path("/sys/dev/char")):
+    """Discover /dev/dri/renderD* devices and minimal read-only sysfs paths for Mesa."""
+    if not dev_dri.is_dir():
+        return [], []
+    devices = []
+    sysfs_dirs = []
+    seen_sysfs = set()
+    for entry in sorted(dev_dri.iterdir()):
+        if not entry.name.startswith("renderD"):
+            continue
+        try:
+            st = entry.stat()
+        except OSError:
+            continue
+        if not stat.S_ISCHR(st.st_mode):
+            continue
+        devices.append(entry)
+        major = os.major(st.st_rdev)
+        minor = os.minor(st.st_rdev)
+        char_link = sys_dev_char / f"{major}:{minor}"
+        if char_link.exists():
+            resolved = char_link.resolve()
+            device_dir = resolved.parent.parent if resolved.parent.name == "drm" else resolved.parent
+            if device_dir.is_dir() and str(device_dir) not in seen_sysfs:
+                seen_sysfs.add(str(device_dir))
+                sysfs_dirs.append(device_dir)
+    mounts = []
+    if devices and sys_dev_char.is_dir():
+        mounts.append((sys_dev_char, str(sys_dev_char), True))
+        for directory in sysfs_dirs:
+            mounts.append((directory, str(directory), True))
+    return devices, mounts
+
+
+def render_box_init_script(
+    *,
+    uid,
+    gid,
+    owner_home,
+    nested_podman,
+    newuidmap_bin=None,
+    newgidmap_bin=None,
+    setcap_bin=None,
+    paseo_bin=None,
+    sleep_bin=None,
+):
+    """Generate the in-box init script that sets up nested Podman helpers, drops privileges, and execs."""
+    return f"""#!/usr/bin/env python3
+import os
+from pathlib import Path
+import shutil
+import subprocess
+
+UID = {uid}
+GID = {gid}
+OWNER_HOME = Path({str(owner_home)!r})
+HELPERS_DIR = Path({str(BOX_HELPERS_MOUNT)!r})
+PASEO_SOCK = Path({str(BOX_RUN_MOUNT / PASEO_SOCKET_NAME)!r})
+NESTED_PODMAN = {bool(nested_podman)!r}
+NEWUIDMAP = {str(newuidmap_bin) if newuidmap_bin else None!r}
+NEWGIDMAP = {str(newgidmap_bin) if newgidmap_bin else None!r}
+SETCAP = {str(setcap_bin) if setcap_bin else None!r}
+PASEO_BIN = {str(paseo_bin) if paseo_bin else None!r}
+SLEEP_BIN = {str(sleep_bin) if sleep_bin else None!r}
+
+
+def setup_nested_podman():
+    HELPERS_DIR.mkdir(mode=0o755, parents=True, exist_ok=True)
+    for src, cap in ((NEWUIDMAP, "cap_setuid=ep"), (NEWGIDMAP, "cap_setgid=ep")):
+        src_path = Path(src)
+        dst = HELPERS_DIR / src_path.name
+        shutil.copyfile(src_path, dst)
+        os.chown(dst, 0, 0)
+        os.chmod(dst, 0o755)
+        subprocess.run([SETCAP, cap, str(dst)], check=True)
+
+
+def main():
+    if NESTED_PODMAN and os.geteuid() == 0:
+        setup_nested_podman()
+    if os.geteuid() == 0:
+        os.setgid(GID)
+        os.setuid(UID)
+    if PASEO_BIN:
+        (OWNER_HOME / ".paseo/paseo.pid").unlink(missing_ok=True)
+        PASEO_SOCK.unlink(missing_ok=True)
+        os.execv(PASEO_BIN, [PASEO_BIN, "daemon", "run", "--home", str(OWNER_HOME / ".paseo")])
+    os.execv(SLEEP_BIN, [SLEEP_BIN, "infinity"])
+
+
+if __name__ == "__main__":
+    main()
+"""
+
+
+def remove_tree(path, layout, *, podman_bin=None, host_profile=None):
+    """Remove a runtime directory, falling back to 'podman unshare' for subuid-owned entries."""
+    if not path.exists() and not path.is_symlink():
+        return
+    shutil.rmtree(path, ignore_errors=True)
+    if not path.exists() and not path.is_symlink():
+        return
+    profile = Path(host_profile) if host_profile else (
+        layout.host_profile if layout.host_profile.exists() else None
+    )
+    binary = Path(podman_bin) if podman_bin else resolve_tool("podman", profile, allow_path=profile is None)
+    result = subprocess.run(
+        [str(binary), "unshare", "rm", "-rf", "--", str(path)],
+        env=podman_env(layout, host_profile=host_profile),
+        capture_output=True, text=True,
+    )
+    if result.returncode != 0 or path.exists():
+        detail = result.stderr.strip() or f"path still exists: {path}"
+        raise BoxError(f"failed to remove {path}: {detail}")
+
+
+def chown_rootfs_etc(rootfs, paths, layout, *, podman_bin=None, host_profile=None):
+    """Set rootfs /etc system files to be owned by in-box root (0:0) via podman unshare.
+
+    Under rootless Podman with --userns=keep-id, host UID maps to the same UID inside the
+    container while the first subordinate ID (uid 1 in 'podman unshare') maps to container 0:0.
+    """
+    if not paths:
+        return
+    profile = Path(host_profile) if host_profile else (
+        layout.host_profile if layout.host_profile.exists() else None
+    )
+    binary = Path(podman_bin) if podman_bin else resolve_tool("podman", profile, allow_path=profile is None)
+    result = subprocess.run(
+        [str(binary), "unshare", "chown", "1:1", "--", *(str(p) for p in paths)],
+        env=podman_env(layout, host_profile=host_profile),
+        capture_output=True, text=True,
+    )
+    if result.returncode != 0:
+        detail = result.stderr.strip() or f"exit code {result.returncode}"
+        raise BoxError(f"failed to chown rootfs system files: {detail}")
+
+
+def build_rootfs(
+    rootfs,
+    guest_profile,
+    layout,
+    *,
+    ca_bundle=None,
+    podman_bin=None,
+    host_profile=None,
+    nested_podman=False,
+    fuse_overlayfs_bin=None,
+    init_script=None,
+    extra_mount_dirs=(),
+    chown_root_files=False,
+):
+    remove_tree(rootfs, layout, podman_bin=podman_bin, host_profile=host_profile)
+    rootfs.mkdir(mode=0o755, parents=True)
+    dirs = [
+        "etc",
+        "etc/containers",
+        "etc/ssl/certs",
+        "bin",
+        "usr/bin",
+        "gnu/store",
+        str(layout.owner_home).lstrip("/"),
+        str(BOX_RUN_MOUNT).lstrip("/"),
+        str(BOX_HELPERS_MOUNT).lstrip("/"),
+        str(POLICY_MOUNT).lstrip("/"),
+        str(CREDENTIALS_MOUNT).lstrip("/"),
+        "tmp",
+        "var/tmp",
+        "proc",
+        "sys",
+        "dev",
+    ]
+    for mount_dir in extra_mount_dirs:
+        dirs.append(str(mount_dir).lstrip("/"))
+    for rel in dirs:
+        (rootfs / rel).mkdir(parents=True, exist_ok=True)
+
+    shell = guest_profile / "bin/bash"
+    if not shell.exists():
+        shell = guest_profile / "bin/sh"
+    if not shell.exists():
+        raise BoxError(f"guest profile {guest_profile} is missing bin/bash and bin/sh")
+    shell_resolved = shell.resolve()
+    (rootfs / "bin/sh").symlink_to(shell_resolved)
+
+    env_bin = guest_profile / "bin/env"
+    if env_bin.exists():
+        (rootfs / "usr/bin/env").symlink_to(env_bin.resolve())
+
+    root_owned = []
+    passwd_path = rootfs / "etc/passwd"
+    passwd_path.write_text(
+        f"root:x:0:0:root:/root:{shell_resolved}\n"
+        f"{layout.owner_name}:x:{layout.uid}:{layout.gid}:box:{layout.owner_home}:{shell_resolved}\n",
+        encoding="utf-8",
+    )
+    root_owned.append(passwd_path)
+
+    group_path = rootfs / "etc/group"
+    group_path.write_text(
+        f"root:x:0:\n{layout.owner_name}:x:{layout.gid}:\n",
+        encoding="utf-8",
+    )
+    root_owned.append(group_path)
+
+    subuid_path = rootfs / "etc/subuid"
+    subuid_path.write_text(
+        f"{layout.owner_name}:{NESTED_SUBID_START}:{NESTED_SUBID_COUNT}\n",
+        encoding="utf-8",
+    )
+    root_owned.append(subuid_path)
+
+    subgid_path = rootfs / "etc/subgid"
+    subgid_path.write_text(
+        f"{layout.owner_name}:{NESTED_SUBID_START}:{NESTED_SUBID_COUNT}\n",
+        encoding="utf-8",
+    )
+    root_owned.append(subgid_path)
+
+    (rootfs / "etc/nsswitch.conf").write_text(
+        "passwd: files\ngroup: files\nhosts: files dns\n",
+        encoding="utf-8",
+    )
+    (rootfs / "etc/hosts").write_text(
+        "127.0.0.1 localhost\n::1 localhost\n",
+        encoding="utf-8",
+    )
+
+    if nested_podman:
+        (rootfs / "etc/containers/policy.json").write_text(
+            '{"default": [{"type": "insecureAcceptAnything"}]}\n',
+            encoding="utf-8",
+        )
+        (rootfs / "etc/containers/registries.conf").write_text(
+            'unqualified-search-registries = ["docker.io"]\n',
+            encoding="utf-8",
+        )
+        storage_lines = [
+            '[storage]',
+            'driver = "overlay"',
+            '',
+            '[storage.options]',
+            'ignore_chown_errors = "true"',
+        ]
+        if fuse_overlayfs_bin is not None:
+            storage_lines += [
+                '',
+                '[storage.options.overlay]',
+                f'mount_program = "{fuse_overlayfs_bin}"',
+            ]
+        (rootfs / "etc/containers/storage.conf").write_text(
+            "\n".join(storage_lines) + "\n",
+            encoding="utf-8",
+        )
+
+    if init_script is not None:
+        init_path = rootfs / "etc/pylon-box-init.py"
+        init_path.write_text(init_script, encoding="utf-8")
+        init_path.chmod(0o755)
+        root_owned.append(init_path)
+
+    if ca_bundle is not None:
+        (rootfs / "etc/ssl/certs/ca-certificates.crt").touch()
+
+    if chown_root_files:
+        chown_rootfs_etc(rootfs, root_owned, layout, podman_bin=podman_bin, host_profile=host_profile)
+
+
+def find_ca_bundle(guest_profile):
+    for candidate in (
+        guest_profile / "etc/ssl/certs/ca-certificates.crt",
+        Path("/etc/ssl/certs/ca-certificates.crt"),
+    ):
+        if candidate.is_file():
+            return candidate.resolve()
+    return None
