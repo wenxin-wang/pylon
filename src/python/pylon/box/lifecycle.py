@@ -9,7 +9,7 @@ import subprocess
 import sys
 import time
 
-from pylon.box import codex_auth, paseo as box_paseo, rootfs as box_rootfs, snapshot as box_snapshot
+from pylon.box import agent_auth, codex_auth, paseo as box_paseo, rootfs as box_rootfs, snapshot as box_snapshot
 from pylon.box.config import (
     BOX_HELPERS_MOUNT,
     BOX_RUN_MOUNT,
@@ -210,14 +210,25 @@ def create_box(
     repos=(),
     codex_auth_mode=None,
     codex_config=None,
+    claude_auth_mode=None,
+    opencode_auth_mode=None,
     box_profile=None,
     host_profile=None,
+    host_home=None,
     git_bin=None,
 ):
     validate_box_name(name)
     auth_mode = codex_auth_mode if codex_auth_mode is not None else "copy-host"
     if auth_mode not in codex_auth.MODES:
         raise BoxError(f"invalid codex auth mode {auth_mode!r}; expected one of {codex_auth.MODES}")
+
+    claude_mode = claude_auth_mode if claude_auth_mode is not None else "copy-host"
+    if claude_mode not in agent_auth.MODES:
+        raise BoxError(f"invalid claude auth mode {claude_mode!r}; expected one of {agent_auth.MODES}")
+
+    opencode_mode = opencode_auth_mode if opencode_auth_mode is not None else "copy-host"
+    if opencode_mode not in agent_auth.MODES:
+        raise BoxError(f"invalid opencode auth mode {opencode_mode!r}; expected one of {agent_auth.MODES}")
 
     seed = validate_codex_seed(codex_config)
     parsed_repos = []
@@ -249,8 +260,8 @@ def create_box(
         home.mkdir(mode=0o700)
         layout.box_podman_dir(name).mkdir(mode=0o700)
         for rel in (".codex", ".claude", ".agents/skills", ".claude/skills",
-                    ".config/opencode", ".local/state/agents", ".local/bin",
-                    ".local/share/containers/storage", ".paseo"):
+                    ".config/opencode", ".local/share/opencode", ".local/state/agents",
+                    ".local/bin", ".local/share/containers/storage", ".paseo"):
             (home / rel).mkdir(mode=0o700, parents=True, exist_ok=True)
 
         box_paseo.ensure_paseo_config(home)
@@ -260,9 +271,25 @@ def create_box(
         codex_cfg.chmod(0o600)
 
         try:
-            auth_result = codex_auth.initialize(home, auth_mode)
+            auth_result = codex_auth.initialize(
+                home, auth_mode, host_home=(Path(host_home) / ".codex" if host_home is not None else None)
+            )
         except (OSError, ValueError) as error:
             raise BoxError(f"Codex auth initialization failed: {error}") from None
+
+        try:
+            claude_result = agent_auth.initialize_claude(
+                home, claude_mode, host_home=host_home, allow_missing=(claude_auth_mode is None)
+            )
+        except (OSError, ValueError) as error:
+            raise BoxError(f"Claude Code auth initialization failed: {error}") from None
+
+        try:
+            opencode_result = agent_auth.initialize_opencode(
+                home, opencode_mode, host_home=host_home, allow_missing=(opencode_auth_mode is None)
+            )
+        except (OSError, ValueError) as error:
+            raise BoxError(f"OpenCode auth initialization failed: {error}") from None
 
         managed_links = []
         snapshot = box_snapshot.sync_agent_policy_snapshot(layout)
@@ -287,6 +314,10 @@ def create_box(
             "box_profile": str(profile_path),
             "codex_auth": auth_mode,
             "codex_auth_result": auth_result,
+            "claude_auth": claude_mode,
+            "claude_auth_result": claude_result,
+            "opencode_auth": opencode_mode,
+            "opencode_auth_result": opencode_result,
             "repositories": repo_records,
             "managed_policy_links": managed_links,
         }
@@ -678,11 +709,132 @@ def box_status(layout, name, *, host_profile=None, podman_bin=None):
         "state": state,
         "box_profile": metadata["box_profile"],
         "codex_auth": metadata.get("codex_auth"),
+        "claude_auth": metadata.get("claude_auth"),
+        "opencode_auth": metadata.get("opencode_auth"),
         "github_credentials_running": cred_running,
         "paseo_ready": state == "running" and paseo_sock.exists(),
         "paseo_socket": str(paseo_sock),
         "repositories": metadata.get("repositories", []),
     }
+
+
+def refresh_paseo(
+    layout,
+    name,
+    *,
+    timeout=30.0,
+    host_profile=None,
+    podman_bin=None,
+    paseo_bin=None,
+):
+    """Restart the in-box Paseo daemon worker to reload provider and model snapshots."""
+    validate_box_name(name)
+    with box_lock(layout, name):
+        metadata = load_meta(layout, name)
+        state = container_state(layout, name, podman_bin=podman_bin, host_profile=host_profile)
+        if state != "running":
+            raise BoxError(f"box {name!r} is not running; start it before refreshing Paseo")
+        paseo_sock = layout.box_runtime(name) / "run" / PASEO_SOCKET_NAME
+        if not paseo_sock.exists():
+            raise BoxError(f"in-box Paseo socket not found for {name!r}: {paseo_sock}")
+        guest_profile = Path(metadata["box_profile"])
+        providers = box_paseo.refresh_paseo(
+            layout,
+            name,
+            paseo_sock,
+            timeout=timeout,
+            paseo_bin=paseo_bin,
+            podman_bin=podman_bin,
+            host_profile=host_profile,
+            guest_profile=guest_profile if guest_profile.is_dir() else None,
+        )
+        return {
+            "name": name,
+            "paseo_socket": str(paseo_sock),
+            "providers": providers,
+        }
+
+
+def sync_auth(
+    layout,
+    name,
+    *,
+    agents=None,
+    force=False,
+    refresh_paseo_daemon=True,
+    timeout=30.0,
+    host_home=None,
+    host_profile=None,
+    podman_bin=None,
+    paseo_bin=None,
+):
+    """Copy updated host credentials into an existing box and optionally refresh Paseo."""
+    validate_box_name(name)
+    if agents is None:
+        selected = agent_auth.AGENTS
+        allow_missing = True
+    else:
+        selected = tuple(agents)
+        invalid = [item for item in selected if item not in agent_auth.AGENTS]
+        if invalid:
+            raise BoxError(f"unknown agent(s): {', '.join(invalid)}; expected one of {agent_auth.AGENTS}")
+        allow_missing = False
+
+    with box_lock(layout, name):
+        metadata = load_meta(layout, name)
+        home = layout.box_home(name)
+        results = {}
+        for agent in selected:
+            try:
+                if agent == "codex":
+                    codex_host = Path(host_home) / ".codex" if host_home is not None else None
+                    try:
+                        results["codex"] = agent_auth.sync_codex(home, host_home=codex_host, force=force)
+                    except (FileNotFoundError, ValueError):
+                        if allow_missing:
+                            results["codex"] = "absent"
+                        else:
+                            raise
+                elif agent == "claude":
+                    results["claude"] = agent_auth.initialize_claude(
+                        home, "copy-host", host_home=host_home, force=force, allow_missing=allow_missing,
+                    )
+                elif agent == "opencode":
+                    results["opencode"] = agent_auth.initialize_opencode(
+                        home, "copy-host", host_home=host_home, force=force, allow_missing=allow_missing,
+                    )
+            except (OSError, ValueError) as error:
+                raise BoxError(f"{agent} auth sync failed: {error}") from None
+
+        for agent, status in results.items():
+            metadata[f"{agent}_auth_result"] = status
+        atomic_write_json(layout.box_meta(name), metadata)
+
+        paseo_refreshed = False
+        providers = None
+        if refresh_paseo_daemon:
+            paseo_sock = layout.box_runtime(name) / "run" / PASEO_SOCKET_NAME
+            state = container_state(layout, name, podman_bin=podman_bin, host_profile=host_profile)
+            if state == "running" and paseo_sock.exists():
+                guest_profile = Path(metadata["box_profile"])
+                providers = box_paseo.refresh_paseo(
+                    layout,
+                    name,
+                    paseo_sock,
+                    timeout=timeout,
+                    paseo_bin=paseo_bin,
+                    podman_bin=podman_bin,
+                    host_profile=host_profile,
+                    guest_profile=guest_profile if guest_profile.is_dir() else None,
+                )
+                paseo_refreshed = True
+
+        return {
+            "name": name,
+            "agents": results,
+            "paseo_refreshed": paseo_refreshed,
+            "providers": providers,
+        }
 
 
 def list_boxes(layout, *, host_profile=None, podman_bin=None):

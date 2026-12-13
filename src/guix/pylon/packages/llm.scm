@@ -2,6 +2,9 @@
 ;;; See LICENSE at the repository root for the permission notice.
 
 (define-module (pylon packages llm)
+  #:use-module (gnu packages base)
+  #:use-module (gnu packages bash)
+  #:use-module (gnu packages elf)
   #:use-module (gnu packages linux)
   #:use-module (gnu packages virtualization)
   #:use-module (guix build-system copy)
@@ -10,8 +13,9 @@
   #:use-module ((guix licenses) #:prefix license:)
   #:use-module (guix packages)
   #:use-module (nonguix build-system chromium-binary)
+  #:use-module ((nonguix licenses) #:prefix nonguix-license:)
   #:use-module (pylon packages chromium-binary)
-  #:export (codex paseo))
+  #:export (claude-code codex opencode paseo))
 
 ;; Both archives are static musl executables.  Their versions and hashes belong
 ;; here together: Codex discovers the Code Mode host beside its own executable.
@@ -65,6 +69,97 @@
      "Codex runs coding tasks from a terminal or its app-server interface.
 This package installs the upstream static executable and matching Code Mode host.")
     (license license:asl2.0)))
+
+;; Standalone Bun executable from Anthropic's release bucket.  Patch only the
+;; ELF interpreter so Bun's appended payload stays intact and child processes
+;; inherit a clean dynamic-linker environment without LD_LIBRARY_PATH.
+(define-public claude-code
+  (package
+    (name "claude-code")
+    (version "2.1.287")
+    (source
+     (origin
+       (method url-fetch)
+       (uri (string-append
+             "https://storage.googleapis.com/claude-code-dist-"
+             "86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases/"
+             version "/linux-x64/claude"))
+       (sha256
+        (base32 "1w0q2xd0x9hnkkdmwvbrphigy23l4wjjqf8sd9wgbkq9a6d4h81r"))))
+    (build-system copy-build-system)
+    (supported-systems '("x86_64-linux"))
+    (arguments
+     (list
+      #:strip-binaries? #f
+      #:validate-runpath? #f
+      #:install-plan #~'(("claude" "bin/claude-unwrapped"))
+      #:phases
+      #~(modify-phases %standard-phases
+          (delete 'install-license-files)
+          (add-after 'install 'patch-and-wrap
+            (lambda* (#:key inputs #:allow-other-keys)
+              (let ((bin (string-append #$output "/bin/claude-unwrapped"))
+                    (wrapper (string-append #$output "/bin/claude")))
+                (chmod bin #o755)
+                (invoke "patchelf"
+                        "--set-interpreter"
+                        (search-input-file inputs "/lib/ld-linux-x86-64.so.2")
+                        bin)
+                (call-with-output-file wrapper
+                  (lambda (port)
+                    (format port "#!~a~%export DISABLE_AUTOUPDATER=1~%export DISABLE_INSTALLATION_CHECKS=1~%exec ~a \"$@\"~%"
+                            (search-input-file inputs "/bin/bash")
+                            bin)))
+                (chmod wrapper #o555)))))))
+    (native-inputs (list patchelf))
+    (inputs (list bash-minimal glibc))
+    (home-page "https://www.anthropic.com/claude-code")
+    (synopsis "Agentic command-line coding tool by Anthropic")
+    (description
+     "Claude Code is an agentic command-line coding tool.  This package
+installs the official standalone Linux binary with auto-updates disabled.")
+    (license (nonguix-license:nonfree "https://www.anthropic.com/legal/commercial-terms"))))
+
+;; Standalone Bun executable from OpenCode's GitHub releases.  Patch only the
+;; ELF interpreter without wrapping LD_LIBRARY_PATH.
+(define-public opencode
+  (package
+    (name "opencode")
+    (version "1.17.14")
+    (source
+     (origin
+       (method url-fetch)
+       (uri (string-append
+             "https://github.com/anomalyco/opencode/releases/download/v"
+             version "/opencode-linux-x64.tar.gz"))
+       (sha256
+        (base32 "0bpdag6zg529xlfkwzsz82lf7i2b6qlignz7x90gcwqsjp871a1q"))))
+    (build-system copy-build-system)
+    (supported-systems '("x86_64-linux"))
+    (arguments
+     (list
+      #:strip-binaries? #f
+      #:validate-runpath? #f
+      #:install-plan #~'(("opencode" "bin/opencode"))
+      #:phases
+      #~(modify-phases %standard-phases
+          (delete 'install-license-files)
+          (add-after 'install 'patch-elf
+            (lambda* (#:key inputs #:allow-other-keys)
+              (let ((bin (string-append #$output "/bin/opencode")))
+                (chmod bin #o755)
+                (invoke "patchelf"
+                        "--set-interpreter"
+                        (search-input-file inputs "/lib/ld-linux-x86-64.so.2")
+                        bin)))))))
+    (native-inputs (list patchelf))
+    (inputs (list glibc))
+    (home-page "https://opencode.ai")
+    (synopsis "Open-source AI coding agent for the terminal")
+    (description
+     "OpenCode is an open-source AI coding agent that runs in the terminal or
+as an HTTP/ACP server.  This package installs the official Linux executable.")
+    (license license:expat)))
 
 ;; Repackage the upstream desktop bundle: its CLI uses the bundled Electron
 ;; executable as Node, and the native addons need the same runtime libraries.

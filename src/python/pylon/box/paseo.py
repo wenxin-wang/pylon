@@ -194,3 +194,84 @@ def register_paseo_host(layout, name, paseo_cfg, sock_path, *, paseo_bin=None, h
             raise BoxError(f"failed to update box {name!r} on host Paseo: {detail}")
         return "updated"
     return "unchanged"
+
+
+def _parse_providers_json(raw):
+    data = json.loads(raw) if raw.strip() else []
+    if isinstance(data, list):
+        return data
+    if isinstance(data, dict):
+        for key in ("providers", "items"):
+            if isinstance(data.get(key), list):
+                return data[key]
+    return []
+
+
+def list_paseo_providers(layout, sock_path, *, paseo_bin=None, host_profile=None, guest_profile=None):
+    """Query provider availability snapshot from an in-box Paseo daemon."""
+    profile = Path(host_profile) if host_profile else (
+        layout.host_profile if layout.host_profile.exists() else None
+    )
+    binary = Path(paseo_bin) if paseo_bin else resolve_tool("paseo", guest_profile, profile, allow_path=True)
+    target = f"unix://{sock_path.resolve()}"
+    env = podman_env(layout, host_profile=host_profile)
+    result = subprocess.run(
+        [str(binary), "provider", "ls", "--host", target, "--json"],
+        env=env, capture_output=True, text=True,
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip() or f"exit code {result.returncode}"
+        raise BoxError(f"failed to list Paseo providers at {target}: {detail}")
+    return _parse_providers_json(result.stdout)
+
+
+def refresh_paseo(
+    layout,
+    name,
+    sock_path,
+    *,
+    timeout=30.0,
+    paseo_bin=None,
+    podman_bin=None,
+    host_profile=None,
+    guest_profile=None,
+):
+    """Restart the in-box Paseo daemon worker so provider/model snapshots (e.g. opencode serve) reload."""
+    profile = Path(host_profile) if host_profile else (
+        layout.host_profile if layout.host_profile.exists() else None
+    )
+    binary = Path(paseo_bin) if paseo_bin else resolve_tool("paseo", guest_profile, profile, allow_path=True)
+    target = f"unix://{sock_path.resolve()}"
+    env = podman_env(layout, host_profile=host_profile)
+
+    result = subprocess.run(
+        [str(binary), "restart", "--host", target, "--timeout", str(max(5, int(timeout))), "--json"],
+        env=env, capture_output=True, text=True,
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip() or f"exit code {result.returncode}"
+        raise BoxError(f"failed to restart in-box Paseo daemon for {name!r}: {detail}")
+
+    wait_for_paseo_socket(
+        layout, name, sock_path,
+        timeout=timeout, podman_bin=podman_bin, host_profile=host_profile,
+    )
+
+    deadline = time.monotonic() + timeout
+    providers = []
+    while time.monotonic() < deadline:
+        try:
+            providers = list_paseo_providers(
+                layout, sock_path,
+                paseo_bin=binary, host_profile=host_profile, guest_profile=guest_profile,
+            )
+        except BoxError:
+            time.sleep(0.2)
+            continue
+        if providers and not any(
+            isinstance(item, dict) and item.get("status") == "loading"
+            for item in providers
+        ):
+            return providers
+        time.sleep(0.2)
+    return providers

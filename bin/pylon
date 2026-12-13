@@ -101,10 +101,17 @@ def box_command(args):
                 repos=args.repo,
                 codex_auth_mode=args.codex_auth,
                 codex_config=args.codex_config,
+                claude_auth_mode=args.claude_auth,
+                opencode_auth_mode=args.opencode_auth,
                 box_profile=args.box_profile,
                 host_profile=host_profile,
             )
-            print(f"created box {meta['name']} (codex_auth={meta['codex_auth']}:{meta['codex_auth_result']})")
+            print(
+                f"created box {meta['name']} ("
+                f"codex={meta['codex_auth']}:{meta['codex_auth_result']}, "
+                f"claude={meta['claude_auth']}:{meta['claude_auth_result']}, "
+                f"opencode={meta['opencode_auth']}:{meta['opencode_auth_result']})"
+            )
             if args.start:
                 started = box.start_box(layout, args.name, host_profile=host_profile)
                 print(
@@ -169,6 +176,8 @@ def box_command(args):
             print(f"state: {item['state']}")
             print(f"box_profile: {item['box_profile']}")
             print(f"codex_auth: {item['codex_auth']}")
+            print(f"claude_auth: {item['claude_auth']}")
+            print(f"opencode_auth: {item['opencode_auth']}")
             print(f"paseo: {'ready (' + item['paseo_socket'] + ')' if item['paseo_ready'] else 'stopped'}")
             print(f"github_credentials: {'running' if item['github_credentials_running'] else 'stopped'}")
             for repo in item["repositories"]:
@@ -183,6 +192,32 @@ def box_command(args):
             )
             added = meta["repositories"][-1]
             print(f"added repo to {args.name}: {added['target']} <- {added['source']}")
+        elif args.action == "sync-auth":
+            agents = None if args.agent == "all" else (args.agent,)
+            synced = box.sync_auth(
+                layout,
+                args.name,
+                agents=agents,
+                force=args.force,
+                refresh_paseo_daemon=not args.no_refresh_paseo,
+                host_profile=host_profile,
+            )
+            summary = ", ".join(f"{k}={v}" for k, v in synced["agents"].items())
+            refreshed = "yes" if synced["paseo_refreshed"] else "no"
+            print(f"synced auth for {synced['name']} ({summary}; paseo_refreshed={refreshed})")
+        elif args.action == "refresh-paseo":
+            refreshed = box.refresh_paseo(
+                layout,
+                args.name,
+                timeout=args.timeout,
+                host_profile=host_profile,
+            )
+            providers = ", ".join(
+                f"{p.get('id') or p.get('provider') or p.get('name')}:{p.get('status', 'ok')}"
+                for p in (refreshed["providers"] or [])
+                if isinstance(p, dict)
+            )
+            print(f"refreshed Paseo for {refreshed['name']} ({providers or 'ready'})")
     except (BoxError, OSError, ValueError) as error:
         print(f"box {args.action} failed: {error}", file=sys.stderr)
         return 1
@@ -227,6 +262,8 @@ def main():
     b_create.add_argument("--repo", action="append", default=[], help="<source>[=<target>] (repeatable)")
     b_create.add_argument("--codex-auth", choices=("copy-host", "login"), default="copy-host")
     b_create.add_argument("--codex-config", type=Path)
+    b_create.add_argument("--claude-auth", choices=("copy-host", "login"), default=None)
+    b_create.add_argument("--opencode-auth", choices=("copy-host", "login"), default=None)
     b_create.add_argument("--box-profile", type=Path)
     b_create.add_argument("--start", action="store_true", help="start the box immediately after creation")
 
@@ -268,6 +305,23 @@ def main():
     b_add_repo.add_argument("name")
     b_add_repo.add_argument("source")
     b_add_repo.add_argument("--target")
+
+    b_sync_auth = box_actions.add_parser(
+        "sync-auth",
+        help="copy updated host agent credentials into a box and refresh running Paseo",
+    )
+    b_sync_auth.add_argument("name")
+    b_sync_auth.add_argument("--agent", choices=("all", "codex", "claude", "opencode"), default="all")
+    b_sync_auth.add_argument("--force", action="store_true", help="overwrite existing in-box credentials")
+    b_sync_auth.add_argument("--no-refresh-paseo", action="store_true",
+                             help="do not restart the in-box Paseo daemon after syncing")
+
+    b_refresh = box_actions.add_parser(
+        "refresh-paseo",
+        help="restart the in-box Paseo worker so provider/model snapshots reload",
+    )
+    b_refresh.add_argument("name")
+    b_refresh.add_argument("--timeout", type=float, default=30.0)
 
     args = parser.parse_args()
     return args.run(args)
