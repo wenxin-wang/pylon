@@ -20,16 +20,20 @@
 
 ```sh
 guix time-machine -C env/guix/channels-lock.scm -- build -L src/guix \
+  -e '(@ (pylon packages llm) claude-code)' \
   -e '(@ (pylon packages llm) codex)' \
+  -e '(@ (pylon packages llm) opencode)' \
   -e '(@ (pylon packages llm) paseo)'
 ```
 
-这条命令构建两个包，返回 store 路径。Home 用 `(pylon packages llm)` 选择
-`codex`、`paseo`，求值时加 `-L src/guix`。当前只支持 x86_64-linux，Pylon 尚未
-声明为供其他 channel 自动加载的正式 Guix channel。
+这条命令构建四个包，返回 store 路径。Home 或盒子 manifest 用 `(pylon packages llm)` 选择
+`claude-code`、`codex`、`opencode`、`paseo`，求值时加 `-L src/guix`。当前只支持 x86_64-linux，
+Pylon 尚未声明为供其他 channel 自动加载的正式 Guix channel。
 
-Codex 固定官方静态发行包与匹配的 Code Mode helper，并传播 Linux workspace sandbox
-需要通过 PATH 调用的 `bubblewrap`；Paseo 重打包官方 deb。
+Claude Code（2.1.287）与 OpenCode（1.17.14）固定官方单文件 Linux 二进制，只修补 ELF interpreter，
+不导出 `LD_LIBRARY_PATH`（Claude Code 入口额外禁用自动更新与安装检查）；Codex 固定官方静态发行包与
+匹配的 Code Mode helper，并传播 Linux workspace sandbox 需要通过 PATH 调用的 `bubblewrap`；Paseo
+重打包官方 deb。
 Nonguix 提供 Chromium 二进制构建系统，Pylon helper 保留同目录动态库的查找路径，
 避免把包内部的 `LD_LIBRARY_PATH`、PATH 前缀传给 agent 子进程。Paseo 通过传播依赖
 提供运行命令：`procps` 提供 terminal worker 使用的 `ps`，`util-linux` 提供桌面

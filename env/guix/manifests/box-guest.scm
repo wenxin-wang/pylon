@@ -20,7 +20,9 @@
 
 (packages->manifest
  (list pylon
+       claude-code
        codex
+       opencode
        paseo
        github-cli
        git

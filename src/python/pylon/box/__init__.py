@@ -8,8 +8,10 @@ from pylon.box.lifecycle import (
     enter_box,
     list_boxes,
     rebuild_box,
+    refresh_paseo,
     start_box,
     stop_box,
+    sync_auth,
 )
 
 __all__ = [
@@ -24,6 +26,8 @@ __all__ = [
     "enter_box",
     "list_boxes",
     "rebuild_box",
+    "refresh_paseo",
     "start_box",
     "stop_box",
+    "sync_auth",
 ]

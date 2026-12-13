@@ -1,8 +1,11 @@
 """In-box Paseo daemon configuration, readiness checks and host connected-hosts registration."""
 
+import base64
 import json
+import os
 from pathlib import Path
 import socket
+import struct
 import subprocess
 import time
 
@@ -194,3 +197,297 @@ def register_paseo_host(layout, name, paseo_cfg, sock_path, *, paseo_bin=None, h
             raise BoxError(f"failed to update box {name!r} on host Paseo: {detail}")
         return "updated"
     return "unchanged"
+
+
+def _parse_providers_json(raw):
+    data = json.loads(raw) if raw.strip() else []
+    if isinstance(data, list):
+        return data
+    if isinstance(data, dict):
+        for key in ("providers", "items"):
+            if isinstance(data.get(key), list):
+                return data[key]
+    return []
+
+
+def list_paseo_providers(layout, sock_path, *, paseo_bin=None, host_profile=None, guest_profile=None):
+    """Query provider availability snapshot from an in-box Paseo daemon."""
+    profile = Path(host_profile) if host_profile else (
+        layout.host_profile if layout.host_profile.exists() else None
+    )
+    binary = Path(paseo_bin) if paseo_bin else resolve_tool("paseo", guest_profile, profile, allow_path=True)
+    target = f"unix://{sock_path.resolve()}"
+    env = podman_env(layout, host_profile=host_profile)
+    result = subprocess.run(
+        [str(binary), "provider", "ls", "--host", target, "--json"],
+        env=env, capture_output=True, text=True,
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip() or f"exit code {result.returncode}"
+        raise BoxError(f"failed to list Paseo providers at {target}: {detail}")
+    return _parse_providers_json(result.stdout)
+
+
+def _parse_agents_json(raw):
+    data = json.loads(raw) if raw.strip() else []
+    if isinstance(data, list):
+        return data
+    if isinstance(data, dict):
+        for key in ("agents", "items"):
+            if isinstance(data.get(key), list):
+                return data[key]
+    return []
+
+
+def list_running_agents(layout, sock_path, *, paseo_bin=None, host_profile=None, guest_profile=None):
+    """Return agents currently running or initializing on the in-box Paseo daemon."""
+    profile = Path(host_profile) if host_profile else (
+        layout.host_profile if layout.host_profile.exists() else None
+    )
+    binary = Path(paseo_bin) if paseo_bin else resolve_tool("paseo", guest_profile, profile, allow_path=True)
+    target = f"unix://{sock_path.resolve()}"
+    env = podman_env(layout, host_profile=host_profile)
+    result = subprocess.run(
+        [str(binary), "ls", "--global", "--all", "--host", target, "--json"],
+        env=env, capture_output=True, text=True,
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip() or f"exit code {result.returncode}"
+        raise BoxError(f"failed to list Paseo agents at {target}: {detail}")
+    return [
+        item for item in _parse_agents_json(result.stdout)
+        if isinstance(item, dict) and item.get("status") in ("running", "initializing")
+    ]
+
+
+def _ws_send_text(conn, obj):
+    data = json.dumps(obj).encode("utf-8")
+    mask = os.urandom(4)
+    header = bytearray([0x81])
+    length = len(data)
+    if length < 126:
+        header.append(0x80 | length)
+    elif length < 65536:
+        header.append(0x80 | 126)
+        header.extend(struct.pack("!H", length))
+    else:
+        header.append(0x80 | 127)
+        header.extend(struct.pack("!Q", length))
+    header.extend(mask)
+    masked = bytes(byte ^ mask[i % 4] for i, byte in enumerate(data))
+    conn.sendall(bytes(header) + masked)
+
+
+def _ws_read_exact(conn, buf, count):
+    while len(buf) < count:
+        chunk = conn.recv(4096)
+        if not chunk:
+            raise BoxError("Paseo WebSocket closed before acknowledging provider refresh")
+        buf.extend(chunk)
+    out = bytes(buf[:count])
+    del buf[:count]
+    return out
+
+
+def _ws_recv_frame(conn, buf):
+    b1, b2 = _ws_read_exact(conn, buf, 2)
+    opcode = b1 & 0x0F
+    masked = bool(b2 & 0x80)
+    length = b2 & 0x7F
+    if length == 126:
+        length = struct.unpack("!H", _ws_read_exact(conn, buf, 2))[0]
+    elif length == 127:
+        length = struct.unpack("!Q", _ws_read_exact(conn, buf, 8))[0]
+    mask = _ws_read_exact(conn, buf, 4) if masked else None
+    payload = _ws_read_exact(conn, buf, length)
+    if mask is not None:
+        payload = bytes(byte ^ mask[i % 4] for i, byte in enumerate(payload))
+    return opcode, payload
+
+
+def soft_refresh_paseo(
+    layout,
+    sock_path,
+    *,
+    providers=None,
+    timeout=30.0,
+    paseo_bin=None,
+    host_profile=None,
+    guest_profile=None,
+):
+    """Trigger a non-disruptive provider snapshot refresh over Paseo's WS protocol."""
+    request_id = f"pylon-refresh-{os.getpid()}-{int(time.monotonic() * 1000)}"
+    key = base64.b64encode(os.urandom(16)).decode("ascii")
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+            conn.settimeout(timeout)
+            conn.connect(str(sock_path))
+            conn.sendall((
+                "GET /ws HTTP/1.1\r\n"
+                "Host: localhost\r\n"
+                "Upgrade: websocket\r\n"
+                "Connection: Upgrade\r\n"
+                f"Sec-WebSocket-Key: {key}\r\n"
+                "Sec-WebSocket-Version: 13\r\n\r\n"
+            ).encode("ascii"))
+            buf = bytearray()
+            while b"\r\n\r\n" not in buf:
+                chunk = conn.recv(4096)
+                if not chunk:
+                    raise BoxError(f"Paseo socket {sock_path} closed during WebSocket handshake")
+                buf.extend(chunk)
+            sep = buf.index(b"\r\n\r\n")
+            head = bytes(buf[:sep])
+            del buf[:sep + 4]
+            first_line = head.split(b"\r\n", 1)[0]
+            if b" 101 " not in first_line:
+                raise BoxError(f"Paseo WebSocket upgrade rejected: {first_line.decode('ascii', 'replace')}")
+
+            _ws_send_text(conn, {
+                "type": "hello",
+                "clientId": "pylon-refresh",
+                "clientType": "cli",
+                "protocolVersion": 1,
+                "capabilities": {},
+            })
+
+            deadline = time.monotonic() + timeout
+            # Wait for Paseo's post-hello status message before sending session requests.
+            while time.monotonic() < deadline:
+                conn.settimeout(max(0.1, deadline - time.monotonic()))
+                opcode, payload = _ws_recv_frame(conn, buf)
+                if opcode == 8:
+                    raise BoxError("Paseo WebSocket closed during hello handshake")
+                if opcode == 9:
+                    mask = os.urandom(4)
+                    masked = bytes(byte ^ mask[i % 4] for i, byte in enumerate(payload))
+                    conn.sendall(bytes([0x8A, 0x80 | len(payload)]) + mask + masked)
+                    continue
+                if opcode == 1:
+                    break
+            else:
+                raise BoxError(f"timed out waiting for Paseo hello response on {sock_path}")
+
+            req_message = {
+                "type": "refresh_providers_snapshot_request",
+                "requestId": request_id,
+            }
+            if providers:
+                req_message["providers"] = list(providers)
+            _ws_send_text(conn, {"type": "session", "message": req_message})
+
+            while time.monotonic() < deadline:
+                conn.settimeout(max(0.1, deadline - time.monotonic()))
+                opcode, payload = _ws_recv_frame(conn, buf)
+                if opcode == 8:
+                    raise BoxError("Paseo WebSocket closed before acknowledging provider refresh")
+                if opcode == 9:
+                    # Respond to Ping with masked Pong.
+                    mask = os.urandom(4)
+                    masked = bytes(byte ^ mask[i % 4] for i, byte in enumerate(payload))
+                    conn.sendall(bytes([0x8A, 0x80 | len(payload)]) + mask + masked)
+                    continue
+                if opcode != 1:
+                    continue
+                try:
+                    msg = json.loads(payload.decode("utf-8"))
+                except ValueError:
+                    continue
+                inner = msg.get("message") if isinstance(msg, dict) else None
+                if not isinstance(inner, dict):
+                    inner = msg if isinstance(msg, dict) else {}
+                msg_type = inner.get("type")
+                msg_payload = inner.get("payload") if isinstance(inner.get("payload"), dict) else {}
+                if msg_type == "refresh_providers_snapshot_response" and (
+                    msg_payload.get("requestId") in (None, request_id)
+                ):
+                    break
+                if msg_type == "rpc_error" and msg_payload.get("requestId") == request_id:
+                    raise BoxError(msg_payload.get("error") or "Paseo provider refresh failed")
+            else:
+                raise BoxError(f"timed out waiting for Paseo provider refresh acknowledgement on {sock_path}")
+    except OSError as error:
+        raise BoxError(f"failed to refresh Paseo provider snapshot at {sock_path}: {error}") from None
+
+    return list_paseo_providers(
+        layout, sock_path,
+        paseo_bin=paseo_bin, host_profile=host_profile, guest_profile=guest_profile,
+    )
+
+
+def refresh_paseo(
+    layout,
+    name,
+    sock_path,
+    *,
+    restart=True,
+    force=False,
+    providers=None,
+    timeout=30.0,
+    paseo_bin=None,
+    podman_bin=None,
+    host_profile=None,
+    guest_profile=None,
+):
+    """Refresh in-box Paseo provider snapshots, restarting only when safe or forced."""
+    if not restart:
+        return soft_refresh_paseo(
+            layout,
+            sock_path,
+            providers=providers,
+            timeout=timeout,
+            paseo_bin=paseo_bin,
+            host_profile=host_profile,
+            guest_profile=guest_profile,
+        )
+
+    profile = Path(host_profile) if host_profile else (
+        layout.host_profile if layout.host_profile.exists() else None
+    )
+    binary = Path(paseo_bin) if paseo_bin else resolve_tool("paseo", guest_profile, profile, allow_path=True)
+    target = f"unix://{sock_path.resolve()}"
+    env = podman_env(layout, host_profile=host_profile)
+
+    if not force:
+        running = list_running_agents(
+            layout, sock_path,
+            paseo_bin=binary, host_profile=host_profile, guest_profile=guest_profile,
+        )
+        if running:
+            ids = ", ".join(str(a.get("shortId") or a.get("id") or "?") for a in running[:5])
+            raise BoxError(
+                f"refusing to restart Paseo for {name!r}: {len(running)} running agent(s) ({ids}); "
+                "wait until idle, use --soft for a non-disruptive refresh, or pass --force"
+            )
+
+    result = subprocess.run(
+        [str(binary), "restart", "--host", target, "--timeout", str(max(5, int(timeout))), "--json"],
+        env=env, capture_output=True, text=True,
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip() or f"exit code {result.returncode}"
+        raise BoxError(f"failed to restart in-box Paseo daemon for {name!r}: {detail}")
+
+    wait_for_paseo_socket(
+        layout, name, sock_path,
+        timeout=timeout, podman_bin=podman_bin, host_profile=host_profile,
+    )
+
+    deadline = time.monotonic() + timeout
+    provider_list = []
+    while time.monotonic() < deadline:
+        try:
+            provider_list = list_paseo_providers(
+                layout, sock_path,
+                paseo_bin=binary, host_profile=host_profile, guest_profile=guest_profile,
+            )
+        except BoxError:
+            time.sleep(0.2)
+            continue
+        if provider_list and not any(
+            isinstance(item, dict) and item.get("status") == "loading"
+            for item in provider_list
+        ):
+            return provider_list
+        time.sleep(0.2)
+    return provider_list
