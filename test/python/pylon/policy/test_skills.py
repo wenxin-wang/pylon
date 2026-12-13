@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from pylon.agent import skills
+from pylon.policy import skills
 
 
 def run(*args, cwd):

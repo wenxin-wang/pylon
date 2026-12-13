@@ -63,9 +63,9 @@ guix time-machine -C env/guix/channels-lock.scm -- build -L src/guix \
 | 独立服务账号的宿主接入与维护 | [系统启动指南](guix-packages/system-start-guide.md) |
 | 可选浏览器、登录快照与 dashboard | [浏览器指南](guix-packages/browser-guide.md) |
 
-示例位于 `env/guix/home/`，Home 运行入口位于 `src/python/pylon/agent/paseo_home.py`，
+示例位于 `env/guix/home/`，Home 运行入口位于 `src/python/pylon/box/paseo_home.py`，
 GC root 登记入口位于 `src/guix/pylon/register-root.scm`；检查脚本在
-`test/python/pylon/agent/check_paseo_home.py` 与
+`test/python/pylon/box/check_paseo_home.py` 与
 `test/python/pylon/skill/check_browser_home.py`。示例不含账号、
 应用凭据或宿主服务声明，运行时只选择本用户的 Home，不是 v2 的部署实现。
 

@@ -21,9 +21,10 @@ from unittest import mock
 from urllib.error import HTTPError
 from urllib.request import build_opener, ProxyHandler, Request
 
-from pylon.agent import box_policy, github_credential_client as client, skills
-from pylon.agent.github_app import AppIssuer, AppSigner, GitHubAPI, NoRedirect
-from pylon.agent.github_credentials import Broker, Credential, CredentialError, PublishedPolicy, Route, serve
+from pylon.credentials import client
+from pylon.credentials.app import AppIssuer, AppSigner, GitHubAPI, NoRedirect
+from pylon.credentials.broker import Broker, Credential, CredentialError, PublishedPolicy, Route, serve
+from pylon.policy import box_policy, skills
 
 ROOT = Path(__file__).resolve().parents[4]
 COMMAND = ROOT / "bin/pylon"
@@ -109,7 +110,7 @@ class SignerTest(RSAFixture):
             AppSigner(99, link, openssl=self.openssl).jwt()
 
     def test_signing_failure_never_discloses_openssl_output(self):
-        with mock.patch("pylon.agent.github_app.subprocess.run", return_value=
+        with mock.patch("pylon.credentials.app.subprocess.run", return_value=
                         subprocess.CompletedProcess([], 1, b"private-marker", b"private-marker")):
             with self.assertRaises(CredentialError) as error:
                 AppSigner(99, self.key, openssl=self.openssl).jwt()

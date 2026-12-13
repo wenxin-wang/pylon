@@ -10,10 +10,12 @@ import threading
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src/python"))
 
-from pylon.agent import box_manager, box_policy, github_credential_client as client, skills  # noqa: E402
-from pylon.agent.box_manager import BoxError, Layout  # noqa: E402
-from pylon.agent.github_app import AppIssuer, AppSigner  # noqa: E402
-from pylon.agent.github_credentials import Broker, CredentialError, PublishedPolicy, serve  # noqa: E402
+from pylon import box  # noqa: E402
+from pylon.box import BoxError, Layout  # noqa: E402
+from pylon.credentials import client  # noqa: E402
+from pylon.credentials.app import AppIssuer, AppSigner  # noqa: E402
+from pylon.credentials.broker import Broker, CredentialError, PublishedPolicy, serve  # noqa: E402
+from pylon.policy import box_policy, skills  # noqa: E402
 
 
 def skills_command(args):
@@ -93,7 +95,7 @@ def box_command(args):
     host_profile = args.host_profile
     try:
         if args.action == "create":
-            meta = box_manager.create_box(
+            meta = box.create_box(
                 layout,
                 args.name,
                 repos=args.repo,
@@ -104,14 +106,14 @@ def box_command(args):
             )
             print(f"created box {meta['name']} (codex_auth={meta['codex_auth']}:{meta['codex_auth_result']})")
             if args.start:
-                started = box_manager.start_box(layout, args.name, host_profile=host_profile)
+                started = box.start_box(layout, args.name, host_profile=host_profile)
                 print(
                     f"started box {started['name']} (network={started['network']}, "
                     f"paseo={started['paseo']}, nested_podman={started['nested_podman']}, "
                     f"gpu={len(started['gpu_devices'])}, github_credentials={started['github_credentials']})"
                 )
         elif args.action == "start":
-            started = box_manager.start_box(
+            started = box.start_box(
                 layout,
                 args.name,
                 network=not args.no_network,
@@ -127,10 +129,10 @@ def box_command(args):
                 f"gpu={len(started['gpu_devices'])}, github_credentials={started['github_credentials']})"
             )
         elif args.action == "stop":
-            stopped = box_manager.stop_box(layout, args.name, host_profile=host_profile)
+            stopped = box.stop_box(layout, args.name, host_profile=host_profile)
             print(f"stopped box {stopped['name']}")
         elif args.action == "rebuild":
-            rebuilt = box_manager.rebuild_box(
+            rebuilt = box.rebuild_box(
                 layout,
                 args.name,
                 box_profile=args.box_profile,
@@ -146,7 +148,7 @@ def box_command(args):
             command = list(args.command)
             if command and command[0] == "--":
                 command = command[1:]
-            return box_manager.enter_box(
+            return box.enter_box(
                 layout,
                 args.name,
                 directory=args.dir,
@@ -154,7 +156,7 @@ def box_command(args):
                 host_profile=host_profile,
             )
         elif args.action == "list":
-            boxes = box_manager.list_boxes(layout, host_profile=host_profile)
+            boxes = box.list_boxes(layout, host_profile=host_profile)
             if not boxes:
                 print("no boxes")
             for item in boxes:
@@ -162,7 +164,7 @@ def box_command(args):
                 paseo_state = "paseo:on" if item["paseo_ready"] else "paseo:off"
                 print(f"{item['name']}\t{item['state']}\t{paseo_state}\t{creds}\t{item['box_profile']}")
         elif args.action == "status":
-            item = box_manager.box_status(layout, args.name, host_profile=host_profile)
+            item = box.box_status(layout, args.name, host_profile=host_profile)
             print(f"name: {item['name']}")
             print(f"state: {item['state']}")
             print(f"box_profile: {item['box_profile']}")
@@ -172,7 +174,7 @@ def box_command(args):
             for repo in item["repositories"]:
                 print(f"repo: {repo['target']} <- {repo['source']} ({repo['kind']})")
         elif args.action == "add-repo":
-            meta = box_manager.add_repo(
+            meta = box.add_repo(
                 layout,
                 args.name,
                 args.source,

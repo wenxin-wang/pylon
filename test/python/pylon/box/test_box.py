@@ -1,4 +1,4 @@
-"""Unit tests for pylon.agent.box_manager."""
+"""Unit tests for pylon.box."""
 
 import json
 import os
@@ -11,7 +11,8 @@ import textwrap
 import unittest
 from unittest import mock
 
-from pylon.agent import box_manager
+from pylon import box
+from pylon.box import config, paseo, rootfs as box_rootfs, snapshot
 
 
 def _run_git(cwd, *args):
@@ -146,7 +147,7 @@ class BoxManagerTest(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="pylon-box-test-"))
         self.owner_home = self.tmp / "home/alice"
         self.owner_home.mkdir(parents=True)
-        self.layout = box_manager.Layout(
+        self.layout = config.Layout(
             state_root=self.tmp / "state/pylon",
             runtime_root=self.tmp / "runtime/pylon/boxes",
             host_config=self.tmp / "config/pylon/host.toml",
@@ -168,63 +169,63 @@ class BoxManagerTest(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def test_validate_box_name(self):
-        self.assertEqual(box_manager.validate_box_name("system-dev"), "system-dev")
-        self.assertEqual(box_manager.validate_box_name("a0-b1"), "a0-b1")
+        self.assertEqual(config.validate_box_name("system-dev"), "system-dev")
+        self.assertEqual(config.validate_box_name("a0-b1"), "a0-b1")
         for bad in ("", "Upper", "-lead", "has space", "a/b", "a_b"):
-            with self.assertRaises(box_manager.BoxError):
-                box_manager.validate_box_name(bad)
+            with self.assertRaises(config.BoxError):
+                config.validate_box_name(bad)
 
     def test_expand_owner_path_and_repo_spec(self):
         self.assertEqual(
-            box_manager.expand_owner_path("~/src/pylon", self.owner_home, require_under_home=True),
+            config.expand_owner_path("~/src/pylon", self.owner_home, require_under_home=True),
             self.owner_home / "src/pylon",
         )
-        with self.assertRaises(box_manager.BoxError):
-            box_manager.expand_owner_path("~bob/src", self.owner_home)
-        with self.assertRaises(box_manager.BoxError):
-            box_manager.expand_owner_path("relative/path", self.owner_home)
-        with self.assertRaises(box_manager.BoxError):
-            box_manager.expand_owner_path("/tmp/outside", self.owner_home, require_under_home=True)
+        with self.assertRaises(config.BoxError):
+            config.expand_owner_path("~bob/src", self.owner_home)
+        with self.assertRaises(config.BoxError):
+            config.expand_owner_path("relative/path", self.owner_home)
+        with self.assertRaises(config.BoxError):
+            config.expand_owner_path("/tmp/outside", self.owner_home, require_under_home=True)
 
-        src, is_remote, tgt = box_manager.parse_repo_spec("~/src/pylon", self.owner_home)
+        src, is_remote, tgt = config.parse_repo_spec("~/src/pylon", self.owner_home)
         self.assertFalse(is_remote)
         self.assertEqual(src, str(self.owner_home / "src/pylon"))
         self.assertEqual(tgt, self.owner_home / "src/pylon")
 
-        src, is_remote, tgt = box_manager.parse_repo_spec(
+        src, is_remote, tgt = config.parse_repo_spec(
             "https://github.com/wenxin-wang/pylon.git=~/src/pylon", self.owner_home
         )
         self.assertTrue(is_remote)
         self.assertEqual(src, "https://github.com/wenxin-wang/pylon.git")
         self.assertEqual(tgt, self.owner_home / "src/pylon")
 
-        with self.assertRaises(box_manager.BoxError):
-            box_manager.parse_repo_spec("https://github.com/wenxin-wang/pylon.git", self.owner_home)
+        with self.assertRaises(config.BoxError):
+            config.parse_repo_spec("https://github.com/wenxin-wang/pylon.git", self.owner_home)
 
     def test_codex_seed_validation(self):
-        default_seed = box_manager.validate_codex_seed()
+        default_seed = config.validate_codex_seed()
         self.assertIn('cli_auth_credentials_store = "file"', default_seed)
         self.assertIn("hooks = true", default_seed)
 
         bad_cfg = self.tmp / "bad.toml"
         bad_cfg.write_text('approval_policy = "never"\n', encoding="utf-8")
-        with self.assertRaises(box_manager.BoxError):
-            box_manager.validate_codex_seed(bad_cfg)
+        with self.assertRaises(config.BoxError):
+            config.validate_codex_seed(bad_cfg)
 
         bad_url = self.tmp / "bad-url.toml"
         bad_url.write_text('[model_providers.p]\nbase_url = "https://user:pass@example.com"\n', encoding="utf-8")
-        with self.assertRaises(box_manager.BoxError):
-            box_manager.validate_codex_seed(bad_url)
+        with self.assertRaises(config.BoxError):
+            config.validate_codex_seed(bad_url)
 
     def test_read_host_config(self):
-        self.assertIsNone(box_manager.read_host_config(self.layout.host_config, self.owner_home).github_app)
+        self.assertIsNone(config.read_host_config(self.layout.host_config, self.owner_home).github_app)
         self.layout.host_config.parent.mkdir(parents=True)
         self.layout.host_config.write_text(
             '[github_app]\napp_id = 42\nprivate_key = "~/keys/app.pem"\npermission_issue = "owner/policy"\n'
             '[paseo]\nhost = "unix:///tmp/host-paseo.sock"\nhome = "~/.paseo"\n',
             encoding="utf-8",
         )
-        cfg = box_manager.read_host_config(self.layout.host_config, self.owner_home)
+        cfg = config.read_host_config(self.layout.host_config, self.owner_home)
         self.assertEqual(cfg.github_app.app_id, 42)
         self.assertEqual(cfg.github_app.private_key, self.owner_home / "keys/app.pem")
         self.assertEqual(cfg.github_app.permission_issue, "owner/policy")
@@ -232,12 +233,12 @@ class BoxManagerTest(unittest.TestCase):
         self.assertEqual(cfg.paseo.home, self.owner_home / ".paseo")
 
         self.layout.host_config.write_text("[paseo]\n", encoding="utf-8")
-        with self.assertRaises(box_manager.BoxError):
-            box_manager.read_host_config(self.layout.host_config, self.owner_home)
+        with self.assertRaises(config.BoxError):
+            config.read_host_config(self.layout.host_config, self.owner_home)
 
         self.layout.host_config.write_text("unknown = 1\n", encoding="utf-8")
-        with self.assertRaises(box_manager.BoxError):
-            box_manager.read_host_config(self.layout.host_config, self.owner_home)
+        with self.assertRaises(config.BoxError):
+            config.read_host_config(self.layout.host_config, self.owner_home)
 
     def test_policy_snapshot_and_box_links(self):
         policy_repo = self.layout.sources_root / "agent-policy"
@@ -249,12 +250,12 @@ class BoxManagerTest(unittest.TestCase):
         _run_git(policy_repo, "add", ".")
         _run_git(policy_repo, "commit", "-m", "add policy")
 
-        first = box_manager.sync_agent_policy_snapshot(self.layout)
+        first = snapshot.sync_agent_policy_snapshot(self.layout)
         self.assertEqual(first, (["workshop"], True))
         gen1 = os.readlink(self.layout.policy_snapshot_dir / "current")
 
         # Unchanged source reuses existing generation.
-        second = box_manager.sync_agent_policy_snapshot(self.layout)
+        second = snapshot.sync_agent_policy_snapshot(self.layout)
         self.assertEqual(second, (["workshop"], True))
         self.assertEqual(os.readlink(self.layout.policy_snapshot_dir / "current"), gen1)
 
@@ -265,7 +266,7 @@ class BoxManagerTest(unittest.TestCase):
         local_skill.mkdir(parents=True)
         (local_skill / "SKILL.md").write_text("# local\n", encoding="utf-8")
 
-        managed = box_manager.sync_box_policy_links(box_home, (), ["workshop"], True)
+        managed = snapshot.sync_box_policy_links(box_home, (), ["workshop"], True)
         self.assertIn(".agents/skills/workshop", managed)
         self.assertIn(".config/opencode/AGENTS.md", managed)
         self.assertTrue(local_skill.is_dir())
@@ -275,15 +276,15 @@ class BoxManagerTest(unittest.TestCase):
         )
 
         # Removing a skill from managed set unlinks it cleanly.
-        managed2 = box_manager.sync_box_policy_links(box_home, managed, [], True)
+        managed2 = snapshot.sync_box_policy_links(box_home, managed, [], True)
         self.assertFalse((box_home / ".agents/skills/workshop").exists())
         self.assertTrue(local_skill.is_dir())
         self.assertNotIn(".agents/skills/workshop", managed2)
 
         # Conflict with a local file is rejected.
         (box_home / ".agents/skills/workshop").mkdir()
-        with self.assertRaises(box_manager.BoxError):
-            box_manager.sync_box_policy_links(box_home, managed2, ["workshop"], True)
+        with self.assertRaises(config.BoxError):
+            snapshot.sync_box_policy_links(box_home, managed2, ["workshop"], True)
 
     def test_full_box_lifecycle(self):
         # Prepare a local repo with a forge remote and one without.
@@ -292,7 +293,7 @@ class BoxManagerTest(unittest.TestCase):
         repo_b = self.owner_home / "src/local-only"
         _make_git_repo(repo_b)
 
-        meta = box_manager.create_box(
+        meta = box.create_box(
             self.layout,
             "system-dev",
             repos=["~/src/pylon"],
@@ -310,21 +311,21 @@ class BoxManagerTest(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(self.layout.box_home("system-dev").stat().st_mode), 0o700)
 
         # add-repo clones local-only and strips non-remote origin.
-        box_manager.add_repo(self.layout, "system-dev", "~/src/local-only")
+        box.add_repo(self.layout, "system-dev", "~/src/local-only")
         cloned_b = self.layout.box_home("system-dev") / "src/local-only"
         self.assertTrue((cloned_b / "README.md").is_file())
         self.assertEqual(_run_git(cloned_b, "remote"), "")
 
         # Overlapping repo target is rejected.
-        with self.assertRaises(box_manager.BoxError):
-            box_manager.add_repo(self.layout, "system-dev", "~/src/local-only", target="~/src/pylon/sub")
+        with self.assertRaises(box.BoxError):
+            box.add_repo(self.layout, "system-dev", "~/src/local-only", target="~/src/pylon/sub")
 
         # Enter fails while stopped.
-        with self.assertRaises(box_manager.BoxError):
-            box_manager.enter_box(self.layout, "system-dev", podman_bin=self.fake_podman)
+        with self.assertRaises(box.BoxError):
+            box.enter_box(self.layout, "system-dev", podman_bin=self.fake_podman)
 
         # Start box (minimal mode: no Paseo, no nested Podman, no GPU).
-        started = box_manager.start_box(
+        started = box.start_box(
             self.layout, "system-dev", podman_bin=self.fake_podman,
             github_credentials=False, paseo=False, nested_podman=False, gpu=False,
         )
@@ -341,20 +342,20 @@ class BoxManagerTest(unittest.TestCase):
         calls = [json.loads(line) for line in self.podman_log.read_text().splitlines()]
         run_call = next(c for c in calls if "run" in c)
         self.assertIn(str(self.layout.podman_root), run_call)
-        self.assertIn(f"GH_CONFIG_DIR={box_manager.GH_CONFIG_DIR}", run_call)
+        self.assertIn(f"GH_CONFIG_DIR={config.GH_CONFIG_DIR}", run_call)
         self.assertIn("--network=pasta", run_call)
         self.assertIn("--security-opt=no-new-privileges", run_call)
 
         # Enter succeeds and returns command exit code.
         self.assertEqual(
-            box_manager.enter_box(
+            box.enter_box(
                 self.layout, "system-dev", directory="~/src/pylon",
                 command=["echo", "hi"], podman_bin=self.fake_podman,
             ),
             0,
         )
         self.assertEqual(
-            box_manager.enter_box(
+            box.enter_box(
                 self.layout, "system-dev", command=["FAIL_CMD"], podman_bin=self.fake_podman,
             ),
             42,
@@ -364,7 +365,7 @@ class BoxManagerTest(unittest.TestCase):
         marker = self.layout.box_home("system-dev") / "keep.txt"
         marker.write_text("persist\n", encoding="utf-8")
         new_profile = _make_fake_guest_profile(self.tmp / "new-guest-profile")
-        rebuilt = box_manager.rebuild_box(
+        rebuilt = box.rebuild_box(
             self.layout, "system-dev", box_profile=str(new_profile),
             network=False, github_credentials=False, paseo=False,
             nested_podman=False, gpu=False, podman_bin=self.fake_podman,
@@ -374,16 +375,16 @@ class BoxManagerTest(unittest.TestCase):
         self.assertEqual(marker.read_text(encoding="utf-8"), "persist\n")
 
         # Status and list reflect running state.
-        st = box_manager.box_status(self.layout, "system-dev", podman_bin=self.fake_podman)
+        st = box.box_status(self.layout, "system-dev", podman_bin=self.fake_podman)
         self.assertEqual(st["state"], "running")
-        self.assertEqual(len(box_manager.list_boxes(self.layout, podman_bin=self.fake_podman)), 1)
+        self.assertEqual(len(box.list_boxes(self.layout, podman_bin=self.fake_podman)), 1)
 
         # Stop removes container and cleans volatile rootfs, preserving HOME.
-        box_manager.stop_box(self.layout, "system-dev", podman_bin=self.fake_podman)
+        box.stop_box(self.layout, "system-dev", podman_bin=self.fake_podman)
         self.assertFalse((self.layout.box_runtime("system-dev") / "rootfs").exists())
         self.assertTrue(marker.is_file())
         self.assertEqual(
-            box_manager.box_status(self.layout, "system-dev", podman_bin=self.fake_podman)["state"],
+            box.box_status(self.layout, "system-dev", podman_bin=self.fake_podman)["state"],
             "absent",
         )
 
@@ -399,9 +400,9 @@ class BoxManagerTest(unittest.TestCase):
             '[github_app]\napp_id = 99\nprivate_key = "/tmp/fake.pem"\n',
             encoding="utf-8",
         )
-        box_manager.create_box(self.layout, "cred-box", codex_auth_mode="login")
+        box.create_box(self.layout, "cred-box", codex_auth_mode="login")
 
-        started = box_manager.start_box(
+        started = box.start_box(
             self.layout,
             "cred-box",
             paseo=False,
@@ -414,10 +415,10 @@ class BoxManagerTest(unittest.TestCase):
         self.assertTrue(started["github_credentials"])
         sock = self.layout.box_runtime("cred-box") / "credentials/credentials.sock"
         self.assertTrue(sock.exists())
-        st = box_manager.box_status(self.layout, "cred-box", podman_bin=self.fake_podman)
+        st = box.box_status(self.layout, "cred-box", podman_bin=self.fake_podman)
         self.assertTrue(st["github_credentials_running"])
 
-        box_manager.stop_box(self.layout, "cred-box", podman_bin=self.fake_podman)
+        box.stop_box(self.layout, "cred-box", podman_bin=self.fake_podman)
         self.assertFalse(sock.exists())
         self.assertFalse((self.layout.box_runtime("cred-box") / "credentials.pid").exists())
 
@@ -432,9 +433,9 @@ class BoxManagerTest(unittest.TestCase):
             real_rmtree(target)
             return subprocess.CompletedProcess(argv, 0, "", "")
 
-        with mock.patch.object(box_manager.shutil, "rmtree"), \
-             mock.patch.object(box_manager.subprocess, "run", side_effect=fake_run):
-            box_manager._remove_tree(target, self.layout, podman_bin=self.fake_podman)
+        with mock.patch.object(box_rootfs.shutil, "rmtree"), \
+             mock.patch.object(box_rootfs.subprocess, "run", side_effect=fake_run):
+            box_rootfs.remove_tree(target, self.layout, podman_bin=self.fake_podman)
 
         self.assertFalse(target.exists())
         self.assertEqual(
@@ -445,10 +446,10 @@ class BoxManagerTest(unittest.TestCase):
     def test_paseo_config_preserves_user_keys(self):
         box_home = self.tmp / "paseo-home"
         box_home.mkdir()
-        box_manager._ensure_paseo_config(box_home)
+        paseo.ensure_paseo_config(box_home)
         cfg_path = box_home / ".paseo/config.json"
         data = json.loads(cfg_path.read_text(encoding="utf-8"))
-        self.assertEqual(data["daemon"]["listen"], box_manager.PASEO_LISTEN_URI)
+        self.assertEqual(data["daemon"]["listen"], config.PASEO_LISTEN_URI)
         self.assertFalse(data["daemon"]["relay"]["enabled"])
         self.assertFalse(data["daemon"]["enableTerminalAgentHooks"])
         self.assertFalse(data["features"]["dictation"]["enabled"])
@@ -459,21 +460,21 @@ class BoxManagerTest(unittest.TestCase):
         data["daemon"]["listen"] = "127.0.0.1:6767"
         data["daemon"]["relay"]["enabled"] = True
         cfg_path.write_text(json.dumps(data), encoding="utf-8")
-        box_manager._ensure_paseo_config(box_home)
+        paseo.ensure_paseo_config(box_home)
         updated = json.loads(cfg_path.read_text(encoding="utf-8"))
         self.assertEqual(updated["custom"], "keep-me")
-        self.assertEqual(updated["daemon"]["listen"], box_manager.PASEO_LISTEN_URI)
+        self.assertEqual(updated["daemon"]["listen"], config.PASEO_LISTEN_URI)
         self.assertFalse(updated["daemon"]["relay"]["enabled"])
 
     def test_nested_podman_paseo_and_gpu_start(self):
-        box_manager.create_box(self.layout, "full-box", codex_auth_mode="login")
+        box.create_box(self.layout, "full-box", codex_auth_mode="login")
         fake_gpu_dev = Path("/dev/dri/renderD128")
         fake_pci_dir = Path("/sys/devices/pci0000:00/0000:63:00.0")
 
-        with mock.patch.object(box_manager, "_paseo_socket_ready", return_value=True), \
+        with mock.patch.object(paseo, "paseo_socket_ready", return_value=True), \
              mock.patch.object(
-                 box_manager,
-                 "_discover_gpu_mounts",
+                 box_rootfs,
+                 "discover_gpu_mounts",
                  return_value=(
                      [fake_gpu_dev],
                      [
@@ -482,7 +483,7 @@ class BoxManagerTest(unittest.TestCase):
                      ],
                  ),
              ):
-            started = box_manager.start_box(
+            started = box.start_box(
                 self.layout,
                 "full-box",
                 github_credentials=False,
@@ -499,7 +500,7 @@ class BoxManagerTest(unittest.TestCase):
         rootfs = self.layout.box_runtime("full-box") / "rootfs"
         self.assertEqual(
             (rootfs / "etc/subuid").read_text(encoding="utf-8"),
-            f"alice:{box_manager.NESTED_SUBID_START}:{box_manager.NESTED_SUBID_COUNT}\n",
+            f"alice:{config.NESTED_SUBID_START}:{config.NESTED_SUBID_COUNT}\n",
         )
         self.assertTrue((rootfs / "etc/containers/policy.json").is_file())
         self.assertIn("ignore_chown_errors", (rootfs / "etc/containers/storage.conf").read_text(encoding="utf-8"))
@@ -512,14 +513,14 @@ class BoxManagerTest(unittest.TestCase):
         self.assertIn("--user=0:0", run_call)
         self.assertIn("--group-add=keep-groups", run_call)
         self.assertIn("--security-opt=unmask=/proc/*", run_call)
-        self.assertIn(f"--tmpfs={box_manager.BOX_HELPERS_MOUNT}:rw,suid,exec,mode=755", run_call)
+        self.assertIn(f"--tmpfs={config.BOX_HELPERS_MOUNT}:rw,suid,exec,mode=755", run_call)
         self.assertIn("--tmpfs=/var/tmp:rw,mode=1777", run_call)
         self.assertIn(f"--device={fake_gpu_dev}", run_call)
         # Paths with colons (PCI sysfs) must use --mount instead of --volume.
         self.assertIn(f"type=bind,source={fake_pci_dir},destination={fake_pci_dir},readonly=true", run_call)
 
     def test_register_paseo_host_idempotent(self):
-        paseo_cfg = box_manager.HostPaseo(host="unix:///tmp/host-paseo.sock")
+        paseo_cfg = config.HostPaseo(host="unix:///tmp/host-paseo.sock")
         sock = self.tmp / "run/paseo.sock"
         sock.parent.mkdir(parents=True)
         sock.touch()
@@ -530,14 +531,14 @@ class BoxManagerTest(unittest.TestCase):
 
         # Case 1: absent -> added
         with mock.patch.object(
-            box_manager.subprocess,
+            paseo.subprocess,
             "run",
             side_effect=[
                 subprocess.CompletedProcess([], 0, "[]", ""),
                 subprocess.CompletedProcess([], 0, '{"registrationId": "hst_1"}', ""),
             ],
         ) as mrun:
-            res = box_manager._register_paseo_host(
+            res = paseo.register_paseo_host(
                 self.layout, "dev-box", paseo_cfg, sock, paseo_bin=fake_paseo
             )
         self.assertEqual(res, "added")
@@ -550,11 +551,11 @@ class BoxManagerTest(unittest.TestCase):
             "targetDescription": target,
         }]
         with mock.patch.object(
-            box_manager.subprocess,
+            paseo.subprocess,
             "run",
             return_value=subprocess.CompletedProcess([], 0, json.dumps(existing), ""),
         ) as mrun:
-            res = box_manager._register_paseo_host(
+            res = paseo.register_paseo_host(
                 self.layout, "dev-box", paseo_cfg, sock, paseo_bin=fake_paseo
             )
         self.assertEqual(res, "unchanged")
@@ -567,14 +568,14 @@ class BoxManagerTest(unittest.TestCase):
             "targetDescription": "unix:///tmp/old.sock",
         }]
         with mock.patch.object(
-            box_manager.subprocess,
+            paseo.subprocess,
             "run",
             side_effect=[
                 subprocess.CompletedProcess([], 0, json.dumps(stale), ""),
                 subprocess.CompletedProcess([], 0, '{"registrationId": "hst_1"}', ""),
             ],
         ) as mrun:
-            res = box_manager._register_paseo_host(
+            res = paseo.register_paseo_host(
                 self.layout, "dev-box", paseo_cfg, sock, paseo_bin=fake_paseo
             )
         self.assertEqual(res, "updated")

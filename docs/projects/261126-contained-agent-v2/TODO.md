@@ -4,16 +4,16 @@
 
 预期结果：[近期结果](README.md#近期结果)；完整设计与已定决策见 [box-design](box-design.md) 和 [README](README.md#决定)。
 
-## 已有正式实现（`src/python/pylon/agent/`）
+## 已有正式实现（`src/python/pylon/`）
 
 以下模块已合入 `main` 并有单元测试，直接供 `box-manager` 复用：
 
-- `source_approval.py`（#82）：检查 `agent-policy` 的 GitHub activity，确认 `main` 变更均由人批准。
-- `box_policy.py`（#88）：解析并校验 `boxes/<name>.toml`（当前支持 `version = 1` 与 `github.repositories`）。
-- `skills.py`（#82、#88、#94）：`pylon skills update` 串联来源批准、盒子策略校验与全局偏好/skills 同步。
-- `github_app.py` / `github_credentials.py` / `github_credential_client.py`（#89）：`pylon github-credentials serve/acquire`，宿主用 OpenSSL 签 JWT 换 App token，经每盒 Unix socket 提供；盒内领取后直接用原生 `gh` 和 Git。
-- `codex_auth.py`（#90）：建盒时默认从宿主复制一次 Codex 文件认证（`copy-host`），支持显式 `login`。
-- `box_manager.py` + `env/guix/manifests/box-{host,guest}.scm`（#96 及本步）：`pylon box` 单盒生命周期、持久 HOME 与 Podman 存储、`agent-policy` 快照、GitHub 凭据自动启停、盒内 Paseo daemon（路线 C）与 `[paseo]` connected hosts 幂等登记、嵌套 Podman（subuid/`setcap`/`/dev/fuse`/`/dev/net/tun`/`unmask=/proc/*`）与 GPU render nodes。
+- `policy/source_approval.py`（#82）：检查 `agent-policy` 的 GitHub activity，确认 `main` 变更均由人批准。
+- `policy/box_policy.py`（#88）：解析并校验 `boxes/<name>.toml`（当前支持 `version = 1` 与 `github.repositories`）。
+- `policy/skills.py`（#82、#88、#94）：`pylon skills update` 串联来源批准、盒子策略校验与全局偏好/skills 同步。
+- `credentials/{app,broker,client}.py`（#89）：`pylon github-credentials serve/acquire`，宿主用 OpenSSL 签 JWT 换 App token，经每盒 Unix socket 提供；盒内领取后直接用原生 `gh` 和 Git。
+- `box/codex_auth.py`（#90）：建盒时默认从宿主复制一次 Codex 文件认证（`copy-host`），支持显式 `login`。
+- `box/{config,snapshot,rootfs,paseo,lifecycle}.py` + `env/guix/manifests/box-{host,guest}.scm`（#96、#97）：`pylon box` 单盒生命周期、持久 HOME 与 Podman 存储、`agent-policy` 快照、GitHub 凭据自动启停、盒内 Paseo daemon（路线 C）与 `[paseo]` connected hosts 幂等登记、嵌套 Podman（subuid/`setcap`/`/dev/fuse`/`/dev/net/tun`/`unmask=/proc/*`）与 GPU render nodes。
 
 ## 约束
 
