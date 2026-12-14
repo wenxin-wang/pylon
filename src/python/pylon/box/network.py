@@ -34,14 +34,16 @@ DEFAULT_BLOCKED_V4 = (
     "240.0.0.0/4",
 )
 
-# Non-public IPv6 ranges blocked from box-initiated egress (including IPv4-mapped bypasses).
+# Non-public IPv6 ranges blocked from box-initiated egress (including transition/NAT64 bypasses).
 DEFAULT_BLOCKED_V6 = (
     "::/128",
     "::1/128",
     "::ffff:0:0/96",
     "64:ff9b::/96",
+    "64:ff9b:1::/48",
     "100::/64",
     "2001:db8::/32",
+    "2002::/16",
     "fc00::/7",
     "fe80::/10",
     "ff00::/8",

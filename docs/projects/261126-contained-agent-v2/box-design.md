@@ -125,9 +125,9 @@ KVM 仍按“设备”一节暂缓。长期盒子的升级和自动启动流程�
 规则放行 `lo`、`ct state established,related ct direction reply`（仅放行入站/转发连接的回包）、
 pasta DNS（`169.254.1.1:53`）、IPv6 邻居发现与 `~/.config/pylon/host.toml` `[network].allow_egress`
 （当前为宿主级白名单，对该宿主所有联网盒子生效）显式列出的 `<ip>:<port>[/tcp|/udp]` 端点；
-对私网、链路本地（含 `169.254.1.2`）、`::ffff:0:0/96` 及同链路全局前缀的 TCP 返回
-`reject with tcp reset`（非 TCP 返回 `admin-prohibited`），失败回滚停盒，运行中可通过
-`pylon box apply-network <name>` 热更新，撤销端点后已建立的出站连接在下一次发包时立刻收到 `tcp reset`。
+对私网、链路本地（含 `169.254.1.2`）、IPv6 过渡前缀（`::ffff:0:0/96`、`2002::/16`、`64:ff9b:1::/48`、`64:ff9b::/96`）
+及同链路全局前缀的 TCP 返回 `reject with tcp reset`（非 TCP 返回 `admin-prohibited`），失败回滚停盒，运行中可通过
+`pylon box apply-network <name>` 热更新，撤销端点后已建立的出站连接在下一次发包时立刻被拒（TCP 收到 `tcp reset`，其他协议收到 ICMP `admin-prohibited`）。
 已实测：盒内与嵌套 Podman 容器经 pasta 出网均受同一规则约束，私网与宿主端口立刻收到 `ECONNREFUSED`，
 撤销白名单后存量长连接立即断开、入站 `pasta -t` 转发回包正常，公网与白名单端点正常，盒内普通用户无法修改规则。
 

@@ -300,6 +300,9 @@ class NetworkIsolationTest(unittest.TestCase):
         self.assertIn("fe80::/10", script)
         self.assertIn("3fff:1234::/64", script)
         self.assertIn("::ffff:0.0.0.0/96", script)
+        self.assertIn("64:ff9b::/96", script)
+        self.assertIn("64:ff9b:1::/48", script)
+        self.assertIn("2002::/16", script)
 
         # In output chain: lo -> established reply -> pasta DNS -> NDP -> allow_egress -> reject.
         output_section = script.split("chain output {", 1)[1].split("chain forward {", 1)[0]
