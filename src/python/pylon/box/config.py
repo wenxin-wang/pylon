@@ -29,6 +29,15 @@ PUBLISH_SOCKET_NAME = "publish.sock"
 BOX_RUN_MOUNT = Path("/run/box")
 BOX_HELPERS_MOUNT = Path("/run/box-helpers")
 DEFAULT_PUBLISH_PORT_RANGE = (40000, 49999)
+RFC1918_IPV4_NETWORKS = (
+    ipaddress.IPv4Network("10.0.0.0/8"),
+    ipaddress.IPv4Network("172.16.0.0/12"),
+    ipaddress.IPv4Network("192.168.0.0/16"),
+)
+# Explicit [network].lan_address permits RFC 1918 LAN plus RFC 6598 shared space (e.g. Tailscale).
+ALLOWED_EXPLICIT_LAN_IPV4_NETWORKS = RFC1918_IPV4_NETWORKS + (
+    ipaddress.IPv4Network("100.64.0.0/10"),
+)
 PASEO_SOCKET_NAME = "paseo.sock"
 NETWORK_READY_NAME = ".network-ready"
 PASEO_LISTEN_URI = f"unix://{BOX_RUN_MOUNT / PASEO_SOCKET_NAME}"
@@ -175,7 +184,7 @@ class Layout:
         return self.box_dir(name) / "box.lock"
 
     def box_podman_root(self, name):
-        return self.podman_root / name
+        return self.podman_root / "boxes" / name
 
     def box_runtime(self, name):
         return self.runtime_root / name
@@ -338,6 +347,53 @@ def parse_egress_rule(raw):
     return EgressRule(address=str(addr), version=addr.version, port=port, protocol=proto)
 
 
+def is_rfc1918_ipv4(addr):
+    return isinstance(addr, ipaddress.IPv4Address) and any(
+        addr in net for net in RFC1918_IPV4_NETWORKS
+    )
+
+
+def validate_lan_address(raw, *, allow_auto=True):
+    """Validate explicit [network].lan_address (RFC 1918 or RFC 6598 CGNAT/Tailscale IPv4)."""
+    if not isinstance(raw, str) or not raw or raw != raw.strip():
+        expected = "'auto' or a private IPv4 address" if allow_auto else "a private IPv4 address"
+        raise BoxError(f"[network].lan_address must be {expected}")
+    if allow_auto and raw == "auto":
+        return "auto"
+    try:
+        parsed = ipaddress.ip_address(raw)
+    except ValueError:
+        expected = "'auto' or IPv4 literal" if allow_auto else "IPv4 literal"
+        raise BoxError(f"invalid [network].lan_address {raw!r}: expected {expected}") from None
+    if (
+        not isinstance(parsed, ipaddress.IPv4Address)
+        or parsed.is_loopback
+        or parsed.is_link_local
+        or parsed.is_unspecified
+        or parsed.is_multicast
+        or parsed.is_reserved
+        or not any(parsed in net for net in ALLOWED_EXPLICIT_LAN_IPV4_NETWORKS)
+    ):
+        raise BoxError(
+            f"disallowed [network].lan_address {raw!r}: expected an RFC 1918 private or 100.64.0.0/10 IPv4 address"
+        )
+    return str(parsed)
+
+
+def validate_publish_port_range(raw):
+    """Validate a [min_port, max_port] tuple/list satisfying 1024 <= min <= max <= 65535."""
+    if (
+        not isinstance(raw, (list, tuple))
+        or len(raw) != 2
+        or any(not isinstance(v, int) or isinstance(v, bool) for v in raw)
+    ):
+        raise BoxError("[network].publish_port_range must be a [min_port, max_port] integer pair")
+    low, high = raw
+    if not (1024 <= low <= high <= 65535):
+        raise BoxError("[network].publish_port_range must satisfy 1024 <= min <= max <= 65535")
+    return (low, high)
+
+
 def read_host_config(path, owner_home):
     """Read non-secret host configuration (~/.config/pylon/host.toml)."""
     if not path.exists():
@@ -416,41 +472,15 @@ def read_host_config(path, owner_home):
                 rules.append(rule)
 
         raw_lan = raw_network.get("lan_address", "auto")
-        if not isinstance(raw_lan, str) or not raw_lan or raw_lan != raw_lan.strip():
-            raise BoxError("[network].lan_address must be 'auto' or an IPv4 address")
-        if raw_lan == "auto":
-            lan_address = "auto"
-        else:
-            try:
-                parsed_lan = ipaddress.ip_address(raw_lan)
-            except ValueError:
-                raise BoxError(f"invalid [network].lan_address {raw_lan!r}: expected 'auto' or IPv4 literal") from None
-            if (
-                parsed_lan.version != 4
-                or parsed_lan.is_loopback
-                or parsed_lan.is_unspecified
-                or parsed_lan.is_multicast
-                or parsed_lan.is_reserved
-            ):
-                raise BoxError(
-                    f"disallowed [network].lan_address {raw_lan!r}: expected a non-loopback unicast IPv4 address"
-                )
-            lan_address = str(parsed_lan)
+        lan_address = validate_lan_address(raw_lan, allow_auto=True)
 
         raw_range = raw_network.get("publish_port_range")
         if raw_range is None:
             port_range = DEFAULT_PUBLISH_PORT_RANGE
         else:
-            if (
-                not isinstance(raw_range, list)
-                or len(raw_range) != 2
-                or any(not isinstance(v, int) or isinstance(v, bool) for v in raw_range)
-            ):
+            if not isinstance(raw_range, list):
                 raise BoxError("[network].publish_port_range must be a [min_port, max_port] integer pair")
-            low, high = raw_range
-            if not (1024 <= low <= high <= 65535):
-                raise BoxError("[network].publish_port_range must satisfy 1024 <= min <= max <= 65535")
-            port_range = (low, high)
+            port_range = validate_publish_port_range(raw_range)
 
         network_cfg = HostNetwork(
             allow_egress=tuple(rules),

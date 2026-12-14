@@ -514,6 +514,7 @@ def start_box(
         state = container_state(layout, name, podman_bin=podman_bin, host_profile=host_profile)
         if state == "running":
             raise BoxError(f"box {name!r} is already running")
+        _stop_publish_server(layout, name)
         if state == "stopped":
             cmd = podman_base_cmd(layout, name, podman_bin=podman_bin, host_profile=host_profile)
             subprocess.run(

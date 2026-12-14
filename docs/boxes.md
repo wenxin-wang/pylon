@@ -54,10 +54,15 @@
 启用网络的盒子同时启动每盒宿主侧服务发布代理（`pylon.box.publish`），向盒内只读挂载
 `/run/box-publish/publish.sock`。盒内 agent 可通过 `pylon box-publish publish <port> [--scope lan|localhost] [--scheme http|https] [--path /...]`、
 `unpublish`、`list`（宿主侧对应 `pylon box publish/unpublish/ports <name>`）按需将盒内服务
-（含仅监听 `127.0.0.1` / `::1` 的开发服务器）发布到宿主 `127.0.0.1` 或 `[network].lan_address`
-（默认 `auto` 自动探测主路由 IPv4），冲突时在 `[network].publish_port_range`（默认 `40000-49999`）
+（含仅监听 `127.0.0.1` / `::1` 的开发服务器）发布到宿主 `127.0.0.1` 或 `[network].lan_address`：
+`lan_address` 默认 `auto`，仅接受主路由探测到的 RFC 1918 私网 IPv4（`10/8`、`172.16/12`、`192.168/16`），
+宿主无 RFC 1918 主路由地址或启用 VPN/TUN 默认路由时需在 `~/.config/pylon/host.toml` 中显式配置
+`[network].lan_address`（显式配置允许 RFC 1918 与 `100.64.0.0/10` 如 Tailscale，拒绝公网 IPv4、回环及链路本地地址）。
+宿主端口优先尝试与盒内同端口（`1024-65535`），冲突时在 `[network].publish_port_range`（默认 `40000-49999`）
 内自动分配空闲主机端口且不覆盖主机或其他盒子的已有监听；支持 HTTP、重定向与 WebSocket，
-重复发布幂等复用原端口，取消发布或停盒时立即释放本盒监听。宿主还可在 `~/.config/pylon/host.toml` 中配置
+重复发布幂等复用原端口，单盒默认限制最多 32 个已发布端口与 256 条并发转发连接，取消发布、容器退出或停盒时立即释放本盒监听。
+修改 `[network].lan_address` 或 `[network].publish_port_range` 需重启盒子生效（`pylon box apply-network` 仅热更新 `allow_egress`）。
+宿主还可在 `~/.config/pylon/host.toml` 中配置
 `[github_app]`（自动启停每盒凭据服务）与 `[paseo]`（通过 `paseo host add` 幂等登记 connected
 hosts）。
 

@@ -236,10 +236,12 @@ agent 在盒子里启动网页或应用后，要给人一个可打开的地址�
   dialer，不新增 `socat` 依赖，也不在盒内 PID namespace 运行额外进程。宿主在 `pylon box start`
   时为每个联网盒子启动独立发布进程，把只读控制目录挂入盒内 `/run/box-publish/publish.sock`；
   盒内通过 `pylon box-publish publish/unpublish/list`（宿主侧通过 `pylon box publish/unpublish/ports`）
-  请求发布本盒端口。宿主侧以非 `SO_REUSEADDR` 的内核 `bind()` 原子分配主机端口（优先同端口，冲突时
-  在 `[network].publish_port_range` 内另分），连接到达时由运行在宿主 PID namespace、盒子 netns 里的
-  dialer 连接盒内 `127.0.0.1`（或 `::1`）并通过 `SCM_RIGHTS` 交回宿主中继，天然兼容仅监听回环的开发
-  服务器及 `nftables` 出网隔离。
+  请求发布本盒端口。`[network].lan_address` 默认 `auto` 仅接受 RFC 1918 私网主路由 IPv4，显式配置
+  允许 RFC 1918 与 `100.64.0.0/10`（如 Tailscale），拒绝公网 IPv4 与链路本地地址；宿主侧以非
+  `SO_REUSEADDR` 的内核 `bind()` 原子分配主机端口（优先同端口，冲突时在 `[network].publish_port_range`
+  内另分；人确认现阶段宿主不按端口段过滤局域网入站，保持优先同端口），连接到达时由运行在宿主 PID
+  namespace、盒子 netns 里的 `SOCK_SEQPACKET` 并发 dialer 连接盒内 `127.0.0.1`（或 `::1`）并通过
+  `SCM_RIGHTS` 交回宿主中继，天然兼容仅监听回环的开发服务器及 `nftables` 出网隔离。
 - 实测排除 `pesto`（`passt 2026_10_02`）：`podman --network=pasta:-c,<ctl>` 虽能接通控制 socket，
   但 `pesto -A` 发入盒子的流量走 tap 接口、无法触达盒内仅监听 `127.0.0.1` 的服务（连接被 reset）；
   且主机端口已占用时 `pesto -A` 仍返回退出码 0 并导致 pasta 切换整张转发表失败。
@@ -1010,9 +1012,6 @@ agent 沿用 11/30 的取舍，不增加终端 hooks；Paseo 的状态和完成�
 [zombie-debug]: https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/pasta-zombie-debug-20261115.md
 [network-measure]: https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/box-network-measure-20261115.md
 [grants-measure]: https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/grants-measure-20261115.md
-[fedora-passt]: https://bodhi.fedoraproject.org/updates/FEDORA-2026-a9cb0876bc
-[pesto-man]: https://www.mankier.com/1/pesto
-[podman-pesto]: https://github.com/podman-container-tools/podman/pull/28478
 [devices-measure]: https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/devices-measure-20261115.md
 [guix-podman]: https://guix.gnu.org/manual/devel/en/html_node/Miscellaneous-Services.html
 [podman-cgroupfs]: https://github.com/podman-container-tools/podman/discussions/21578

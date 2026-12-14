@@ -1,18 +1,24 @@
 """Unit tests for pylon.box."""
 
+import http.server
 import json
 import os
 from pathlib import Path
 import shutil
+import socket
+import socketserver
 import stat
 import subprocess
+import sys
 import tempfile
 import textwrap
+import threading
+import time
 import unittest
 from unittest import mock
 
 from pylon import box
-from pylon.box import config, paseo, rootfs as box_rootfs, snapshot
+from pylon.box import config, lifecycle as box_lifecycle, paseo, rootfs as box_rootfs, snapshot
 
 
 def _run_git(cwd, *args):
@@ -131,7 +137,17 @@ def _make_fake_network_tools(base_dir):
     nft.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     nft.chmod(0o755)
     nsenter = base_dir / "fake-nsenter"
-    nsenter.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    nsenter.write_text(
+        textwrap.dedent("""\
+            #!/usr/bin/env python3
+            import os, sys
+            argv = sys.argv[1:]
+            sep = argv.index("--")
+            cmd = argv[sep + 1:]
+            os.execv(cmd[0], cmd)
+        """),
+        encoding="utf-8",
+    )
     nsenter.chmod(0o755)
     return nft, nsenter
 
@@ -615,6 +631,185 @@ class BoxManagerTest(unittest.TestCase):
             )
         self.assertEqual(res, "updated")
         self.assertIn("update", mrun.call_args_list[1].args[0])
+
+    def test_publish_true_lifecycle_isolation_rollback_and_stale_recovery(self):
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"OK-LIFE")
+
+            def log_message(self, *args):
+                pass
+
+        class ReusableServer(socketserver.ThreadingTCPServer):
+            allow_reuse_address = True
+            daemon_threads = True
+
+        http_srv = ReusableServer(("127.0.0.1", 0), Handler)
+        http_port = http_srv.server_address[1]
+        threading.Thread(target=http_srv.serve_forever, daemon=True).start()
+
+        stale_proc = None
+        try:
+            box.create_box(self.layout, "box-one", codex_auth_mode="login")
+            box.create_box(self.layout, "box-two", codex_auth_mode="login")
+
+            # Per-box Podman roots live under podman/boxes/<name>, isolated from legacy podman/<dir>.
+            self.assertEqual(
+                self.layout.box_podman_root("box-one"),
+                self.layout.podman_root / "boxes" / "box-one",
+            )
+            self.assertNotEqual(
+                self.layout.box_podman_root("box-one"),
+                self.layout.box_podman_root("box-two"),
+            )
+
+            # Verify publish server starts BEFORE .network-ready is written.
+            ready_seen_at_publish_start = []
+            real_start_pub = box_lifecycle._start_publish_server
+
+            def wrapped_start_pub(layout, name, *args, **kwargs):
+                ready_seen_at_publish_start.append(
+                    (layout.box_runtime(name) / "run" / config.NETWORK_READY_NAME).exists()
+                )
+                return real_start_pub(layout, name, *args, **kwargs)
+
+            with mock.patch.object(box_lifecycle, "_start_publish_server", side_effect=wrapped_start_pub):
+                started_one = box.start_box(
+                    self.layout,
+                    "box-one",
+                    network=True,
+                    publish=True,
+                    github_credentials=False,
+                    paseo=False,
+                    nested_podman=False,
+                    gpu=False,
+                    podman_bin=self.fake_podman,
+                    nft_bin=self.fake_nft,
+                    nsenter_bin=self.fake_nsenter,
+                )
+            self.assertEqual(ready_seen_at_publish_start, [False])
+            self.assertTrue(started_one["publish"])
+            self.assertTrue((self.layout.box_runtime("box-one") / "run" / config.NETWORK_READY_NAME).is_file())
+            self.assertTrue(
+                (self.layout.box_runtime("box-one") / "rootfs" / str(config.PUBLISH_MOUNT).lstrip("/")).is_dir()
+            )
+
+            calls = [json.loads(line) for line in self.podman_log.read_text().splitlines()]
+            run_call = next(c for c in calls if "run" in c and config.container_name("box-one") in c)
+            self.assertIn(
+                f"type=bind,source={(self.layout.box_runtime('box-one') / 'publish').resolve()},"
+                f"destination={config.PUBLISH_MOUNT},readonly=true",
+                run_call,
+            )
+
+            # Publish, relay, inspect status, and unpublish through lifecycle helpers.
+            pub = box.publish_box_port(self.layout, "box-one", http_port, scope="localhost", path="/hi")
+            self.assertEqual(pub["guest_port"], http_port)
+            with socket.create_connection(("127.0.0.1", pub["host_port"]), timeout=3.0) as conn:
+                conn.settimeout(3.0)
+                conn.sendall(b"GET /hi HTTP/1.0\r\nHost: localhost\r\n\r\n")
+                self.assertIn(b"OK-LIFE", conn.recv(4096))
+
+            listed = box.list_box_ports(self.layout, "box-one")
+            self.assertEqual(len(listed), 1)
+            st = box.box_status(
+                self.layout, "box-one", podman_bin=self.fake_podman,
+                nft_bin=self.fake_nft, nsenter_bin=self.fake_nsenter,
+            )
+            self.assertTrue(st["publish_running"])
+            self.assertEqual(len(st["published_ports"]), 1)
+
+            box.unpublish_box_port(self.layout, "box-one", http_port)
+            self.assertEqual(box.list_box_ports(self.layout, "box-one"), [])
+
+            # Start box-two and verify stop_box("box-one") cleans only box-one's root and publish server.
+            box.start_box(
+                self.layout,
+                "box-two",
+                network=True,
+                publish=True,
+                github_credentials=False,
+                paseo=False,
+                nested_podman=False,
+                gpu=False,
+                podman_bin=self.fake_podman,
+                nft_bin=self.fake_nft,
+                nsenter_bin=self.fake_nsenter,
+            )
+            self.assertTrue(self.layout.box_podman_root("box-one").is_dir())
+            self.assertTrue(self.layout.box_podman_root("box-two").is_dir())
+
+            box.stop_box(self.layout, "box-one", podman_bin=self.fake_podman)
+            self.assertFalse(self.layout.box_podman_root("box-one").exists())
+            self.assertFalse((self.layout.box_runtime("box-one") / "publish.pid").exists())
+            self.assertFalse((self.layout.box_runtime("box-one") / "publish" / config.PUBLISH_SOCKET_NAME).exists())
+            # box-two remains completely unaffected.
+            self.assertTrue(self.layout.box_podman_root("box-two").is_dir())
+            self.assertTrue((self.layout.box_runtime("box-two") / "publish" / config.PUBLISH_SOCKET_NAME).exists())
+            box.stop_box(self.layout, "box-two", podman_bin=self.fake_podman)
+
+            # Rollback test: failing publish server cleans up container and network-ready marker.
+            failing_pylon = self.tmp / "failing-pylon"
+            failing_pylon.write_text("#!/bin/sh\necho boom >&2\nexit 1\n", encoding="utf-8")
+            failing_pylon.chmod(0o755)
+            with self.assertRaises(box.BoxError):
+                box.start_box(
+                    self.layout,
+                    "box-one",
+                    network=True,
+                    publish=True,
+                    github_credentials=False,
+                    paseo=False,
+                    nested_podman=False,
+                    gpu=False,
+                    podman_bin=self.fake_podman,
+                    pylon_bin=failing_pylon,
+                    nft_bin=self.fake_nft,
+                    nsenter_bin=self.fake_nsenter,
+                )
+            self.assertEqual(
+                config.container_state(self.layout, "box-one", podman_bin=self.fake_podman),
+                "absent",
+            )
+            self.assertFalse((self.layout.box_runtime("box-one") / "run" / config.NETWORK_READY_NAME).exists())
+            self.assertFalse((self.layout.box_runtime("box-one") / "publish.pid").exists())
+
+            # Stale publish.pid with stopped container: start_box cleans it and succeeds on first try.
+            state = json.loads(self.podman_state.read_text(encoding="utf-8"))
+            state[config.container_name("box-one")] = {"status": "exited", "pid": os.getpid(), "network": "pasta"}
+            self.podman_state.write_text(json.dumps(state), encoding="utf-8")
+            stale_proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+            rt = self.layout.box_runtime("box-one")
+            rt.mkdir(parents=True, exist_ok=True)
+            (rt / "publish.pid").write_text(f"{stale_proc.pid}\n", encoding="utf-8")
+
+            recovered = box.start_box(
+                self.layout,
+                "box-one",
+                network=True,
+                publish=True,
+                github_credentials=False,
+                paseo=False,
+                nested_podman=False,
+                gpu=False,
+                podman_bin=self.fake_podman,
+                nft_bin=self.fake_nft,
+                nsenter_bin=self.fake_nsenter,
+            )
+            self.assertTrue(recovered["publish"])
+            stale_proc.wait(timeout=3.0)
+            self.assertIsNotNone(stale_proc.poll())
+            box.stop_box(self.layout, "box-one", podman_bin=self.fake_podman)
+        finally:
+            if stale_proc is not None and stale_proc.poll() is None:
+                stale_proc.kill()
+                stale_proc.wait(timeout=2.0)
+            box_lifecycle._stop_publish_server(self.layout, "box-one")
+            box_lifecycle._stop_publish_server(self.layout, "box-two")
+            http_srv.shutdown()
+            http_srv.server_close()
 
 
 if __name__ == "__main__":
