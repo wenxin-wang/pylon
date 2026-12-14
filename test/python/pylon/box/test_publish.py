@@ -663,6 +663,158 @@ class PublishTest(unittest.TestCase):
         self.assertTrue(sock_path.is_file())
         self.assertEqual(sock_path.read_text(encoding="utf-8"), "replacement")
 
+    def test_unpublish_and_close_do_not_hang_with_stalled_tcp_or_idle_control(self):
+        # Backend server that streams data continuously to fill client send buffers.
+        flood_srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        flood_srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        flood_srv.bind(("127.0.0.1", 0))
+        flood_srv.listen(8)
+        flood_port = flood_srv.getsockname()[1]
+        flood_stop = threading.Event()
+        flood_bytes = [0]
+        chunk = b"X" * 65536
+
+        def flood_client(conn):
+            with conn:
+                conn.settimeout(0.2)
+                while not flood_stop.is_set():
+                    try:
+                        conn.sendall(chunk)
+                        flood_bytes[0] += len(chunk)
+                    except socket.timeout:
+                        continue
+                    except OSError:
+                        break
+
+        def flood_accept():
+            flood_srv.settimeout(0.1)
+            while not flood_stop.is_set():
+                try:
+                    conn, _ = flood_srv.accept()
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                threading.Thread(target=flood_client, args=(conn,), daemon=True).start()
+
+        threading.Thread(target=flood_accept, daemon=True).start()
+
+        nsenter_args_file = self.tmp / "nsenter-args.json"
+        nsenter = self.tmp / "fake-nsenter-record"
+        nsenter.write_text(
+            textwrap.dedent(f"""\
+                #!/usr/bin/env python3
+                import json, os, sys
+                argv = sys.argv[1:]
+                sep = argv.index("--")
+                with open({str(nsenter_args_file)!r}, "w", encoding="utf-8") as fh:
+                    json.dump(argv[:sep], fh)
+                cmd = argv[sep + 1:]
+                os.execv(cmd[0], cmd)
+            """),
+            encoding="utf-8",
+        )
+        nsenter.chmod(0o755)
+        pylon_bin = Path(__file__).resolve().parents[4] / "bin/pylon"
+        sock_path = self.tmp / "pub-hang/publish.sock"
+
+        probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        probe.bind(("127.0.0.1", 0))
+        base_port = max(41000, min(60000, probe.getsockname()[1]))
+        probe.close()
+
+        dialer = publish.NetnsDialer(
+            os.getpid(), nsenter, [sys.executable, str(pylon_bin), "box-publish", "dialer"]
+        )
+        server = publish.PublishServer(
+            "box-hang",
+            sock_path,
+            dialer,
+            lan_address="auto",
+            port_range=(base_port, base_port + 50),
+            lan_detector=lambda: "127.0.0.1",
+        )
+
+        loop = asyncio.new_event_loop()
+        ready = threading.Event()
+        stop_ev = None
+        close_elapsed = []
+
+        def run_loop():
+            nonlocal stop_ev
+            asyncio.set_event_loop(loop)
+            stop_ev = asyncio.Event()
+
+            async def main():
+                await server.start()
+                ready.set()
+                await stop_ev.wait()
+                t0 = time.monotonic()
+                await server.close()
+                close_elapsed.append(time.monotonic() - t0)
+
+            loop.run_until_complete(main())
+            loop.close()
+
+        thread = threading.Thread(target=run_loop, daemon=True)
+        thread.start()
+        self.assertTrue(ready.wait(timeout=5.0))
+        stalled_tcp = None
+        idle_ctrl = None
+        try:
+            # (a) Backend streams continuously while TCP client stops reading; unpublish must finish < 1s.
+            r1 = publish.publish_port(flood_port, socket_path=sock_path, scope="localhost")
+            stalled_tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            stalled_tcp.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+            stalled_tcp.settimeout(3.0)
+            stalled_tcp.connect(("127.0.0.1", r1["host_port"]))
+            # Let the relay dial and saturate the non-reading client's write buffer.
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline and (
+                not nsenter_args_file.exists() or flood_bytes[0] < 512 * 1024
+            ):
+                time.sleep(0.02)
+            self.assertTrue(nsenter_args_file.exists())
+            self.assertGreaterEqual(flood_bytes[0], 512 * 1024)
+            self.assertIn("--preserve-credentials", json.loads(nsenter_args_file.read_text(encoding="utf-8")))
+            time.sleep(0.1)
+
+            t0 = time.monotonic()
+            removed = publish.unpublish_port(flood_port, socket_path=sock_path, scope="localhost")
+            unpublish_dt = time.monotonic() - t0
+            self.assertEqual(len(removed["removed"]), 1)
+            self.assertLess(unpublish_dt, 1.0)
+            with self.assertRaises(OSError):
+                socket.create_connection(("127.0.0.1", r1["host_port"]), timeout=1.0)
+
+            # (b) Idle control client holds unix socket open without sending newline; close() must finish < 1s.
+            r2 = publish.publish_port(flood_port, socket_path=sock_path, scope="localhost")
+            idle_ctrl = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            idle_ctrl.connect(str(sock_path))
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline and not server._control_tasks:
+                time.sleep(0.01)
+            self.assertTrue(server._control_tasks)
+
+            loop.call_soon_threadsafe(stop_ev.set)
+            thread.join(timeout=3.0)
+            self.assertFalse(thread.is_alive())
+            self.assertEqual(len(close_elapsed), 1)
+            self.assertLess(close_elapsed[0], 1.0)
+            self.assertFalse(sock_path.exists())
+            with self.assertRaises(OSError):
+                socket.create_connection(("127.0.0.1", r2["host_port"]), timeout=1.0)
+        finally:
+            if idle_ctrl is not None:
+                idle_ctrl.close()
+            if stalled_tcp is not None:
+                stalled_tcp.close()
+            if thread.is_alive():
+                loop.call_soon_threadsafe(stop_ev.set)
+                thread.join(timeout=5.0)
+            flood_stop.set()
+            flood_srv.close()
+
 
 if __name__ == "__main__":
     unittest.main()

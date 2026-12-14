@@ -260,6 +260,7 @@ class NetnsDialer:
             proc = subprocess.Popen(
                 [
                     str(self._nsenter_bin),
+                    "--preserve-credentials",
                     f"--user={user_ns}",
                     f"--net={net_ns}",
                     "--",
@@ -485,6 +486,7 @@ class ActiveForward:
     path: str
     server: asyncio.AbstractServer
     tasks: set = field(default_factory=set)
+    closed: bool = False
 
     def summary(self, box_name, *, scheme=None, path=None):
         eff_scheme = self.scheme if scheme is None else scheme
@@ -520,6 +522,29 @@ async def _pump(reader, writer):
         pass
 
 
+async def _close_writer(writer, *, abort=False, timeout=1.0):
+    if writer is None:
+        return
+    if abort:
+        transport = writer.transport
+        if transport is not None:
+            transport.abort()
+        else:
+            writer.close()
+        try:
+            await asyncio.wait_for(writer.wait_closed(), timeout=0.5)
+        except (OSError, asyncio.TimeoutError, asyncio.CancelledError):
+            pass
+        return
+    try:
+        writer.close()
+        await asyncio.wait_for(writer.wait_closed(), timeout=timeout)
+    except (OSError, asyncio.TimeoutError, asyncio.CancelledError):
+        transport = writer.transport
+        if transport is not None:
+            transport.abort()
+
+
 class PublishServer:
     """Async per-box control socket and TCP port-forwarding relay."""
 
@@ -552,12 +577,16 @@ class PublishServer:
         self.max_forwards = max_forwards
         self.max_connections = max_connections
         self._forwards = {}  # (guest_port, scope) -> ActiveForward
+        self._closing_forwards = {}  # id(forward) -> ActiveForward
+        self._control_tasks = set()
+        self._closing = False
         self._active_connections = 0
         self._control_server = None
         self._socket_inode = None
         self._op_lock = asyncio.Lock()
 
     async def start(self):
+        self._closing = False
         self.socket_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         os.chmod(self.socket_path.parent, 0o700)
         self.socket_path.unlink(missing_ok=True)
@@ -568,10 +597,9 @@ class PublishServer:
         self._socket_inode = self.socket_path.lstat().st_ino
 
     async def close(self):
+        self._closing = True
         if self._control_server is not None:
             self._control_server.close()
-            await self._control_server.wait_closed()
-            self._control_server = None
         if self._socket_inode is not None:
             try:
                 if self.socket_path.lstat().st_ino == self._socket_inode:
@@ -579,14 +607,24 @@ class PublishServer:
             except FileNotFoundError:
                 pass
             self._socket_inode = None
+        control_tasks = list(self._control_tasks)
+        for task in control_tasks:
+            task.cancel()
+        if control_tasks:
+            await asyncio.gather(*control_tasks, return_exceptions=True)
+        if self._control_server is not None:
+            await self._control_server.wait_closed()
+            self._control_server = None
         async with self._op_lock:
-            forwards = list(self._forwards.values())
+            forwards = list(self._forwards.values()) + list(self._closing_forwards.values())
             self._forwards.clear()
+            self._closing_forwards.clear()
         for forward in forwards:
             await self._close_forward(forward)
         self.dialer.close()
 
     async def _close_forward(self, forward):
+        forward.closed = True
         forward.server.close()
         tasks = list(forward.tasks)
         for task in tasks:
@@ -596,21 +634,21 @@ class PublishServer:
         await forward.server.wait_closed()
 
     async def _handle_tcp_client(self, forward, client_reader, client_writer):
-        if self._active_connections >= self.max_connections:
-            try:
-                client_writer.close()
-                await client_writer.wait_closed()
-            except (OSError, asyncio.CancelledError):
-                pass
+        if forward.closed or self._closing or self._active_connections >= self.max_connections:
+            await _close_writer(
+                client_writer, abort=forward.closed or self._closing, timeout=0.5
+            )
             return
         self._active_connections += 1
         task = asyncio.current_task()
         forward.tasks.add(task)
         guest_writer = None
+        aborted = False
         try:
             try:
                 guest_sock = await asyncio.to_thread(self.dialer.dial, forward.guest_port)
             except OSError:
+                aborted = True
                 return
             try:
                 guest_reader, guest_writer = await asyncio.open_connection(sock=guest_sock)
@@ -627,19 +665,23 @@ class PublishServer:
                         sub.cancel()
                 await asyncio.gather(t1, t2, return_exceptions=True)
         except (OSError, asyncio.CancelledError):
-            pass
+            aborted = True
+        except BaseException:
+            aborted = True
+            raise
         finally:
             forward.tasks.discard(task)
             self._active_connections -= 1
             for writer in (guest_writer, client_writer):
-                if writer is not None:
-                    try:
-                        writer.close()
-                        await writer.wait_closed()
-                    except (OSError, asyncio.CancelledError):
-                        pass
+                await _close_writer(writer, abort=aborted)
 
     async def _handle_control(self, reader, writer):
+        if self._closing:
+            await _close_writer(writer, abort=True)
+            return
+        task = asyncio.current_task()
+        self._control_tasks.add(task)
+        aborted = False
         try:
             try:
                 raw = await asyncio.wait_for(reader.readline(), timeout=CLIENT_TIMEOUT)
@@ -656,15 +698,15 @@ class PublishServer:
                     else:
                         response = await self.handle_message(message)
             writer.write((json.dumps(response, sort_keys=True) + "\n").encode("utf-8"))
-            await writer.drain()
-        except (OSError, asyncio.TimeoutError):
-            pass
+            await asyncio.wait_for(writer.drain(), timeout=CLIENT_TIMEOUT)
+        except (OSError, asyncio.TimeoutError, asyncio.CancelledError):
+            aborted = True
+        except BaseException:
+            aborted = True
+            raise
         finally:
-            try:
-                writer.close()
-                await writer.wait_closed()
-            except OSError:
-                pass
+            self._control_tasks.discard(task)
+            await _close_writer(writer, abort=aborted)
 
     async def handle_message(self, message):
         if not isinstance(message, dict):
@@ -698,6 +740,8 @@ class PublishServer:
 
     async def _publish(self, guest_port, scope, scheme, path):
         async with self._op_lock:
+            if self._closing:
+                raise BoxError("publish service is closing")
             key = (guest_port, scope)
             existing = self._forwards.get(key)
             if existing is not None:
@@ -714,42 +758,55 @@ class PublishServer:
                 scope, self.lan_address, lan_detector=self.lan_detector
             )
             sock, host_port = bind_tcp_listener(bind_address, guest_port, self.port_range)
+            server = None
+            forward = None
             try:
                 holder = {}
 
                 async def on_client(reader, writer):
                     await self._handle_tcp_client(holder["forward"], reader, writer)
 
-                server = await asyncio.start_server(on_client, sock=sock)
+                server = await asyncio.start_server(on_client, sock=sock, start_serving=False)
+                forward = ActiveForward(
+                    guest_port=guest_port,
+                    host_port=host_port,
+                    bind_address=bind_address,
+                    scope=scope,
+                    scheme=scheme,
+                    path=path,
+                    server=server,
+                )
+                holder["forward"] = forward
+                self._forwards[key] = forward
+                await server.start_serving()
             except BaseException:
-                sock.close()
+                if forward is not None and self._forwards.get(key) is forward:
+                    self._forwards.pop(key, None)
+                if forward is not None:
+                    await self._close_forward(forward)
+                elif server is not None:
+                    server.close()
+                    await server.wait_closed()
+                else:
+                    sock.close()
                 raise
 
-            forward = ActiveForward(
-                guest_port=guest_port,
-                host_port=host_port,
-                bind_address=bind_address,
-                scope=scope,
-                scheme=scheme,
-                path=path,
-                server=server,
-            )
-            holder["forward"] = forward
-            self._forwards[key] = forward
             return {"ok": True, "reused": False, **forward.summary(self.box_name)}
 
     async def _unpublish(self, guest_port, scope):
         scopes = SCOPES if scope == "all" else (scope,)
         removed = []
-        to_close = []
         async with self._op_lock:
+            to_close = []
             for item_scope in scopes:
                 forward = self._forwards.pop((guest_port, item_scope), None)
                 if forward is not None:
                     removed.append(forward.summary(self.box_name))
                     to_close.append(forward)
-        for forward in to_close:
-            await self._close_forward(forward)
+                    self._closing_forwards[id(forward)] = forward
+            for forward in to_close:
+                await self._close_forward(forward)
+                self._closing_forwards.pop(id(forward), None)
         return {"ok": True, "box": self.box_name, "removed": removed}
 
     async def _list(self):
