@@ -208,7 +208,7 @@ as an HTTP/ACP server.  This package installs the official Linux executable.")
 (define-public paseo
   (package
     (name "paseo")
-    (version "0.19.1")
+    (version "0.21.3")
     (source
      (origin
        (method url-fetch)
@@ -216,7 +216,7 @@ as an HTTP/ACP server.  This package installs the official Linux executable.")
              "https://github.com/getpaseo/paseo/releases/download/v" version
              "/Paseo-" version "-amd64.deb"))
        (sha256
-        (base32 "16yjr462m8g3zzqav51vid9w640a471n6myp3ahdra2sy5w0w91p"))))
+        (base32 "1s0aacb5kvi6ggzapfq5lnina25ddhjm908xmgqxwcr9n13wh0nz"))))
     (build-system chromium-binary-build-system)
     (arguments
      (list
