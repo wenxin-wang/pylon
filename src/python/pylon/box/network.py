@@ -75,20 +75,23 @@ def inspect_container_network(layout, name, *, podman_bin=None, host_profile=Non
     """Return (pid, network_mode) for a running box container."""
     cmd = podman_base_cmd(layout, name, podman_bin=podman_bin, host_profile=host_profile)
     env = podman_env(layout, host_profile=host_profile)
-    result = subprocess.run(
-        [
-            *cmd,
-            "container",
-            "inspect",
-            "--format",
-            "{{.State.Pid}}\t{{.HostConfig.NetworkMode}}",
-            container_name(name),
-        ],
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=15,
-    )
+    try:
+        result = subprocess.run(
+            [
+                *cmd,
+                "container",
+                "inspect",
+                "--format",
+                "{{.State.Pid}}\t{{.HostConfig.NetworkMode}}",
+                container_name(name),
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+    except subprocess.TimeoutExpired:
+        raise BoxError(f"timed out inspecting network for box {name!r}") from None
     if result.returncode != 0:
         detail = result.stderr.strip() or f"exit code {result.returncode}"
         raise BoxError(f"failed to inspect network for box {name!r}: {detail}")
@@ -195,7 +198,7 @@ def render_nftables_ruleset(*, allow_egress=(), extra_blocked_v4=(), extra_block
         if include_lo:
             lines.append('        oifname "lo" accept')
         lines.extend([
-            "        ct state established,related accept",
+            "        ct state established,related ct direction reply accept",
             f"        ip daddr {PASTA_DNS_ADDR} udp dport 53 accept",
             f"        ip daddr {PASTA_DNS_ADDR} tcp dport 53 accept",
             "        meta l4proto ipv6-icmp icmpv6 type { nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert } accept",
@@ -276,21 +279,24 @@ def apply_box_egress_rules(
         extra_blocked_v4=added_v4,
         extra_blocked_v6=added_v6,
     )
-    result = subprocess.run(
-        [
-            str(nsenter),
-            f"--user={user_ns}",
-            f"--net={net_ns}",
-            "--",
-            str(nft),
-            "-f",
-            "-",
-        ],
-        input=ruleset,
-        capture_output=True,
-        text=True,
-        timeout=15,
-    )
+    try:
+        result = subprocess.run(
+            [
+                str(nsenter),
+                f"--user={user_ns}",
+                f"--net={net_ns}",
+                "--",
+                str(nft),
+                "-f",
+                "-",
+            ],
+            input=ruleset,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+    except subprocess.TimeoutExpired:
+        raise BoxError(f"timed out applying nftables rules for box {name!r}") from None
     if result.returncode != 0:
         detail = result.stderr.strip() or f"exit code {result.returncode}"
         raise BoxError(f"failed to apply nftables rules for box {name!r}: {detail}")
@@ -336,14 +342,18 @@ def check_box_egress_rules(
                 "--",
                 str(nft),
                 "list",
-                "table",
+                "tables",
                 "inet",
-                NFT_TABLE_NAME,
             ],
             capture_output=True,
             text=True,
             timeout=10,
         )
-        return "active" if result.returncode == 0 else "inactive"
+        if result.returncode != 0:
+            return "unknown"
+        expected = f"table inet {NFT_TABLE_NAME}"
+        if any(line.strip() == expected for line in result.stdout.splitlines()):
+            return "active"
+        return "inactive"
     except (BoxError, OSError, subprocess.SubprocessError):
         return "unknown"

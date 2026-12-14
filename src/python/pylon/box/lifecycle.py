@@ -23,6 +23,7 @@ from pylon.box.config import (
     BoxError,
     CREDENTIALS_MOUNT,
     GH_CONFIG_DIR,
+    NETWORK_READY_NAME,
     PASEO_LISTEN_URI,
     PASEO_SOCKET_NAME,
     POLICY_MOUNT,
@@ -453,6 +454,8 @@ def start_box(
         run_dir.mkdir(mode=0o700, exist_ok=True)
         paseo_sock = run_dir / PASEO_SOCKET_NAME
         paseo_sock.unlink(missing_ok=True)
+        network_ready = run_dir / NETWORK_READY_NAME
+        network_ready.unlink(missing_ok=True)
         rootfs = runtime / "rootfs"
 
         gpu_devices, gpu_sysfs_mounts = box_rootfs.discover_gpu_mounts() if gpu else ([], [])
@@ -462,6 +465,7 @@ def start_box(
             gid=layout.gid,
             owner_home=layout.owner_home,
             nested_podman=nested_podman,
+            wait_for_network=network,
             newuidmap_bin=newuidmap_bin,
             newgidmap_bin=newgidmap_bin,
             setcap_bin=setcap_bin,
@@ -598,6 +602,7 @@ def start_box(
                     nft_bin=resolved_nft,
                     nsenter_bin=resolved_nsenter,
                 )
+                network_ready.touch(mode=0o600)
 
             paseo_registered = None
             if paseo:
@@ -635,6 +640,7 @@ def start_box(
                 )
             if cred_dir is not None:
                 _stop_credentials_server(layout, name)
+            network_ready.unlink(missing_ok=True)
             raise
 
 
@@ -655,6 +661,7 @@ def stop_box(layout, name, *, host_profile=None, podman_bin=None):
         _stop_credentials_server(layout, name)
         runtime = layout.box_runtime(name)
         (runtime / "run" / PASEO_SOCKET_NAME).unlink(missing_ok=True)
+        (runtime / "run" / NETWORK_READY_NAME).unlink(missing_ok=True)
         box_rootfs.remove_tree(runtime / "rootfs", layout, podman_bin=podman_bin, host_profile=host_profile)
         box_rootfs.remove_tree(runtime / "runroot", layout, podman_bin=podman_bin, host_profile=host_profile)
         return {"name": name, "stopped": state != "absent"}

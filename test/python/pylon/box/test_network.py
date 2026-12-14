@@ -6,12 +6,14 @@ import os
 from pathlib import Path
 import shutil
 import socket
+import subprocess
 import tempfile
 import textwrap
 import unittest
+from unittest import mock
 
 from pylon import box
-from pylon.box import config, network
+from pylon.box import config, network, rootfs
 
 
 def _ipv4_proc_hex(addr):
@@ -75,7 +77,7 @@ def _make_fake_podman(path, state_file, log_file):
     return path
 
 
-def _make_fake_nsenter(path, log_file):
+def _make_fake_nsenter(path, log_file, *, fail=False):
     script = textwrap.dedent(f"""\
         #!/usr/bin/env python3
         import json, subprocess, sys
@@ -88,6 +90,9 @@ def _make_fake_nsenter(path, log_file):
         cmd = argv[sep + 1:]
         with log_path.open("a") as f:
             f.write(json.dumps({{"ns_args": ns_args, "cmd": cmd}}) + "\\n")
+        if {fail!r}:
+            print("simulated nsenter failure", file=sys.stderr)
+            sys.exit(1)
         res = subprocess.run(cmd)
         sys.exit(res.returncode)
     """)
@@ -96,23 +101,32 @@ def _make_fake_nsenter(path, log_file):
     return path
 
 
-def _make_fake_nft(path, ruleset_file, *, fail=False, active=True):
+def _make_fake_nft(path, ruleset_file, *, fail=False, active=True, list_fail=False, marker_check=None):
     script = textwrap.dedent(f"""\
         #!/usr/bin/env python3
         import sys
         from pathlib import Path
 
         out = Path({str(ruleset_file)!r})
+        marker = Path({str(marker_check)!r}) if {marker_check is not None!r} else None
         args = sys.argv[1:]
         if args == ["-f", "-"]:
+            if marker is not None and marker.exists():
+                print("network-ready marker existed before nft applied", file=sys.stderr)
+                sys.exit(2)
             data = sys.stdin.read()
             out.write_text(data, encoding="utf-8")
             if {fail!r}:
                 print("simulated nft failure", file=sys.stderr)
                 sys.exit(1)
             sys.exit(0)
-        if args[:2] == ["list", "table"]:
-            sys.exit(0 if {active!r} else 1)
+        if args == ["list", "tables", "inet"]:
+            if {list_fail!r}:
+                print("simulated nft list failure", file=sys.stderr)
+                sys.exit(1)
+            if {active!r}:
+                print("table inet {network.NFT_TABLE_NAME}")
+            sys.exit(0)
         sys.exit(1)
     """)
     path.write_text(script, encoding="utf-8")
@@ -179,6 +193,8 @@ class NetworkIsolationTest(unittest.TestCase):
             "192.168.10.8:0",
             "192.168.10.8:65536",
             "192.168.10.8:080",
+            "192.168.10.8:²",
+            "192.168.10.8:８０",
             "192.168.10.8:4000/icmp",
             "192.168.10.8:4000/TCP",
             "fd00::1:4000",
@@ -285,10 +301,11 @@ class NetworkIsolationTest(unittest.TestCase):
         self.assertIn("3fff:1234::/64", script)
         self.assertIn("::ffff:0.0.0.0/96", script)
 
-        # In output chain: lo -> established -> pasta DNS -> NDP -> allow_egress -> reject.
+        # In output chain: lo -> established reply -> pasta DNS -> NDP -> allow_egress -> reject.
         output_section = script.split("chain output {", 1)[1].split("chain forward {", 1)[0]
+        self.assertNotIn("ct state established,related accept", output_section)
         idx_lo = output_section.index('oifname "lo" accept')
-        idx_ct = output_section.index("ct state established,related accept")
+        idx_ct = output_section.index("ct state established,related ct direction reply accept")
         idx_dns = output_section.index("ip daddr 169.254.1.1 udp dport 53 accept")
         idx_ndp = output_section.index("nd-neighbor-solicit")
         idx_allow4 = output_section.index("ip daddr 192.168.10.8 tcp dport 4000 accept")
@@ -303,9 +320,11 @@ class NetworkIsolationTest(unittest.TestCase):
         self.assertLess(idx_allow6, idx_rej4_tcp)
         self.assertLess(idx_rej4_tcp, idx_rej6_tcp)
 
-        # Forward chain also filters private ranges and honors allow_egress.
+        # Forward chain also restricts conntrack accept to reply direction and honors allow_egress.
         forward_section = script.split("chain forward {", 1)[1]
         self.assertNotIn('oifname "lo"', forward_section)
+        self.assertNotIn("ct state established,related accept", forward_section)
+        self.assertIn("ct state established,related ct direction reply accept", forward_section)
         self.assertIn("ip daddr 192.168.10.8 tcp dport 4000 accept", forward_section)
         self.assertIn("ip daddr @blocked_v4 meta l4proto tcp reject with tcp reset", forward_section)
 
@@ -316,7 +335,8 @@ class NetworkIsolationTest(unittest.TestCase):
         ruleset_out = self.tmp / "applied.nft"
         fake_podman = _make_fake_podman(self.tmp / "fake-podman", state_file, podman_log)
         fake_nsenter = _make_fake_nsenter(self.tmp / "fake-nsenter", ns_log)
-        fake_nft = _make_fake_nft(self.tmp / "fake-nft", ruleset_out)
+        marker_path = self.layout.box_runtime("net-box") / "run" / config.NETWORK_READY_NAME
+        fake_nft = _make_fake_nft(self.tmp / "fake-nft", ruleset_out, marker_check=marker_path)
 
         self.layout.host_config.parent.mkdir(parents=True)
         self.layout.host_config.write_text(
@@ -324,6 +344,10 @@ class NetworkIsolationTest(unittest.TestCase):
             encoding="utf-8",
         )
         box.create_box(self.layout, "net-box", codex_auth_mode="login")
+
+        # Seed a stale marker to verify start_box clears it before running nft and creates it after.
+        marker_path.parent.mkdir(parents=True, exist_ok=True)
+        marker_path.write_text("stale\n", encoding="utf-8")
 
         # Start applies nftables rules with allow_egress from host.toml.
         started = box.start_box(
@@ -340,6 +364,12 @@ class NetworkIsolationTest(unittest.TestCase):
         self.assertTrue(started["network_isolated"])
         self.assertEqual(started["allow_egress"], ["192.168.10.8:4000"])
         self.assertIn("ip daddr 192.168.10.8 tcp dport 4000 accept", ruleset_out.read_text(encoding="utf-8"))
+        self.assertTrue(marker_path.is_file())
+        init_script = (self.layout.box_runtime("net-box") / "rootfs/etc/pylon-box-init.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn(str(config.BOX_RUN_MOUNT / config.NETWORK_READY_NAME), init_script)
+        self.assertIn("wait_for_network_ready()", init_script)
 
         st = box.box_status(
             self.layout, "net-box", podman_bin=fake_podman, nft_bin=fake_nft, nsenter_bin=fake_nsenter
@@ -352,7 +382,9 @@ class NetworkIsolationTest(unittest.TestCase):
             encoding="utf-8",
         )
         refreshed = box.apply_network(
-            self.layout, "net-box", podman_bin=fake_podman, nft_bin=fake_nft, nsenter_bin=fake_nsenter
+            self.layout, "net-box", podman_bin=fake_podman,
+            nft_bin=_make_fake_nft(self.tmp / "fake-nft-refresh", ruleset_out),
+            nsenter_bin=fake_nsenter,
         )
         self.assertEqual(refreshed["allow_egress"], ["192.168.10.9:3000"])
         applied_text = ruleset_out.read_text(encoding="utf-8")
@@ -360,6 +392,7 @@ class NetworkIsolationTest(unittest.TestCase):
         self.assertNotIn("192.168.10.8", applied_text)
 
         box.stop_box(self.layout, "net-box", podman_bin=fake_podman)
+        self.assertFalse(marker_path.exists())
 
         # apply_network on stopped box fails cleanly.
         with self.assertRaises(box.BoxError):
@@ -367,8 +400,8 @@ class NetworkIsolationTest(unittest.TestCase):
                 self.layout, "net-box", podman_bin=fake_podman, nft_bin=fake_nft, nsenter_bin=fake_nsenter
             )
 
-        # Fail-closed: if nft fails during start_box, container is torn down.
-        failing_nft = _make_fake_nft(self.tmp / "failing-nft", ruleset_out, fail=True)
+        # Fail-closed: if nft fails during start_box, container is torn down and marker stays absent.
+        failing_nft = _make_fake_nft(self.tmp / "failing-nft", ruleset_out, fail=True, marker_check=marker_path)
         with self.assertRaises(box.BoxError):
             box.start_box(
                 self.layout,
@@ -385,8 +418,9 @@ class NetworkIsolationTest(unittest.TestCase):
             config.container_state(self.layout, "net-box", podman_bin=fake_podman),
             "absent",
         )
+        self.assertFalse(marker_path.exists())
 
-        # --network=none skips nftables and reports status "none".
+        # --network=none skips nftables, does not wait for marker, and reports status "none".
         started_none = box.start_box(
             self.layout,
             "net-box",
@@ -398,6 +432,11 @@ class NetworkIsolationTest(unittest.TestCase):
             podman_bin=fake_podman,
         )
         self.assertFalse(started_none["network_isolated"])
+        self.assertFalse(marker_path.exists())
+        init_script_none = (self.layout.box_runtime("net-box") / "rootfs/etc/pylon-box-init.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("NETWORK_READY = None", init_script_none)
         st_none = box.box_status(
             self.layout, "net-box", podman_bin=fake_podman, nft_bin=fake_nft, nsenter_bin=fake_nsenter
         )
@@ -406,6 +445,110 @@ class NetworkIsolationTest(unittest.TestCase):
             box.apply_network(
                 self.layout, "net-box", podman_bin=fake_podman, nft_bin=fake_nft, nsenter_bin=fake_nsenter
             )
+
+    def test_check_box_egress_rules_states(self):
+        state_file = self.tmp / "podman-state.json"
+        podman_log = self.tmp / "podman-log.jsonl"
+        ns_log = self.tmp / "nsenter-log.jsonl"
+        ruleset_out = self.tmp / "applied.nft"
+        fake_podman = _make_fake_podman(self.tmp / "fake-podman", state_file, podman_log)
+        fake_nsenter = _make_fake_nsenter(self.tmp / "fake-nsenter", ns_log)
+        failing_nsenter = _make_fake_nsenter(self.tmp / "failing-nsenter", ns_log, fail=True)
+        nft_active = _make_fake_nft(self.tmp / "nft-active", ruleset_out, active=True)
+        nft_inactive = _make_fake_nft(self.tmp / "nft-inactive", ruleset_out, active=False)
+        nft_error = _make_fake_nft(self.tmp / "nft-error", ruleset_out, list_fail=True)
+
+        box.create_box(self.layout, "check-box", codex_auth_mode="login")
+        box.start_box(
+            self.layout,
+            "check-box",
+            github_credentials=False,
+            paseo=False,
+            nested_podman=False,
+            gpu=False,
+            podman_bin=fake_podman,
+            nft_bin=nft_active,
+            nsenter_bin=fake_nsenter,
+        )
+
+        self.assertEqual(
+            network.check_box_egress_rules(
+                self.layout, "check-box", podman_bin=fake_podman, nft_bin=nft_active, nsenter_bin=fake_nsenter
+            ),
+            "active",
+        )
+        self.assertEqual(
+            network.check_box_egress_rules(
+                self.layout, "check-box", podman_bin=fake_podman, nft_bin=nft_inactive, nsenter_bin=fake_nsenter
+            ),
+            "inactive",
+        )
+        self.assertEqual(
+            network.check_box_egress_rules(
+                self.layout, "check-box", podman_bin=fake_podman, nft_bin=nft_error, nsenter_bin=fake_nsenter
+            ),
+            "unknown",
+        )
+        self.assertEqual(
+            network.check_box_egress_rules(
+                self.layout, "check-box", podman_bin=fake_podman, nft_bin=nft_active, nsenter_bin=failing_nsenter
+            ),
+            "unknown",
+        )
+
+    def test_network_subprocess_timeouts_raise_box_error(self):
+        fake_podman = self.tmp / "fake-podman"
+        fake_podman.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        fake_podman.chmod(0o755)
+        fake_nft = self.tmp / "fake-nft"
+        fake_nft.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        fake_nft.chmod(0o755)
+        fake_nsenter = self.tmp / "fake-nsenter"
+        fake_nsenter.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        fake_nsenter.chmod(0o755)
+
+        with mock.patch("pylon.box.network.subprocess.run", side_effect=subprocess.TimeoutExpired(["podman"], 15)):
+            with self.assertRaisesRegex(config.BoxError, "timed out inspecting network"):
+                network.inspect_container_network(self.layout, "net-box", podman_bin=fake_podman)
+
+        proc_root = self.tmp / "proc-timeout"
+        (proc_root / "1234/ns").mkdir(parents=True)
+        (proc_root / "1234/ns/user").touch()
+        (proc_root / "1234/ns/net").touch()
+        with mock.patch("pylon.box.network.inspect_container_network", return_value=(1234, "pasta")), \
+             mock.patch("pylon.box.network.subprocess.run", side_effect=subprocess.TimeoutExpired(["nsenter"], 15)):
+            with self.assertRaisesRegex(config.BoxError, "timed out applying nftables rules"):
+                network.apply_box_egress_rules(
+                    self.layout,
+                    "net-box",
+                    podman_bin=fake_podman,
+                    nft_bin=fake_nft,
+                    nsenter_bin=fake_nsenter,
+                    proc_root=proc_root,
+                )
+
+    def test_render_box_init_script_network_gate(self):
+        with_net = rootfs.render_box_init_script(
+            uid=1000,
+            gid=1000,
+            owner_home=Path("/home/alice"),
+            nested_podman=False,
+            wait_for_network=True,
+            sleep_bin="/bin/sleep",
+        )
+        self.assertIn("Path('/run/box/.network-ready')", with_net)
+        self.assertIn("def wait_for_network_ready():", with_net)
+
+        without_net = rootfs.render_box_init_script(
+            uid=1000,
+            gid=1000,
+            owner_home=Path("/home/alice"),
+            nested_podman=False,
+            wait_for_network=False,
+            sleep_bin="/bin/sleep",
+        )
+        self.assertNotIn("/run/box/.network-ready", without_net)
+        self.assertIn("NETWORK_READY = None", without_net)
 
 
 if __name__ == "__main__":

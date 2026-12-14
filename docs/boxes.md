@@ -43,12 +43,13 @@
 启动时默认挂载每盒持久 HOME 与 Podman 存储、共享只读 `agent-policy` 快照、`/dev/fuse` 与
 `/dev/net/tun`（嵌套 Podman）及 `/dev/dri/renderD*`（GPU render nodes），并在盒内拉起监听
 `unix:///run/box/paseo.sock` 的 Paseo daemon。启用网络（默认 `pasta`）的盒子在启动后由宿主通过
-`nsenter` 与 `nft` 在盒内 netns 写入 `table inet pylon_box_egress` 规则（失败则回滚停盒）：
-放行本盒回环、已建立连接的回包、pasta DNS（`169.254.1.1:53`）、IPv6 邻居发现、公网以及
+`nsenter` 与 `nft` 在盒内 netns 写入 `table inet pylon_box_egress` 规则（失败则回滚停盒），
+规则落地后才释放 `/run/box/.network-ready` 允许盒内初始化脚本拉起 Paseo 等业务进程：
+放行本盒回环、已建立连接的回包（`ct direction reply`）、pasta DNS（`169.254.1.1:53`）、IPv6 邻居发现、公网以及
 `~/.config/pylon/host.toml` 中 `[network].allow_egress` 显式列出的 `<ip>:<port>[/tcp|/udp]`
 端点；其余宿主映射地址（`169.254.1.2`）、私网/链路本地/特殊网段与本机同链路的全局前缀均被拒绝
 （TCP 返回 `tcp reset`）。修改 `[network].allow_egress` 后可通过 `pylon box apply-network <name>`
-热更新运行中盒子的规则而不中断会话。宿主还可在 `~/.config/pylon/host.toml` 中配置
+热更新运行中盒子的规则而不中断会话，已撤销端点的存量出站连接在下一次发包时立刻收到 `tcp reset`。宿主还可在 `~/.config/pylon/host.toml` 中配置
 `[github_app]`（自动启停每盒凭据服务）与 `[paseo]`（通过 `paseo host add` 幂等登记 connected
 hosts）。
 
@@ -86,6 +87,9 @@ provider/模型快照：仅更新 Claude/Codex/Antigravity 时通过 Paseo WebSo
   盒内取得的 token 和文件登录仍可被同盒程序读取；provider key 与脚本额度 key 的隔离
   尚待项目验证。日志不记录 token、私钥或完整环境，真实凭据目标与获准范围按任务选择。
 - **网络。** 限制盒子可以主动连接哪些地址，管理 Paseo socket 与已批准的服务发布；
+  `~/.config/pylon/host.toml` 中的 `[network].allow_egress` 当前为宿主级白名单，对该宿主上
+  所有联网盒子统一生效；执行 `pylon box apply-network <name>` 撤销端点后，已建立的出站连接
+  在下一次发包时会被 `tcp reset` 断开。
   局域网入口可能被同网段其他设备访问。服务发布不同时开放 Paseo 管理接口或未发布端口。
   凭据服务从宿主通过 HTTPS 查询目标仓库的 App 安装并签发受限 App token，不跟随重定向；
   盒内经每盒 Unix socket 取用，不接触 App 私钥。

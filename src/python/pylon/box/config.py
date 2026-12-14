@@ -27,6 +27,7 @@ CREDENTIALS_MOUNT = Path("/run/box-credentials")
 BOX_RUN_MOUNT = Path("/run/box")
 BOX_HELPERS_MOUNT = Path("/run/box-helpers")
 PASEO_SOCKET_NAME = "paseo.sock"
+NETWORK_READY_NAME = ".network-ready"
 PASEO_LISTEN_URI = f"unix://{BOX_RUN_MOUNT / PASEO_SOCKET_NAME}"
 GH_CONFIG_DIR = "/tmp/pylon-gh"
 NESTED_SUBID_START = 1001
@@ -320,7 +321,7 @@ def parse_egress_rule(raw):
     if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
         raise BoxError(f"IPv4-mapped IPv6 address is not allowed in allow_egress entry {raw!r}; use IPv4 syntax")
 
-    if not port_text.isdigit() or str(int(port_text)) != port_text:
+    if not port_text.isascii() or not port_text.isdigit() or str(int(port_text)) != port_text:
         raise BoxError(f"invalid port in allow_egress entry {raw!r}")
     port = int(port_text)
     if not (1 <= port <= 65535):

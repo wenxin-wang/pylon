@@ -119,14 +119,17 @@ KVM 仍按“设备”一节暂缓。长期盒子的升级和自动启动流程�
   设 nftables，规则生效后主机端口连不上、公网和 relay 照通，盒子里的 agent 改不了规则。
   所以留在 pasta。
 
-正式实现在 `pylon.box.network`：盒子启动时由宿主通过 `nsenter` + `nft` 在盒内 netns 原子写入
-`table inet pylon_box_egress`（覆盖 `output` 与 `forward` 链），放行 `lo`、`ct state established,related`、
+正式实现在 `pylon.box.network`：盒子启动时盒内初始化脚本先等待 `/run/box/.network-ready`，
+由宿主通过 `nsenter` + `nft` 在盒内 netns 原子写入
+`table inet pylon_box_egress`（覆盖 `output` 与 `forward` 链）后再放行启动 Paseo 等业务进程；
+规则放行 `lo`、`ct state established,related ct direction reply`（仅放行入站/转发连接的回包）、
 pasta DNS（`169.254.1.1:53`）、IPv6 邻居发现与 `~/.config/pylon/host.toml` `[network].allow_egress`
-显式列出的 `<ip>:<port>[/tcp|/udp]` 端点；对私网、链路本地（含 `169.254.1.2`）、`::ffff:0:0/96`
-及同链路全局前缀的 TCP 返回 `reject with tcp reset`（非 TCP 返回 `admin-prohibited`），
-失败回滚停盒，运行中可通过 `pylon box apply-network <name>` 热更新。
+（当前为宿主级白名单，对该宿主所有联网盒子生效）显式列出的 `<ip>:<port>[/tcp|/udp]` 端点；
+对私网、链路本地（含 `169.254.1.2`）、`::ffff:0:0/96` 及同链路全局前缀的 TCP 返回
+`reject with tcp reset`（非 TCP 返回 `admin-prohibited`），失败回滚停盒，运行中可通过
+`pylon box apply-network <name>` 热更新，撤销端点后已建立的出站连接在下一次发包时立刻收到 `tcp reset`。
 已实测：盒内与嵌套 Podman 容器经 pasta 出网均受同一规则约束，私网与宿主端口立刻收到 `ECONNREFUSED`，
-公网与白名单端点正常，盒内普通用户无法修改规则。
+撤销白名单后存量长连接立即断开、入站 `pasta -t` 转发回包正常，公网与白名单端点正常，盒内普通用户无法修改规则。
 
 ## 文件怎么进盒子
 
@@ -276,7 +279,8 @@ Paseo 的内置浏览器。
 - 放在 agent-policy 的 `boxes/<盒子名>.toml`，一个盒子一个文件（11/28）。没有文件的盒子
   只有默认授权。
 - 写的是这个盒子的授权：SSH 目标、GitHub 凭据的范围、设备、网络放行、共享路径等，具体
-  的键迁到各节时定。设备只写 `kvm` 这类名字，实际路径由 `box-manager` 在主机上查。暂不做
+  的键迁到各节时定（当前阶段网络放行先使用 `~/.config/pylon/host.toml` 的宿主级 `[network].allow_egress`
+  白名单，后续按需在每盒策略中叠加或迁入）。设备只写 `kvm` 这类名字，实际路径由 `box-manager` 在主机上查。暂不做
   共用授权，每个盒子把授权直接写在自己的文件里，真要复用时再加一种共用文件。
 - 它采用声明式配置：写明希望允许哪些访问，由盒子管理服务计算并执行所需调整；
   实际权限已经符合配置时不重复修改。全局偏好和 skills 属于所有盒子共用的 agent 策略，
