@@ -1,4 +1,4 @@
-"""Initialize and synchronize Claude Code, OpenCode and Codex credentials for boxes.
+"""Initialize and synchronize Claude Code, OpenCode, Antigravity and Codex credentials for boxes.
 
 Box HOME is persistent across rebuilds.  Ordinary box start never overwrites
 in-box credentials; updates happen only at box creation or via explicit sync.
@@ -11,13 +11,20 @@ import pwd
 import secrets
 import stat
 
-from pylon.box import codex_auth
+from pylon.box import codex_auth, secret_service
 
 MODES = ("login", "copy-host")
-AGENTS = ("codex", "claude", "opencode")
+AGENTS = ("codex", "claude", "opencode", "antigravity")
 MAX_FILE_SIZE = 1024 * 1024
 CLAUDE_SETTINGS_KEYS = ("env", "model", "skipDangerousModePermissionPrompt")
 CLAUDE_AUTH_ENV_KEYS = ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY")
+ANTIGRAVITY_REL_DIR = Path(".gemini/antigravity-cli")
+ANTIGRAVITY_TOKEN_NAME = "antigravity-oauth-token"
+ANTIGRAVITY_UNIFIED_TOKEN_NAME = "antigravity-oauth-token-unified"
+ANTIGRAVITY_UNIFIED_SESSION_NAME = "antigravity-oauth-token-unified-session"
+ANTIGRAVITY_KEYRING_SERVICE = "gemini"
+ANTIGRAVITY_KEYRING_UNIFIED_USER = "antigravity-unified"
+ANTIGRAVITY_KEYRING_USER = "antigravity"
 
 
 def _default_host_home():
@@ -212,6 +219,122 @@ def initialize_opencode(home, mode, *, host_home=None, force=False, allow_missin
         _atomic_write_private(home / ".local/share/opencode/auth.json", auth_raw, replace=force)
     if cfg_data:
         _atomic_write_private(home / ".config/opencode/opencode.json", cfg_raw, replace=force)
+    return "copied"
+
+
+def _parse_json_bytes(raw, *, label="secret"):
+    if len(raw) > MAX_FILE_SIZE:
+        raise ValueError(f"{label} is too large")
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeError, ValueError):
+        raise ValueError(f"invalid JSON in {label}") from None
+    if not isinstance(data, dict):
+        raise ValueError(f"{label} must contain a JSON object")
+    return data
+
+
+def _antigravity_box_has_auth(home):
+    agy_dir = home / ANTIGRAVITY_REL_DIR
+    return (
+        (agy_dir / ANTIGRAVITY_UNIFIED_TOKEN_NAME).is_file()
+        or (agy_dir / ANTIGRAVITY_TOKEN_NAME).is_file()
+    )
+
+
+def _read_host_antigravity_auth(src_home, *, allow_keyring=False, allow_missing=False, keyring_reader=None):
+    src_dir = src_home / ANTIGRAVITY_REL_DIR
+    unified_raw, unified_data = _read_json_file(
+        src_dir / ANTIGRAVITY_UNIFIED_TOKEN_NAME,
+        allow_symlink=False,
+        require_private=True,
+        label="host Antigravity unified OAuth token",
+    )
+    if unified_data:
+        return unified_raw, True
+
+    legacy_raw, legacy_data = _read_json_file(
+        src_dir / ANTIGRAVITY_TOKEN_NAME,
+        allow_symlink=False,
+        require_private=True,
+        label="host Antigravity OAuth token",
+    )
+    if legacy_data:
+        return legacy_raw, False
+
+    if not allow_keyring and keyring_reader is None:
+        return None, False
+
+    reader = keyring_reader if keyring_reader is not None else secret_service.lookup_secret
+    for username, unified in (
+        (ANTIGRAVITY_KEYRING_UNIFIED_USER, True),
+        (ANTIGRAVITY_KEYRING_USER, False),
+    ):
+        try:
+            raw = reader({"service": ANTIGRAVITY_KEYRING_SERVICE, "username": username})
+        except secret_service.SecretServiceError as error:
+            if allow_missing:
+                return None, False
+            raise ValueError(str(error)) from None
+        if raw is None:
+            continue
+        data = _parse_json_bytes(raw, label="host Antigravity keyring credentials")
+        if data:
+            return raw, unified
+    return None, False
+
+
+def initialize_antigravity(
+    home,
+    mode,
+    *,
+    host_home=None,
+    force=False,
+    allow_missing=False,
+    keyring_reader=None,
+):
+    """Initialize or sync Google Antigravity CLI OAuth credentials into file-based storage.
+
+    Boxes run headless without a D-Bus session bus, so agy reads file-based OAuth tokens
+    under ~/.gemini/antigravity-cli/.  On the host, credentials may live either in those
+    same private files or in the desktop Secret Service keyring.
+    """
+    if mode not in MODES:
+        raise ValueError("antigravity.auth must be login or copy-host")
+    home = Path(home)
+    agy_dir = home / ANTIGRAVITY_REL_DIR
+    agy_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(agy_dir, 0o700)
+    if mode == "login":
+        return "login"
+    if not force and _antigravity_box_has_auth(home):
+        return "retained"
+
+    src_home = Path(host_home) if host_home is not None else _default_host_home()
+    if not src_home.is_absolute():
+        raise ValueError("host home must be an absolute directory")
+
+    raw, unified = _read_host_antigravity_auth(
+        src_home,
+        allow_keyring=(host_home is None),
+        allow_missing=allow_missing,
+        keyring_reader=keyring_reader,
+    )
+    if raw is None:
+        if allow_missing:
+            return "absent"
+        raise ValueError("host Antigravity has no credentials to copy")
+
+    if unified:
+        _atomic_write_private(agy_dir / ANTIGRAVITY_UNIFIED_TOKEN_NAME, raw, replace=force)
+        _atomic_write_private(agy_dir / ANTIGRAVITY_UNIFIED_SESSION_NAME, b"", replace=True)
+        if force:
+            (agy_dir / ANTIGRAVITY_TOKEN_NAME).unlink(missing_ok=True)
+    else:
+        _atomic_write_private(agy_dir / ANTIGRAVITY_TOKEN_NAME, raw, replace=force)
+        if force:
+            (agy_dir / ANTIGRAVITY_UNIFIED_TOKEN_NAME).unlink(missing_ok=True)
+            (agy_dir / ANTIGRAVITY_UNIFIED_SESSION_NAME).unlink(missing_ok=True)
     return "copied"
 
 

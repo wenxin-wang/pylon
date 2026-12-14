@@ -109,6 +109,7 @@ GitHub 的 installation access token 首次写英文全名，后文简称 App to
 
 | 术语 | 含义 |
 |---|---|
+| Google Antigravity CLI | Google 的终端 coding agent，Guix 包名为 `antigravity-cli`，命令为 `agy`，Paseo provider ID 为 `antigravity` |
 | Guix profile（profile） | 一组 Guix 软件包组成的环境，有独立的 generation 和回滚入口；提供软件和搜索路径，本身不启动服务，也不提供进程或权限隔离 |
 | generation（代际） | Guix 为 profile 或 Guix Home 保存的一次版本；当前选中的 generation 与运行进程实际使用的 generation 可以不同，切换时须分别核对；应用数据另行保留 |
 | Guix Home | 声明和部署一个用户的软件 profile、环境变量、配置文件和用户服务的 Guix 工具；可以独立部署，也可以嵌入 Guix System |

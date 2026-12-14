@@ -20,6 +20,7 @@
 
 (packages->manifest
  (list pylon
+       antigravity-cli
        claude-code
        codex
        opencode

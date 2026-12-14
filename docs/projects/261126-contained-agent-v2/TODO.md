@@ -12,8 +12,8 @@
 - `policy/box_policy.py`（#88）：解析并校验 `boxes/<name>.toml`（当前支持 `version = 1` 与 `github.repositories`）。
 - `policy/skills.py`（#82、#88、#94）：`pylon skills update` 串联来源批准、盒子策略校验与全局偏好/skills 同步。
 - `credentials/{app,broker,client}.py`（#89）：`pylon github-credentials serve/acquire`，宿主用 OpenSSL 签 JWT 换 App token，经每盒 Unix socket 提供；盒内领取后直接用原生 `gh` 和 Git。
-- `box/codex_auth.py`、`box/agent_auth.py`（#90、本轮）：建盒时默认从宿主按需复制 Codex / Claude Code / OpenCode 文件认证（`copy-host`），支持显式 `login`、`pylon box sync-auth` 同步及自动刷新盒内 Paseo provider/模型快照。
-- `box/{config,snapshot,rootfs,paseo,lifecycle}.py` + `env/guix/manifests/box-{host,guest}.scm`（#96、#97、本轮）：`pylon box` 单盒生命周期、持久 HOME 与 Podman 存储、`agent-policy` 快照、GitHub 凭据自动启停、盒内 Paseo daemon（路线 C）+ `refresh-paseo`、多 Agent（Claude Code 2.1.287 + Codex 0.177.3 + OpenCode 1.17.14）、`[paseo]` connected hosts 幂等登记、嵌套 Podman 与 GPU render nodes。
+- `box/codex_auth.py`、`box/agent_auth.py`、`box/secret_service.py`（#90、#102、本轮）：建盒时默认从宿主按需复制 Codex / Claude Code / OpenCode / Google Antigravity CLI 认证（`copy-host`，Antigravity 支持宿主私有文件与已解锁 Secret Service 导出到盒内文件存储），支持显式 `login`、`pylon box sync-auth` 同步及自动刷新盒内 Paseo provider/模型快照。
+- `box/{config,snapshot,rootfs,paseo,lifecycle}.py` + `env/guix/manifests/box-{host,guest}.scm`（#96、#97、#102、本轮）：`pylon box` 单盒生命周期、持久 HOME 与 Podman 存储、`agent-policy` 快照、GitHub 凭据自动启停、盒内 Paseo daemon（路线 C）+ `refresh-paseo`、多 Agent（Claude Code 2.1.287 + Codex 0.177.3 + OpenCode 1.17.14 + Google Antigravity CLI 1.5.30）、`[paseo]` connected hosts 幂等登记、嵌套 Podman 与 GPU render nodes。
 
 ## 约束
 
@@ -23,8 +23,8 @@
 ## 下一步：box 初版最小闭环
 
 1. **已完成：** 最小 `box-manager` 初版（#96）与盒内 Paseo daemon（路线 C）+ 嵌套 Podman + GPU render nodes（已通过隔离目录与临时主机 daemon 端到端实测）。
-2. **多 Agent 支持（Claude Code + OpenCode）与真实桌面/手机 Paseo 验证**
-   - **已完成：** 将 Claude Code（2.1.287）、OpenCode（1.17.14）补进 `src/guix/pylon/packages/llm.scm` 与 `box-guest.scm`，新增 `agent_auth.py`、`sync-auth` 与 `refresh-paseo`，并通过隔离盒子端到端验证三 agent 发现及 OpenCode 模型快照刷新。
+2. **多 Agent 支持（Claude Code + OpenCode + Google Antigravity CLI）与真实桌面/手机 Paseo 验证**
+   - **已完成：** 将 Claude Code（2.1.287）、OpenCode（1.17.14）与 Google Antigravity CLI（1.5.30）补进 `src/guix/pylon/packages/llm.scm` 与 `box-guest.scm`，新增 `agent_auth.py`、`secret_service.py`、`sync-auth` 与 `refresh-paseo`，并通过隔离盒子端到端验证四 agent 发现与快照刷新。
    - **待验证（需宿主接入）：** 接入正式主机 Paseo daemon（挂载 `$XDG_RUNTIME_DIR/pylon/boxes` 或起独立 v2 主机 daemon），验证桌面与手机 app 的 workspace、agent 状态与完成通知。
 3. **局域网网页预览转发与基本网络隔离**
    - 盒内服务按需发布，返回宿主电脑和同一局域网手机可直接打开的地址；停盒时释放监听。

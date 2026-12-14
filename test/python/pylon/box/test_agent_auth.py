@@ -1,15 +1,16 @@
-"""Unit tests for Claude Code / OpenCode auth initialization, sync_auth and refresh_paseo."""
+"""Unit tests for Claude Code, OpenCode and Antigravity auth, sync_auth and refresh_paseo."""
 
 import json
 import os
 from pathlib import Path
 import socket
 import stat
+import struct
 import tempfile
 import threading
 import unittest
 
-from pylon.box import BoxError, Layout, agent_auth, create_box, refresh_paseo, sync_auth
+from pylon.box import BoxError, Layout, agent_auth, create_box, refresh_paseo, secret_service, sync_auth
 from pylon.box.config import PASEO_SOCKET_NAME
 
 
@@ -157,6 +158,263 @@ class AgentAuthTest(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, "private"):
             agent_auth.initialize_opencode(self.box_home, "copy-host", host_home=self.host_home)
+
+    def test_antigravity_copies_unified_and_legacy_files_and_force_switches(self):
+        unified_src = self.host_home / ".gemini/antigravity-cli/antigravity-oauth-token-unified"
+        _write_file(
+            unified_src,
+            json.dumps({"auth_method": "oauth", "unified": True, "token": {"access_token": "u1"}}),
+            mode=0o600,
+        )
+        self.assertEqual(
+            agent_auth.initialize_antigravity(self.box_home, "copy-host", host_home=self.host_home),
+            "copied",
+        )
+        box_unified = self.box_home / ".gemini/antigravity-cli/antigravity-oauth-token-unified"
+        box_flag = self.box_home / ".gemini/antigravity-cli/antigravity-oauth-token-unified-session"
+        self.assertTrue(box_unified.is_file())
+        self.assertTrue(box_flag.is_file())
+        self.assertEqual(stat.S_IMODE(box_unified.stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(box_flag.stat().st_mode), 0o600)
+
+        # Retained without force.
+        _write_file(
+            unified_src,
+            json.dumps({"auth_method": "oauth", "unified": True, "token": {"access_token": "u2"}}),
+            mode=0o600,
+        )
+        self.assertEqual(
+            agent_auth.initialize_antigravity(self.box_home, "copy-host", host_home=self.host_home),
+            "retained",
+        )
+        self.assertEqual(
+            json.loads(box_unified.read_text(encoding="utf-8"))["token"]["access_token"], "u1"
+        )
+
+        # Switch host to legacy token and force-sync: removes stale unified files.
+        unified_src.unlink()
+        legacy_src = self.host_home / ".gemini/antigravity-cli/antigravity-oauth-token"
+        _write_file(
+            legacy_src,
+            json.dumps({"auth_method": "oauth", "token": {"access_token": "l1"}}),
+            mode=0o600,
+        )
+        self.assertEqual(
+            agent_auth.initialize_antigravity(
+                self.box_home, "copy-host", host_home=self.host_home, force=True
+            ),
+            "copied",
+        )
+        box_legacy = self.box_home / ".gemini/antigravity-cli/antigravity-oauth-token"
+        self.assertTrue(box_legacy.is_file())
+        self.assertFalse(box_unified.exists())
+        self.assertFalse(box_flag.exists())
+        self.assertEqual(
+            json.loads(box_legacy.read_text(encoding="utf-8"))["token"]["access_token"], "l1"
+        )
+
+    def test_antigravity_rejects_world_readable_token_file(self):
+        _write_file(
+            self.host_home / ".gemini/antigravity-cli/antigravity-oauth-token-unified",
+            json.dumps({"unified": True}),
+            mode=0o644,
+        )
+        with self.assertRaisesRegex(ValueError, "private"):
+            agent_auth.initialize_antigravity(self.box_home, "copy-host", host_home=self.host_home)
+
+    def test_antigravity_keyring_fallback_and_locked_handling(self):
+        queries = []
+
+        def fake_keyring(attrs):
+            queries.append(dict(attrs))
+            if attrs == {"service": "gemini", "username": "antigravity-unified"}:
+                return json.dumps({"auth_method": "oauth", "unified": True}).encode("utf-8")
+            return None
+
+        self.assertEqual(
+            agent_auth.initialize_antigravity(
+                self.box_home,
+                "copy-host",
+                host_home=self.host_home,
+                keyring_reader=fake_keyring,
+            ),
+            "copied",
+        )
+        self.assertEqual(queries, [{"service": "gemini", "username": "antigravity-unified"}])
+        self.assertTrue(
+            (self.box_home / ".gemini/antigravity-cli/antigravity-oauth-token-unified").is_file()
+        )
+        self.assertTrue(
+            (self.box_home / ".gemini/antigravity-cli/antigravity-oauth-token-unified-session").is_file()
+        )
+
+        # Locked keyring fails explicitly when allow_missing=False, degrades to absent when True.
+        def locked_keyring(_attrs):
+            raise secret_service.SecretServiceLockedError("keyring is locked")
+
+        box2 = self.root / "box-locked"
+        box2.mkdir(mode=0o700)
+        self.assertEqual(
+            agent_auth.initialize_antigravity(
+                box2,
+                "copy-host",
+                host_home=self.host_home,
+                allow_missing=True,
+                keyring_reader=locked_keyring,
+            ),
+            "absent",
+        )
+        with self.assertRaisesRegex(ValueError, "locked"):
+            agent_auth.initialize_antigravity(
+                box2,
+                "copy-host",
+                host_home=self.host_home,
+                allow_missing=False,
+                keyring_reader=locked_keyring,
+            )
+
+    def test_secret_service_dbus_wire_protocol_roundtrip(self):
+        bus_path = self.root / "fake-dbus.sock"
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(str(bus_path))
+        srv.listen(4)
+        srv.settimeout(2.0)
+
+        mode = {"locked": False, "closed": False}
+
+        def send_reply(conn, reply_serial, body_sig, write_body):
+            body = secret_service._DBusWriter()
+            if write_body:
+                write_body(body)
+            hdr = secret_service._DBusWriter()
+            hdr.u8(ord("l"))
+            hdr.u8(2)  # METHOD_RETURN
+            hdr.u8(0)
+            hdr.u8(1)
+            hdr.u32(len(body.buf))
+            hdr.u32(reply_serial + 100)
+            fields = [(5, "u", reply_serial)]
+            if body_sig:
+                fields.append((8, "g", body_sig))
+
+            def write_fields(w):
+                for code, fsig, val in fields:
+                    w.align(8)
+                    w.u8(code)
+                    if fsig == "u":
+                        w.variant("u", lambda x, v=val: x.u32(v))
+                    else:
+                        w.variant("g", lambda x, v=val: x.signature(v))
+
+            hdr.array(8, write_fields)
+            hdr.align(8)
+            conn.sendall(bytes(hdr.buf) + bytes(body.buf))
+
+        def read_exact(conn, count):
+            buf = bytearray()
+            while len(buf) < count:
+                chunk = conn.recv(count - len(buf))
+                if not chunk:
+                    return None
+                buf.extend(chunk)
+            return bytes(buf)
+
+        def serve_dbus():
+            for _ in range(2):
+                try:
+                    conn, _ = srv.accept()
+                except OSError:
+                    break
+                with conn:
+                    conn.settimeout(2.0)
+                    # Read "\0AUTH EXTERNAL ...\r\n"
+                    line = bytearray()
+                    while not line.endswith(b"\r\n"):
+                        c = conn.recv(1)
+                        if not c:
+                            return
+                        line.extend(c)
+                    conn.sendall(b"OK 12345678\r\n")
+                    line = bytearray()
+                    while not line.endswith(b"\r\n"):
+                        c = conn.recv(1)
+                        if not c:
+                            return
+                        line.extend(c)
+                    while True:
+                        fixed = read_exact(conn, 16)
+                        if fixed is None:
+                            break
+                        _, _, _, _, body_len, serial, fields_len = struct.unpack("<BBBBIII", fixed)
+                        fpad = secret_service._pad(16 + fields_len, 8)
+                        fbytes = read_exact(conn, fields_len + fpad)
+                        _bbytes = read_exact(conn, body_len)
+                        reader = secret_service._DBusReader(fbytes)
+                        member = None
+                        while reader.pos < fields_len:
+                            reader.align(8)
+                            code = reader.u8()
+                            vsig = reader.signature()
+                            val = reader.string() if vsig in ("s", "o") else (
+                                reader.signature() if vsig == "g" else reader.u32()
+                            )
+                            if code == 3:
+                                member = val
+                        if member == "Hello":
+                            send_reply(conn, serial, "s", lambda w: w.string(":1.99"))
+                        elif member == "OpenSession":
+                            send_reply(
+                                conn, serial, "vo",
+                                lambda w: (w.variant("s", lambda x: x.string("")), w.objpath("/s/1")),
+                            )
+                        elif member == "SearchItems":
+                            if mode["locked"]:
+                                send_reply(
+                                    conn, serial, "aoao",
+                                    lambda w: (
+                                        w.array(4, lambda _a: None),
+                                        w.array(4, lambda a: a.objpath("/item/locked")),
+                                    ),
+                                )
+                            else:
+                                send_reply(
+                                    conn, serial, "aoao",
+                                    lambda w: (
+                                        w.array(4, lambda a: a.objpath("/item/1")),
+                                        w.array(4, lambda _a: None),
+                                    ),
+                                )
+                        elif member == "GetSecret":
+                            payload = b'{"unified":true,"token":{"access_token":"tok-dbus"}}'
+                            def write_secret(w):
+                                w.align(8)
+                                w.objpath("/s/1")
+                                w.array(1, lambda _a: None)
+                                w.array(1, lambda a: a.buf.extend(payload))
+                                w.string("text/plain")
+                            send_reply(conn, serial, "(oayays)", write_secret)
+                        elif member == "Close":
+                            mode["closed"] = True
+                            send_reply(conn, serial, "", None)
+
+        thread = threading.Thread(target=serve_dbus, daemon=True)
+        thread.start()
+        try:
+            addr = f"unix:path={bus_path},guid=deadbeef"
+            got = secret_service.lookup_secret(
+                {"service": "gemini", "username": "antigravity-unified"}, address=addr
+            )
+            self.assertEqual(got, b'{"unified":true,"token":{"access_token":"tok-dbus"}}')
+            self.assertTrue(mode["closed"])
+
+            mode["locked"] = True
+            with self.assertRaises(secret_service.SecretServiceLockedError):
+                secret_service.lookup_secret(
+                    {"service": "gemini", "username": "antigravity-unified"}, address=addr
+                )
+        finally:
+            srv.close()
+            thread.join(timeout=2)
 
     def test_sync_auth_and_refresh_paseo_with_fake_daemon(self):
         layout = Layout(
@@ -367,6 +625,34 @@ elif sys.argv[1] == "provider":
             self.assertTrue(any(
                 isinstance(m.get("message"), dict)
                 and m["message"].get("type") == "refresh_providers_snapshot_request"
+                for m in ws_requests
+            ))
+
+            # 2b) Updating antigravity also uses non-disruptive WS refresh without restart.
+            _write_file(
+                self.host_home / ".gemini/antigravity-cli/antigravity-oauth-token-unified",
+                json.dumps({"auth_method": "oauth", "unified": True, "token": {"access_token": "agy-1"}}),
+                mode=0o600,
+            )
+            paseo_log.write_text("", encoding="utf-8")
+            ws_requests.clear()
+            synced_agy = sync_auth(
+                layout,
+                "dev-multi",
+                agents=("antigravity",),
+                force=True,
+                host_home=self.host_home,
+                podman_bin=fake_podman,
+                paseo_bin=fake_paseo,
+            )
+            self.assertEqual(synced_agy["agents"], {"antigravity": "copied"})
+            self.assertEqual(synced_agy["paseo_refresh_mode"], "soft")
+            calls = paseo_log.read_text(encoding="utf-8").splitlines()
+            self.assertFalse(any(line.startswith("restart ") for line in calls))
+            self.assertTrue(any(
+                isinstance(m.get("message"), dict)
+                and m["message"].get("type") == "refresh_providers_snapshot_request"
+                and m["message"].get("providers") == ["antigravity"]
                 for m in ws_requests
             ))
 
