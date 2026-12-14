@@ -393,12 +393,14 @@ class IntegrationTest(RSAFixture):
         directory = self.root / "gh"
         self.assertEqual(directory.stat().st_mode & 0o777, 0o700)
         self.assertEqual((directory / "hosts.yml").stat().st_mode & 0o777, 0o600)
+        self.assertEqual((directory / "config.yml").stat().st_mode & 0o777, 0o600)
+        self.assertEqual((directory / "config.yml").read_text(), 'version: "1"\n')
         setup = subprocess.run([native_gh(), "auth", "setup-git", "--hostname", "github.com"],
-            env=self.client_environment(), capture_output=True, text=True, timeout=15)
+            cwd=self.root, env=self.client_environment(), capture_output=True, text=True, timeout=15)
         self.assertEqual(setup.returncode, 0, setup.stderr)
         result = subprocess.run(["git", "credential", "fill"],
             input="protocol=https\nhost=github.com\npath=fixture-owner/one.git\n\n",
-            env=self.client_environment(), capture_output=True, text=True, timeout=15)
+            cwd=self.root, env=self.client_environment(), capture_output=True, text=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("password=" + first.stdout.strip(), result.stdout)
         self.assertEqual(len(self.calls), 2)
@@ -522,6 +524,43 @@ class IntegrationTest(RSAFixture):
         directory.symlink_to(self.root, target_is_directory=True)
         self.assertEqual(self.acquire().returncode, 1)
         self.assertFalse(self.calls)
+
+    def test_migrated_managed_hosts_is_replaced_while_multi_host_and_nested_markers_are_rejected(self):
+        directory = self.root / "gh"
+        directory.mkdir(mode=0o700)
+        config = directory / "config.yml"
+        config.write_text('version: "1"\ngit_protocol: https\n')
+        config.chmod(0o600)
+        hosts = directory / "hosts.yml"
+        # Exact YAML flow shape written by gh >= 2.40 multi-account migration.
+        hosts.write_text(
+            '{"github.com": {"oauth_token": "old-tok", "pylon_managed": "1", '
+            "user: 'wwx-boxer[bot]', users: {'wwx-boxer[bot]': {oauth_token: old-tok}}}}\n"
+        )
+        hosts.chmod(0o600)
+        result = self.acquire()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        replaced = json.loads(hosts.read_text())
+        self.assertEqual(set(replaced), {"github.com"})
+        self.assertEqual(replaced["github.com"]["pylon_managed"], "1")
+        self.assertEqual(config.read_text(), 'version: "1"\ngit_protocol: https\n')
+
+        rejected_cases = [
+            '{"github.com": {"pylon_managed": "1", user: \'bot\'}, "ghe.example": {oauth_token: tok}}\n',
+            '{"github.com": {user: \'bot\', users: {\'bot\': {"pylon_managed": "1", oauth_token: tok}}}}\n',
+            '{"github.com": {"oauth_token": "tok, \\"pylon_managed\\": \\"1\\"", user: \'bot\'}}\n',
+        ]
+        calls_before = len(self.calls)
+        for payload in rejected_cases:
+            with self.subTest(payload=payload):
+                hosts.write_text(payload)
+                hosts.chmod(0o600)
+                before = hosts.read_bytes()
+                res = self.acquire()
+                self.assertEqual(res.returncode, 1)
+                self.assertIn("unmanaged_gh_login", res.stderr)
+                self.assertEqual(hosts.read_bytes(), before)
+        self.assertEqual(len(self.calls), calls_before)
 
     def test_socket_replacement_and_self_reported_identity_are_rejected(self):
         with self.assertRaises(OSError):
