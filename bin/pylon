@@ -118,6 +118,7 @@ def box_command(args):
                 started = box.start_box(layout, args.name, host_profile=host_profile)
                 print(
                     f"started box {started['name']} (network={started['network']}, "
+                    f"isolated={started['network_isolated']}, "
                     f"paseo={started['paseo']}, nested_podman={started['nested_podman']}, "
                     f"gpu={len(started['gpu_devices'])}, github_credentials={started['github_credentials']})"
                 )
@@ -134,6 +135,7 @@ def box_command(args):
             )
             print(
                 f"started box {started['name']} (network={started['network']}, "
+                f"isolated={started['network_isolated']}, "
                 f"paseo={started['paseo']}, nested_podman={started['nested_podman']}, "
                 f"gpu={len(started['gpu_devices'])}, github_credentials={started['github_credentials']})"
             )
@@ -182,6 +184,7 @@ def box_command(args):
             print(f"opencode_auth: {item['opencode_auth']}")
             print(f"antigravity_auth: {item['antigravity_auth']}")
             print(f"paseo: {'ready (' + item['paseo_socket'] + ')' if item['paseo_ready'] else 'stopped'}")
+            print(f"network_isolation: {item['network_isolation']}")
             print(f"github_credentials: {'running' if item['github_credentials_running'] else 'stopped'}")
             for repo in item["repositories"]:
                 print(f"repo: {repo['target']} <- {repo['source']} ({repo['kind']})")
@@ -231,6 +234,13 @@ def box_command(args):
                 if isinstance(p, dict)
             )
             print(f"refreshed Paseo for {refreshed['name']} ({refreshed['mode']}; {providers or 'ready'})")
+        elif args.action == "apply-network":
+            applied = box.apply_network(layout, args.name, host_profile=host_profile)
+            allowed = ", ".join(applied["allow_egress"]) if applied["allow_egress"] else "none"
+            print(
+                f"applied nftables isolation for {applied['name']} "
+                f"(table={applied['table']}, allow_egress={allowed})"
+            )
     except (BoxError, OSError, ValueError) as error:
         print(f"box {args.action} failed: {error}", file=sys.stderr)
         return 1
@@ -346,6 +356,12 @@ def main():
     b_refresh.add_argument("--force", action="store_true",
                            help="restart Paseo even if agents are currently running (interrupts active turns)")
     b_refresh.add_argument("--timeout", type=float, default=30.0)
+
+    b_apply_net = box_actions.add_parser(
+        "apply-network",
+        help="apply or refresh nftables egress isolation rules for a running box",
+    )
+    b_apply_net.add_argument("name")
 
     args = parser.parse_args()
     return args.run(args)

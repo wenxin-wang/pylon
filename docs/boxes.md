@@ -39,10 +39,16 @@
 `pylon box`（实现位于 `src/python/pylon/box/`，宿/盒双 profile 见
 `env/guix/manifests/box-host.scm` 与 `env/guix/manifests/box-guest.scm`）提供单盒生命周期管理：
 `create`、`start`、`enter`、`rebuild`、`stop`、`list`、`status`、`add-repo`、`sync-auth`、
-`refresh-paseo`。
+`refresh-paseo`、`apply-network`。
 启动时默认挂载每盒持久 HOME 与 Podman 存储、共享只读 `agent-policy` 快照、`/dev/fuse` 与
 `/dev/net/tun`（嵌套 Podman）及 `/dev/dri/renderD*`（GPU render nodes），并在盒内拉起监听
-`unix:///run/box/paseo.sock` 的 Paseo daemon。宿主可选在 `~/.config/pylon/host.toml` 中配置
+`unix:///run/box/paseo.sock` 的 Paseo daemon。启用网络（默认 `pasta`）的盒子在启动后由宿主通过
+`nsenter` 与 `nft` 在盒内 netns 写入 `table inet pylon_box_egress` 规则（失败则回滚停盒）：
+放行本盒回环、已建立连接的回包、pasta DNS（`169.254.1.1:53`）、IPv6 邻居发现、公网以及
+`~/.config/pylon/host.toml` 中 `[network].allow_egress` 显式列出的 `<ip>:<port>[/tcp|/udp]`
+端点；其余宿主映射地址（`169.254.1.2`）、私网/链路本地/特殊网段与本机同链路的全局前缀均被拒绝
+（TCP 返回 `tcp reset`）。修改 `[network].allow_egress` 后可通过 `pylon box apply-network <name>`
+热更新运行中盒子的规则而不中断会话。宿主还可在 `~/.config/pylon/host.toml` 中配置
 `[github_app]`（自动启停每盒凭据服务）与 `[paseo]`（通过 `paseo host add` 幂等登记 connected
 hosts）。
 

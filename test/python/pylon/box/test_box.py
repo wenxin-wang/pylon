@@ -66,7 +66,7 @@ def _make_fake_guest_profile(path):
 def _make_fake_podman(path, state_file, log_file):
     script = textwrap.dedent(f"""\
         #!/usr/bin/env python3
-        import json, sys
+        import json, os, sys
         from pathlib import Path
 
         state_path = Path({str(state_file)!r})
@@ -86,12 +86,23 @@ def _make_fake_podman(path, state_file, log_file):
             name = rest[-1]
             if name not in state:
                 sys.exit(1)
-            print(state[name])
+            fmt = rest[rest.index("--format") + 1] if "--format" in rest else ""
+            entry = state[name]
+            if isinstance(entry, str):
+                entry = {{"status": entry, "pid": os.getpid(), "network": "pasta"}}
+            if "{{{{.State.Pid}}}}" in fmt:
+                print(f"{{entry['pid']}}\\t{{entry['network']}}")
+            else:
+                print(entry["status"])
             sys.exit(0)
         elif rest and rest[0] == "run":
             idx = rest.index("--name") + 1
             name = rest[idx]
-            state[name] = "running"
+            net = "pasta"
+            for arg in rest:
+                if arg.startswith("--network="):
+                    net = arg.split("=", 1)[1]
+            state[name] = {{"status": "running", "pid": os.getppid(), "network": net}}
             state_path.write_text(json.dumps(state))
             print("fake-container-id")
             sys.exit(0)
@@ -113,6 +124,16 @@ def _make_fake_podman(path, state_file, log_file):
     path.write_text(script, encoding="utf-8")
     path.chmod(0o755)
     return path
+
+
+def _make_fake_network_tools(base_dir):
+    nft = base_dir / "fake-nft"
+    nft.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    nft.chmod(0o755)
+    nsenter = base_dir / "fake-nsenter"
+    nsenter.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    nsenter.chmod(0o755)
+    return nft, nsenter
 
 
 def _make_fake_pylon_creds(path):
@@ -164,6 +185,7 @@ class BoxManagerTest(unittest.TestCase):
         self.fake_podman = _make_fake_podman(
             self.tmp / "fake-podman", self.podman_state, self.podman_log
         )
+        self.fake_nft, self.fake_nsenter = _make_fake_network_tools(self.tmp)
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -328,8 +350,10 @@ class BoxManagerTest(unittest.TestCase):
         started = box.start_box(
             self.layout, "system-dev", podman_bin=self.fake_podman,
             github_credentials=False, paseo=False, nested_podman=False, gpu=False,
+            nft_bin=self.fake_nft, nsenter_bin=self.fake_nsenter,
         )
         self.assertEqual(started["network"], "pasta")
+        self.assertTrue(started["network_isolated"])
         self.assertFalse(started["github_credentials"])
         self.assertFalse(started["paseo"])
         self.assertFalse(started["nested_podman"])
@@ -394,6 +418,13 @@ class BoxManagerTest(unittest.TestCase):
         fake_openssl.parent.mkdir(parents=True)
         fake_openssl.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         fake_openssl.chmod(0o755)
+        fake_nsenter = self.tmp / "host-profile/bin/nsenter"
+        fake_nsenter.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        fake_nsenter.chmod(0o755)
+        fake_nft = self.tmp / "host-profile/sbin/nft"
+        fake_nft.parent.mkdir(parents=True)
+        fake_nft.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        fake_nft.chmod(0o755)
 
         self.layout.host_config.parent.mkdir(parents=True)
         self.layout.host_config.write_text(
@@ -491,6 +522,8 @@ class BoxManagerTest(unittest.TestCase):
                 nested_podman=True,
                 gpu=True,
                 podman_bin=self.fake_podman,
+                nft_bin=self.fake_nft,
+                nsenter_bin=self.fake_nsenter,
             )
 
         self.assertTrue(started["paseo"])

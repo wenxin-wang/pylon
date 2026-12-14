@@ -9,7 +9,14 @@ import subprocess
 import sys
 import time
 
-from pylon.box import agent_auth, codex_auth, paseo as box_paseo, rootfs as box_rootfs, snapshot as box_snapshot
+from pylon.box import (
+    agent_auth,
+    codex_auth,
+    network as box_network,
+    paseo as box_paseo,
+    rootfs as box_rootfs,
+    snapshot as box_snapshot,
+)
 from pylon.box.config import (
     BOX_HELPERS_MOUNT,
     BOX_RUN_MOUNT,
@@ -387,6 +394,8 @@ def start_box(
     podman_bin=None,
     pylon_bin=None,
     paseo_bin=None,
+    nft_bin=None,
+    nsenter_bin=None,
 ):
     validate_box_name(name)
     with box_lock(layout, name):
@@ -415,6 +424,11 @@ def start_box(
             newgidmap_bin = resolve_tool("newgidmap", guest_profile)
             setcap_bin = resolve_tool("setcap", guest_profile, subdirs=("bin", "sbin"))
             fuse_overlayfs_bin = resolve_tool("fuse-overlayfs", guest_profile)
+        resolved_nft = resolved_nsenter = None
+        if network:
+            resolved_nft, resolved_nsenter = box_network.resolve_network_tools(
+                layout, host_profile=host_profile, nft_bin=nft_bin, nsenter_bin=nsenter_bin
+            )
 
         home = layout.box_home(name)
         (home / ".local/share/containers/storage").mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -572,6 +586,19 @@ def start_box(
                 raise BoxError(f"podman run failed: {result.stderr.strip()}")
             container_started = True
 
+            network_result = None
+            if network:
+                allow_egress = host_cfg.network.allow_egress if host_cfg.network is not None else ()
+                network_result = box_network.apply_box_egress_rules(
+                    layout,
+                    name,
+                    allow_egress=allow_egress,
+                    podman_bin=podman_bin,
+                    host_profile=host_profile,
+                    nft_bin=resolved_nft,
+                    nsenter_bin=resolved_nsenter,
+                )
+
             paseo_registered = None
             if paseo:
                 box_paseo.wait_for_paseo_socket(
@@ -588,6 +615,8 @@ def start_box(
                 "name": name,
                 "container": container_name(name),
                 "network": "pasta" if network else "none",
+                "network_isolated": network_result is not None,
+                "allow_egress": network_result["allow_egress"] if network_result is not None else [],
                 "github_credentials": cred_dir is not None,
                 "paseo": paseo,
                 "paseo_socket": str(paseo_sock) if paseo else None,
@@ -645,6 +674,8 @@ def rebuild_box(
     podman_bin=None,
     pylon_bin=None,
     paseo_bin=None,
+    nft_bin=None,
+    nsenter_bin=None,
 ):
     validate_box_name(name)
     if box_profile is not None:
@@ -666,6 +697,8 @@ def rebuild_box(
         podman_bin=podman_bin,
         pylon_bin=pylon_bin,
         paseo_bin=paseo_bin,
+        nft_bin=nft_bin,
+        nsenter_bin=nsenter_bin,
     )
 
 
@@ -708,7 +741,45 @@ def enter_box(
     return result.returncode
 
 
-def box_status(layout, name, *, host_profile=None, podman_bin=None):
+def apply_network(
+    layout,
+    name,
+    *,
+    host_profile=None,
+    podman_bin=None,
+    nft_bin=None,
+    nsenter_bin=None,
+):
+    """Apply or refresh nftables egress isolation rules on a running box."""
+    validate_box_name(name)
+    with box_lock(layout, name):
+        load_meta(layout, name)
+        state = container_state(layout, name, podman_bin=podman_bin, host_profile=host_profile)
+        if state != "running":
+            raise BoxError(f"box {name!r} is not running; start it before applying network rules")
+        host_cfg = read_host_config(layout.host_config, layout.owner_home)
+        allow_egress = host_cfg.network.allow_egress if host_cfg.network is not None else ()
+        applied = box_network.apply_box_egress_rules(
+            layout,
+            name,
+            allow_egress=allow_egress,
+            podman_bin=podman_bin,
+            host_profile=host_profile,
+            nft_bin=nft_bin,
+            nsenter_bin=nsenter_bin,
+        )
+        return {"name": name, **applied}
+
+
+def box_status(
+    layout,
+    name,
+    *,
+    host_profile=None,
+    podman_bin=None,
+    nft_bin=None,
+    nsenter_bin=None,
+):
     validate_box_name(name)
     metadata = load_meta(layout, name)
     try:
@@ -723,6 +794,18 @@ def box_status(layout, name, *, host_profile=None, podman_bin=None):
         except ValueError:
             cred_running = False
     paseo_sock = layout.box_runtime(name) / "run" / PASEO_SOCKET_NAME
+    net_isolation = (
+        box_network.check_box_egress_rules(
+            layout,
+            name,
+            podman_bin=podman_bin,
+            host_profile=host_profile,
+            nft_bin=nft_bin,
+            nsenter_bin=nsenter_bin,
+        )
+        if state == "running"
+        else "stopped"
+    )
     return {
         "name": name,
         "state": state,
@@ -734,6 +817,7 @@ def box_status(layout, name, *, host_profile=None, podman_bin=None):
         "github_credentials_running": cred_running,
         "paseo_ready": state == "running" and paseo_sock.exists(),
         "paseo_socket": str(paseo_sock),
+        "network_isolation": net_isolation,
         "repositories": metadata.get("repositories", []),
     }
 

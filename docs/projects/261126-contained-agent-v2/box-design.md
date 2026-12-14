@@ -119,9 +119,14 @@ KVM 仍按“设备”一节暂缓。长期盒子的升级和自动启动流程�
   设 nftables，规则生效后主机端口连不上、公网和 relay 照通，盒子里的 agent 改不了规则。
   所以留在 pasta。
 
-还没测：内网网段的规则（测试目标本来就不响应，规则写法和 `169.254.1.2` 那条一样）；
-嵌套容器经盒子里的 pasta 出网是否同样受这些规则约束（按理是）。正式实现对 TCP 用
-`reject with tcp reset`，让程序立刻失败，而不是等超时。
+正式实现在 `pylon.box.network`：盒子启动时由宿主通过 `nsenter` + `nft` 在盒内 netns 原子写入
+`table inet pylon_box_egress`（覆盖 `output` 与 `forward` 链），放行 `lo`、`ct state established,related`、
+pasta DNS（`169.254.1.1:53`）、IPv6 邻居发现与 `~/.config/pylon/host.toml` `[network].allow_egress`
+显式列出的 `<ip>:<port>[/tcp|/udp]` 端点；对私网、链路本地（含 `169.254.1.2`）、`::ffff:0:0/96`
+及同链路全局前缀的 TCP 返回 `reject with tcp reset`（非 TCP 返回 `admin-prohibited`），
+失败回滚停盒，运行中可通过 `pylon box apply-network <name>` 热更新。
+已实测：盒内与嵌套 Podman 容器经 pasta 出网均受同一规则约束，私网与宿主端口立刻收到 `ECONNREFUSED`，
+公网与白名单端点正常，盒内普通用户无法修改规则。
 
 ## 文件怎么进盒子
 
