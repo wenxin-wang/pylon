@@ -212,6 +212,7 @@ def create_box(
     codex_config=None,
     claude_auth_mode=None,
     opencode_auth_mode=None,
+    antigravity_auth_mode=None,
     box_profile=None,
     host_profile=None,
     host_home=None,
@@ -229,6 +230,12 @@ def create_box(
     opencode_mode = opencode_auth_mode if opencode_auth_mode is not None else "copy-host"
     if opencode_mode not in agent_auth.MODES:
         raise BoxError(f"invalid opencode auth mode {opencode_mode!r}; expected one of {agent_auth.MODES}")
+
+    antigravity_mode = antigravity_auth_mode if antigravity_auth_mode is not None else "copy-host"
+    if antigravity_mode not in agent_auth.MODES:
+        raise BoxError(
+            f"invalid antigravity auth mode {antigravity_mode!r}; expected one of {agent_auth.MODES}"
+        )
 
     seed = validate_codex_seed(codex_config)
     parsed_repos = []
@@ -260,8 +267,8 @@ def create_box(
         home.mkdir(mode=0o700)
         layout.box_podman_dir(name).mkdir(mode=0o700)
         for rel in (".codex", ".claude", ".agents/skills", ".claude/skills",
-                    ".config/opencode", ".local/share/opencode", ".local/state/agents",
-                    ".local/bin", ".local/share/containers/storage", ".paseo"):
+                    ".config/opencode", ".local/share/opencode", ".gemini/antigravity-cli",
+                    ".local/state/agents", ".local/bin", ".local/share/containers/storage", ".paseo"):
             (home / rel).mkdir(mode=0o700, parents=True, exist_ok=True)
 
         box_paseo.ensure_paseo_config(home)
@@ -291,6 +298,16 @@ def create_box(
         except (OSError, ValueError) as error:
             raise BoxError(f"OpenCode auth initialization failed: {error}") from None
 
+        try:
+            antigravity_result = agent_auth.initialize_antigravity(
+                home,
+                antigravity_mode,
+                host_home=host_home,
+                allow_missing=(antigravity_auth_mode is None),
+            )
+        except (OSError, ValueError) as error:
+            raise BoxError(f"Antigravity auth initialization failed: {error}") from None
+
         managed_links = []
         snapshot = box_snapshot.sync_agent_policy_snapshot(layout)
         if snapshot is not None:
@@ -318,6 +335,8 @@ def create_box(
             "claude_auth_result": claude_result,
             "opencode_auth": opencode_mode,
             "opencode_auth_result": opencode_result,
+            "antigravity_auth": antigravity_mode,
+            "antigravity_auth_result": antigravity_result,
             "repositories": repo_records,
             "managed_policy_links": managed_links,
         }
@@ -711,6 +730,7 @@ def box_status(layout, name, *, host_profile=None, podman_bin=None):
         "codex_auth": metadata.get("codex_auth"),
         "claude_auth": metadata.get("claude_auth"),
         "opencode_auth": metadata.get("opencode_auth"),
+        "antigravity_auth": metadata.get("antigravity_auth"),
         "github_credentials_running": cred_running,
         "paseo_ready": state == "running" and paseo_sock.exists(),
         "paseo_socket": str(paseo_sock),
@@ -809,6 +829,10 @@ def sync_auth(
                     )
                 elif agent == "opencode":
                     results["opencode"] = agent_auth.initialize_opencode(
+                        home, "copy-host", host_home=host_home, force=force, allow_missing=allow_missing,
+                    )
+                elif agent == "antigravity":
+                    results["antigravity"] = agent_auth.initialize_antigravity(
                         home, "copy-host", host_home=host_home, force=force, allow_missing=allow_missing,
                     )
             except (OSError, ValueError) as error:

@@ -15,7 +15,49 @@
   #:use-module (nonguix build-system chromium-binary)
   #:use-module ((nonguix licenses) #:prefix nonguix-license:)
   #:use-module (pylon packages chromium-binary)
-  #:export (claude-code codex opencode paseo))
+  #:export (antigravity-cli claude-code codex opencode paseo))
+
+(define-public antigravity-cli
+  (package
+    (name "antigravity-cli")
+    (version "1.5.30")
+    (source
+     (origin
+       (method url-fetch)
+       (uri (string-append
+             "https://storage.googleapis.com/antigravity-public/antigravity-cli/"
+             version "-6546581994995712/linux-x64/cli_linux_x64.tar.gz"))
+       (sha256
+        (base32 "0q300gdmlacc6jjrp4gn071n3y77rhwww6x789mwp4hlqzrllvvi"))))
+    (build-system copy-build-system)
+    (supported-systems '("x86_64-linux"))
+    (arguments
+     (list
+      #:strip-binaries? #f
+      ;; Guix checks ld-linux in DT_NEEDED against RUNPATH.  Use the
+      ;; patched glibc loader itself to check all dependencies instead.
+      #:validate-runpath? #f
+      #:install-plan #~'(("antigravity" "bin/agy"))
+      #:phases
+      #~(modify-phases %standard-phases
+          ;; The archive contains a single executable, with no source directory.
+          (delete 'install-license-files)
+          (add-after 'install 'patch-and-wrap
+            (lambda* (#:key inputs #:allow-other-keys)
+              (let ((agy (string-append #$output "/bin/agy"))
+                    (ld (search-input-file inputs "/lib/ld-linux-x86-64.so.2")))
+                (invoke "patchelf" "--set-interpreter" ld agy)
+                (invoke ld "--list" agy)
+                (wrap-program agy
+                  '("AGY_CLI_DISABLE_AUTO_UPDATE" = ("true")))))))))
+    (native-inputs (list patchelf))
+    (inputs (list bash-minimal glibc))
+    (home-page "https://antigravity.google/")
+    (synopsis "Google Antigravity coding agent for the terminal")
+    (description
+     "The agy command runs Google Antigravity interactively or as an Agent
+Client Protocol server.  This package disables the built-in updater.")
+    (license (nonguix-license:nonfree "https://antigravity.google/terms/"))))
 
 ;; Both archives are static musl executables.  Their versions and hashes belong
 ;; here together: Codex discovers the Code Mode host beside its own executable.

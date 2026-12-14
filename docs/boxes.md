@@ -52,11 +52,11 @@ hosts）。
 凭据实现位于 `src/python/pylon/credentials/`，从 skills 维护的已接受来源读取授权，并复用盒子策略
 字段检查；不自行批准或推进来源。
 
-Codex 认证初始化使用 `pylon.box.codex_auth`；Claude Code 与 OpenCode 认证初始化和显式同步使用
+Codex 认证初始化使用 `pylon.box.codex_auth`；Claude Code、OpenCode 与 Google Antigravity CLI 认证初始化和显式同步使用
 `pylon.box.agent_auth`。建盒时默认按需从宿主复制认证（Claude Code 仅提取认证与模型配置，不复制宿主
-`hooks`；OpenCode 复制 `auth.json` 与 `opencode.json`），也可通过 `--codex-auth` / `--claude-auth` /
-`--opencode-auth` 显式选择 `login` 在盒内独立登录；已有认证保留。宿主更新认证后可通过 `pylon box sync-auth <name> --force` 同步进盒子并自动刷新运行中盒子的
-provider/模型快照：仅更新 Claude/Codex 时通过 Paseo WebSocket 发送无损 `refresh_providers_snapshot_request`
+`hooks`；OpenCode 复制 `auth.json` 与 `opencode.json`；Google Antigravity CLI 从宿主私有 OAuth 文件或已解锁的桌面 Secret Service keyring 导出并写入盒内 `~/.gemini/antigravity-cli/` 文件存储），也可通过 `--codex-auth` / `--claude-auth` /
+`--opencode-auth` / `--antigravity-auth` 显式选择 `login` 在盒内独立登录；已有认证保留。宿主更新认证后可通过 `pylon box sync-auth <name> --force` 同步进盒子并自动刷新运行中盒子的
+provider/模型快照：仅更新 Claude/Codex/Antigravity 时通过 Paseo WebSocket 发送无损 `refresh_providers_snapshot_request`
 （不重启 daemon，不中断运行中的会话）；更新 OpenCode 时仅在盒内无运行中 agent 时自动执行 `paseo restart`
 以重载 `opencode.json`，若检测到运行中 agent 则降级为无损刷新并提示空闲后执行
 `pylon box refresh-paseo <name>`（盒内直接登录后也可手动执行，`--soft` 仅无损刷新，`--force` 强制重启）。
@@ -74,8 +74,8 @@ provider/模型快照：仅更新 Claude/Codex 时通过 Paseo WebSocket 发送�
   重建与删除分别处理，清理不得删除共享路径原件、其他盒子或仍在使用的数据与 GC root。
   应用数据与秘密不能写入公开 store。
 - **秘密。** App 私钥与公开贡献 PAT 留在宿主，SSH key 由每盒专用 agent 提供签名。
-  Codex、Claude Code 与 OpenCode 在首次初始化时默认按需复制宿主文件认证（本盒与宿主使用相同模型账号和额度；
-  Claude Code 仅提取认证与模型设置，不复制宿主 `hooks`）；选择 `login` 时在盒内单独提供认证。
+  Codex、Claude Code、OpenCode 与 Google Antigravity CLI 在首次初始化时默认按需复制宿主认证（本盒与宿主使用相同模型账号和额度；
+  Claude Code 仅提取认证与模型设置，不复制宿主 `hooks`；Google Antigravity CLI 因盒内无 D-Bus 桌面会话，会将宿主私有文件或已解锁 Secret Service 中的 Google OAuth 凭据以 mode `0600` 写入盒内 `~/.gemini/antigravity-cli/`）；选择 `login` 时在盒内单独提供认证。
   已有盒内认证与后续刷新均保留，不回写宿主；仅在显式执行 `pylon box sync-auth --force` 时覆盖。
   盒内取得的 token 和文件登录仍可被同盒程序读取；provider key 与脚本额度 key 的隔离
   尚待项目验证。日志不记录 token、私钥或完整环境，真实凭据目标与获准范围按任务选择。
