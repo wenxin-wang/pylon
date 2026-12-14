@@ -11,7 +11,7 @@ import threading
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src/python"))
 
 from pylon import box  # noqa: E402
-from pylon.box import BoxError, Layout  # noqa: E402
+from pylon.box import BoxError, Layout, publish as box_publish  # noqa: E402
 from pylon.credentials import client  # noqa: E402
 from pylon.credentials.app import AppIssuer, AppSigner  # noqa: E402
 from pylon.credentials.broker import Broker, CredentialError, PublishedPolicy, serve  # noqa: E402
@@ -86,6 +86,56 @@ def github_credentials_command(args):
     except (CredentialError, OSError, ValueError) as error:
         code = str(error) if isinstance(error, CredentialError) else "credential_command_failed"
         print(f"GitHub credential request failed: {code}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def box_publish_command(args):
+    try:
+        if args.action == "serve":
+            default_bin = Path(__file__).resolve()
+            dialer_cmd = [sys.executable, str(default_bin), "box-publish", "dialer"]
+            return box_publish.serve_forever(
+                args.box,
+                args.socket,
+                args.pid,
+                args.nsenter,
+                dialer_cmd,
+                lan_address=args.lan_address,
+                port_range=(args.port_min, args.port_max),
+            )
+        if args.action == "dialer":
+            return box_publish.run_dialer(args.fd)
+        if args.action == "publish":
+            res = box_publish.publish_port(
+                args.port,
+                socket_path=args.socket,
+                scope=args.scope,
+                scheme=args.scheme,
+                path=args.path,
+            )
+            print(res["url"])
+            return 0
+        if args.action == "unpublish":
+            res = box_publish.unpublish_port(
+                args.port, socket_path=args.socket, scope=args.scope
+            )
+            if not res["removed"]:
+                print(f"no published listener for port {args.port} ({args.scope})")
+            for entry in res["removed"]:
+                print(f"unpublished {entry['scope']} {entry['url']} (guest :{entry['guest_port']})")
+            return 0
+        if args.action == "list":
+            res = box_publish.list_ports(socket_path=args.socket)
+            if not res["forwards"]:
+                print("no published ports")
+            for entry in res["forwards"]:
+                print(f"{entry['guest_port']}\t{entry['scope']}\t{entry['url']}")
+            return 0
+    except KeyboardInterrupt:
+        return 0 if args.action in ("serve", "dialer") else 130
+    except (BoxError, OSError, ValueError) as error:
+        print(f"box-publish {args.action} failed: {error}", file=sys.stderr)
         return 1
     return 0
 
@@ -185,6 +235,9 @@ def box_command(args):
             print(f"antigravity_auth: {item['antigravity_auth']}")
             print(f"paseo: {'ready (' + item['paseo_socket'] + ')' if item['paseo_ready'] else 'stopped'}")
             print(f"network_isolation: {item['network_isolation']}")
+            print(f"publish: {'running' if item['publish_running'] else 'stopped'}")
+            for fwd in item.get("published_ports", ()):
+                print(f"published: {fwd['guest_port']} ({fwd['scope']}) -> {fwd['url']}")
             print(f"github_credentials: {'running' if item['github_credentials_running'] else 'stopped'}")
             for repo in item["repositories"]:
                 print(f"repo: {repo['target']} <- {repo['source']} ({repo['kind']})")
@@ -241,6 +294,28 @@ def box_command(args):
                 f"applied nftables isolation for {applied['name']} "
                 f"(table={applied['table']}, allow_egress={allowed})"
             )
+        elif args.action == "publish":
+            res = box.publish_box_port(
+                layout,
+                args.name,
+                args.port,
+                scope=args.scope,
+                scheme=args.scheme,
+                path=args.path,
+            )
+            print(res["url"])
+        elif args.action == "unpublish":
+            res = box.unpublish_box_port(layout, args.name, args.port, scope=args.scope)
+            if not res["removed"]:
+                print(f"no published listener for {args.name} port {args.port} ({args.scope})")
+            for entry in res["removed"]:
+                print(f"unpublished {entry['scope']} {entry['url']} (guest :{entry['guest_port']})")
+        elif args.action == "ports":
+            forwards = box.list_box_ports(layout, args.name)
+            if not forwards:
+                print("no published ports")
+            for entry in forwards:
+                print(f"{entry['guest_port']}\t{entry['scope']}\t{entry['url']}")
     except (BoxError, OSError, ValueError) as error:
         print(f"box {args.action} failed: {error}", file=sys.stderr)
         return 1
@@ -274,6 +349,29 @@ def main():
     acquire = actions.add_parser("acquire", help="acquire a short-lived login for subsequent native gh/Git commands")
     acquire.add_argument("--repository", required=True)
     acquire.add_argument("--purpose", choices=("development", "permission-issue"), default="development")
+
+    pub = commands.add_parser("box-publish", help="publish and list TCP preview ports for the current box")
+    pub.set_defaults(run=box_publish_command)
+    pub.add_argument("--socket", type=Path, default=box_publish.DEFAULT_SOCKET)
+    pub_actions = pub.add_subparsers(dest="action", required=True)
+    pub_serve = pub_actions.add_parser("serve", help="foreground host publish service for one box")
+    pub_serve.add_argument("--box", required=True)
+    pub_serve.add_argument("--pid", type=int, required=True)
+    pub_serve.add_argument("--nsenter", type=Path, required=True)
+    pub_serve.add_argument("--lan-address", default="auto")
+    pub_serve.add_argument("--port-min", type=int, default=40000)
+    pub_serve.add_argument("--port-max", type=int, default=49999)
+    pub_dialer = pub_actions.add_parser("dialer", help="internal netns TCP dialer")
+    pub_dialer.add_argument("--fd", type=int, required=True)
+    pub_add = pub_actions.add_parser("publish", help="publish a TCP port from inside the box")
+    pub_add.add_argument("port", type=int)
+    pub_add.add_argument("--scope", choices=box_publish.SCOPES, default="lan")
+    pub_add.add_argument("--scheme", choices=box_publish.SCHEMES, default="http")
+    pub_add.add_argument("--path", default="")
+    pub_del = pub_actions.add_parser("unpublish", help="stop publishing a TCP port")
+    pub_del.add_argument("port", type=int)
+    pub_del.add_argument("--scope", choices=box_publish.UNPUBLISH_SCOPES, default="all")
+    pub_actions.add_parser("list", help="list active published ports for this box")
 
     box = commands.add_parser("box", help="manage contained-agent v2 boxes")
     box.set_defaults(run=box_command)
@@ -362,6 +460,21 @@ def main():
         help="apply or refresh nftables egress isolation rules for a running box",
     )
     b_apply_net.add_argument("name")
+
+    b_pub = box_actions.add_parser("publish", help="publish a TCP port from a running box")
+    b_pub.add_argument("name")
+    b_pub.add_argument("port", type=int)
+    b_pub.add_argument("--scope", choices=box_publish.SCOPES, default="lan")
+    b_pub.add_argument("--scheme", choices=box_publish.SCHEMES, default="http")
+    b_pub.add_argument("--path", default="")
+
+    b_unpub = box_actions.add_parser("unpublish", help="stop publishing a TCP port from a running box")
+    b_unpub.add_argument("name")
+    b_unpub.add_argument("port", type=int)
+    b_unpub.add_argument("--scope", choices=box_publish.UNPUBLISH_SCOPES, default="all")
+
+    b_ports = box_actions.add_parser("ports", help="list published TCP ports for a running box")
+    b_ports.add_argument("name")
 
     args = parser.parse_args()
     return args.run(args)

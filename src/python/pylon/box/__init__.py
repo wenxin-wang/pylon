@@ -15,12 +15,15 @@ from pylon.box.lifecycle import (
     box_status,
     create_box,
     enter_box,
+    list_box_ports,
     list_boxes,
+    publish_box_port,
     rebuild_box,
     refresh_paseo,
     start_box,
     stop_box,
     sync_auth,
+    unpublish_box_port,
 )
 
 __all__ = [
@@ -36,10 +39,13 @@ __all__ = [
     "box_status",
     "create_box",
     "enter_box",
+    "list_box_ports",
     "list_boxes",
+    "publish_box_port",
     "rebuild_box",
     "refresh_paseo",
     "start_box",
     "stop_box",
     "sync_auth",
+    "unpublish_box_port",
 ]

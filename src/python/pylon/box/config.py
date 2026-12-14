@@ -24,8 +24,11 @@ SCP_REMOTE_RE = re.compile(r"^[^/:\s]+:[^:\s].*$")
 
 POLICY_MOUNT = Path("/run/box-agent-policy")
 CREDENTIALS_MOUNT = Path("/run/box-credentials")
+PUBLISH_MOUNT = Path("/run/box-publish")
+PUBLISH_SOCKET_NAME = "publish.sock"
 BOX_RUN_MOUNT = Path("/run/box")
 BOX_HELPERS_MOUNT = Path("/run/box-helpers")
+DEFAULT_PUBLISH_PORT_RANGE = (40000, 49999)
 PASEO_SOCKET_NAME = "paseo.sock"
 NETWORK_READY_NAME = ".network-ready"
 PASEO_LISTEN_URI = f"unix://{BOX_RUN_MOUNT / PASEO_SOCKET_NAME}"
@@ -86,6 +89,8 @@ class EgressRule:
 @dataclass(frozen=True)
 class HostNetwork:
     allow_egress: tuple[EgressRule, ...] = ()
+    lan_address: str = "auto"
+    publish_port_range: tuple[int, int] = DEFAULT_PUBLISH_PORT_RANGE
 
 
 @dataclass(frozen=True)
@@ -168,6 +173,9 @@ class Layout:
 
     def box_lock(self, name):
         return self.box_dir(name) / "box.lock"
+
+    def box_podman_root(self, name):
+        return self.podman_root / name
 
     def box_runtime(self, name):
         return self.runtime_root / name
@@ -393,7 +401,7 @@ def read_host_config(path, owner_home):
     if raw_network is not None:
         if not isinstance(raw_network, dict):
             raise BoxError(f"[network] in {path} must be a table")
-        unknown_net = set(raw_network) - {"allow_egress"}
+        unknown_net = set(raw_network) - {"allow_egress", "lan_address", "publish_port_range"}
         if unknown_net:
             raise BoxError(f"unknown keys in [network]: {', '.join(sorted(unknown_net))}")
         raw_allow = raw_network.get("allow_egress", [])
@@ -406,7 +414,49 @@ def read_host_config(path, owner_home):
             if rule not in seen:
                 seen.add(rule)
                 rules.append(rule)
-        network_cfg = HostNetwork(allow_egress=tuple(rules))
+
+        raw_lan = raw_network.get("lan_address", "auto")
+        if not isinstance(raw_lan, str) or not raw_lan or raw_lan != raw_lan.strip():
+            raise BoxError("[network].lan_address must be 'auto' or an IPv4 address")
+        if raw_lan == "auto":
+            lan_address = "auto"
+        else:
+            try:
+                parsed_lan = ipaddress.ip_address(raw_lan)
+            except ValueError:
+                raise BoxError(f"invalid [network].lan_address {raw_lan!r}: expected 'auto' or IPv4 literal") from None
+            if (
+                parsed_lan.version != 4
+                or parsed_lan.is_loopback
+                or parsed_lan.is_unspecified
+                or parsed_lan.is_multicast
+                or parsed_lan.is_reserved
+            ):
+                raise BoxError(
+                    f"disallowed [network].lan_address {raw_lan!r}: expected a non-loopback unicast IPv4 address"
+                )
+            lan_address = str(parsed_lan)
+
+        raw_range = raw_network.get("publish_port_range")
+        if raw_range is None:
+            port_range = DEFAULT_PUBLISH_PORT_RANGE
+        else:
+            if (
+                not isinstance(raw_range, list)
+                or len(raw_range) != 2
+                or any(not isinstance(v, int) or isinstance(v, bool) for v in raw_range)
+            ):
+                raise BoxError("[network].publish_port_range must be a [min_port, max_port] integer pair")
+            low, high = raw_range
+            if not (1024 <= low <= high <= 65535):
+                raise BoxError("[network].publish_port_range must satisfy 1024 <= min <= max <= 65535")
+            port_range = (low, high)
+
+        network_cfg = HostNetwork(
+            allow_egress=tuple(rules),
+            lan_address=lan_address,
+            publish_port_range=port_range,
+        )
 
     return HostConfig(github_app=github_app, paseo=paseo_cfg, network=network_cfg)
 
@@ -481,10 +531,11 @@ def podman_base_cmd(layout, name, *, podman_bin=None, host_profile=None):
         layout.host_profile if layout.host_profile.exists() else None
     )
     binary = Path(podman_bin) if podman_bin else resolve_tool("podman", profile, allow_path=profile is None)
-    layout.podman_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    root = layout.box_podman_root(name)
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
     runroot = layout.box_runtime(name) / "runroot"
     runroot.mkdir(mode=0o700, parents=True, exist_ok=True)
-    return [str(binary), "--root", str(layout.podman_root), "--runroot", str(runroot)]
+    return [str(binary), "--root", str(root), "--runroot", str(runroot)]
 
 
 def podman_env(layout, *, host_profile=None):

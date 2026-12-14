@@ -349,7 +349,7 @@ class BoxManagerTest(unittest.TestCase):
         # Start box (minimal mode: no Paseo, no nested Podman, no GPU).
         started = box.start_box(
             self.layout, "system-dev", podman_bin=self.fake_podman,
-            github_credentials=False, paseo=False, nested_podman=False, gpu=False,
+            publish=False, github_credentials=False, paseo=False, nested_podman=False, gpu=False,
             nft_bin=self.fake_nft, nsenter_bin=self.fake_nsenter,
         )
         self.assertEqual(started["network"], "pasta")
@@ -362,10 +362,10 @@ class BoxManagerTest(unittest.TestCase):
         self.assertTrue((rootfs / "bin/sh").is_symlink())
         self.assertTrue((rootfs / "var/tmp").is_dir())
 
-        # Check podman run used isolated --root and expected mounts/env.
+        # Check podman run used isolated per-box --root and expected mounts/env.
         calls = [json.loads(line) for line in self.podman_log.read_text().splitlines()]
         run_call = next(c for c in calls if "run" in c)
-        self.assertIn(str(self.layout.podman_root), run_call)
+        self.assertIn(str(self.layout.box_podman_root("system-dev")), run_call)
         self.assertIn(f"GH_CONFIG_DIR={config.GH_CONFIG_DIR}", run_call)
         self.assertIn("--network=pasta", run_call)
         self.assertIn("--security-opt=no-new-privileges", run_call)
@@ -436,6 +436,7 @@ class BoxManagerTest(unittest.TestCase):
         started = box.start_box(
             self.layout,
             "cred-box",
+            publish=False,
             paseo=False,
             nested_podman=False,
             gpu=False,
@@ -517,6 +518,7 @@ class BoxManagerTest(unittest.TestCase):
             started = box.start_box(
                 self.layout,
                 "full-box",
+                publish=False,
                 github_credentials=False,
                 paseo=True,
                 nested_podman=True,

@@ -39,7 +39,7 @@
 `pylon box`（实现位于 `src/python/pylon/box/`，宿/盒双 profile 见
 `env/guix/manifests/box-host.scm` 与 `env/guix/manifests/box-guest.scm`）提供单盒生命周期管理：
 `create`、`start`、`enter`、`rebuild`、`stop`、`list`、`status`、`add-repo`、`sync-auth`、
-`refresh-paseo`、`apply-network`。
+`refresh-paseo`、`apply-network`、`publish`、`unpublish`、`ports`。
 启动时默认挂载每盒持久 HOME 与 Podman 存储、共享只读 `agent-policy` 快照、`/dev/fuse` 与
 `/dev/net/tun`（嵌套 Podman）及 `/dev/dri/renderD*`（GPU render nodes），并在盒内拉起监听
 `unix:///run/box/paseo.sock` 的 Paseo daemon。启用网络（默认 `pasta`）的盒子在启动后由宿主通过
@@ -49,7 +49,15 @@
 `~/.config/pylon/host.toml` 中 `[network].allow_egress` 显式列出的 `<ip>:<port>[/tcp|/udp]`
 端点；其余宿主映射地址（`169.254.1.2`）、私网/链路本地/特殊与 IPv6 过渡网段及本机同链路的全局前缀均被拒绝
 （TCP 返回 `tcp reset`，其他协议返回 ICMP `admin-prohibited`）。修改 `[network].allow_egress` 后可通过 `pylon box apply-network <name>`
-热更新运行中盒子的规则而不中断会话，已撤销端点的存量出站连接在下一次发包时立刻被拒（TCP 收到 `tcp reset`，其他协议收到 ICMP `admin-prohibited`）。宿主还可在 `~/.config/pylon/host.toml` 中配置
+热更新运行中盒子的规则而不中断会话，已撤销端点的存量出站连接在下一次发包时立刻被拒（TCP 收到 `tcp reset`，其他协议收到 ICMP `admin-prohibited`）。
+
+启用网络的盒子同时启动每盒宿主侧服务发布代理（`pylon.box.publish`），向盒内只读挂载
+`/run/box-publish/publish.sock`。盒内 agent 可通过 `pylon box-publish publish <port> [--scope lan|localhost] [--scheme http|https] [--path /...]`、
+`unpublish`、`list`（宿主侧对应 `pylon box publish/unpublish/ports <name>`）按需将盒内服务
+（含仅监听 `127.0.0.1` / `::1` 的开发服务器）发布到宿主 `127.0.0.1` 或 `[network].lan_address`
+（默认 `auto` 自动探测主路由 IPv4），冲突时在 `[network].publish_port_range`（默认 `40000-49999`）
+内自动分配空闲主机端口且不覆盖主机或其他盒子的已有监听；支持 HTTP、重定向与 WebSocket，
+重复发布幂等复用原端口，取消发布或停盒时立即释放本盒监听。宿主还可在 `~/.config/pylon/host.toml` 中配置
 `[github_app]`（自动启停每盒凭据服务）与 `[paseo]`（通过 `paseo host add` 幂等登记 connected
 hosts）。
 
