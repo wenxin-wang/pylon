@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 from dataclasses import dataclass
 import fcntl
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -26,6 +27,7 @@ CREDENTIALS_MOUNT = Path("/run/box-credentials")
 BOX_RUN_MOUNT = Path("/run/box")
 BOX_HELPERS_MOUNT = Path("/run/box-helpers")
 PASEO_SOCKET_NAME = "paseo.sock"
+NETWORK_READY_NAME = ".network-ready"
 PASEO_LISTEN_URI = f"unix://{BOX_RUN_MOUNT / PASEO_SOCKET_NAME}"
 GH_CONFIG_DIR = "/tmp/pylon-gh"
 NESTED_SUBID_START = 1001
@@ -69,9 +71,28 @@ class HostPaseo:
 
 
 @dataclass(frozen=True)
+class EgressRule:
+    address: str
+    version: int
+    port: int
+    protocol: str = "tcp"
+
+    def format_spec(self):
+        host = f"[{self.address}]" if self.version == 6 else self.address
+        suffix = "" if self.protocol == "tcp" else f"/{self.protocol}"
+        return f"{host}:{self.port}{suffix}"
+
+
+@dataclass(frozen=True)
+class HostNetwork:
+    allow_egress: tuple[EgressRule, ...] = ()
+
+
+@dataclass(frozen=True)
 class HostConfig:
     github_app: HostGitHubApp | None = None
     paseo: HostPaseo | None = None
+    network: HostNetwork | None = None
 
 
 @dataclass(frozen=True)
@@ -260,6 +281,55 @@ def validate_codex_seed(path=None):
     return text
 
 
+def parse_egress_rule(raw):
+    """Parse '<ipv4>:<port>[/<proto>]' or '[<ipv6>]:<port>[/<proto>]'."""
+    if not isinstance(raw, str) or not raw or raw != raw.strip():
+        raise BoxError(f"invalid allow_egress entry {raw!r}: expected '<ip>:<port>[/tcp|/udp]'")
+
+    if "/" in raw:
+        endpoint, proto = raw.rsplit("/", 1)
+        if proto not in ("tcp", "udp"):
+            raise BoxError(f"invalid allow_egress protocol in {raw!r}: expected 'tcp' or 'udp'")
+    else:
+        endpoint, proto = raw, "tcp"
+
+    if endpoint.startswith("["):
+        closing = endpoint.find("]:")
+        if closing < 0:
+            raise BoxError(f"invalid IPv6 allow_egress entry {raw!r}: expected '[<ipv6>]:<port>[/<proto>]'")
+        addr_text = endpoint[1:closing]
+        port_text = endpoint[closing + 2:]
+        expected_version = 6
+    else:
+        if endpoint.count(":") != 1:
+            raise BoxError(f"invalid allow_egress entry {raw!r}: expected '<ipv4>:<port>' or '[<ipv6>]:<port>'")
+        addr_text, port_text = endpoint.split(":", 1)
+        expected_version = 4
+
+    if "%" in addr_text:
+        raise BoxError(f"zone IDs are not supported in allow_egress entry {raw!r}")
+    try:
+        addr = ipaddress.ip_address(addr_text)
+    except ValueError:
+        raise BoxError(f"invalid IP address in allow_egress entry {raw!r}: numeric IP literal required") from None
+    if addr.version != expected_version:
+        raise BoxError(f"address format mismatch in allow_egress entry {raw!r}")
+    if addr.is_loopback or addr.is_unspecified or addr.is_multicast or addr.is_reserved:
+        raise BoxError(
+            f"disallowed address in allow_egress entry {raw!r}: loopback, unspecified, multicast and reserved are rejected"
+        )
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        raise BoxError(f"IPv4-mapped IPv6 address is not allowed in allow_egress entry {raw!r}; use IPv4 syntax")
+
+    if not port_text.isascii() or not port_text.isdigit() or str(int(port_text)) != port_text:
+        raise BoxError(f"invalid port in allow_egress entry {raw!r}")
+    port = int(port_text)
+    if not (1 <= port <= 65535):
+        raise BoxError(f"port out of range in allow_egress entry {raw!r}: expected 1-65535")
+
+    return EgressRule(address=str(addr), version=addr.version, port=port, protocol=proto)
+
+
 def read_host_config(path, owner_home):
     """Read non-secret host configuration (~/.config/pylon/host.toml)."""
     if not path.exists():
@@ -268,7 +338,7 @@ def read_host_config(path, owner_home):
         data = tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, tomllib.TOMLDecodeError) as error:
         raise BoxError(f"invalid host config {path}: {error}") from None
-    unknown_top = set(data) - {"github_app", "paseo"}
+    unknown_top = set(data) - {"github_app", "paseo", "network"}
     if unknown_top:
         raise BoxError(f"unknown keys in {path}: {', '.join(sorted(unknown_top))}")
 
@@ -318,7 +388,27 @@ def read_host_config(path, owner_home):
             raise BoxError("[paseo] requires at least one of host or home")
         paseo_cfg = HostPaseo(host=paseo_host.strip() if paseo_host else None, home=paseo_home)
 
-    return HostConfig(github_app=github_app, paseo=paseo_cfg)
+    network_cfg = None
+    raw_network = data.get("network")
+    if raw_network is not None:
+        if not isinstance(raw_network, dict):
+            raise BoxError(f"[network] in {path} must be a table")
+        unknown_net = set(raw_network) - {"allow_egress"}
+        if unknown_net:
+            raise BoxError(f"unknown keys in [network]: {', '.join(sorted(unknown_net))}")
+        raw_allow = raw_network.get("allow_egress", [])
+        if not isinstance(raw_allow, list):
+            raise BoxError("[network].allow_egress must be an array of '<ip>:<port>[/tcp|/udp]' strings")
+        seen = set()
+        rules = []
+        for entry in raw_allow:
+            rule = parse_egress_rule(entry)
+            if rule not in seen:
+                seen.add(rule)
+                rules.append(rule)
+        network_cfg = HostNetwork(allow_egress=tuple(rules))
+
+    return HostConfig(github_app=github_app, paseo=paseo_cfg, network=network_cfg)
 
 
 def atomic_write_json(path, data):

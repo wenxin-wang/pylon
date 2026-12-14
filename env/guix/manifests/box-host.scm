@@ -4,6 +4,7 @@
 ;;     -p ~/.local/state/pylon/profiles/box-host -m env/guix/manifests/box-host.scm
 (use-modules (gnu packages base)
              (gnu packages containers)
+             (gnu packages linux)
              (gnu packages nss)
              (gnu packages python)
              (gnu packages tls)
@@ -18,6 +19,8 @@
        paseo
        podman
        passt
+       nftables
+       util-linux
        openssl
        git
        python

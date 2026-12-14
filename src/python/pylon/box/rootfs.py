@@ -13,6 +13,7 @@ from pylon.box.config import (
     CREDENTIALS_MOUNT,
     NESTED_SUBID_COUNT,
     NESTED_SUBID_START,
+    NETWORK_READY_NAME,
     PASEO_SOCKET_NAME,
     POLICY_MOUNT,
     podman_env,
@@ -60,6 +61,7 @@ def render_box_init_script(
     gid,
     owner_home,
     nested_podman,
+    wait_for_network=False,
     newuidmap_bin=None,
     newgidmap_bin=None,
     setcap_bin=None,
@@ -67,17 +69,21 @@ def render_box_init_script(
     sleep_bin=None,
 ):
     """Generate the in-box init script that sets up nested Podman helpers, drops privileges, and execs."""
+    network_ready_expr = f"Path({str(BOX_RUN_MOUNT / NETWORK_READY_NAME)!r})" if wait_for_network else "None"
     return f"""#!/usr/bin/env python3
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import time
 
 UID = {uid}
 GID = {gid}
 OWNER_HOME = Path({str(owner_home)!r})
 HELPERS_DIR = Path({str(BOX_HELPERS_MOUNT)!r})
 PASEO_SOCK = Path({str(BOX_RUN_MOUNT / PASEO_SOCKET_NAME)!r})
+NETWORK_READY = {network_ready_expr}
+NETWORK_READY_TIMEOUT = 30.0
 NESTED_PODMAN = {bool(nested_podman)!r}
 NEWUIDMAP = {str(newuidmap_bin) if newuidmap_bin else None!r}
 NEWGIDMAP = {str(newgidmap_bin) if newgidmap_bin else None!r}
@@ -97,12 +103,22 @@ def setup_nested_podman():
         subprocess.run([SETCAP, cap, str(dst)], check=True)
 
 
+def wait_for_network_ready():
+    deadline = time.monotonic() + NETWORK_READY_TIMEOUT
+    while not NETWORK_READY.exists():
+        if time.monotonic() >= deadline:
+            raise SystemExit(f"timed out waiting for network isolation marker {{NETWORK_READY}}")
+        time.sleep(0.02)
+
+
 def main():
     if NESTED_PODMAN and os.geteuid() == 0:
         setup_nested_podman()
     if os.geteuid() == 0:
         os.setgid(GID)
         os.setuid(UID)
+    if NETWORK_READY is not None:
+        wait_for_network_ready()
     if PASEO_BIN:
         (OWNER_HOME / ".paseo/paseo.pid").unlink(missing_ok=True)
         PASEO_SOCK.unlink(missing_ok=True)
