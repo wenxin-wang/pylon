@@ -7,6 +7,7 @@
              (gnu packages bash)
              (gnu packages containers)
              (gnu packages file-systems)
+             (gnu packages less)
              (gnu packages linux)
              (gnu packages nss)
              (gnu packages python)
@@ -38,6 +39,9 @@
        bash
        coreutils
        findutils
+       grep
+       less
+       which
        ripgrep
        bubblewrap
        nss-certs))

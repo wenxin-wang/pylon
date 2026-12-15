@@ -1,6 +1,6 @@
 # contained-agent-v2 进度
 
-状态：进行中：转向直接实现最小可用的正式 `box-manager`（`src/`），用初版盒子跑通日常使用与首次真实 Bot review。
+状态：进行中：初版最小闭环（含真实桌面/手机 Paseo、局域网网页预览、首次真实 Bot review 与新 Workspace 补授权/协作流）已在正式宿主 `system-dev` 实机验收通过；下一步补齐 [boxes 维护标准](../../boxes.md#维护标准) 中的回收站删除/恢复与日常使用后续项。
 
 预期结果：[近期结果](README.md#近期结果)；完整设计与已定决策见 [box-design](box-design.md) 和 [README](README.md#决定)。
 
@@ -20,18 +20,25 @@
 - `exp/261126-contained-agent-v2/` **冻结**，不再新增功能、兼容层或针对临时脚本的验收流程。
 - 不为一次性操作步骤或单次检查单独开文档 PR；结论直接写进设计文档或代码 PR 说明。
 
-## 下一步：box 初版最小闭环
+## 已完成：box 初版最小闭环
 
-1. **已完成：** 最小 `box-manager` 初版（#96）与盒内 Paseo daemon（路线 C）+ 嵌套 Podman + GPU render nodes（已通过隔离目录与临时主机 daemon 端到端实测）。
-2. **多 Agent 支持（Claude Code + OpenCode + Google Antigravity CLI）与真实桌面/手机 Paseo 验证**
-   - **已完成：** 将 Claude Code（2.1.287）、OpenCode（1.17.14）与 Google Antigravity CLI（1.5.30）补进 `src/guix/pylon/packages/llm.scm` 与 `box-guest.scm`，新增 `agent_auth.py`、`secret_service.py`、`sync-auth` 与 `refresh-paseo`，并通过隔离盒子端到端验证四 agent 发现与快照刷新。
-   - **待验证（需宿主接入）：** 接入正式主机 Paseo daemon（挂载 `$XDG_RUNTIME_DIR/pylon/boxes` 或起独立 v2 主机 daemon），验证桌面与手机 app 的 workspace、agent 状态与完成通知。
-3. **局域网网页预览转发与基本网络隔离**
-   - **已完成（基本网络隔离，#104）：** 盒子启动时自动在盒内 netns 写入 `nftables` 规则（`box-host.scm` 补入 `nftables` 与 `util-linux`），禁止主动访问宿主映射、私网、IPv4-mapped IPv6 与同链路全局 IPv6 前缀（TCP 返回 `tcp reset`），放行公网、pasta DNS、已建立连接回包及 `host.toml` `[network].allow_egress` 白名单，支持 `pylon box apply-network` 热更新；已通过隔离盒子与嵌套 Podman 端到端实测。
-   - **已完成（按需服务发布，#105）：** 实测确认 `pesto` 无法触达盒内仅监听 `127.0.0.1` 的服务且端口冲突时返回码为 0，改为宿主侧 `asyncio` 转发服务 + `nsenter` netns `SCM_RIGHTS` dialer（`pylon.box.publish`）；提供盒内 `pylon box-publish` 与宿主 `pylon box publish/unpublish/ports`，同时修复多盒共用 Podman `--root` 的 `runroot` 冲突；已通过双盒隔离端到端实测（含 `127.0.0.1` 服务、重定向、WebSocket、端口冲突自动分配、不覆盖宿主监听与停盒清理）。手机实机访问随宿主更新 profile 后复核。
-4. **真实使用与 Bot review 验收**
-   - 在初版 `system-dev` 盒子内完成首次真实 Bot review（真实 App 身份、`gh` 复用登录、与人的审阅区分）。
-   - 验证新 Workspace（如 sketchpad）的 clone / push / 提 PR，以及缺权限时向 `agent-policy` 提 issue、人在盒外批准后生效的完整流程。
+1. **已完成：** 最小 `box-manager` 初版（#96、#97）与盒内 Paseo daemon（路线 C）+ 嵌套 Podman + GPU render nodes（已通过隔离目录与正式宿主端到端实测）。
+2. **已完成：多 Agent 支持（Claude Code + OpenCode + Google Antigravity CLI）与真实桌面/手机 Paseo 验证**（#102、#103、#106）
+   - 将 Claude Code（2.1.287）、OpenCode（1.17.14）与 Google Antigravity CLI（1.5.30）补进 `src/guix/pylon/packages/llm.scm` 与 `box-guest.scm`，升级 Paseo 至 `0.21.3`，新增 `agent_auth.py`、`secret_service.py`、`sync-auth` 与 `refresh-paseo`。
+   - 宿主以独立 `paseo-host-v2`（Shepherd 托管）接入 `system-dev`，已在桌面与手机 Paseo 实机验证连接状态、workspace、多 Agent（含 Antigravity 模型刷新）与完成通知。
+3. **已完成：局域网网页预览转发与基本网络隔离**（#104、#105）
+   - **基本网络隔离（#104）：** 盒子启动时自动在盒内 netns 写入 `nftables` 规则（`box-host.scm` 补入 `nftables` 与 `util-linux`），禁止主动访问宿主映射、私网、IPv4-mapped IPv6 与同链路全局 IPv6 前缀（TCP 返回 `tcp reset`），放行公网、pasta DNS、已建立连接回包及 `host.toml` `[network].allow_egress` 白名单，支持 `pylon box apply-network` 热更新；已在隔离盒子与正式 `system-dev` 实测通过。
+   - **按需服务发布（#105）：** 采用宿主侧 `asyncio` 转发服务 + `nsenter` netns `SCM_RIGHTS` dialer（`pylon.box.publish`），提供盒内 `pylon box-publish` 与宿主 `pylon box publish/unpublish/ports`，并改为每盒独立 Podman `--root`/`--runroot`；已在双盒隔离实测与正式 `system-dev` 手机局域网浏览器实机复核通过（仅监听 `127.0.0.1` 的页面经局域网地址实时往返正常，停盒与取消发布后监听清理）。
+4. **已完成：真实使用与 Bot review 验收**（#107）
+   - **首次真实 Bot review：** 在 `system-dev` 盒内以真实 GitHub App 身份（`wwx-boxer[bot]`）领取 `development` 凭据并复用原生 `gh`，对公开 [PR #93](https://github.com/wenxin-wang/pylon/pull/93#pullrequestreview-6343820084) 完成正式 review（与人的审阅区分）。
+   - **缺权限申请与新 Workspace 闭环：** 在 `system-dev` 盒内确认未授权私有仓库被拒后，以 `permission-issue` 凭据（仅 `issues: write`，经 `gh api` REST 接口）向 `agent-policy` 提权限申请 issue；人在盒外合并策略 PR 并为仓库安装 App、宿主 `pylon skills update` 校验生效后，在盒内无须重启即完成 `sketchpad` 的原生 `git clone` / `push` / Bot 身份 Draft PR，并在新 Workspace 启动全新 Paseo session 验证免配置沿用本盒授权与独立续领。
+   - **验收顺带补齐：** 更新 [GitHub 凭据入口](../../boxes/github-credentials-guide.md)（`permission-issue` 改用 `gh api`，补充 `gh auth setup-git` 的 store 路径说明），并在 `box-guest.scm` 补入 `grep`、`less`、`which`。
+
+## 下一步：补齐 boxes 维护标准与日常能力
+
+1. 实现 [boxes 维护标准](../../boxes.md#维护标准) 中的 `pylon box delete` / `restore`（删前检查、30 天回收站与恢复），并收口 #105 Round 5 留下的 2 条非阻塞项（`dialer.dial` 取消时避免后台 socket `ResourceWarning`、为 `_handle_control` 增设并发空闲连接上限）。
+2. 验证 session 笔记能否跨重建保留。在测试盒已挂载的 `~/.local/state/agents/` 中写入一条笔记，重建测试盒后核对内容是否一致。
+3. 按 [README 待定项](README.md#待定) 与人的优先级确认后续阶段范围（如定时触发盒内 session、SSH＋sudo 审批与宿主部署接口）。
 
 ## 明确延后（初版日常可用后再加）
 
