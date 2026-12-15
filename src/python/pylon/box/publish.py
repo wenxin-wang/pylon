@@ -670,10 +670,14 @@ class PublishServer:
             aborted = True
             raise
         finally:
-            forward.tasks.discard(task)
-            self._active_connections -= 1
-            for writer in (guest_writer, client_writer):
-                await _close_writer(writer, abort=aborted)
+            try:
+                for writer in (guest_writer, client_writer):
+                    await _close_writer(
+                        writer, abort=aborted or forward.closed or self._closing
+                    )
+            finally:
+                forward.tasks.discard(task)
+                self._active_connections -= 1
 
     async def _handle_control(self, reader, writer):
         if self._closing:
@@ -705,8 +709,10 @@ class PublishServer:
             aborted = True
             raise
         finally:
-            self._control_tasks.discard(task)
-            await _close_writer(writer, abort=aborted)
+            try:
+                await _close_writer(writer, abort=aborted or self._closing)
+            finally:
+                self._control_tasks.discard(task)
 
     async def handle_message(self, message):
         if not isinstance(message, dict):

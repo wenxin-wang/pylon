@@ -815,6 +815,125 @@ class PublishTest(unittest.TestCase):
             flood_stop.set()
             flood_srv.close()
 
+    def test_unpublish_and_close_cancel_tasks_still_in_close_writer(self):
+        class LoopbackDialer:
+            def dial(self, port):
+                return socket.create_connection(("127.0.0.1", port), timeout=2.0)
+
+            def close(self):
+                pass
+
+        probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        probe.bind(("127.0.0.1", 0))
+        base_port = max(41000, min(60000, probe.getsockname()[1]))
+        probe.close()
+        sock_path = self.tmp / "pub-close-writer/publish.sock"
+
+        async def run():
+            tcp_entered_close = asyncio.Event()
+            tcp_aborted = asyncio.Event()
+            ctrl_entered_close = asyncio.Event()
+            ctrl_aborted = asyncio.Event()
+
+            class SlowClosePublishServer(publish.PublishServer):
+                async def _handle_tcp_client(self, forward, client_reader, client_writer):
+                    orig_wait_closed = client_writer.wait_closed
+                    orig_abort = client_writer.transport.abort
+
+                    def tracked_abort():
+                        tcp_aborted.set()
+                        return orig_abort()
+
+                    async def slow_wait_closed():
+                        tcp_entered_close.set()
+                        await tcp_aborted.wait()
+                        await orig_wait_closed()
+
+                    client_writer.transport.abort = tracked_abort
+                    client_writer.wait_closed = slow_wait_closed
+                    await super()._handle_tcp_client(forward, client_reader, client_writer)
+
+                async def _handle_control(self, reader, writer):
+                    orig_wait_closed = writer.wait_closed
+                    orig_abort = writer.transport.abort
+
+                    def tracked_abort():
+                        ctrl_aborted.set()
+                        return orig_abort()
+
+                    async def slow_wait_closed():
+                        ctrl_entered_close.set()
+                        await ctrl_aborted.wait()
+                        await orig_wait_closed()
+
+                    writer.transport.abort = tracked_abort
+                    writer.wait_closed = slow_wait_closed
+                    await super()._handle_control(reader, writer)
+
+            async def backend_handler(_reader, writer):
+                writer.write(b"done")
+                await writer.drain()
+                writer.close()
+                await writer.wait_closed()
+
+            backend = await asyncio.start_server(backend_handler, "127.0.0.1", 0)
+            backend_port = backend.sockets[0].getsockname()[1]
+            server = SlowClosePublishServer(
+                "box-cw",
+                sock_path,
+                LoopbackDialer(),
+                lan_address="auto",
+                port_range=(base_port, base_port + 50),
+                lan_detector=lambda: "127.0.0.1",
+            )
+            await server.start()
+            try:
+                pub = await server._publish(backend_port, "localhost", "http", "")
+                forward = server._forwards[(backend_port, "localhost")]
+
+                reader, writer = await asyncio.open_connection("127.0.0.1", pub["host_port"])
+                self.assertEqual(await reader.read(), b"done")
+                writer.write_eof()
+
+                await asyncio.wait_for(tcp_entered_close.wait(), timeout=2.0)
+                self.assertEqual(len(forward.tasks), 1)
+
+                t0 = time.monotonic()
+                removed = await server._unpublish(backend_port, "localhost")
+                unpublish_dt = time.monotonic() - t0
+                self.assertEqual(len(removed["removed"]), 1)
+                self.assertTrue(tcp_aborted.is_set())
+                self.assertLess(unpublish_dt, 0.5)
+                self.assertEqual(len(forward.tasks), 0)
+                self.assertEqual(server._active_connections, 0)
+                writer.close()
+                await writer.wait_closed()
+
+                # Same for a control connection paused inside _close_writer during close().
+                c_reader, c_writer = await asyncio.open_unix_connection(str(sock_path))
+                c_writer.write(b'{"action":"list"}\n')
+                await c_writer.drain()
+                self.assertIn(b'"ok": true', await c_reader.readline())
+
+                await asyncio.wait_for(ctrl_entered_close.wait(), timeout=2.0)
+                self.assertEqual(len(server._control_tasks), 1)
+
+                t0 = time.monotonic()
+                await server.close()
+                close_dt = time.monotonic() - t0
+                self.assertTrue(ctrl_aborted.is_set())
+                self.assertLess(close_dt, 0.5)
+                self.assertEqual(len(server._control_tasks), 0)
+                c_writer.close()
+                await c_writer.wait_closed()
+            finally:
+                if server._control_server is not None:
+                    await server.close()
+                backend.close()
+                await backend.wait_closed()
+
+        asyncio.run(run())
+
 
 if __name__ == "__main__":
     unittest.main()
