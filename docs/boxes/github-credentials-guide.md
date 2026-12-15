@@ -104,8 +104,11 @@ git fetch origin
 `gh auth setup-git --hostname github.com` 或改为按 `PATH` 查找（`!gh auth git-credential`）即可。
 原生 helper 的行为见 [gh 官方说明](https://cli.github.com/manual/gh_auth_setup-git)。
 
-可选 `serve --permission-issue OWNER/REPO` 提供独立的申请用途，须另有 App 安装与 Issues
-写权限。开发仓库清单为空也可领取；该 token 仅授 `issues: write`，不提供 `contents` 或
+要启用权限申请通道，须在接收申请的仓库 `OWNER/REPO` 安装 App 并授予 Issues 写权限。
+由 `pylon box` 自动启停服务时，在宿主 `~/.config/pylon/host.toml` 的 `[github_app]` 下设置
+`permission_issue = "OWNER/REPO"`。前台运行时，给 `serve` 加上 `--permission-issue OWNER/REPO`。
+
+开发仓库清单为空也可领取申请用的 token。该 token 仅授 `issues: write`，不提供 `contents` 或
 `pull_requests` 权限。因为原生 `gh issue create` 会经 GraphQL 查询 `repository.defaultBranchRef`
 （需要 `contents: read`）而被拒，创建申请 issue 应直接走 REST API：
 
