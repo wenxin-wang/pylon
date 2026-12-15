@@ -356,6 +356,7 @@ class NetworkIsolationTest(unittest.TestCase):
         started = box.start_box(
             self.layout,
             "net-box",
+            publish=False,
             github_credentials=False,
             paseo=False,
             nested_podman=False,
@@ -409,6 +410,7 @@ class NetworkIsolationTest(unittest.TestCase):
             box.start_box(
                 self.layout,
                 "net-box",
+                publish=False,
                 github_credentials=False,
                 paseo=False,
                 nested_podman=False,

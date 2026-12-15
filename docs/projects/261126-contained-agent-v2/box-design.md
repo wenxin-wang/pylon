@@ -232,13 +232,19 @@ agent 在盒子里启动网页或应用后，要给人一个可打开的地址�
 - 从局域网进入已发布的服务，与盒子主动访问内网是两个方向；继续按“网络”一节限制
   盒子主动连接的地址。转发的回包要能通过现有规则，具体规则与主机防火墙的配合在
   第 3 步实测。
-- 做法（11/27）：能用 pesto 就用 pesto，不行就用 socat。
-  - pesto：passt 带的客户端，能在运行中给 pasta 增删端口转发。`box-manager` 起盒子时给
-    盒子的 pasta 传 `-c <控制 socket>`，仅向宿主本机转发时用 `pesto -A -t 127.0.0.1/<端口>`，
-    关掉用 `-D`；局域网发布改用选定的监听地址。盒子里和主机上都不用多跑进程。
-  - socat：盒子里用 socat 把端口转成 `/run/box/` 下的 unix socket；`box-manager` 在主机上
-    把它接到主机监听端口。代价：每个转发在盒子里有一个 socat 进程，`box-manager` 要为每个
-    端口跑一个 TCP 到 unix socket 的转接。局域网发布时监听上述局域网地址。
+- 正式实现（`pylon.box.publish`）：采用宿主侧 `asyncio` 转发服务 + `nsenter` netns `SCM_RIGHTS`
+  dialer，不新增 `socat` 依赖，也不在盒内 PID namespace 运行额外进程。宿主在 `pylon box start`
+  时为每个联网盒子启动独立发布进程，把只读控制目录挂入盒内 `/run/box-publish/publish.sock`；
+  盒内通过 `pylon box-publish publish/unpublish/list`（宿主侧通过 `pylon box publish/unpublish/ports`）
+  请求发布本盒端口。`[network].lan_address` 默认 `auto` 仅接受 RFC 1918 私网主路由 IPv4，显式配置
+  允许 RFC 1918 与 `100.64.0.0/10`（如 Tailscale），拒绝公网 IPv4 与链路本地地址；宿主侧以非
+  `SO_REUSEADDR` 的内核 `bind()` 原子分配主机端口（优先同端口，冲突时在 `[network].publish_port_range`
+  内另分；人确认现阶段宿主不按端口段过滤局域网入站，保持优先同端口），连接到达时由运行在宿主 PID
+  namespace、盒子 netns 里的 `SOCK_SEQPACKET` 并发 dialer 连接盒内 `127.0.0.1`（或 `::1`）并通过
+  `SCM_RIGHTS` 交回宿主中继，天然兼容仅监听回环的开发服务器及 `nftables` 出网隔离。
+- 实测排除 `pesto`（`passt 2026_10_02`）：`podman --network=pasta:-c,<ctl>` 虽能接通控制 socket，
+  但 `pesto -A` 发入盒子的流量走 tap 接口、无法触达盒内仅监听 `127.0.0.1` 的服务（连接被 reset）；
+  且主机端口已占用时 `pesto -A` 仍返回退出码 0 并导致 pasta 切换整张转发表失败。
 - 转发由管理服务跟踪，关闭发布、停止或删除盒子时释放本盒监听，不影响其他盒子的
   转发；恢复或重新发布时，agent 重新取得当前链接。
 - 以后再做：按域名分发 HTTP 的反向代理，以及从局域网以外访问。
@@ -253,24 +259,19 @@ Paseo 的内置浏览器。
 
 - 建盒子时用 `-p` 发布、或者 pasta 的 `-t auto`，都不采用：运行中加不了，多个盒子的端口
   会冲突。
-- pesto 从 passt 2026_05_07 起有（[Fedora 的更新说明][fedora-passt]、
-  [pesto(1)][pesto-man]）。主机系统固定的 Guix（uraj 的 `env/guix/channels-lock.scm`，
-  10/21 的提交）里 passt 还是 2024_12_11，没有 pesto；Guix 上游 10/24 升到了
-  2026_10_02。`box-manager` 用的 Podman 和 passt 可以来自另一个 channel 版本的 profile，
-  不用等主机系统升级。
-
-还没测：Podman 的 `--network pasta:...` 能不能把 `-c` 传给 pasta。Podman 自己用 pesto
-的地方是 rootless bridge 下的实验选项 `rootless_port_forwarder`
-（[podman#28478][podman-pesto]），不是 pasta 模式。第 3 步做原型时测；测不通就用 socat。
+- 相比盒内跑 `socat`，宿主侧 `nsenter` netns dialer + `SCM_RIGHTS` 不引入新软件包，盒内
+  进程无法看见或终止转发器，且每盒仅一个常驻宿主辅助进程即可复用所有动态端口发布。
 
 ### 服务访问验收
 
-服务发布尚未接入真实盒子。第 3 步验证：
+双盒隔离端到端实测已通过：
 
-- 盒内服务只监听 `127.0.0.1` 时，agent 请求发布后，宿主电脑和同一局域网的手机都能
-  从消息中的链接打开页面；不用人配置转发。分别核对页面资源、重定向和 WebSocket。
-- 两盒同时使用相同盒内端口，主机端口冲突时正确另分，链接指向各自的内容；不覆盖主机
-  已有服务。重复请求不积累监听，关闭、停止或删除后本盒监听释放，其他盒子仍可访问。
+- 盒内服务仅监听 `127.0.0.1` 时，盒内通过 `/run/box-publish/publish.sock` 发布后，宿主与局域网
+  地址直接访问页面（保留路径与查询）、302 重定向与 WebSocket 双向通信均正常，同时盒内 `nftables`
+  出网隔离保持有效；局域网手机实机打开待宿主合并更新 `box-host`/`box-guest` 后随日常使用复核。
+- 两盒同时发布相同盒内端口时，首盒获同端口，次盒自动跳过已占用的盒子端口与宿主 `0.0.0.0` 已有服务，
+  链接指向各自内容；重复发布幂等复用原端口；`localhost` 范围不暴露到局域网；停盒释放本盒监听且不影响
+  另一盒子；未发布端口与 Paseo Unix socket 均未暴露。
 - 主机防火墙允许选定范围访问，盒子主动连接内网的限制仍有效；只向宿主本机地址发布
   的服务不能从手机访问，未发布端口和 Paseo 管理接口不因服务发布而暴露。
 
@@ -1011,9 +1012,6 @@ agent 沿用 11/30 的取舍，不增加终端 hooks；Paseo 的状态和完成�
 [zombie-debug]: https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/pasta-zombie-debug-20261115.md
 [network-measure]: https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/box-network-measure-20261115.md
 [grants-measure]: https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/grants-measure-20261115.md
-[fedora-passt]: https://bodhi.fedoraproject.org/updates/FEDORA-2026-a9cb0876bc
-[pesto-man]: https://www.mankier.com/1/pesto
-[podman-pesto]: https://github.com/podman-container-tools/podman/pull/28478
 [devices-measure]: https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/devices-measure-20261115.md
 [guix-podman]: https://guix.gnu.org/manual/devel/en/html_node/Miscellaneous-Services.html
 [podman-cgroupfs]: https://github.com/podman-container-tools/podman/discussions/21578

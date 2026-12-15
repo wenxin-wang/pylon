@@ -16,6 +16,7 @@ from pylon.box.config import (
     NETWORK_READY_NAME,
     PASEO_SOCKET_NAME,
     POLICY_MOUNT,
+    PUBLISH_MOUNT,
     podman_env,
     resolve_tool,
 )
@@ -202,6 +203,7 @@ def build_rootfs(
         str(BOX_HELPERS_MOUNT).lstrip("/"),
         str(POLICY_MOUNT).lstrip("/"),
         str(CREDENTIALS_MOUNT).lstrip("/"),
+        str(PUBLISH_MOUNT).lstrip("/"),
         "tmp",
         "var/tmp",
         "proc",

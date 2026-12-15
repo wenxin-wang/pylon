@@ -14,6 +14,7 @@ from pylon.box import (
     codex_auth,
     network as box_network,
     paseo as box_paseo,
+    publish as box_publish,
     rootfs as box_rootfs,
     snapshot as box_snapshot,
 )
@@ -22,11 +23,14 @@ from pylon.box.config import (
     BOX_RUN_MOUNT,
     BoxError,
     CREDENTIALS_MOUNT,
+    DEFAULT_PUBLISH_PORT_RANGE,
     GH_CONFIG_DIR,
     NETWORK_READY_NAME,
     PASEO_LISTEN_URI,
     PASEO_SOCKET_NAME,
     POLICY_MOUNT,
+    PUBLISH_MOUNT,
+    PUBLISH_SOCKET_NAME,
     RESERVED_HOME_DIRS,
     atomic_write_json,
     box_lock,
@@ -109,6 +113,18 @@ def _pid_alive(pid):
         return True
 
 
+def _resolve_pylon_cmd(layout, *, pylon_bin=None, host_profile=None):
+    profile = Path(host_profile) if host_profile else (
+        layout.host_profile if layout.host_profile.exists() else None
+    )
+    if pylon_bin is not None:
+        return [str(pylon_bin)]
+    default_bin = Path(__file__).resolve().parents[4] / "bin/pylon"
+    if default_bin.is_file():
+        return [sys.executable, str(default_bin)]
+    return [str(resolve_tool("pylon", profile, allow_path=True))]
+
+
 def _start_credentials_server(layout, name, app_cfg, *, pylon_bin=None, host_profile=None):
     runtime = layout.box_runtime(name)
     cred_dir = runtime / "credentials"
@@ -133,15 +149,7 @@ def _start_credentials_server(layout, name, app_cfg, *, pylon_bin=None, host_pro
         layout.host_profile if layout.host_profile.exists() else None
     )
     openssl_bin = resolve_tool("openssl", profile, allow_path=profile is None)
-
-    if pylon_bin is not None:
-        cmd = [str(pylon_bin)]
-    else:
-        default_bin = Path(__file__).resolve().parents[4] / "bin/pylon"
-        if default_bin.is_file():
-            cmd = [sys.executable, str(default_bin)]
-        else:
-            cmd = [str(resolve_tool("pylon", profile, allow_path=True))]
+    cmd = _resolve_pylon_cmd(layout, pylon_bin=pylon_bin, host_profile=host_profile)
 
     cmd += [
         "github-credentials",
@@ -188,6 +196,107 @@ def _stop_credentials_server(layout, name):
     runtime = layout.box_runtime(name)
     pid_path = runtime / "credentials.pid"
     sock_path = runtime / "credentials/credentials.sock"
+    if pid_path.is_file():
+        try:
+            pid = int(pid_path.read_text(encoding="utf-8").strip())
+        except ValueError:
+            pid = None
+        if pid and _pid_alive(pid):
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline and _pid_alive(pid):
+                time.sleep(0.05)
+            if _pid_alive(pid):
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+        pid_path.unlink(missing_ok=True)
+    if sock_path.exists() or sock_path.is_symlink():
+        sock_path.unlink(missing_ok=True)
+
+
+def _start_publish_server(
+    layout,
+    name,
+    pid,
+    network_cfg,
+    *,
+    nsenter_bin,
+    pylon_bin=None,
+    host_profile=None,
+):
+    runtime = layout.box_runtime(name)
+    pub_dir = runtime / "publish"
+    pub_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(pub_dir, 0o700)
+    sock_path = pub_dir / PUBLISH_SOCKET_NAME
+    pid_path = runtime / "publish.pid"
+    log_path = runtime / "publish.log"
+
+    if pid_path.is_file():
+        try:
+            old_pid = int(pid_path.read_text(encoding="utf-8").strip())
+        except ValueError:
+            old_pid = None
+        if old_pid and _pid_alive(old_pid):
+            raise BoxError(f"publish service for {name!r} is already running (pid {old_pid})")
+        pid_path.unlink(missing_ok=True)
+    if sock_path.exists() or sock_path.is_symlink():
+        sock_path.unlink(missing_ok=True)
+
+    lan_address = network_cfg.lan_address if network_cfg is not None else "auto"
+    port_min, port_max = (
+        network_cfg.publish_port_range if network_cfg is not None else DEFAULT_PUBLISH_PORT_RANGE
+    )
+    cmd = _resolve_pylon_cmd(layout, pylon_bin=pylon_bin, host_profile=host_profile)
+    cmd += [
+        "box-publish",
+        "--socket", str(sock_path),
+        "serve",
+        "--box", name,
+        "--pid", str(pid),
+        "--nsenter", str(nsenter_bin),
+        "--lan-address", lan_address,
+        "--port-min", str(port_min),
+        "--port-max", str(port_max),
+    ]
+
+    log_file = log_path.open("ab")
+    try:
+        process = subprocess.Popen(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=log_file,
+            stderr=log_file,
+            start_new_session=True,
+        )
+    finally:
+        log_file.close()
+
+    pid_path.write_text(f"{process.pid}\n", encoding="utf-8")
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        if sock_path.exists():
+            return sock_path
+        if process.poll() is not None:
+            pid_path.unlink(missing_ok=True)
+            tail = log_path.read_text(encoding="utf-8", errors="replace").strip().splitlines()[-3:]
+            detail = "; ".join(tail) if tail else f"exit code {process.returncode}"
+            raise BoxError(f"publish service failed to start: {detail}")
+        time.sleep(0.05)
+
+    _stop_publish_server(layout, name)
+    raise BoxError("timed out waiting for publish service socket")
+
+
+def _stop_publish_server(layout, name):
+    runtime = layout.box_runtime(name)
+    pid_path = runtime / "publish.pid"
+    sock_path = runtime / "publish" / PUBLISH_SOCKET_NAME
     if pid_path.is_file():
         try:
             pid = int(pid_path.read_text(encoding="utf-8").strip())
@@ -387,6 +496,7 @@ def start_box(
     name,
     *,
     network=True,
+    publish=True,
     github_credentials=True,
     paseo=True,
     nested_podman=True,
@@ -404,6 +514,7 @@ def start_box(
         state = container_state(layout, name, podman_bin=podman_bin, host_profile=host_profile)
         if state == "running":
             raise BoxError(f"box {name!r} is already running")
+        _stop_publish_server(layout, name)
         if state == "stopped":
             cmd = podman_base_cmd(layout, name, podman_bin=podman_bin, host_profile=host_profile)
             subprocess.run(
@@ -494,7 +605,15 @@ def start_box(
                 pylon_bin=pylon_bin, host_profile=host_profile,
             )
 
+        publish_dir = None
+        if network and publish:
+            publish_dir = runtime / "publish"
+            publish_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            os.chmod(publish_dir, 0o700)
+            (publish_dir / PUBLISH_SOCKET_NAME).unlink(missing_ok=True)
+
         container_started = False
+        publish_sock = None
         try:
             mounts = [
                 (Path("/gnu/store"), "/gnu/store", True),
@@ -508,6 +627,8 @@ def start_box(
                 mounts.append((layout.policy_snapshot_dir.resolve(), str(POLICY_MOUNT), True))
             if cred_dir is not None:
                 mounts.append((cred_dir.resolve(), str(CREDENTIALS_MOUNT), True))
+            if publish_dir is not None:
+                mounts.append((publish_dir.resolve(), str(PUBLISH_MOUNT), True))
             if ca_bundle is not None:
                 mounts.append((ca_bundle, "/etc/ssl/certs/ca-certificates.crt", True))
             mounts.extend(gpu_sysfs_mounts)
@@ -602,6 +723,16 @@ def start_box(
                     nft_bin=resolved_nft,
                     nsenter_bin=resolved_nsenter,
                 )
+                if publish:
+                    publish_sock = _start_publish_server(
+                        layout,
+                        name,
+                        network_result["pid"],
+                        host_cfg.network,
+                        nsenter_bin=resolved_nsenter,
+                        pylon_bin=pylon_bin,
+                        host_profile=host_profile,
+                    )
                 network_ready.touch(mode=0o600)
 
             paseo_registered = None
@@ -622,6 +753,8 @@ def start_box(
                 "network": "pasta" if network else "none",
                 "network_isolated": network_result is not None,
                 "allow_egress": network_result["allow_egress"] if network_result is not None else [],
+                "publish": publish_sock is not None,
+                "publish_socket": str(publish_sock) if publish_sock is not None else None,
                 "github_credentials": cred_dir is not None,
                 "paseo": paseo,
                 "paseo_socket": str(paseo_sock) if paseo else None,
@@ -631,6 +764,8 @@ def start_box(
                 "box_profile": str(guest_profile),
             }
         except BaseException:
+            if publish_sock is not None or publish_dir is not None:
+                _stop_publish_server(layout, name)
             if container_started:
                 cmd = podman_base_cmd(layout, name, podman_bin=podman_bin, host_profile=host_profile)
                 subprocess.run(
@@ -648,6 +783,7 @@ def stop_box(layout, name, *, host_profile=None, podman_bin=None):
     validate_box_name(name)
     with box_lock(layout, name):
         load_meta(layout, name)
+        _stop_publish_server(layout, name)
         state = container_state(layout, name, podman_bin=podman_bin, host_profile=host_profile)
         if state != "absent":
             cmd = podman_base_cmd(layout, name, podman_bin=podman_bin, host_profile=host_profile)
@@ -664,6 +800,9 @@ def stop_box(layout, name, *, host_profile=None, podman_bin=None):
         (runtime / "run" / NETWORK_READY_NAME).unlink(missing_ok=True)
         box_rootfs.remove_tree(runtime / "rootfs", layout, podman_bin=podman_bin, host_profile=host_profile)
         box_rootfs.remove_tree(runtime / "runroot", layout, podman_bin=podman_bin, host_profile=host_profile)
+        box_rootfs.remove_tree(
+            layout.box_podman_root(name), layout, podman_bin=podman_bin, host_profile=host_profile
+        )
         return {"name": name, "stopped": state != "absent"}
 
 
@@ -673,6 +812,7 @@ def rebuild_box(
     *,
     box_profile=None,
     network=True,
+    publish=True,
     github_credentials=True,
     paseo=True,
     nested_podman=True,
@@ -696,6 +836,7 @@ def rebuild_box(
         layout,
         name,
         network=network,
+        publish=publish,
         github_credentials=github_credentials,
         paseo=paseo,
         nested_podman=nested_podman,
@@ -778,6 +919,38 @@ def apply_network(
         return {"name": name, **applied}
 
 
+def publish_box_port(layout, name, port, *, scope="lan", scheme="http", path=""):
+    """Publish a TCP port from a running box onto host localhost or LAN."""
+    validate_box_name(name)
+    load_meta(layout, name)
+    sock_path = layout.box_runtime(name) / "publish" / PUBLISH_SOCKET_NAME
+    if not sock_path.exists():
+        raise BoxError(f"publish service is not running for box {name!r}")
+    return box_publish.publish_port(
+        port, socket_path=sock_path, scope=scope, scheme=scheme, path=path
+    )
+
+
+def unpublish_box_port(layout, name, port, *, scope="all"):
+    """Stop publishing a TCP port for a running box."""
+    validate_box_name(name)
+    load_meta(layout, name)
+    sock_path = layout.box_runtime(name) / "publish" / PUBLISH_SOCKET_NAME
+    if not sock_path.exists():
+        raise BoxError(f"publish service is not running for box {name!r}")
+    return box_publish.unpublish_port(port, socket_path=sock_path, scope=scope)
+
+
+def list_box_ports(layout, name):
+    """List active published TCP ports for a running box."""
+    validate_box_name(name)
+    load_meta(layout, name)
+    sock_path = layout.box_runtime(name) / "publish" / PUBLISH_SOCKET_NAME
+    if not sock_path.exists():
+        return []
+    return box_publish.list_ports(socket_path=sock_path)["forwards"]
+
+
 def box_status(
     layout,
     name,
@@ -800,6 +973,20 @@ def box_status(
             cred_running = _pid_alive(int(pid_path.read_text(encoding="utf-8").strip()))
         except ValueError:
             cred_running = False
+    pub_pid_path = layout.box_runtime(name) / "publish.pid"
+    pub_sock = layout.box_runtime(name) / "publish" / PUBLISH_SOCKET_NAME
+    pub_running = False
+    if pub_pid_path.is_file():
+        try:
+            pub_running = _pid_alive(int(pub_pid_path.read_text(encoding="utf-8").strip()))
+        except ValueError:
+            pub_running = False
+    published_ports = []
+    if pub_running and pub_sock.exists():
+        try:
+            published_ports = box_publish.list_ports(socket_path=pub_sock)["forwards"]
+        except BoxError:
+            published_ports = []
     paseo_sock = layout.box_runtime(name) / "run" / PASEO_SOCKET_NAME
     net_isolation = (
         box_network.check_box_egress_rules(
@@ -822,6 +1009,8 @@ def box_status(
         "opencode_auth": metadata.get("opencode_auth"),
         "antigravity_auth": metadata.get("antigravity_auth"),
         "github_credentials_running": cred_running,
+        "publish_running": pub_running and pub_sock.exists(),
+        "published_ports": published_ports,
         "paseo_ready": state == "running" and paseo_sock.exists(),
         "paseo_socket": str(paseo_sock),
         "network_isolation": net_isolation,
