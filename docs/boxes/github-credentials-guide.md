@@ -12,9 +12,10 @@ agent 领取短期登录后直接执行原生 gh 和 Git，不需要逐命令经
 格式与更新入口见 [skills](../skills.md#用法)，字段见
 [盒子策略首版格式](../projects/261126-contained-agent-v2/box-policy-design.md)。
 
-当前入口可前台运行，每个进程使用一个 App、服务一个盒子；同一 App 可按目标仓库找到
-个人账号或组织下的安装。盒子管理、自动启动、SOPS 投放与正式全局 agent 策略分发仍待
-接入，首例使用既有临时 HOME 入口。真实 GitHub 与主机验收进度见
+当前入口可前台运行，也可在 `~/.config/pylon/host.toml` 配置 `[github_app]` 后由
+`pylon box start/stop` 按盒自动启停。每个进程使用一个 App、服务一个盒子；同一 App
+可按目标仓库找到个人账号或组织下的安装。宿主私钥的 SOPS 投放仍待接入，当前读取人安排
+的本地 PEM 文件。真实 GitHub 与主机验收进度见
 [项目 TODO](../projects/261126-contained-agent-v2/TODO.md)。
 
 ## 宿主输入
@@ -98,14 +99,19 @@ git fetch origin
 ```
 
 这一步只写本盒 Git 配置，不复制宿主配置；不把 token 写进远端 URL 或 Git 配置。
+注意 `gh auth setup-git` 会把当前 `gh` 的绝对 `/gnu/store/...` 路径写入 `~/.gitconfig`；
+升级 `box-guest` profile 并回收旧 generation 后，如出现 helper 路径失效，重新执行
+`gh auth setup-git --hostname github.com` 或改为按 `PATH` 查找（`!gh auth git-credential`）即可。
 原生 helper 的行为见 [gh 官方说明](https://cli.github.com/manual/gh_auth_setup-git)。
 
 可选 `serve --permission-issue OWNER/REPO` 提供独立的申请用途，须另有 App 安装与 Issues
-写权限。开发仓库清单为空也可领取；该 token 不提供 Contents 或 Pull requests 权限：
+写权限。开发仓库清单为空也可领取；该 token 仅授 `issues: write`，不提供 `contents` 或
+`pull_requests` 权限。因为原生 `gh issue create` 会经 GraphQL 查询 `repository.defaultBranchRef`
+（需要 `contents: read`）而被拒，创建申请 issue 应直接走 REST API：
 
 ```sh
 pylon github-credentials acquire --repository OWNER/REPO --purpose permission-issue
-gh issue create --repo OWNER/REPO --title '...' --body-file /tmp/permission-request.md
+gh api --method POST repos/OWNER/REPO/issues -f title='...' -F body=@/tmp/permission-request.md
 ```
 
 申请通道未配置时报告所需授权，由人处理；不能自行安装 App 或改盒子策略。issue 的创建和
