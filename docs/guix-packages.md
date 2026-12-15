@@ -44,6 +44,19 @@ sandbox probe 使用的 `unshare`、`findmnt`；不逐处改写上游脚本的�
 需将所选 profile 的 `bin` 加入 PATH，Home 入口会明确设置；直接执行 store 中的
 Paseo 入口仍需调用者准备 PATH。新增命令依赖按包声明。
 
+可选的 cc-connect（1.5.5）把聊天消息转给本地 agent。先构建并检查版本：
+
+```sh
+out=$(guix time-machine -C env/guix/channels-lock.scm -- build -L src/guix \
+  -e '(@ (pylon packages llm) cc-connect)') &&
+  "$out/bin/cc-connect" --version
+```
+
+更新时核对[发行页](https://github.com/chenhg5/cc-connect/releases)的 `checksums.txt`
+和 Linux amd64 压缩包的 SHA-256，同步版本与 Guix 哈希。包只安装静态可执行文件，
+使用方按需在 PATH 提供 `codex`、`agy` 等命令。检查版本后，还要用所选 agent 验证实际
+收发和权限限制，见 [agent-connect](projects/261216-agent-connect/TODO.md)。
+
 可选浏览器包位于 `(pylon packages browser)`：`agent-browser` 固定上游 0.45.0
 静态发行包和对应 skills；`browser-profile` 包含本仓库维护的
 `src/python/pylon/skill/browser_profile.py`、私有 Cage/Wayland 显示入口和字体配置。
@@ -102,6 +115,10 @@ Paseo 更新需覆盖 CLI、provider 发现和 terminal worker；桌面 GUI 的�
 - **数据与秘密。** 包输入是公开源代码或发行包、哈希与构建声明；store 内容可被本机
   其他用户读取，凭据和个人配置不能作为输入。Guix 保存构建日志，项目检查脚本另将
   日志与结果留在指定输出目录；使用方运行软件时产生的身份和应用数据由使用方管理。
+- **cc-connect。** 构建不绑定聊天账号，也不启动服务。程序运行时以调用者身份访问
+  agent 和本地文件，可向上游检查版本。扫码会把微信凭据写回配置，配置和会话放在
+  用户私有可写目录。只允许指定发送者，工作目录本身不限制文件访问。停用时先停进程，
+  需要撤销绑定时另在微信端解除。
 - **浏览器运行。** `browser-profile` 默认写 `~/.local/state/agent-browser`，任务副本
   可能包含登录 cookies，普通用户进程之间没有额外隔离；`finish` 关闭浏览器并删除
   该任务，快照不随任务变更。人执行 `login`/`publish` 管理持久身份。浏览器可联网，
@@ -121,6 +138,7 @@ Paseo 更新需覆盖 CLI、provider 发现和 terminal worker；桌面 GUI 的�
 
 ## 项目
 
+- [agent-connect](projects/261216-agent-connect/README.md)：通过 cc-connect 接入个人微信。
 - [guix-profile-composition](archive/projects/261203-guix-profile-composition/README.md)：首例的
   归档设计与验收；当前示例和操作指南见上方入口。
 - [contained-agent-v2](projects/261126-contained-agent-v2/README.md)：按自己的 profile、服务
