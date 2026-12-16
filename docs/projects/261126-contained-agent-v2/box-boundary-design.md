@@ -45,8 +45,8 @@ v2 已定同盒 agent 彼此不设防，配置和数据库属于每盒 HOME 中�
 SQLite 要保留整个数据库目录及其 WAL、SHM、journal，避免把单个数据库文件独立挂载，
 见 [v1 挂载约束][v1-container]；这仍需在真实盒子中验证并发与重建。
 
-第一版的真实 agent 验收已要求 Claude Code 和 Codex；OpenCode、Pi 的盘点保留作参考，
-不据此扩大[近期验收范围](README.md#近期验收提议)。
+v2 正式支持 Claude Code、Codex、OpenCode 和 Google Antigravity CLI 四个 provider，
+认证与同步见 [boxes](../../boxes.md#用法与接入)。上表的 Pi 仅供对照 v1。
 
 ## 凭据和环境
 

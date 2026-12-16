@@ -170,7 +170,8 @@ PYTHONPATH=src/python python3 -m unittest discover -s test/python/pylon
   备份目录里的文件拷回原路径；要回到旧版本，在检出里
   `git checkout <提交>`，下次 `update` 会因为不在 `main` 而停下，直到人切回 `main`。
 - **容器**：容器里要只读挂载 `~/.local/share/agent-policies`、`~/.agents`，用 Codex 的话还有
-  `~/.codex`，否则链接是断的。
+  `~/.codex`，否则链接是断的。这种直挂方式只适用于通用容器。
+  [v2 盒子](boxes.md#用法与接入)通过共享只读的 agent 策略快照分发偏好和 skills。
 
 ### 盒子接入的影响范围
 

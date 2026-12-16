@@ -448,8 +448,8 @@ def read_host_config(path, owner_home):
             if not isinstance(raw_paseo_home, str) or not raw_paseo_home.strip():
                 raise BoxError("[paseo].home must be a non-empty path")
             paseo_home = expand_owner_path(raw_paseo_home, owner_home)
-        if paseo_host is None and paseo_home is None:
-            raise BoxError("[paseo] requires at least one of host or home")
+        if (paseo_host is None) == (paseo_home is None):
+            raise BoxError("[paseo] must specify exactly one of host or home")
         paseo_cfg = HostPaseo(host=paseo_host.strip() if paseo_host else None, home=paseo_home)
 
     network_cfg = None

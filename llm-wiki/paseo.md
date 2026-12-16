@@ -38,6 +38,7 @@ sources:
   - https://github.com/getpaseo/paseo/blob/v0.18.1/docs/terminal-activity.md
   - https://github.com/getpaseo/paseo/blob/v0.18.1/docs/connected-hosts.md
   - https://github.com/getpaseo/paseo/pull/10944
+  - https://github.com/getpaseo/paseo/blob/v0.21.3/packages/app/src/desktop/browser/proxy/internal/classify.ts
   - https://github.com/getpaseo/paseo/blob/v0.18.1/packages/app/src/desktop/browser/proxy/internal/classify.ts
   - https://github.com/getpaseo/paseo/blob/v0.18.1/packages/app/src/desktop/browser/proxy/internal/use-host-browser-proxy.ts
   - https://github.com/getpaseo/paseo/blob/v0.18.1/docs/service-proxy.md
@@ -230,16 +231,23 @@ and identity-generation source on 2026-12-04.
 
 ## Remote service links and browser network routing
 
-Checked docs and source at v0.18.1 on 2026-12-01; not tested on a device.
+At v0.21.3 the desktop workspace browser supports routed hosts. The local
+v0.21.3 desktop bundle (`app.asar` and `app-dist`) dates `routedNetworkTunnel`
+to v0.18.3 and matches the [routing classifier](https://github.com/getpaseo/paseo/blob/v0.21.3/packages/app/src/desktop/browser/proxy/internal/classify.ts#L167-L203).
+Both the origin and destination daemons must advertise `routedNetworkTunnel`,
+and the destination must also advertise `networkTunnel`. This does not supply
+a general-purpose URL for external browsers. Desktop and mobile behavior still
+need device testing.
+
+Historical behavior checked against v0.18.1 docs and source on 2026-12-01:
 
 - Desktop workspace browser routing was merged in
   [#10944](https://github.com/getpaseo/paseo/pull/10944). It covers remote TCP,
-  SSH and relay connections, but excludes mobile, external browsers and routed hosts.
+  SSH and relay connections. At v0.18.1 it excluded mobile, external browsers and routed hosts.
 - The fixed-version [classifier](https://github.com/getpaseo/paseo/blob/v0.18.1/packages/app/src/desktop/browser/proxy/internal/classify.ts#L130-L182)
   returns `routed_unsupported` for an active routed connection, even if its origin
   uses a supported transport. The [pane state](https://github.com/getpaseo/paseo/blob/v0.18.1/packages/app/src/desktop/browser/proxy/internal/use-host-browser-proxy.ts#L136-L149)
-  reports that state in host mode. Inference: pairing with a relay-connected origin
-  does not itself make a routed destination's localhost URLs usable.
+  reports that state in host mode. The `routed_unsupported` result no longer applies to v0.21.3.
 - The separate [service proxy](https://github.com/getpaseo/paseo/blob/v0.18.1/docs/service-proxy.md)
   registers workspace `type: service` scripts. `publicBaseUrl` adds aliases; reachable
   DNS and a network listener/proxy must still be arranged. It is not an automatic
