@@ -155,21 +155,21 @@ effort = "high"
 | `gpt-6.3-astra` | `xhigh` | `codex`（模型 ID：`gpt-6.3-astra`） |
 | `gpt-6.2-sol` | `xhigh` | `codex`（模型 ID：`gpt-6.2-sol`） |
 | `gemini-4-neon` | `high` | `antigravity` 或 `opencode`（按主机配置） |
-| `claude-opus-5-5` | `high`（暂定建议） | `claude` 或 `opencode`（按主机配置） |
-| `claude-sonnet-5-5` | `high`（暂定建议） | `claude` 或 `opencode`（按主机配置） |
+| `claude-opus-5-5` | `high` | `claude` 或 `opencode`（按主机配置） |
+| `claude-sonnet-5-5` | `high` | `claude` 或 `opencode`（按主机配置） |
 
 各 Harness 的读写 `--mode` 与只读保证级别（12/16 核对 Paseo 0.21.3）：
 
 | Harness（`--provider`） | 审阅者 `--mode` | 执行者 `--mode` | 只读边界说明 |
 |---|---|---|---|
-| `codex` | `auto` | `auto` | **软只读**：Paseo 将 `auto` 映射为 `workspace-write`，无独立只读 mode，须靠提示词禁写 + 前后内容核对 |
+| `codex` | `auto` | `auto`（沙箱/盒内可配 `full-access`） | **软只读**：Paseo 将 `auto` 映射为 `workspace-write`，无独立只读 mode，须靠提示词禁写 + 前后内容核对；另 `auto` 内层沙箱禁用 `AF_INET` socket，网络单测会触发提权审批 |
 | `antigravity` | `plan` | `accept-edits` 或 `auto` | **软只读**：内置插件说明 `plan` 仅增加规划提示词，编辑/命令获批后仍可执行（`permissionTier: safe`），非硬只读 |
 | `claude` | `plan` | `acceptEdits` 或 `auto` | `plan` 为规划只读模式（仍不代替盒子级隔离边界） |
 | `opencode` | `plan` | `build` | `plan` 禁用编辑工具；模型 ID 常含 `/`（如 `<upstream>/<model>`），推荐与 `--provider` 分开传参 |
+| `pi` | 省略 `--mode` | 省略 `--mode` | **软只读**：provider 不声明可用 mode（传入 `--mode` 会被 Paseo 拒绝），须省略 `--mode` 并靠前后内容核对 |
 
 > 说明：
-> - `gpt-6.3-astra`、`gpt-6.2-sol` 默认 `xhigh` 与 `gemini-4-neon` 默认 `high` 已由人确认；
->   Claude 系列默认 `effort` 暂定 `high`，可在试用前调整。
+> - 上述 5 个参考模型的默认 `effort` 均已由人确认。
 > - 查询当前主机或盒子支持的模型与思考档位时，使用
 >   `paseo provider models <provider> --thinking`（不带 `--thinking` 默认表格不展示思考
 >   档位）。
@@ -315,19 +315,29 @@ paseo $PASEO_HOST_FLAG run \
   `--label` 与 `--wait-timeout` 均按预期生效；`xhigh` 深度审阅耗时约 4 分钟，超时参数需
   留足余量或配合 `paseo wait` 续等。
 
-## 第 2 步试用观察项
+## 第 2 步试用实测结果
 
-进入第 2 步试用前，由人选定一项真实任务、事先约定判断效果的标准，并确定试用形态
-（先用纯 skill 还是配薄 CLI 封装脚本）。试用过程记录以下证据：
+12/16 按人确认的方案 B（试用 skill + 薄 Python 封装
+[exp/261130-agent-collaboration/delegate.py](../../../exp/261130-agent-collaboration/delegate.py)），
+以 `contained-agent-v2` 中 `#105 Round 5` 留在 `src/python/pylon/box/publish.py` 的 2 条非阻塞项为真实任务完成端到端实测，交付为
+[PR #111](https://github.com/wenxin-wang/pylon/pull/111)。
 
-1. 审阅者各轮发现的问题数量、误报率，以及两轮上限与提前停止规则的触发情况。
-2. 跨 worktree 审阅验证：专门检验主 agent 工作区 A 与执行者 worktree B 内容明显不同时，
-   审阅者经 `--workspace <B>` 确实审阅 B 且主 agent 通过 `paseo inspect` 核对 `Cwd`。
-3. 委派交接单是否有遗漏，基线提交与产物交付是否顺畅，主 agent 验收与返工成本如何。
-4. 主 agent 交给人时，能否独立解释最终效果、关键设计与未决问题（检验两级限制是否合适）。
-5. 耗时、token/费用开销，以及每轮新起审阅者带来的重复构建成本（与
-   [contained-agent-v2 共享构建缓存讨论](../261126-contained-agent-v2/README.md#待定)
-   对照）。
+### 对照 5 项观察点的结果
+
+| 观察项 | 实测结论与证据 |
+|---|---|
+| 1. 审阅发现、误报与停止规则 | 新起独立审阅者（`codex/gpt-6.3-astra/xhigh`，R1）报出 **0 高 / 0 中 / 1 低**，无误报：准确指出 `lifecycle.py:984-989` 在 32 条控制连接满额时会吞掉 `BoxError` 使 `box status` 显示空列表（主 agent 回源码核实成立，属既有非阻塞行为，写入 PR 附注）。无阻塞项且无需人拍板，按规则第 1 轮直接停止，未无效触发第 2 轮。 |
+| 2. 跨 worktree 审阅与只读核对 | 主 agent 工作区 A（含 `exp/261130-agent-collaboration/`、不含 `publish.py` 改动）与执行者 worktree B（分支 `boxes/publish-round5-followups`，commit `6e60c1e`）内容明显不同。审阅者经 `--workspace <B>` 启动，`delegate.py` 通过 `paseo inspect` 核对 `cwd_matches: true`，并在调用前后做内容哈希快照核对 `readonly_check.unchanged: true`。 |
+| 3. 委派交接单与返工成本 | 交接单明确了基线（`refs/remotes/origin/main`）、不阻塞 `unpublish` 的约束、两项回归测试与两条验证命令；执行者零返工完成实现，主动顺手修复了 `test_publish.py` 既有子进程管道 `ResourceWarning`，提交干净（`6e60c1e`）。 |
+| 4. 主 agent 独立解释与两级限制 | 两级委派足够；主 agent 通读全部 diff 并独立运行 `test_publish.py`（`-W default`，14/14 过、0 告警）与全量单测（149 过、2 跳），能直接讲清 `_dial()` 锁粒度（仅锁交接、不锁慢拨号）、`asyncio.run()` 退出时默认线程池 join 保证及控制连接限流对 `box status` 的边界影响。 |
+| 5. 耗时、用量与重复构建开销 | 执行者首次运行到测试弹窗约 101s（人工放行后完成总计约 58.5k input / 520 output tokens，缓存命中 58.3k）；审阅者 R1 耗时 172s（51.5k input / 535 output tokens，缓存命中 51.1k）。本次为纯 Python 标准库模块，单测 1.6s / 全量 11s，未触发编译级重复构建开销（编译型语言的共享缓存问题仍留给 v2 盒子后续对照）。 |
+
+### 实测暴露的 4 条真实摩擦点（已验证并指导第 3 步）
+
+1. **薄 Python 封装价值显著高于纯 skill 拼命令**：本次实测先后遇到 3 次非正常结束（`codex` `permission` 暂停、`claude` 日常沙箱因 CLI 2.1.287 低于 Paseo 0.21.3 MCP 最低版本要求 2.1.326 报错、`pi` 上游 503），`delegate.py` 全部准确标记 `completed_normally: false`（退出码 2），未把异常当“无意见”；宿主高权 provider 护栏、跨 worktree `Cwd` 核对与前后内容快照比对也大幅降低了主 agent 出错概率。
+2. **`codex` `--mode auto` 内层沙箱阻断 `AF_INET` 单元测试**：导致执行者在日常沙箱里跑 `test_publish.py` 时两次停在 `CodexBash` 权限弹窗。沙箱/盒内执行者外层已有容器隔离，可配置 `write_mode = "full-access"` 规避（高危命令定点确认留待后续单议）。
+3. **`paseo run` CLI 遇 `permission` 提前退出且无异步回调**：CLI 返回 `status: "permission"` 后进程即结束，人在 Paseo UI 审批跑完后不会像 MCP `notifyOnFinish` 那样自动唤醒主 agent，需要人工告知或重新 `collect --wait`。
+4. **无 mode 的 provider（如 `pi`）传入 `--mode` 会建 agent 失败**：Paseo 0.21.3 拒绝给不声明 mode 的 provider 传 `--mode default`，封装层已修正为允许空 mode 并省略 `--mode` 参数。
 
 ## 参考资料
 
