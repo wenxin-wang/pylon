@@ -79,6 +79,7 @@ GitHub 的 installation access token 首次写英文全名，后文简称 App to
 |---|---|
 | 盒子（box） | agent 工作的地方：一个长期存在的容器，coding agent 和它用的 Podman 都在里面，每个盒子对应一件事 |
 | boxes | 负责长期盒子的运行、授权执行、凭据入口和恢复的领域，入口为 [boxes](boxes.md) |
+| 盒子回收站（box trash） | 宿主存放已删除盒子专属数据的目录，每次删除生成独立的回收站 ID，恢复时可据此选中一份数据 |
 | 盒内文件树（box file tree） | 盒子里可见的全部目录和文件，包括系统目录、临时目录、盒内家目录和获准挂载 |
 | 盒内家目录（box home directory） | 盒子独立保存的用户主目录；沿用宿主的路径，内容由本盒数据和获准挂载组成，配置、登录和会话跨重建保留 |
 | 路线 C（route C） | 每个盒子跑自己的 Paseo daemon，主机 daemon 用 Paseo 自带的 connected hosts 连各盒子，app 只和主机 daemon 配对 |

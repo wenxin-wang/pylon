@@ -1,6 +1,6 @@
 # contained-agent-v2 进度
 
-状态：进行中：初版最小闭环（含真实桌面/手机 Paseo、局域网网页预览、首次真实 Bot review 与新 Workspace 补授权/协作流）已在正式宿主 `system-dev` 实机验收通过；下一步补齐 [boxes 维护标准](../../boxes.md#维护标准) 中的回收站删除/恢复与日常使用后续项。
+状态：进行中：初版最小闭环（含真实桌面/手机 Paseo、局域网网页预览、首次真实 Bot review 与新 Workspace 补授权/协作流）已在正式宿主 `system-dev` 实机验收通过；回收站删除与恢复已实现，下一步用可丢弃测试盒实机验收。
 
 预期结果：[近期结果](README.md#近期结果)；完整设计与已定决策见 [box-design](box-design.md) 和 [README](README.md#决定)。
 
@@ -36,7 +36,9 @@
 
 ## 下一步：补齐 boxes 维护标准与日常能力
 
-1. 实现 [boxes 维护标准](../../boxes.md#维护标准) 中的 `pylon box delete` / `restore`（删前检查、30 天回收站与恢复）。（#105 Round 5 的 2 条非阻塞项已单独收口。）
+1. 验收[删除和恢复](../../boxes.md#删除和恢复)。
+   - 已实现宿主 `pylon box delete`、`trash`、`restore`。Python 全套 203 项复跑通过，含真实 Git 仓库与 worktree、模拟 Podman 卷、同名冲突、失败恢复和策略链接更新。断网命名空间内用两个 Paseo 0.21.3 daemon 验证 agent 空列表、登记、注销、重复注销和重新登记。
+   - 当前沙箱无 cgroup v2，待用专用测试盒核对停盒、发布释放、共享路径原件、真实卷和 worktree 内容、Paseo 身份及会话、撤权后恢复，再核对桌面和手机的连接清理及重复 host。
 2. 验证 session 笔记能否跨重建保留。在测试盒已挂载的 `~/.local/state/agents/` 中写入一条笔记，重建测试盒后核对内容是否一致。
 3. 升级盒内 Claude Code（当前固定为 `2.1.287`，Paseo v0.21.3 注入 MCP 需要 `>= 2.1.326`），在主监听为 Unix socket 的测试盒中实测以下行为。
    - 分别用升级后的 Claude Code、Codex（`auto` 沙箱）、OpenCode 2.5.1 原生 bridge 和 Google Antigravity CLI 1.5.30 ACP 核对工具实际送达，发起委派并确认主 agent 收到 `notifyOnFinish` 回调。Codex 同时验证原生 MCP 的回环连通性和 `paseo` CLI 兜底（显式传 `--host unix:///run/box/paseo.sock`）。

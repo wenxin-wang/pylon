@@ -29,8 +29,7 @@ from pylon.box.config import (
 from pylon.box.lifecycle import _stop_box_locked, start_box
 
 
-_SKIP = (".local/share/containers", ".local/state/agents", ".cache", ".npm", ".cargo",
-         "node_modules", ".venv", ".git")
+_SKIP = (".local/share/containers/storage", ".local/state/agents", ".git")
 
 # Only the guest interprets repository paths or runs Git and nested Podman.
 _INSPECT = r"""
@@ -92,12 +91,12 @@ def check_repo(path):
     if stashes:
         findings.append(dict(path=path, kind="stash", count=len(stashes), samples=stashes[:5]))
     remotes = git(path, "remote")
-    refs = git(path, "for-each-ref", "--format=%(refname:short)%09%(upstream:short)%09%(upstream:track)",
+    refs = git(path, "for-each-ref", "--format=%(refname)%09%(upstream)%09%(upstream:track)",
                "refs/heads")
     for line in (refs or "").splitlines():
-        branch, upstream, track = line.split("\t")
-        ref = "refs/heads/" + branch
-        if not upstream:
+        ref, upstream, track = line.split("\t")
+        branch = ref.removeprefix("refs/heads/")
+        if not upstream or upstream.startswith("refs/heads/"):
             count = git(path, "rev-list", "--count", ref, "--not", "--remotes")
             if count and (int(count) or not remotes):
                 findings.append(dict(path=path, kind="no_upstream", branch=branch, count=int(count)))
@@ -117,7 +116,9 @@ def walk_error(error):
 for root, dirs, files in os.walk(home, onerror=walk_error, followlinks=False):
     if ".git" in dirs or ".git" in files:
         targets.append(root)
-    dirs[:] = [d for d in dirs if d not in skip and
+    elif "HEAD" in files and "objects" in dirs and "refs" in dirs:
+        warnings.append(f"possible bare Git repository at {root}, check manually")
+    dirs[:] = [d for d in dirs if d != ".git" and
                os.path.relpath(os.path.join(root, d), home) not in skip]
 
 seen = set()
@@ -311,8 +312,8 @@ def delete_box(layout, name, *, host_profile=None, podman_bin=None, paseo_bin=No
             }
             entry.mkdir(mode=0o700)
             try:
-                layout.box_dir(name).rename(entry / "box")
                 atomic_write_json(layout.trash_meta(trash_id), record)
+                layout.box_dir(name).rename(entry / "box")
             except BaseException:
                 if (entry / "box").exists():
                     (entry / "box").rename(layout.box_dir(name))
@@ -348,7 +349,9 @@ def _read_record(layout, trash_id):
 def _records(layout):
     if layout.trash_dir.is_dir():
         for entry in sorted(layout.trash_dir.iterdir()):
-            if entry.is_dir():
+            # Only the directory rename commits a delete or restore. A crash
+            # on either side can leave an empty entry or just its receipt.
+            if entry.is_dir() and os.path.lexists(entry / "box"):
                 yield _read_record(layout, entry.name)
 
 

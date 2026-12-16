@@ -137,8 +137,7 @@ class InspectionTest(TrashTest):
         _run_git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
         _run_git(repo, "branch", "-u", "origin/main")
         _run_git(repo, "branch", "already-pushed")
-        for skip in (".local/share/containers", ".local/state/agents", ".cache", ".npm", ".cargo",
-                     "src/node_modules", "src/.venv"):
+        for skip in (".local/share/containers/storage", ".local/state/agents"):
             (self.home / skip / "ignored/.git").mkdir(parents=True)
         (self.home / "link").symlink_to(self.home / ".cache")
         report = self.inspect()
@@ -162,7 +161,7 @@ class InspectionTest(TrashTest):
         _run_git(repo, "worktree", "add", "--detach", str(linked))
         _run_git(linked, "commit", "--allow-empty", "-m", "detached")
         # Only worktree list can find the third tree, hidden from the walk.
-        extra = self.home / ".cache/other tree"
+        extra = self.tmp / "other tree"
         _run_git(repo, "worktree", "add", str(extra), "local")
         for tree in (repo, linked, extra):
             (tree / "README.md").write_text("editing\n")
@@ -187,16 +186,35 @@ class InspectionTest(TrashTest):
         self.assertIn("unfinished", items["stash"]["samples"][0])
 
     def test_registered_only_and_unregistered_no_remote(self):
-        repo = self.home / ".cache/registered"
+        repo = self.tmp / "registered"
         _make_git_repo(repo)
         _run_git(repo, "update-ref", "refs/remotes/stale/main", "HEAD")
         meta = config.load_meta(self.layout, "dev")
         meta["repositories"] = [{"target": str(repo)}] * 2
         config.atomic_write_json(self.layout.box_meta("dev"), meta)
-        _make_git_repo(self.home / "unregistered")
+        _make_git_repo(self.home / ".cache/unregistered")
         rows = self.inspect()["repo_findings"]
         self.assertCountEqual([(r["kind"], r["count"]) for r in rows],
                               [("no_upstream", 0), ("no_upstream", 1)])
+
+    def test_tracking_branch_is_checked_against_its_own_remote(self):
+        repo = self.home / "project"
+        _make_git_repo(repo, remote="https://example.invalid/repo")
+        _run_git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        _run_git(repo, "branch", "-u", "origin/main")
+        _run_git(repo, "commit", "--allow-empty", "-m", "only on backup")
+        _run_git(repo, "remote", "add", "backup", "https://example.invalid/backup")
+        _run_git(repo, "update-ref", "refs/remotes/backup/main", "HEAD")
+        _run_git(repo, "tag", "main")
+        report = self.inspect()
+        self.assertTrue(report["complete"], report)
+        self.assertEqual([r["kind"] for r in report["repo_findings"]], ["ahead"])
+
+    def test_bare_repository_requires_manual_check(self):
+        subprocess.run(["git", "init", "--bare", "-q", self.home / "archive"], check=True)
+        report = self.inspect()
+        self.assertFalse(report["complete"])
+        self.assertIn("bare Git", str(report["warnings"]))
 
     def test_git_failure_and_walk_error(self):
         (self.home / "bad/.git").mkdir(parents=True)
@@ -501,6 +519,14 @@ class LifecycleTest(TrashTest):
         with self.assertRaisesRegex(box.BoxError, "already exists"):
             box.restore_box(self.layout, first)
         self.assertTrue(self.layout.trash_meta(first).exists())
+
+    def test_interrupted_move_does_not_hide_other_entries(self):
+        key = self.delete()["trash_id"]
+        entry = self.layout.trash_entry_dir("interrupted")
+        entry.mkdir()
+        self.assertEqual([r["trash_id"] for r in box.list_trashed_boxes(self.layout)], [key])
+        shutil.copy(self.layout.trash_meta(key), entry / "trash.json")
+        self.assertEqual(box.restore_box(self.layout, "dev")["trash_id"], key)
 
     def test_invalid_targets_and_metadata(self):
         key = self.delete()["trash_id"]
