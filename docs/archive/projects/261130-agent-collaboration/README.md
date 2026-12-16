@@ -39,17 +39,16 @@ sketchpad 的旧 ideas 提出：agent 先审查，再把结果和设计理由交
 
 ## 待定
 
-无（近期结果已达成，约定已沉淀为 `agent-policy` 全局 skill `agent-collaboration`；少数高危命令的定点确认机制留待后续另议，同盒构建缓存复用由 v2 承接）。
+无（近期结果已达成，协作约定已沉淀为全局协作 skill；少数高危命令的定点确认机制留待后续另议，同盒构建缓存复用由 v2 承接）。
 
 ## 决定
 
-- 12/16（第 3 步收尾与 MCP 复核）：确认将两角色（`executor` / `reviewer`）、可配置
-  `[aliases]` / `[defaults]` / 模型映射、委派交接单与两轮审阅停止规则沉淀为
-  `agent-policy` 中的独立全局 skill `agent-collaboration`（附 `scripts/delegate.py`，
-  非宿主沙箱 `codex` 默认 `write_mode = "full-access"`）；经 Paseo v0.21.3 端到端 MCP
-  实测确认后台 worktree/子 agent、非阻塞 `notifyOnFinish` 回调、低上下文开销与 unix
-  socket 内部回环端点（`loopback-agent-endpoint.ts`）均满足需求后，确定全局 skill 升级为
-  **Paseo MCP 优先 + `delegate.py` 辅助解析/只读快照及 CLI 兜底**，并归档关闭本项目。
+- 12/16（第 3 步收尾与 MCP 复核）：确认保留两角色（`executor` / `reviewer`）、可配置
+  别名/默认回退列表/模型映射、委派交接单与两轮审阅停止规则，沉淀为独立的全局协作
+  skill 并配套薄封装辅助脚本；经 Paseo v0.21.3 端到端 MCP 实测确认内部回环端点
+  （`loopback-agent-endpoint.ts`）、后台 worktree、非阻塞 `notifyOnFinish` 回调与
+  上下文开销均满足需求后，确定全局协作约定采用 **Paseo MCP 优先 + 辅助解析/只读快照及
+  CLI 兜底**，并归档关闭本项目。
 - 12/16（第 2 步确认）：确认[近期结果](#近期结果)与 4 项事前试用判据；确认 Claude 系列
   （`claude-opus-5-5`、`claude-sonnet-5-5`）默认 `effort` 为 `high`；确认第 2 步采用
   方案 B（skill + 薄 Python 封装），以 `contained-agent-v2` 中 `#105 Round 5` 留下的

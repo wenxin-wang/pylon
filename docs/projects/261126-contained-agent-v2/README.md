@@ -298,9 +298,10 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
 - 11/27：盒子 daemon 直接起 agent，主机 daemon 不跑 agent，仍关在 Guix 容器里，经
   connected hosts 连各盒子；v2 稳定后 v1 和 broker 一起退役。见
   [box-design 的“Paseo 接盒子（路线 C）”](box-design.md#paseo-接盒子路线-c)。
-- 11/30：只需要 Paseo 直接启动的 agent，保留它们的状态和完成通知；盒子 daemon 直接
-  监听 unix socket，agent 用 CLI 配合 skill，不依赖 Paseo MCP 注入，不启用终端 agent
-  hooks。见 [box-design 的“agent 的状态和工具”](box-design.md#agent-的状态和工具)。
+- 12/16（更新 11/30 决定）：仍只需要 Paseo 直接启动的 agent 并保持不启用终端 agent
+  hooks；盒子 daemon 继续监听 `/run/box/paseo.sock`，但因 Paseo v0.21.3 已自动为 unix
+  socket 监听提供盒内 `127.0.0.1:0` 内部回环端点，盒内编排改为优先使用 Paseo MCP，并保留
+  `paseo` CLI 兜底。见 [box-design 的“agent 的状态和工具”](box-design.md#agent-的状态和工具)。
 - 12/01：盒子里的服务按需发布，agent 返回宿主电脑和同一局域网手机可直接打开的链接，
   不用人逐次配转发；保留仅供宿主本机访问的入口，局域网以外访问以后再讨论。
   沿用 pesto／socat 路径，见[服务访问设计与验收](box-design.md#访问盒子里的服务)。

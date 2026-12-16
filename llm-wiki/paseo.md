@@ -60,6 +60,9 @@ sources:
   - https://github.com/getpaseo/paseo/blob/v0.21.3/packages/server/src/server/loopback-agent-endpoint.ts
   - https://github.com/getpaseo/paseo/blob/v0.21.3/packages/server/src/server/agent/runtime-mcp-config.ts
   - https://github.com/getpaseo/paseo/blob/v0.21.3/packages/server/src/server/bootstrap.ts
+  - https://github.com/getpaseo/paseo/blob/v0.21.3/packages/server/src/server/agent/tools/paseo-tools.ts
+  - https://github.com/getpaseo/paseo/blob/v0.21.3/packages/server/src/server/agent/create-agent/intent.ts
+  - https://github.com/getpaseo/paseo/blob/v0.21.3/packages/app/src/subagents/select.ts
   - https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/paseo/daemon-guide.md
   - https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/contained-agent/container-guide.md
   - https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/paseo-connected-hosts-review-20261115.md
@@ -264,10 +267,10 @@ Checked docs and source at v0.18.1 on 2026-12-01; not tested on a device.
 
 Rechecked source, docs and live behavior at v0.21.3 on 2026-12-16 (replacing earlier v0.15.4 defaults where noted).
 
-- **Enabled by default since v0.18.2+ (checked at v0.21.3)**: `daemon.tools.enabled`
-  defaults to `true` (superseding the older `daemon.mcp.injectIntoAgents` default `false`),
-  with tool groups `orchestration`, `schedules`, and `changeRequests` on by default and
-  `browser` off ([mcp.md](https://github.com/getpaseo/paseo/blob/v0.21.3/public-docs/mcp.md),
+- **Enabled by default at v0.21.3**: `daemon.tools.enabled`
+  defaults to `true` (superseding the older v0.15.4 `daemon.mcp.injectIntoAgents` default
+  `false`), with tool groups `orchestration`, `schedules`, and `changeRequests` on by
+  default and `browser` off ([mcp.md](https://github.com/getpaseo/paseo/blob/v0.21.3/public-docs/mcp.md),
   [bootstrap.ts](https://github.com/getpaseo/paseo/blob/v0.21.3/packages/server/src/server/bootstrap.ts#L555-L586)).
 - **Per-agent Bearer token authentication (v0.21.3)**: each local agent receives a
   per-agent 256-bit random capability token (`AgentMcpTokenRegistry`, kept strictly in
@@ -281,16 +284,34 @@ Rechecked source, docs and live behavior at v0.21.3 on 2026-12-16 (replacing ear
 - **Dedicated internal loopback endpoint for Unix-socket daemons (v0.21.3)**: when the
   primary listener is not a loopback TCP interface (including Unix sockets such as
   `/run/box/paseo.sock`), `createLoopbackAgentEndpoint` automatically binds a dedicated
-  internal `127.0.0.1:0` HTTP server serving only `/mcp/agents` and
-  `/api/terminal-activity`, enforcing loopback remote address and loopback `Host` header
-  validation
-  ([loopback-agent-endpoint.ts](https://github.com/getpaseo/paseo/blob/v0.21.3/packages/server/src/server/loopback-agent-endpoint.ts)).
+  internal `127.0.0.1:0` HTTP server serving `/mcp/agents` and `/api/terminal-activity`,
+  enforcing loopback remote address and loopback `Host` header validation
+  ([loopback-agent-endpoint.ts](https://github.com/getpaseo/paseo/blob/v0.21.3/packages/server/src/server/loopback-agent-endpoint.ts#L146-L155)).
   A unix-only daemon inside a box's own netns therefore still exposes Paseo MCP to
   in-box agents without adding external TCP listeners or `socat`.
-- **Scope remains daemon-wide**: `create_agent` accepts any existing `workspaceId`,
-  `create_workspace` accepts a `path`, `send_agent_prompt` accepts any `agentId`, and
-  `list_pending_permissions`/`respond_to_permission` cover all agents on the daemon
-  (v0.15.4 tool implementations; unchanged in v0.21.3 docs).
+- **Tool scope in v0.21.3 (agent-scoped MCP vs owner/shell)**:
+  - `create_agent` still accepts any existing `workspaceId`, `create_workspace` accepts a
+    `path`, and `send_agent_prompt` accepts any `agentId`.
+  - For agent-scoped MCP callers, `list_pending_permissions` only returns pending requests
+    for descendant agents (`callerPolicy.isDescendant`), and `respond_to_permission`
+    enforces `callerPolicy.assertDescendant` rather than allowing approval for arbitrary
+    unrelated agents
+    ([paseo-tools.ts](https://github.com/getpaseo/paseo/blob/v0.21.3/packages/server/src/server/agent/tools/paseo-tools.ts#L3923-L4002)).
+  - An agent with shell access as the same OS user can still reach the daemon socket or
+    read `$PASEO_HOME/local-credential` directly as an owner client, so MCP scoping is
+    not a substitute for container/box isolation.
+- **UI visibility (`background` on workspaces vs agents, v0.21.3)**:
+  - `create_workspace(background=true)` hides a temporary worktree from default
+    `list_workspaces` and the sidebar while linking `parentWorkspaceId`.
+  - `create_agent` inherits its caller's `background` when omitted
+    ([intent.ts](https://github.com/getpaseo/paseo/blob/v0.21.3/packages/server/src/server/agent/create-agent/intent.ts#L14-L28)).
+    The app's bottom-left Subagents panel filters on `agent.background` rather than
+    `workspace.background`
+    ([select.ts](https://github.com/getpaseo/paseo/blob/v0.21.3/packages/app/src/subagents/select.ts#L78-L93)).
+    Passing `background: true` to `create_agent` hides the subagent from both the sidebar
+    and the Subagents panel; keeping `create_workspace(background=true)` while omitting
+    `background` on `create_agent` hides the temporary worktree from the sidebar while
+    keeping the subagent inspectable in the bottom-left Subagents panel.
 - **Per-provider catalog policy**: `paseoTools.enabled: false` or
   `paseoTools.disabledTools: [...]` limits the catalog presented to an agent (not
   inherited across `extends`; upstream still warns this is not a security boundary for

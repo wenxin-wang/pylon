@@ -501,16 +501,17 @@ app 只和主机 daemon 配对（11/15）。盒子里的 daemon 直接起 agent�
 终端里手动启动的 agent 另靠 hook 向本盒 daemon 的 `/api/terminal-activity` 报告状态。
 这条路径这次不需要，因此盒子 daemon 仍不启用 `daemon.enableTerminalAgentHooks`。
 
-agent 编排优先使用 Paseo MCP（支持后台 worktree/子 agent、非阻塞 `notifyOnFinish`
-回调与 `send_agent_prompt` 纠偏），并保留 `paseo` CLI（显式传
+agent 编排优先使用 Paseo MCP（支持后台 worktree、左下角子 agent 面板可见、非阻塞
+`notifyOnFinish` 回调与 `send_agent_prompt` 纠偏），并保留 `paseo` CLI（显式传
 `--host unix:///run/box/paseo.sock`）作为兜底。在 Paseo v0.18.1 时只监听 unix socket
 不会生成 MCP URL；升级至 v0.21.3 后，主监听为 unix socket 时 daemon 会自动绑定一个
-仅限本盒回环的内部 `127.0.0.1:0` HTTP 端点专供 `/mcp/agents`（校验回环地址与 `Host`
-头，并签发每 agent 独立的 256-bit Bearer token），详见上游
+仅限本盒回环的内部 `127.0.0.1:0` HTTP 端点，同时注册 `/mcp/agents` 与
+`/api/terminal-activity`（校验回环地址与 `Host` 头，并为 `/mcp/agents` 签发每 agent
+独立的 256-bit Bearer token），详见上游
 [loopback-agent-endpoint.ts][paseo-loopback-endpoint] 与 [mcp.md][paseo-mcp]（12/16
 核对 v0.21.3）。盒子拥有独立 netns 且 `nftables` 本就放行本盒 `lo`，该端点不会暴露给
 宿主、局域网或其他盒子，无需新增盒外网络权限或 `socat`；盒内 Claude Code 走 MCP 时须
-升级至 `>= 2.1.326`，盒内实际连通将在第 3 步一并核实。
+升级至 `>= 2.1.326`，升级与盒内 MCP 实测列入 [TODO 下一步](TODO.md#下一步补齐-boxes-维护标准与日常能力)。
 
 ### 权限边界
 
