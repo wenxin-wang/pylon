@@ -307,6 +307,7 @@ class BoxManagerTest(unittest.TestCase):
         managed = snapshot.sync_box_policy_links(box_home, (), ["workshop"], True)
         self.assertIn(".agents/skills/workshop", managed)
         self.assertIn(".config/opencode/AGENTS.md", managed)
+        self.assertIn(".gemini/AGENTS.md", managed)
         self.assertTrue(local_skill.is_dir())
         self.assertEqual(
             os.readlink(box_home / ".agents/skills/workshop"),

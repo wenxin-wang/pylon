@@ -150,10 +150,10 @@ def sync_box_policy_links(home, previous_managed, skill_names, has_preferences):
         desired[f".claude/skills/{skill_name}"] = target
     if has_preferences:
         pref_target = str(POLICY_MOUNT / "current/preferences.md")
-        for rel in (".codex/AGENTS.md", ".claude/CLAUDE.md", ".config/opencode/AGENTS.md"):
+        for rel in (".codex/AGENTS.md", ".claude/CLAUDE.md", ".config/opencode/AGENTS.md", ".gemini/AGENTS.md"):
             desired[rel] = pref_target
 
-    for directory in (".agents/skills", ".claude/skills", ".codex", ".claude", ".config/opencode"):
+    for directory in (".agents/skills", ".claude/skills", ".codex", ".claude", ".config/opencode", ".gemini"):
         (home / directory).mkdir(mode=0o700, parents=True, exist_ok=True)
 
     # Check conflicts before mutating anything.
