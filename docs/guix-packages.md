@@ -34,7 +34,7 @@ Pylon 尚未声明为供其他 channel 自动加载的正式 Guix channel。
 
 Google Antigravity CLI（1.5.30）安装 `agy`，修补 ELF interpreter 并通过包装脚本禁用内置自动更新
 （`AGY_CLI_DISABLE_AUTO_UPDATE=true`）；更新时按官方安装脚本核对 Linux amd64 发行清单与 SHA512，
-同步版本、URL 中的构建编号和 Guix SHA256。Claude Code（2.1.287）、OpenCode（2.5.1）与 Qoder CLI（1.1.113）
+同步版本、URL 中的构建编号和 Guix SHA256。Claude Code（2.1.348）、OpenCode（2.5.1）与 Qoder CLI（1.1.113）
 固定官方单文件 Linux 二进制，只修补 ELF interpreter，不导出 `LD_LIBRARY_PATH`（Claude Code 入口额外禁用自动更新与安装检查；
 Qoder CLI 更新时按官方 `channels/manifest.json` 核对 Linux amd64 发行包与 SHA256）；Codex 固定官方静态发行包与
 匹配的 Code Mode helper，并传播 Linux workspace sandbox 需要通过 PATH 调用的 `bubblewrap`；Paseo
@@ -82,7 +82,7 @@ GC root 登记入口位于 `src/guix/pylon/register-root.scm`；检查脚本在
 
 改动包版本时同步所有来源哈希；Codex 主程序和 Code Mode helper 一起更新。
 更换 Guix/Nonguix 提交时更新锁文件，并在锁定环境重新构建、运行使用方检查。
-Paseo 更新需覆盖 CLI、provider 发现和 terminal worker；桌面 GUI 的验证单独记录。
+Paseo 更新需覆盖 CLI、provider 发现、terminal worker 以及 agent 工具注入与实际调用（含 Claude Code 等 provider 的 MCP 最低版本门槛）；桌面 GUI 的验证单独记录。
 浏览器更新需保留 `agent-browser skills get core` 的版本配套、dashboard 清理启动
 默认值的修复，以及实际页面、截图、WebGL、dashboard 画面流和任务清理检查；
 仅有 HTTP 成功或 session 列表不能证明 dashboard 能显示页面。
