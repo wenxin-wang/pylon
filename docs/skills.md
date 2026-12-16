@@ -3,7 +3,7 @@
 领域：skills（[领域表](../README.md#areas)）。
 
 把全局 skill 装给 Claude Code 和 Codex，声明的 hook 装进 Claude Code；
-人的偏好同时提供给 Claude Code、Codex 和 OpenCode。
+人的偏好同时提供给 Claude Code、Codex、OpenCode 和 Google Antigravity CLI。
 
 维护标准：获准来源的 `main` 上的全局 skill 和偏好在预定工具中可用，声明的 hook 装入
 Claude Code；来源更新经过批准与盒子策略格式检查，所有盒子能取得相同的获准 agent 策略。
@@ -42,7 +42,8 @@ Claude Code；来源更新经过批准与盒子策略格式检查，所有盒子
   记录文件清单与文件内容的 SHA-256 值，用于核对内容是否相同。程序只更新自己创建的
   偏好和 skill 链接；路径被本盒文件占用时报告冲突，不覆盖。来源删除内容时处理旧版本
   与程序创建的对应链接，清理失败报告未删除的文件与链接。
-  完整文件版本可用 agent 策略快照管理；共用只读目录还是各盒保存相同副本，仍待接入确认。
+  完整文件版本已通过共享只读的 agent 策略快照管理；`boxes` 在创建与启动盒子时构建快照并
+  校验、维护盒内偏好与 skill 链接，且拒绝跟随盒内 HOME 中的父目录符号链接。
 - 来源同步、批准检查和策略文件准备由本领域维护；boxes 读取盒子策略时再次校验格式，
   按配置执行挂载、网络、设备与凭据授权，每次领取凭据时重新检查当前授权。
   实际模块或命令依赖随接入登记在领域表，保持一份共享实现。
@@ -57,8 +58,9 @@ Claude Code；来源更新经过批准与盒子策略格式检查，所有盒子
 检查读取同一个固定提交，通过后才更新宿主受管副本。格式错误或与其他已安装来源的盒子
 重名时，拒绝本来源的候选提交，保留其上一版及现有链接、hook；不会部分采用该提交里的授权。
 多个来源依次更新，较早通过的来源不会因后一个来源失败而回滚；链接和 hook 安装只在所有
-来源检查通过后执行。格式检查不签发凭据或应用授权；盒内全局策略分发、定时同步和通知 boxes
-仍待接入，进度见 [contained-agent-v2 TODO](projects/261126-contained-agent-v2/TODO.md)。
+来源检查通过后执行。格式检查不签发凭据或应用授权；宿主侧通过 `pylon skills update`
+更新受管链接后，新开的宿主会话立即生效；盒内策略快照与链接由 `boxes` 在创建或启动盒子时
+刷新（定时自动同步与运行中通知刷新进度见 [contained-agent-v2 TODO](projects/261126-contained-agent-v2/TODO.md)）。
 
 ```sh
 bin/pylon skills update   # 检查来源批准与盒子策略格式；通过后快进、安装链接和 hook
@@ -70,10 +72,14 @@ bin/pylon box-policy check /path/to/source  # 只检查待审工作目录，不�
 从任何一份 pylon 检出运行都行，链接总是指向 `~/.local/share/agent-policies/<来源>`。
 来源合并新的 skill 后跑一次 `update`；agent 新开的 session 才会读到。
 
-OpenCode 的默认全局指令入口是 `~/.config/opencode/AGENTS.md`。`update` 把这个入口
-链接到同一份 `preferences.md`；`status` 报告链接状态，`remove` 只删除本程序创建的链接。
-入口已有其他文件或符号链接时，`update` 报告冲突并保留原内容。更新后可新开 OpenCode
-会话使用获准的偏好。此接入只安装 OpenCode 的全局偏好入口。
+OpenCode 的默认全局指令入口是 `~/.config/opencode/AGENTS.md`，Google Antigravity 的
+全局规则入口是 `~/.gemini/AGENTS.md`（对 App、CLI 与 IDE 扩展均生效；安装不会修改
+独立 `gemini-cli` 使用的 `~/.gemini/GEMINI.md`，但按 Antigravity 官方规则，若本机已存在
+`~/.gemini/GEMINI.md`，Antigravity 仍会累计加载它）。`update` 把这两个入口都链接到同一份
+`preferences.md`；`status` 报告链接状态，`remove` 只删除本程序创建的链接。
+入口已有其他文件或符号链接时，`update` 报告冲突并保留原内容。更新后新开会话即可使用
+获准的偏好。此接入只安装全局偏好入口（Google Antigravity 的全局 skill 沿用
+`~/.agents/skills/`）。
 
 `pylon box-policy check` 可同时传入多个来源目录，检查每盒文件并拒绝跨来源重名；无
 `boxes` 的来源也可通过。命令不联网，不执行来源脚本，错误只报告来源、文件、字段与原因，
@@ -126,7 +132,8 @@ PYTHONPATH=src/python python3 -m unittest discover -s test/python/pylon
   - `~/.claude/skills/<name>`、`~/.agents/skills/<name>`：符号链接，指向某个检出里的
     `skills/<name>`。同名的东西如果不是这个模块建的链接，就跳过并报错，不覆盖；
     两个来源有同名 skill 时，两边都不链接，报错；来源里删掉的 skill，链接也删掉。
-  - `~/.claude/CLAUDE.md`、`~/.codex/AGENTS.md`、`~/.config/opencode/AGENTS.md`：
+  - `~/.claude/CLAUDE.md`、`~/.codex/AGENTS.md`、`~/.config/opencode/AGENTS.md`、
+    `~/.gemini/AGENTS.md`：
     符号链接，指向策略仓库的 `preferences.md`。父目录不存在时创建；已有的文件不覆盖，
     跳过并报错；`preferences.md` 删掉后链接也删掉。
   - Claude Code 的配置：`~/.claude/settings.json`，和旁边所有 `settings.json.*` 变体。人用
@@ -199,3 +206,4 @@ reconfigure 慢，skill 和偏好要合并后马上生效，所以直接用只�
   操作者、分支变动、读取权限和游标分页。
 - [gh api](https://cli.github.com/manual/gh_api)：认证、`--hostname` 与 `--paginate --slurp`。
 - [OpenCode instructions](https://opencode.ai/docs/instructions/)：默认全局指令入口与加载规则。
+- [Antigravity rules](https://antigravity.google/docs/rules.md)：Google Antigravity 的全局规则路径（`~/.gemini/AGENTS.md`）与加载规则。

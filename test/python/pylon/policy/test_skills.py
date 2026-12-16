@@ -172,6 +172,18 @@ class PreferencesTest(unittest.TestCase):
         skills.remove_preferences(self.checkout, self.files)
         self.assertTrue(path.is_file())
 
+    def test_leaves_existing_antigravity_file_alone(self):
+        self.write_preferences()
+        path = self.tmp / ".gemini/AGENTS.md"
+        path.parent.mkdir(parents=True)
+        path.write_text("the human's Antigravity instructions\n")
+        problems = skills.link_preferences(self.checkout, self.files)
+        self.assertEqual(problems, [f"{path} exists and is not ours; skipped"])
+        self.assertFalse(path.is_symlink())
+        self.assertEqual(path.read_text(), "the human's Antigravity instructions\n")
+        skills.remove_preferences(self.checkout, self.files)
+        self.assertTrue(path.is_file())
+
     def test_remove_keeps_existing_file(self):
         self.write_preferences()
         self.files[0].parent.mkdir()
