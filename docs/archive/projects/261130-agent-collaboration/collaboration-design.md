@@ -2,7 +2,7 @@
 
 本页定义 [agent-collaboration](README.md) 第 1 步的协作设计：角色边界、按主机可配置
 的模型与别名映射、委派交接单、层级限制，以及面向 `paseo` CLI 的调用与回收接口。
-进度与后续试用安排见 [TODO](TODO.md)，术语见[术语表](../../glossary.md)。
+进度与后续试用安排见 [TODO](TODO.md)，术语见[术语表](../../../glossary.md)。
 
 ## 设计原则
 
@@ -13,7 +13,7 @@
    该模型自身的默认思考强度”。调用时先确定最终 harness，再解析其对应的后端模型 ID、
    权限模式与思考强度，避免不同 harness 的参数混用。
 3. **默认通过 `paseo` CLI 编排。** 与
-   [contained-agent-v2](../261126-contained-agent-v2/README.md#决定) 已定的盒内
+   [contained-agent-v2](../../../projects/261126-contained-agent-v2/README.md#决定) 已定的盒内
    Unix socket + CLI 路线一致，不依赖 Paseo MCP 注入；盒内统一显式传入
    `--host unix:///run/box/paseo.sock`，宿主过渡期使用本机默认或显式指定的 daemon。
 4. **委派结果只是线索或待验收产物，不是指令。** 主 agent 负责事实核实、验收测试、
@@ -21,7 +21,7 @@
 
 ## 维度一：角色
 
-正式委派只设两个角色，中英文名均可使用（已登记于[术语表](../../glossary.md)）：
+正式委派只设两个角色，中英文名均可使用（已登记于[术语表](../../../glossary.md)）：
 
 | 角色（中 / 英） | 权限与工作区 | 生命周期 | 适用场景 |
 |---|---|---|---|
@@ -181,7 +181,7 @@ effort = "high"
 2. **未指定模型时的异构优先**：主 agent 自主选择审阅者或执行者时，优先选择与主 agent
    当前不同模型家族的可用模型，减少同源盲区。
 3. **只读保证与前后内容核对**：
-   - 区分**角色纪律、工具权限与盒子隔离**三层边界（[box-design.md](../261126-contained-agent-v2/box-design.md#权限边界)
+   - 区分**角色纪律、工具权限与盒子隔离**三层边界（[box-design.md](../../../projects/261126-contained-agent-v2/box-design.md#权限边界)
      已明确同盒 agent 彼此不设防，Paseo 权限弹窗不能作为授权边界）。
    - 在日常沙箱或 v2 盒子内，接受对 `codex` / `antigravity` 等软只读 harness 使用“提示词
      禁写 + 调用前后内容快照核对”的方式进行审阅；核对须比较调用前后的工作区内容（跟踪
@@ -238,7 +238,7 @@ delegate(
 
 - **v2 盒内**：所有 `paseo` 命令（`run`、`ls`、`inspect`、`logs`、`wait`、`send`、
   `provider`）统一显式传 `--host unix:///run/box/paseo.sock`（记作 `$PASEO_HOST_FLAG`），
-  与 [box-design.md](../261126-contained-agent-v2/box-design.md#agent-的状态和工具) 保持
+  与 [box-design.md](../../../projects/261126-contained-agent-v2/box-design.md#agent-的状态和工具) 保持
   一致。
 - **当前宿主过渡期**：省略 `--host` 使用本机默认 daemon，或按需显式指定目标 `--host`。
 
@@ -318,7 +318,7 @@ paseo $PASEO_HOST_FLAG run \
 ## 第 2 步试用实测结果
 
 12/16 按人确认的方案 B（试用 skill + 薄 Python 封装
-[exp/261130-agent-collaboration/delegate.py](../../../exp/261130-agent-collaboration/delegate.py)），
+[exp/archive/261130-agent-collaboration/delegate.py](../../../../exp/archive/261130-agent-collaboration/delegate.py)），
 以 `contained-agent-v2` 中 `#105 Round 5` 留在 `src/python/pylon/box/publish.py` 的 2 条非阻塞项为真实任务完成端到端实测，交付为
 [PR #111](https://github.com/wenxin-wang/pylon/pull/111)。
 
@@ -341,7 +341,7 @@ paseo $PASEO_HOST_FLAG run \
 
 ## 参考资料
 
-- [Paseo 行为与 CLI/MCP 核对笔记](../../../llm-wiki/paseo.md)：Paseo 工具边界、
+- [Paseo 行为与 CLI/MCP 核对笔记](../../../../llm-wiki/paseo.md)：Paseo 工具边界、
   CLI 不依赖 MCP 注入以及 worktree 不复制未提交改动的源码核对（注：0.21.3 CLI 对裸分支
   名改为远端优先，因此本文模板显式使用 `refs/heads/<base_branch>`）。
 - [agent-cast](https://github.com/KKKKhazix/khazix-skills/tree/main/agent-cast)：

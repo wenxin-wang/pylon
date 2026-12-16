@@ -50,7 +50,7 @@ sketchpad 原名 khalis，旧内容包括笔记结构、agent 协作、标签检
 - 11/30：旧执行器简报的审计日志要求整理为 v2 的
   [待讨论项](../261126-contained-agent-v2/README.md#待定)，是否采用和具体方案留待 v2 讨论。
 - 11/30：审查与任务委派由
-  [agent-collaboration](../261130-agent-collaboration/README.md) 项目承接；文档/书籍/代码
+  [agent-collaboration](../../archive/projects/261130-agent-collaboration/README.md) 项目承接；文档/书籍/代码
   陪读、飞书消息转发继续暂记为本项目的[待讨论方向](#待定)，归属和具体方式以后再定。
 
 ## 文档

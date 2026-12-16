@@ -38,7 +38,8 @@
 
 1. 实现 [boxes 维护标准](../../boxes.md#维护标准) 中的 `pylon box delete` / `restore`（删前检查、30 天回收站与恢复）。（#105 Round 5 的 2 条非阻塞项已单独收口。）
 2. 验证 session 笔记能否跨重建保留。在测试盒已挂载的 `~/.local/state/agents/` 中写入一条笔记，重建测试盒后核对内容是否一致。
-3. 按 [README 待定项](README.md#待定) 与人的优先级确认后续阶段范围（如定时触发盒内 session、SSH＋sudo 审批与宿主部署接口）。
+3. 升级盒内 Claude Code（当前 `src/guix/pylon/packages/llm.scm` 固定为 `2.1.287`，需 `>= 2.1.326` 以支持 Paseo v0.21.3 MCP 注入），并在盒内实测 Paseo unix-socket daemon 的内部回环 MCP 连通与 `notifyOnFinish` 回调。
+4. 按 [README 待定项](README.md#待定) 与人的优先级确认后续阶段范围（如定时触发盒内 session、SSH＋sudo 审批与宿主部署接口）。
 
 ## 明确延后（初版日常可用后再加）
 

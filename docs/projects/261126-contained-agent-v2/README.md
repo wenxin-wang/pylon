@@ -135,7 +135,7 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   root 后不能保证该机日志不受 agent 影响，后端批准记录与目标端报告分别标明来源。
   见[审计与部署](box-design.md#审计与部署)。
 - **同盒内不同 session 怎样复用构建缓存。** 人反馈 v1 按 agent 隔离环境时，构建缓存
-  无法互用；[agent 协作](../261130-agent-collaboration/README.md)已定每轮新起 reviewer，
+  无法互用；[agent 协作](../../archive/projects/261130-agent-collaboration/README.md)已定每轮新起 reviewer，
   重复构建的成本需要考虑。已定同盒 session 共用持久 HOME，但 session 各有 worktree，
   具体工具的共享缓存路径、有效性和并发支持尚未验证。建议先用 pylon 已有的精简 Home
   构建，对比不同 worktree、不同 session 的派生与实际复用；方案、替代选择和限制见
@@ -298,9 +298,10 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
 - 11/27：盒子 daemon 直接起 agent，主机 daemon 不跑 agent，仍关在 Guix 容器里，经
   connected hosts 连各盒子；v2 稳定后 v1 和 broker 一起退役。见
   [box-design 的“Paseo 接盒子（路线 C）”](box-design.md#paseo-接盒子路线-c)。
-- 11/30：只需要 Paseo 直接启动的 agent，保留它们的状态和完成通知；盒子 daemon 直接
-  监听 unix socket，agent 用 CLI 配合 skill，不依赖 Paseo MCP 注入，不启用终端 agent
-  hooks。见 [box-design 的“agent 的状态和工具”](box-design.md#agent-的状态和工具)。
+- 12/16（更新 11/30 决定）：仍只需要 Paseo 直接启动的 agent 并保持不启用终端 agent
+  hooks；盒子 daemon 继续监听 `/run/box/paseo.sock`，但因 Paseo v0.21.3 已自动为 unix
+  socket 监听提供盒内 `127.0.0.1:0` 内部回环端点，盒内编排改为优先使用 Paseo MCP，并保留
+  `paseo` CLI 兜底。见 [box-design 的“agent 的状态和工具”](box-design.md#agent-的状态和工具)。
 - 12/01：盒子里的服务按需发布，agent 返回宿主电脑和同一局域网手机可直接打开的链接，
   不用人逐次配转发；保留仅供宿主本机访问的入口，局域网以外访问以后再讨论。
   沿用 pesto／socat 路径，见[服务访问设计与验收](box-design.md#访问盒子里的服务)。

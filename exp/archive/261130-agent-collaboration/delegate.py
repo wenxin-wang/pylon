@@ -2,7 +2,7 @@
 """Thin Paseo CLI delegation wrapper for agent-collaboration Step 2 trial.
 
 Implements the two-role (executor/reviewer) x configurable-model/alias design in
-docs/projects/261130-agent-collaboration/collaboration-design.md using only the
+docs/archive/projects/261130-agent-collaboration/collaboration-design.md using only the
 Python standard library and the `paseo` CLI.
 """
 

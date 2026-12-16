@@ -498,16 +498,20 @@ app 只和主机 daemon 配对（11/15）。盒子里的 daemon 直接起 agent�
 例如 Codex provider 处理 app-server 的 `turn/started`、`turn/completed` 事件，见
 [provider 源码][paseo-codex-provider]。
 
-终端里手动启动的 agent 另靠 hook 向本盒 daemon 的 `/api/terminal-activity` 报告状态，
-`createTerminalActivityUrl` 只为 TCP 监听生成回调地址。这条路径这次不需要，因此盒子
-daemon 直接监听 unix socket，不启用 `daemon.enableTerminalAgentHooks`，也不用为了它
-增加仅监听盒内本机地址的 TCP 入口和 socat。依据见上游的 [bootstrap.ts][paseo-bootstrap] 和
-[终端活动文档][terminal-activity]（11/30 核对 v0.18.1）。
+终端里手动启动的 agent 另靠 hook 向本盒 daemon 的 `/api/terminal-activity` 报告状态。
+这条路径这次不需要，因此盒子 daemon 仍不启用 `daemon.enableTerminalAgentHooks`。
 
-agent 创建 workspace、管理 agent 用 `paseo` CLI 配合 skill，不依赖 MCP 工具
-注入；上游的 [orchestration 文档][paseo-orchestration] 也明确 CLI 不依赖它。CLI 显式传
-`--host unix:///run/box/paseo.sock` 指向本盒 daemon。只监听 unix socket 也不会给 agent
-生成 Paseo MCP 的 URL；这次接受这个限制。
+agent 编排优先使用 Paseo MCP（支持后台 worktree、左下角子 agent 面板可见、非阻塞
+`notifyOnFinish` 回调与 `send_agent_prompt` 纠偏），并保留 `paseo` CLI（显式传
+`--host unix:///run/box/paseo.sock`）作为兜底。在 Paseo v0.18.1 时只监听 unix socket
+不会生成 MCP URL；升级至 v0.21.3 后，主监听为 unix socket 时 daemon 会自动绑定一个
+仅限本盒回环的内部 `127.0.0.1:0` HTTP 端点，同时注册 `/mcp/agents` 与
+`/api/terminal-activity`（校验回环地址与 `Host` 头，并为 `/mcp/agents` 签发每 agent
+独立的 256-bit Bearer token），详见上游
+[loopback-agent-endpoint.ts][paseo-loopback-endpoint] 与 [mcp.md][paseo-mcp]（12/16
+核对 v0.21.3）。盒子拥有独立 netns 且 `nftables` 本就放行本盒 `lo`，该端点不会暴露给
+宿主、局域网或其他盒子，无需新增盒外网络权限或 `socat`；盒内 Claude Code 走 MCP 时须
+升级至 `>= 2.1.326`，升级与盒内 MCP 实测列入 [TODO 下一步](TODO.md#下一步补齐-boxes-维护标准与日常能力)。
 
 ### 权限边界
 
@@ -1017,9 +1021,8 @@ agent 沿用 11/30 的取舍，不增加终端 hooks；Paseo 的状态和完成�
 [podman-cgroupfs]: https://github.com/podman-container-tools/podman/discussions/21578
 [route-design]: https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/paseo-route-design-20261115.md
 [route-c-measure]: https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/route-c-measure-20261115.md
-[paseo-bootstrap]: https://github.com/getpaseo/paseo/blob/v0.18.1/packages/server/src/server/bootstrap.ts#L229-L248
-[terminal-activity]: https://github.com/getpaseo/paseo/blob/v0.18.1/docs/terminal-activity.md
-[paseo-orchestration]: https://github.com/getpaseo/paseo/blob/v0.18.1/public-docs/orchestration.md
+[paseo-loopback-endpoint]: https://github.com/getpaseo/paseo/blob/v0.21.3/packages/server/src/server/loopback-agent-endpoint.ts
+[paseo-mcp]: https://github.com/getpaseo/paseo/blob/v0.21.3/public-docs/mcp.md
 [connected-hosts]: https://github.com/getpaseo/paseo/blob/v0.18.1/docs/connected-hosts.md
 [paseo-host-discovery]: https://github.com/getpaseo/paseo/blob/v0.18.1/packages/app/src/runtime/host-runtime.ts#L2613-L2661
 [paseo-host-remove]: https://github.com/getpaseo/paseo/blob/v0.18.1/packages/app/src/runtime/host-runtime.ts#L2399-L2433
