@@ -123,14 +123,15 @@ and identity-generation source on 2026-12-04.
   [worktree.ts](https://github.com/getpaseo/paseo/blob/v0.15.4/packages/server/src/utils/worktree.ts#L1838-L1905)).
   Commits on local `main` that were never pushed are absent; uncommitted changes are
   never copied.
-- **The agent-facing path defaults the other way** (read from source, not run). MCP
-  `create_workspace` and the CLI `--base` pass the base as a plain name; with none given
-  the daemon uses the repo default branch name, and a plain name resolves local-first
-  (`refs/heads/main`, then `refs/remotes/origin/main`)
-  ([intent](https://github.com/getpaseo/paseo/blob/v0.15.4/packages/server/src/server/resolve-worktree-creation-intent.ts#L116-L125),
-  [default branch](https://github.com/getpaseo/paseo/blob/v0.15.4/packages/server/src/utils/checkout-git.ts#L1601-L1630)).
-  `origin/main` or a `refs/...` name is taken exactly. The fetch happens when the
-  resolved ref is a remote one, so a plain name with no local branch is fetched too.
+- **The agent-facing path (changed between v0.15.4 and v0.21.3)**:
+  - At v0.15.4, MCP `create_workspace` and CLI `--base` resolved a bare branch name
+    local-first (`refs/heads/main`, then `refs/remotes/origin/main`)
+    ([intent](https://github.com/getpaseo/paseo/blob/v0.15.4/packages/server/src/server/resolve-worktree-creation-intent.ts#L116-L125),
+    [default branch](https://github.com/getpaseo/paseo/blob/v0.15.4/packages/server/src/utils/checkout-git.ts#L1601-L1630)).
+  - By v0.21.3, MCP `create_workspace` documents that a bare `baseBranch` resolves
+    **remote-first** (`origin/<name>`), and callers should pass `refs/heads/<name>` to
+    branch from local commits; explicit `origin/main` or `refs/...` names are taken
+    as given.
 - Diagnose a missing commit: `git rev-list --left-right --count main...origin/main` in
   the main checkout and `git reflog` of the worktree branch. Fix: push `main`, or pick
   "main (local)" when creating, or `git merge main` in the worktree (linked worktrees
