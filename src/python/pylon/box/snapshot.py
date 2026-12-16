@@ -200,8 +200,24 @@ def _open_dir_chain(home_fd, dir_parts, *, create):
         raise
 
 
-def _is_policy_target(target):
-    return target.startswith(str(POLICY_MOUNT) + "/")
+PREFERENCE_LINKS = (
+    ".codex/AGENTS.md",
+    ".claude/CLAUDE.md",
+    ".config/opencode/AGENTS.md",
+    ".gemini/AGENTS.md",
+)
+
+
+def _expected_policy_target(rel):
+    """Return the exact managed symlink target for rel, or None if rel is not a managed slot."""
+    if rel in PREFERENCE_LINKS:
+        return str(POLICY_MOUNT / "current/preferences.md")
+    parts = Path(rel).parts
+    if len(parts) == 3 and parts[0] in (".agents", ".claude") and parts[1] == "skills":
+        name = parts[2]
+        if name not in ("", ".", ".."):
+            return str(POLICY_MOUNT / "current/skills" / name)
+    return None
 
 
 def sync_box_policy_links(home, previous_managed, skill_names, has_preferences):
@@ -213,7 +229,7 @@ def sync_box_policy_links(home, previous_managed, skill_names, has_preferences):
         desired[f".claude/skills/{skill_name}"] = target
     if has_preferences:
         pref_target = str(POLICY_MOUNT / "current/preferences.md")
-        for rel in (".codex/AGENTS.md", ".claude/CLAUDE.md", ".config/opencode/AGENTS.md", ".gemini/AGENTS.md"):
+        for rel in PREFERENCE_LINKS:
             desired[rel] = pref_target
 
     base_dirs = (
@@ -253,7 +269,7 @@ def sync_box_policy_links(home, previous_managed, skill_names, has_preferences):
                     continue
                 if stat.S_ISLNK(st.st_mode):
                     current = os.readlink(parts[-1], dir_fd=parent_fd)
-                    if current != target and not _is_policy_target(current):
+                    if current != target:
                         conflicts.append(f"{rel}: symlink points elsewhere ({current})")
                 else:
                     conflicts.append(f"{rel}: occupied by local file or directory")
@@ -264,6 +280,9 @@ def sync_box_policy_links(home, previous_managed, skill_names, has_preferences):
 
         # Phase 2: remove stale managed links strictly within box HOME.
         for rel in stale_rels:
+            expected_target = _expected_policy_target(rel)
+            if expected_target is None:
+                continue
             parts = stale_parts[rel]
             parent_fd = _open_dir_chain(home_fd, parts[:-1], create=False)
             if parent_fd is None:
@@ -273,7 +292,7 @@ def sync_box_policy_links(home, previous_managed, skill_names, has_preferences):
                     st = os.lstat(parts[-1], dir_fd=parent_fd)
                 except FileNotFoundError:
                     continue
-                if stat.S_ISLNK(st.st_mode) and _is_policy_target(os.readlink(parts[-1], dir_fd=parent_fd)):
+                if stat.S_ISLNK(st.st_mode) and os.readlink(parts[-1], dir_fd=parent_fd) == expected_target:
                     os.unlink(parts[-1], dir_fd=parent_fd)
             finally:
                 os.close(parent_fd)
@@ -298,10 +317,7 @@ def sync_box_policy_links(home, previous_managed, skill_names, has_preferences):
                 current = os.readlink(parts[-1], dir_fd=parent_fd)
                 if current == target:
                     continue
-                if not _is_policy_target(current):
-                    raise BoxError(f"agent-policy link conflict in box HOME: {rel}: symlink points elsewhere ({current})")
-                os.unlink(parts[-1], dir_fd=parent_fd)
-                os.symlink(target, parts[-1], dir_fd=parent_fd)
+                raise BoxError(f"agent-policy link conflict in box HOME: {rel}: symlink points elsewhere ({current})")
             finally:
                 os.close(parent_fd)
     finally:

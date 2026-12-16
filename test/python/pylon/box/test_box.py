@@ -339,8 +339,24 @@ class BoxManagerTest(unittest.TestCase):
         managed3 = snapshot.sync_box_policy_links(box_home, managed2, [], False)
         self.assertEqual(managed3, [])
         self.assertEqual(os.readlink(box_home / ".gemini/AGENTS.md"), str(local_rules))
-        self.assertFalse((box_home / ".codex/AGENTS.md").exists())
-        self.assertFalse((box_home / ".config/opencode/AGENTS.md").exists())
+        self.assertFalse(os.path.lexists(box_home / ".codex/AGENTS.md"))
+        self.assertFalse(os.path.lexists(box_home / ".config/opencode/AGENTS.md"))
+
+        # User symlink pinned to an older snapshot version or containing ".." must not be overwritten or removed.
+        pinned_home = self.tmp / "pinned-home"
+        (pinned_home / ".gemini").mkdir(parents=True)
+        (pinned_home / ".codex").mkdir(parents=True)
+        pinned_target = "/run/box-agent-policy/versions/old/preferences.md"
+        traversal_target = "/run/box-agent-policy/current/../../outside.md"
+        (pinned_home / ".gemini/AGENTS.md").symlink_to(pinned_target)
+        (pinned_home / ".codex/AGENTS.md").symlink_to(traversal_target)
+        with self.assertRaises(config.BoxError):
+            snapshot.sync_box_policy_links(pinned_home, (), [], True)
+        self.assertEqual(os.readlink(pinned_home / ".gemini/AGENTS.md"), pinned_target)
+        self.assertEqual(os.readlink(pinned_home / ".codex/AGENTS.md"), traversal_target)
+        snapshot.sync_box_policy_links(pinned_home, (".gemini/AGENTS.md", ".codex/AGENTS.md"), [], False)
+        self.assertEqual(os.readlink(pinned_home / ".gemini/AGENTS.md"), pinned_target)
+        self.assertEqual(os.readlink(pinned_home / ".codex/AGENTS.md"), traversal_target)
 
         # A symlinked parent directory escaping box HOME must be rejected with zero external writes.
         outside = self.tmp / "outside-dir"
