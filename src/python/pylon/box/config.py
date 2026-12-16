@@ -667,6 +667,9 @@ def load_meta(layout, name):
     managed = data.get("managed_policy_links", [])
     if not isinstance(managed, list) or not all(isinstance(link, str) for link in managed):
         raise BoxError(f"invalid managed_policy_links for box {name!r}")
+    guest_links = data.get("managed_guest_skill_links", {})
+    if not isinstance(guest_links, dict) or not all(isinstance(target, str) for target in guest_links.values()):
+        raise BoxError(f"invalid managed_guest_skill_links for box {name!r}")
     repos = data.get("repositories", [])
     if not isinstance(repos, list) or not all(
         isinstance(repo, dict) and all(isinstance(repo.get(key), str) for key in ("source", "target", "kind"))

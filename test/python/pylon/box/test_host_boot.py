@@ -347,6 +347,7 @@ class HostBootTest(unittest.TestCase):
         meta = config.load_meta(self.layout, "bad")
         for field, invalid in (
             ("managed_policy_links", "link"), ("managed_policy_links", [None]),
+            ("managed_guest_skill_links", ["link"]), ("managed_guest_skill_links", {"link": None}),
             ("repositories", {}), ("repositories", ["repo"]), ("repositories", [{}]),
             ("repositories", [{"source": "a", "target": "b", "kind": 1}]),
         ):
