@@ -209,7 +209,7 @@ PREFERENCE_LINKS = (
 
 
 def _expected_policy_target(rel):
-    """Return the exact managed symlink target for rel, or None if rel is not a managed slot."""
+    """Return the snapshot target for a managed slot, or None for other paths."""
     if rel in PREFERENCE_LINKS:
         return str(POLICY_MOUNT / "current/preferences.md")
     parts = Path(rel).parts
@@ -220,17 +220,39 @@ def _expected_policy_target(rel):
     return None
 
 
-def sync_box_policy_links(home, previous_managed, skill_names, has_preferences):
-    """Maintain per-skill and preference symlinks inside a box HOME without overwriting local files."""
+def _desired_links(previous, skill_names, has_preferences, guest_profile):
     desired = {}
-    for skill_name in skill_names:
-        target = str(POLICY_MOUNT / "current/skills" / skill_name)
-        desired[f".agents/skills/{skill_name}"] = target
-        desired[f".claude/skills/{skill_name}"] = target
+    if skill_names is None:
+        # No accepted checkout available. Keep the last snapshot's links.
+        desired = {rel: target for rel, target in previous.items()
+                   if target and target == _expected_policy_target(rel)}
+    for name in skill_names or ():
+        for root in (".agents", ".claude"):
+            rel = f"{root}/skills/{name}"
+            desired[rel] = _expected_policy_target(rel)
     if has_preferences:
-        pref_target = str(POLICY_MOUNT / "current/preferences.md")
         for rel in PREFERENCE_LINKS:
-            desired[rel] = pref_target
+            desired[rel] = _expected_policy_target(rel)
+
+    if guest_profile is not None:
+        bundled = guest_profile.resolve() / "share/lark-cli/skills"
+        for skill in sorted(bundled.glob("*")):
+            if not (skill / "SKILL.md").is_file():
+                continue
+            for root in (".agents", ".claude"):
+                rel = f"{root}/skills/{skill.name}"
+                if rel in desired:
+                    raise BoxError(f"duplicate skill {skill.name!r} in agent-policy and guest profile")
+                desired[rel] = str(skill)
+    return desired
+
+
+def sync_box_policy_links(home, previous_managed, skill_names, has_preferences, *, guest_profile=None):
+    """Return managed paths and their exact targets, including the profile generation."""
+    # Older box.json files listed only paths, all pointing into the policy snapshot.
+    if not isinstance(previous_managed, dict):
+        previous_managed = {rel: _expected_policy_target(rel) for rel in previous_managed}
+    desired = _desired_links(previous_managed, skill_names, has_preferences, guest_profile)
 
     base_dirs = (
         (".agents", "skills"),
@@ -241,7 +263,9 @@ def sync_box_policy_links(home, previous_managed, skill_names, has_preferences):
         (".gemini",),
     )
     desired_parts = {rel: _split_safe_rel(rel) for rel in desired}
-    stale_rels = sorted(set(previous_managed) - set(desired))
+    # A profile switch retires the old target even when the skill name is unchanged.
+    stale_rels = sorted(rel for rel, target in previous_managed.items()
+                        if desired.get(rel) != target)
     stale_parts = {rel: _split_safe_rel(rel) for rel in stale_rels}
 
     home_fd = _open_box_home_fd(home)
@@ -269,7 +293,7 @@ def sync_box_policy_links(home, previous_managed, skill_names, has_preferences):
                     continue
                 if stat.S_ISLNK(st.st_mode):
                     current = os.readlink(parts[-1], dir_fd=parent_fd)
-                    if current != target:
+                    if current != target and current != previous_managed.get(rel):
                         conflicts.append(f"{rel}: symlink points elsewhere ({current})")
                 else:
                     conflicts.append(f"{rel}: occupied by local file or directory")
@@ -280,9 +304,9 @@ def sync_box_policy_links(home, previous_managed, skill_names, has_preferences):
 
         # Phase 2: remove stale managed links strictly within box HOME.
         for rel in stale_rels:
-            expected_target = _expected_policy_target(rel)
-            if expected_target is None:
+            if _expected_policy_target(rel) is None:
                 continue
+            expected_target = previous_managed[rel]
             parts = stale_parts[rel]
             parent_fd = _open_dir_chain(home_fd, parts[:-1], create=False)
             if parent_fd is None:
@@ -323,4 +347,4 @@ def sync_box_policy_links(home, previous_managed, skill_names, has_preferences):
     finally:
         os.close(home_fd)
 
-    return sorted(desired)
+    return desired

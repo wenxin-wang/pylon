@@ -48,6 +48,8 @@
 - 宿主与远端 SSH＋sudo 及手机 passkey 审批通道
 - 公开上游贡献的机器账号 PAT
 - 浏览器登录快照接入
+- 日常工作迁入使用 `box-guest.scm` 的 v2 盒子后，撤掉宿主临时的
+  [lark-cli 独立 profile 和 skill 链接](../../guix-packages/lark-cli-guide.md)。
 - 同盒多 session 共享构建缓存优化
 - 盒子回收站自动过期清理与 `agent-policy` 每分钟定时自动同步
 - 历史实测记录（`docs/projects/261126-contained-agent-v2/*-measure-*.md`）随项目后续阶段一并整理归档

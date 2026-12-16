@@ -31,3 +31,6 @@
    `~/.local/share/agent-policies/` 下；工作相关的记忆、skill、反思产出都进那里。
 6. 以后：日 recap 和周 recap。agent 每天、每周把人做过的工作总结给人看，和反思读同一批
    会话记录，产出是给人读的总结，不是 PR。要回答的问题见 [README 待定](README.md#待定)。
+7. 以后：定期跟踪上游变化。对比复制或随包安装的 skill（如 `lark-*`）与上游版本，
+   列出内容差异，提醒人审阅和同步；工具出现关键能力（如 Google Antigravity CLI
+   加入 ACP 支持）时，提醒复查相关用法。
