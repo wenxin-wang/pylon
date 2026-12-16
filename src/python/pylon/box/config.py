@@ -49,6 +49,7 @@ NESTED_SUBID_COUNT = 64535
 RESERVED_HOME_DIRS = (
     ".codex",
     ".claude",
+    ".qoder",
     ".agents",
     ".config",
     ".cache",

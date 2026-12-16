@@ -205,6 +205,7 @@ PREFERENCE_LINKS = (
     ".claude/CLAUDE.md",
     ".config/opencode/AGENTS.md",
     ".gemini/AGENTS.md",
+    ".qoder/AGENTS.md",
 )
 
 
@@ -213,7 +214,7 @@ def _expected_policy_target(rel):
     if rel in PREFERENCE_LINKS:
         return str(POLICY_MOUNT / "current/preferences.md")
     parts = Path(rel).parts
-    if len(parts) == 3 and parts[0] in (".agents", ".claude") and parts[1] == "skills":
+    if len(parts) == 3 and parts[0] in (".agents", ".claude", ".qoder") and parts[1] == "skills":
         name = parts[2]
         if name not in ("", ".", ".."):
             return str(POLICY_MOUNT / "current/skills" / name)
@@ -228,7 +229,7 @@ def _guest_skill_links(guest_profile, policy_paths):
     for skill in sorted(bundled.glob("*")):
         if not (skill / "SKILL.md").is_file():
             continue
-        for root in (".agents", ".claude"):
+        for root in (".agents", ".claude", ".qoder"):
             rel = f"{root}/skills/{skill.name}"
             if rel in policy_paths:
                 raise BoxError(f"duplicate skill {skill.name!r} in agent-policy and guest profile")
@@ -247,7 +248,7 @@ def sync_box_policy_links(home, previous_managed, skill_names, has_preferences, 
         policy_paths = set(previous_managed)
     else:
         policy_paths = {f"{root}/skills/{name}" for name in skill_names
-                        for root in (".agents", ".claude")}
+                        for root in (".agents", ".claude", ".qoder")}
         if has_preferences:
             policy_paths.update(PREFERENCE_LINKS)
         previous.update((rel, _expected_policy_target(rel)) for rel in previous_managed)
@@ -260,7 +261,6 @@ def sync_box_policy_links(home, previous_managed, skill_names, has_preferences, 
     stale_rels = sorted(rel for rel, target in previous.items() if desired.get(rel) != target)
     if not desired and not stale_rels:
         return sorted(policy_paths), guest_links
-
     desired_parts = {rel: _split_safe_rel(rel) for rel in desired}
     stale_parts = {rel: _split_safe_rel(rel) for rel in stale_rels}
 

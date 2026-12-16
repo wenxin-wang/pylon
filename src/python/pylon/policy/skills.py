@@ -33,13 +33,15 @@ CHECKOUTS = Path.home() / ".local/share/agent-policies"
 # Source name -> remote. The checkout is CHECKOUTS / name.
 SOURCES = {"agent-policy": "https://github.com/wenxin-wang/agent-policy.git"}
 POLICY = "agent-policy"
-# Claude Code and Codex read personal skills from these directories.
-TOOL_DIRS = [Path.home() / ".claude/skills", Path.home() / ".agents/skills"]
-# Claude Code, Codex, OpenCode and Google Antigravity load these global
-# instruction files.
+# Claude Code, Codex and Qoder CLI read personal skills from these directories.
+TOOL_DIRS = [Path.home() / ".claude/skills", Path.home() / ".agents/skills",
+             Path.home() / ".qoder/skills"]
+# Claude Code, Codex, OpenCode, Google Antigravity and Qoder CLI load these
+# global instruction files.
 GLOBAL_FILES = [Path.home() / ".claude/CLAUDE.md", Path.home() / ".codex/AGENTS.md",
                 Path.home() / ".config/opencode/AGENTS.md",
-                Path.home() / ".gemini/AGENTS.md"]
+                Path.home() / ".gemini/AGENTS.md",
+                Path.home() / ".qoder/AGENTS.md"]
 # Claude Code reads user hooks from this file only. The human keeps variants
 # of it as settings.json.* and links settings.json to one of them.
 CLAUDE_SETTINGS = Path.home() / ".claude/settings.json"

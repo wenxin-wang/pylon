@@ -313,19 +313,27 @@ class BoxManagerTest(unittest.TestCase):
 
         managed, _ = snapshot.sync_box_policy_links(box_home, (), ["workshop"], True)
         self.assertIn(".agents/skills/workshop", managed)
+        self.assertIn(".qoder/skills/workshop", managed)
         self.assertIn(".config/opencode/AGENTS.md", managed)
         self.assertIn(".gemini/AGENTS.md", managed)
+        self.assertIn(".qoder/AGENTS.md", managed)
         self.assertTrue(local_skill.is_dir())
         self.assertEqual(
             os.readlink(box_home / ".agents/skills/workshop"),
+            "/run/box-agent-policy/current/skills/workshop",
+        )
+        self.assertEqual(
+            os.readlink(box_home / ".qoder/skills/workshop"),
             "/run/box-agent-policy/current/skills/workshop",
         )
 
         # Removing a skill from managed set unlinks it cleanly.
         managed2, _ = snapshot.sync_box_policy_links(box_home, managed, [], True)
         self.assertFalse((box_home / ".agents/skills/workshop").exists())
+        self.assertFalse((box_home / ".qoder/skills/workshop").exists())
         self.assertTrue(local_skill.is_dir())
         self.assertNotIn(".agents/skills/workshop", managed2)
+        self.assertNotIn(".qoder/skills/workshop", managed2)
 
         # Conflict with a local file is rejected.
         (box_home / ".agents/skills/workshop").mkdir()
@@ -348,6 +356,7 @@ class BoxManagerTest(unittest.TestCase):
         self.assertEqual(os.readlink(box_home / ".gemini/AGENTS.md"), str(local_rules))
         self.assertFalse(os.path.lexists(box_home / ".codex/AGENTS.md"))
         self.assertFalse(os.path.lexists(box_home / ".config/opencode/AGENTS.md"))
+        self.assertFalse(os.path.lexists(box_home / ".qoder/AGENTS.md"))
 
         # User symlink pinned to an older snapshot version or containing ".." must not be overwritten or removed.
         pinned_home = self.tmp / "pinned-home"
@@ -387,9 +396,9 @@ class BoxManagerTest(unittest.TestCase):
         (self.guest_profile / skills / "incomplete").mkdir()
         meta = box.create_box(self.layout, "dev", box_profile=profile, codex_auth_mode="login")
         self.assertEqual(meta["managed_policy_links"], [])
-        self.assertEqual(len(meta["managed_guest_skill_links"]), 10)
+        self.assertEqual(len(meta["managed_guest_skill_links"]), 15)
         home = self.layout.box_home("dev")
-        for root in (".agents", ".claude"):
+        for root in (".agents", ".claude", ".qoder"):
             links = home / root / "skills"
             self.assertEqual(len(list(links.iterdir())), 5)
             for link in links.iterdir():
@@ -417,16 +426,16 @@ class BoxManagerTest(unittest.TestCase):
         self.assertTrue(policy_link.is_symlink())
         self.assertEqual(updated["managed_guest_skill_links"], {
             f"{root}/skills/lark-doc": str(new / skills / "lark-doc")
-            for root in (".agents", ".claude")
+            for root in (".agents", ".claude", ".qoder")
         })
-        for root in (".agents", ".claude"):
+        for root in (".agents", ".claude", ".qoder"):
             links = home / root / "skills"
             self.assertEqual(list(links.iterdir()), [links / "lark-doc"])
             self.assertEqual((links / "lark-doc").readlink(), new / skills / "lark-doc")
 
         empty = _make_fake_guest_profile(self.tmp / "empty")
         box.rebuild_box(self.layout, "dev", box_profile=empty, **options)
-        for root in (".agents", ".claude"):
+        for root in (".agents", ".claude", ".qoder"):
             self.assertEqual(list((home / root / "skills").iterdir()), [])
 
     def test_no_links_to_sync_skips_unrelated_directories(self):
@@ -501,9 +510,10 @@ class BoxManagerTest(unittest.TestCase):
         managed, guest = snapshot.sync_box_policy_links(
             home, [], ["local"], False, guest_profile=self.guest_profile
         )
-        self.assertEqual(managed, [".agents/skills/local", ".claude/skills/local"])
+        self.assertEqual(managed, [".agents/skills/local", ".claude/skills/local",
+                                   ".qoder/skills/local"])
         self.assertEqual((home / managed[0]).readlink(), config.POLICY_MOUNT / "current/skills/local")
-        self.assertEqual(set(home.iterdir()), {home / ".agents", home / ".claude"})
+        self.assertEqual(set(home.iterdir()), {home / ".agents", home / ".claude", home / ".qoder"})
 
         def sync(profile):
             return snapshot.sync_box_policy_links(
@@ -529,6 +539,7 @@ class BoxManagerTest(unittest.TestCase):
         self.assertEqual(first.readlink(), self.guest_profile / skill)
         self.assertEqual(sync(self.tmp / "empty"), ([], {}))
         self.assertFalse(first.is_symlink())
+        self.assertFalse((home / ".qoder/skills/lark-doc").is_symlink())
         self.assertEqual(second.readlink(), foreign)
 
         outside = self.tmp / "outside"

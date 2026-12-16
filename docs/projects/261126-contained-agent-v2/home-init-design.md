@@ -54,7 +54,7 @@
 快照清单记录来源提交、文件 SHA-256 值、权限和链接目标。内容和来源不变时复用现有版本，
 否则先准备完整版本，再原子替换 `current` 链接。所有盒子只读挂载同一父目录到
 `/run/box-agent-policy`。本盒 HOME 中的 `.codex/AGENTS.md`、`.claude/CLAUDE.md`、
-`.config/opencode/AGENTS.md` 和 `.gemini/AGENTS.md` 指向 `current/preferences.md`，
+`.config/opencode/AGENTS.md`、`.gemini/AGENTS.md` 和 `.qoder/AGENTS.md` 指向 `current/preferences.md`，
 全局 skill 则[逐个链接](#盒内添加-skill-与临时软件)。
 
 创建或启动时只维护本盒的入口链接，清理仍指向原目标的过期受管链接，遇到本地文件冲突
