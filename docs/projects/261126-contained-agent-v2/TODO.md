@@ -36,7 +36,7 @@
 
 ## 下一步：补齐 boxes 维护标准与日常能力
 
-1. 实现 [boxes 维护标准](../../boxes.md#维护标准) 中的 `pylon box delete` / `restore`（删前检查、30 天回收站与恢复），并收口 #105 Round 5 留下的 2 条非阻塞项（`dialer.dial` 取消时避免后台 socket `ResourceWarning`、为 `_handle_control` 增设并发空闲连接上限）。
+1. 实现 [boxes 维护标准](../../boxes.md#维护标准) 中的 `pylon box delete` / `restore`（删前检查、30 天回收站与恢复）。（#105 Round 5 的 2 条非阻塞项已单独收口。）
 2. 验证 session 笔记能否跨重建保留。在测试盒已挂载的 `~/.local/state/agents/` 中写入一条笔记，重建测试盒后核对内容是否一致。
 3. 按 [README 待定项](README.md#待定) 与人的优先级确认后续阶段范围（如定时触发盒内 session、SSH＋sudo 审批与宿主部署接口）。
 
