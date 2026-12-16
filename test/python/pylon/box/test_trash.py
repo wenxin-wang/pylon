@@ -598,7 +598,11 @@ class LifecycleTest(TrashTest):
         (policy / "preferences.md").write_text("new policy")
         _run_git(policy, "add", ".")
         _run_git(policy, "commit", "-m", "update")
-        restored = box.restore_box(self.layout, "dev", box_profile="~/new")
+        profile = self.tmp / "override"
+        (profile / "bin").mkdir(parents=True)
+        (profile / "bin/git").symlink_to(shutil.which("git"))
+        with mock.patch.dict(os.environ, PATH=str(self.tmp)):
+            restored = box.restore_box(self.layout, "dev", box_profile="~/new", host_profile=profile)
         self.assertEqual(restored["trash_id"], key)
         self.assertEqual(restored["box_profile"], str(self.layout.owner_home / "new"))
         meta = config.load_meta(self.layout, "dev")

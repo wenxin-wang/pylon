@@ -161,7 +161,8 @@ autostart = ["system-dev", "web"]
 
 `pylon box autostart` 对清单和命令行指定的盒子都按首次出现的顺序去重。
 没有目标时直接成功退出。有目标时需要安装宿主 profile，找不到 Podman 或 Paseo 时不会
-从登录环境的 PATH 补选。
+从登录环境的 PATH 补选。创建、启动和恢复盒子时，策略快照检查使用所选宿主 profile
+中的 Git。随盒启动的 GitHub 凭据服务在每次核对授权时也使用启动时选定的这一版 Git。
 `pylon box autostart web --wait-paseo 30` 只处理指定的盒子。配置了 `[paseo]` 且有目标时，
 先等宿主 `paseo host ls --json` 成功，默认等 20 秒，超时则整次退出。已运行的盒子保留
 原会话，socket 就绪时重新核对登记。逐盒输出 `started`、`already_running` 或 `failed`，

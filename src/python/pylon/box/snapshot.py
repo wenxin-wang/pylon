@@ -10,7 +10,7 @@ import stat
 import uuid
 from pathlib import Path
 
-from pylon.box.config import BoxError, POLICY_MOUNT
+from pylon.box.config import BoxError, POLICY_MOUNT, resolve_tool
 from pylon.policy import skills
 
 
@@ -42,7 +42,7 @@ def _copy_skill_tree(source, target):
     copy(source, target)
 
 
-def sync_agent_policy_snapshot(layout, *, sources=None):
+def sync_agent_policy_snapshot(layout, *, sources=None, host_profile=None):
     """Build or reuse the shared read-only agent-policy snapshot from accepted checkouts.
 
     Returns (skill_names, has_preferences) or None if no accepted sources exist yet.
@@ -52,6 +52,9 @@ def sync_agent_policy_snapshot(layout, *, sources=None):
     if not checkouts:
         return None
 
+    if host_profile is None and layout.host_profile.exists():
+        host_profile = layout.host_profile
+    git = resolve_tool("git", host_profile, allow_path=host_profile is None)
     layout.state_root.mkdir(mode=0o700, parents=True, exist_ok=True)
     layout.policy_snapshot_lock.touch(mode=0o600, exist_ok=True)
     with layout.policy_snapshot_lock.open("r+") as lock_file:
@@ -62,8 +65,8 @@ def sync_agent_policy_snapshot(layout, *, sources=None):
             preferences_file = None
             for checkout in checkouts:
                 try:
-                    skills.require_clean_main(checkout)
-                    revisions[checkout.name] = skills.git(checkout, "rev-parse", "HEAD")
+                    skills.require_clean_main(checkout, git_bin=git)
+                    revisions[checkout.name] = skills.git(checkout, "rev-parse", "HEAD", git_bin=git)
                 except skills.Error as error:
                     raise BoxError(f"unclean agent-policy source {checkout}: {error}") from None
                 skills_parent = checkout / "skills"
