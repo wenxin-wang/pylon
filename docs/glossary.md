@@ -14,6 +14,8 @@ GitHub 的 installation access token 首次写英文全名，后文简称 App to
 |---|---|
 | 人（the human） | 本仓库的主人，审阅并合并 PR。文档里不用“我”指人，也不用“我”指 agent |
 | agent | 写代码和文档的 AI，不论哪个工具、哪个 session |
+| cc-connect | 把即时通信平台的消息转给本地 agent、再将回复发回原平台的程序 |
+| 微信 ClawBot（Weixin ClawBot） | 个人微信中用来绑定机器人并收发消息的插件，cc-connect 用 `weixin` 平台接入 |
 | agent 协作（agent collaboration） | agent 之间分工、交接和审查彼此工作的过程 |
 | workshop | 由 agent 推进、人审阅的仓库，按 workshop skill（一个全局 skill）的约定运作，自己的 `AGENTS.md` 写必须时刻成立的规则。有没有代码都算。pylon 是一个 workshop |
 | PARA | 按当前用途组织工作和资料的四类概念：项目、领域、资源、归档 |
