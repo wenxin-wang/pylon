@@ -282,6 +282,18 @@ class BoxManagerTest(unittest.TestCase):
                 else:
                     with self.assertRaises(box.BoxError):
                         config.container_state(self.layout, name, podman_bin=self.fake_podman)
+        pause_err = (
+            f"Error: fatal error, invalid internal status, unable to create a new pause process: "
+            f"open {self.layout.box_runtime(name) / 'runroot/overlay-containers/id/userdata/conmon.pid'}: "
+            "no such file or directory"
+        )
+        with mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 125, "", pause_err)):
+            # Live rootfs still present -> uncertain, must raise BoxError.
+            with self.assertRaises(box.BoxError):
+                config.container_state(self.layout, name, podman_bin=self.fake_podman)
+            shutil.rmtree(rootfs)
+            # Wiped tmpfs rootfs + missing runroot conmon.pid on cold boot -> stopped.
+            self.assertEqual(config.container_state(self.layout, name, podman_bin=self.fake_podman), "stopped")
 
     def test_unknown_or_inconsistent_status_preserves_runtime(self):
         name = "uncertain"
@@ -1335,7 +1347,7 @@ class BoxManagerTest(unittest.TestCase):
             with socket.create_connection(("127.0.0.1", pub["host_port"]), timeout=3.0) as conn:
                 conn.settimeout(3.0)
                 conn.sendall(b"GET /hi HTTP/1.0\r\nHost: localhost\r\n\r\n")
-                self.assertIn(b"OK-LIFE", conn.recv(4096))
+                self.assertIn(b"OK-LIFE", conn.makefile("rb").read())
 
             listed = box.list_box_ports(self.layout, "box-one")
             self.assertEqual(len(listed), 1)

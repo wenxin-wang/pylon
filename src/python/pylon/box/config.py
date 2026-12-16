@@ -126,12 +126,27 @@ def _check_private_dir(path, uid):
     return path
 
 
-def ensure_private_dir(path, uid):
+def ensure_private_dir(path, uid, *, strict_existing_mode=False):
+    created = False
     try:
         path.mkdir(mode=0o700, parents=True)
+        created = True
     except FileExistsError:
         pass
-    return _check_private_dir(path, uid)
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid:
+        raise BoxError(f"unsafe runtime directory {path}: expected private directory owned by uid {uid}")
+    if info.st_mode & 0o077:
+        if strict_existing_mode and not created:
+            raise BoxError(f"unsafe runtime directory {path}: expected private directory owned by uid {uid}")
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            if os.fstat(fd).st_uid != uid:
+                raise BoxError(f"unsafe runtime directory {path}: expected private directory owned by uid {uid}")
+            os.fchmod(fd, 0o700)
+        finally:
+            os.close(fd)
+    return path
 
 
 def _runtime_base(uid):
@@ -139,7 +154,7 @@ def _runtime_base(uid):
     if override:
         if not Path(override).is_absolute():
             raise BoxError("PYLON_RUNTIME_DIR must be an absolute path")
-        return ensure_private_dir(Path(override), uid)
+        return ensure_private_dir(Path(override), uid, strict_existing_mode=True)
     try:
         return _check_private_dir(SYSTEM_RUNTIME / str(uid), uid)
     except FileNotFoundError:
@@ -147,7 +162,7 @@ def _runtime_base(uid):
     xdg = Path(os.environ.get("XDG_RUNTIME_DIR", ""))
     if xdg.is_absolute():
         return ensure_private_dir(xdg / "pylon", uid)
-    return ensure_private_dir(Path(f"/tmp/pylon-runtime-{uid}"), uid)
+    return ensure_private_dir(Path(f"/tmp/pylon-runtime-{uid}"), uid, strict_existing_mode=True)
 
 
 @dataclass(frozen=True)
@@ -688,6 +703,7 @@ def podman_base_cmd(layout, name, *, podman_bin=None, host_profile=None):
     binary = Path(podman_bin) if podman_bin else resolve_tool("podman", profile, allow_path=profile is None)
     root = layout.box_podman_root(name)
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    ensure_private_dir(layout.runtime_base, layout.uid)
     runroot = layout.box_runtime(name) / "runroot"
     runroot.mkdir(mode=0o700, parents=True, exist_ok=True)
     return [str(binary), "--root", str(root), "--runroot", str(runroot)]
@@ -744,6 +760,13 @@ def container_state(layout, name, *, podman_bin=None, host_profile=None):
             old = Path(match[1])
             if old.exists() and (old.parent / "rootfs").is_dir():
                 raise BoxError(f"box {name!r} has an active runtime at old runroot {old}")
+            return "stopped"
+        runroot = layout.box_runtime(name) / "runroot"
+        if (
+            "conmon.pid: no such file or directory" in result.stderr
+            and str(runroot) in result.stderr
+            and not (layout.box_runtime(name) / "rootfs").is_dir()
+        ):
             return "stopped"
         if "no such container" in result.stderr.lower() or "no such container" in (result.stdout or "").lower():
             return "absent"

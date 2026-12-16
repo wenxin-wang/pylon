@@ -49,10 +49,13 @@ class HostBootTest(unittest.TestCase):
         self.assertEqual(layout.gcroots_dir, self.system / "gcroots")
         self.assertEqual(layout.podman_xdg_runtime_dir, self.system / "xdg-runtime")
         self.system.rmdir()
-        self.assertEqual(box.Layout.default().runtime_root, self.base / "desktop/pylon/boxes")
+        legacy_xdg = self.base / "desktop/pylon"
+        legacy_xdg.mkdir(mode=0o755, parents=True)
+        self.assertEqual(box.Layout.default().runtime_root, legacy_xdg / "boxes")
+        self.assertEqual(stat.S_IMODE(legacy_xdg.stat().st_mode), 0o700)
         os.environ["XDG_RUNTIME_DIR"] = "relative"
         # Exercise the real fallback path selection without touching a shared /tmp directory.
-        with mock.patch.object(config, "ensure_private_dir", side_effect=lambda path, uid: path):
+        with mock.patch.object(config, "ensure_private_dir", side_effect=lambda path, uid, **_: path):
             self.assertEqual(box.Layout.default().runtime_root, Path(f"/tmp/pylon-runtime-{os.getuid()}/boxes"))
         other = replace(layout, runtime_root=self.base / "runtime")
         self.assertEqual(other.box_run_dir("dev"), other.runtime_root / "_paseo/dev")
