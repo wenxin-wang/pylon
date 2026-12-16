@@ -287,6 +287,8 @@ def sync_box_policy_links(home, previous_managed, skill_names, has_preferences, 
                     current = os.readlink(parts[-1], dir_fd=parent_fd)
                     if rel in new_guest_paths:
                         conflicts.append(f"{rel}: unregistered guest skill symlink ({current})")
+                    elif rel in guest_links and current != previous.get(rel):
+                        conflicts.append(f"{rel}: symlink points elsewhere ({current})")
                     elif current != target and current != previous.get(rel):
                         conflicts.append(f"{rel}: symlink points elsewhere ({current})")
                 else:
@@ -316,25 +318,50 @@ def sync_box_policy_links(home, previous_managed, skill_names, has_preferences, 
                 os.close(parent_fd)
 
         # Create or update desired links strictly via no-follow parent fds.
-        for rel, target in desired.items():
-            parts = desired_parts[rel]
-            parent_fd = _open_dir_chain(home_fd, parts[:-1], create=True)
-            try:
+        # Roll back links created in this call on partial failure so retries do
+        # not see them as unregistered local links.
+        created = []
+        stale_set = set(stale_rels)
+        try:
+            for rel, target in desired.items():
+                parts = desired_parts[rel]
+                parent_fd = _open_dir_chain(home_fd, parts[:-1], create=True)
+                try:
+                    try:
+                        st = os.lstat(parts[-1], dir_fd=parent_fd)
+                    except FileNotFoundError:
+                        os.symlink(target, parts[-1], dir_fd=parent_fd)
+                        created.append((parts, target))
+                        continue
+                    if not stat.S_ISLNK(st.st_mode):
+                        raise BoxError(f"agent-policy link conflict in box HOME: {rel}: occupied by local file or directory")
+                    if rel in new_guest_paths:
+                        raise BoxError(f"agent-policy link conflict in box HOME: {rel}: unregistered guest skill symlink")
+                    current = os.readlink(parts[-1], dir_fd=parent_fd)
+                    if rel in guest_links and rel in stale_set:
+                        raise BoxError(f"agent-policy link conflict in box HOME: {rel}: symlink points elsewhere ({current})")
+                    if current == target:
+                        continue
+                    raise BoxError(f"agent-policy link conflict in box HOME: {rel}: symlink points elsewhere ({current})")
+                finally:
+                    os.close(parent_fd)
+        except BaseException:
+            for parts, target in reversed(created):
+                try:
+                    parent_fd = _open_dir_chain(home_fd, parts[:-1], create=False)
+                except BoxError:
+                    continue
+                if parent_fd is None:
+                    continue
                 try:
                     st = os.lstat(parts[-1], dir_fd=parent_fd)
-                except FileNotFoundError:
-                    os.symlink(target, parts[-1], dir_fd=parent_fd)
-                    continue
-                if not stat.S_ISLNK(st.st_mode):
-                    raise BoxError(f"agent-policy link conflict in box HOME: {rel}: occupied by local file or directory")
-                if rel in new_guest_paths:
-                    raise BoxError(f"agent-policy link conflict in box HOME: {rel}: unregistered guest skill symlink")
-                current = os.readlink(parts[-1], dir_fd=parent_fd)
-                if current == target:
-                    continue
-                raise BoxError(f"agent-policy link conflict in box HOME: {rel}: symlink points elsewhere ({current})")
-            finally:
-                os.close(parent_fd)
+                    if stat.S_ISLNK(st.st_mode) and os.readlink(parts[-1], dir_fd=parent_fd) == target:
+                        os.unlink(parts[-1], dir_fd=parent_fd)
+                except OSError:
+                    pass
+                finally:
+                    os.close(parent_fd)
+            raise
     finally:
         os.close(home_fd)
 

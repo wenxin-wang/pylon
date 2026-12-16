@@ -68,8 +68,8 @@ done
 
 ## 沙箱写入路径
 
-Linux 上的配置和锁文件写入 `~/.lark-cli`，可用 `LARKSUITE_CLI_CONFIG_DIR` 指定目录。
-加密 token 和本地密钥默认保存在 `~/.local/share/lark-cli`。
+Linux 上的配置和 token 刷新锁写入 `~/.lark-cli`，可用 `LARKSUITE_CLI_CONFIG_DIR` 指定目录。
+加密 token、本地密钥和密钥存储锁默认保存在 `~/.local/share/lark-cli`。
 `LARKSUITE_CLI_DATA_DIR` 必须是有效的绝对路径，CLI 使用该目录下的 `lark-cli/`；
 路径无效时会退回默认目录。沙箱需要允许相应目录写入，
 包括刷新 token 和取得锁。保护这两个目录，勿放进仓库、Guix store 或公开日志。

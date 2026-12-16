@@ -461,6 +461,32 @@ class BoxManagerTest(unittest.TestCase):
         self.assertEqual(local.readlink(), skill)
         self.assertFalse((home / ".agents").exists())
 
+        # Partial creation failure rolls back newly created links so a retry succeeds.
+        local.unlink()
+        (home / ".claude/skills").chmod(0o500)
+        try:
+            with self.assertRaises(PermissionError):
+                snapshot.sync_box_policy_links(home, [], [], False, guest_profile=self.guest_profile)
+            self.assertFalse((home / ".agents/skills/lark-doc").exists())
+        finally:
+            (home / ".claude/skills").chmod(0o700)
+        _, guest = snapshot.sync_box_policy_links(home, [], [], False, guest_profile=self.guest_profile)
+        self.assertEqual((home / ".agents/skills/lark-doc").readlink(), skill)
+        self.assertEqual((home / ".claude/skills/lark-doc").readlink(), skill)
+
+        # Locally retargeting a managed link to the next profile must still conflict.
+        next_profile = self.tmp / "next-profile"
+        next_skill = next_profile / "share/lark-cli/skills/lark-doc"
+        next_skill.mkdir(parents=True)
+        (next_skill / "SKILL.md").touch()
+        local.unlink()
+        local.symlink_to(next_skill)
+        with self.assertRaisesRegex(box.BoxError, "symlink points elsewhere"):
+            snapshot.sync_box_policy_links(
+                home, [], [], False, guest_profile=next_profile, previous_guest_links=guest
+            )
+        self.assertEqual(local.readlink(), next_skill)
+
     def test_profile_skill_conflicts_and_stale_targets(self):
         home = self.tmp / "test-home"
         home.mkdir()
