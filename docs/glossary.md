@@ -15,6 +15,11 @@ GitHub 的 installation access token 首次写英文全名，后文简称 App to
 | 人（the human） | 本仓库的主人，审阅并合并 PR。文档里不用“我”指人，也不用“我”指 agent |
 | agent | 写代码和文档的 AI，不论哪个工具、哪个 session |
 | agent 协作（agent collaboration） | agent 之间分工、交接和审查彼此工作的过程 |
+| 主 agent（main agent） | 当前与人直接交互、负责拆解任务、核实委派结果并向人解释最终效果与关键设计的 agent |
+| 执行者（executor） | 受主 agent 委派、在独立 worktree 中按委派交接单完成实现与验证的 agent 角色 |
+| 审阅者（reviewer） | 受主 agent 委派、以只读方式独立检查设计方案或代码改动的 agent 角色；每轮新起实例，最多两轮 |
+| 委派交接单（delegation brief） | 主 agent 发起单次委派时提供给执行者或审阅者的任务说明，包含目标、边界、基线与验收或审查范围；区别于跨 session 的项目交接（`step-<n>-handoff.md`） |
+| harness | 运行模型、提供工具调用与会话循环的 agent 客户端程序（如 Codex、Claude Code、Google Antigravity CLI、OpenCode）；中英文文档均沿用英文原名，在 Paseo 中对应配置的 provider |
 | workshop | 由 agent 推进、人审阅的仓库，按 workshop skill（一个全局 skill）的约定运作，自己的 `AGENTS.md` 写必须时刻成立的规则。有没有代码都算。pylon 是一个 workshop |
 | PARA | 按当前用途组织工作和资料的四类概念：项目、领域、资源、归档 |
 | 领域（area） | 需要持续关注和维护的一项责任，有范围和需要维持的标准；登记在领域表上，入口为 `docs/<area>.md`；PR 标题以前缀标明主要领域 |
