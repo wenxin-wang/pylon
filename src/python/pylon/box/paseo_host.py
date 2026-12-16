@@ -54,6 +54,8 @@ def check(layout, *, host_profile=None, paseo_home=None, listen=None):
     home = home.resolve(strict=True)
     protected = (
         layout.boxes_dir.resolve(), layout.podman_root.resolve(), layout.policy_snapshot_dir.resolve(),
+        Path(os.path.abspath(profile)), Path(os.path.abspath(layout.host_profile)),
+        Path(os.path.abspath(layout.guest_profile)),
         resolved, layout.guest_profile.resolve() if layout.guest_profile.exists() else layout.guest_profile,
         layout.sources_root.resolve(), layout.session_notes_dir.resolve(), layout.runtime_base.resolve(),
     )

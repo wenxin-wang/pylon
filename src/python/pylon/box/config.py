@@ -649,6 +649,15 @@ def load_meta(layout, name):
     if (not isinstance(data, dict) or data.get("format") != 1 or data.get("name") != name
             or not isinstance(data.get("box_profile"), str) or not data["box_profile"].strip()):
         raise BoxError(f"unsupported metadata format for box {name!r}")
+    managed = data.get("managed_policy_links", [])
+    if not isinstance(managed, list) or not all(isinstance(link, str) for link in managed):
+        raise BoxError(f"invalid managed_policy_links for box {name!r}")
+    repos = data.get("repositories", [])
+    if not isinstance(repos, list) or not all(
+        isinstance(repo, dict) and all(isinstance(repo.get(key), str) for key in ("source", "target", "kind"))
+        for repo in repos
+    ):
+        raise BoxError(f"invalid repositories for box {name!r}")
     return data
 
 
@@ -691,13 +700,13 @@ def podman_env(layout, *, host_profile=None):
     xdg = ensure_private_dir(layout.podman_xdg_runtime_dir, layout.uid)
     env = dict(os.environ, XDG_RUNTIME_DIR=str(xdg), HOME=str(layout.owner_home),
                USER=layout.owner_name, LOGNAME=layout.owner_name)
-    paths = env.get("PATH", os.defpath).split(os.pathsep)
-    if profile is not None:
-        paths[:0] = [str(profile / "bin"), str(profile / "sbin")]
+    paths = [str(profile / "bin"), str(profile / "sbin")] if profile is not None else []
+    # Guix's system profile also contains unprivileged copies of the UID/GID helpers.
     for directory in ("/run/privileged/bin", "/run/setuid-programs"):
-        if directory not in paths and Path(directory).is_dir():
+        if Path(directory).is_dir():
             paths.append(directory)
-    env["PATH"] = os.pathsep.join(paths)
+    paths.extend(env.get("PATH", os.defpath).split(os.pathsep))
+    env["PATH"] = os.pathsep.join(dict.fromkeys(paths))
     return env
 
 
@@ -742,21 +751,29 @@ def container_state(layout, name, *, podman_bin=None, host_profile=None):
         raise BoxError(f"podman inspect failed for box {name!r}: {detail}")
 
     parts = result.stdout.rstrip("\r\n").split("\t")
-    if parts[0].strip() != "running":
+    status = parts[0].strip()
+    if status in ("created", "configured", "exited", "stopped"):
         return "stopped"
+    if status != "running":
+        raise BoxError(f"unexpected container status for box {name!r}: {status!r}")
     if len(parts) == 1:
         return "running"
     pid = int(parts[1]) if parts[1].isdecimal() else 0
     if pid <= 0 or not pid_alive(pid):
         return "stopped"
     conmon = int(parts[2]) if len(parts) > 2 and parts[2].isdecimal() else 0
-    if conmon:
-        if not pid_alive(conmon) or not (layout.box_runtime(name) / "rootfs").is_dir():
-            return "stopped"
+    if conmon > 0:
+        conmon_ok = pid_alive(conmon)
         comm = Path(f"/proc/{conmon}/comm")
         try:
-            if comm.is_file() and "conmon" not in comm.read_text(encoding="utf-8", errors="replace"):
-                return "stopped"
+            if conmon_ok and comm.is_file():
+                conmon_ok = "conmon" in comm.read_text(encoding="utf-8", errors="replace")
         except FileNotFoundError:
+            conmon_ok = False
+        rootfs_ok = (layout.box_runtime(name) / "rootfs").is_dir()
+        if not rootfs_ok and not conmon_ok:
             return "stopped"
+        if not (rootfs_ok and conmon_ok):
+            raise BoxError(f"inconsistent container state for box {name!r}: "
+                           f"live PID {pid}, conmon={conmon_ok}, rootfs={rootfs_ok}")
     return "running"

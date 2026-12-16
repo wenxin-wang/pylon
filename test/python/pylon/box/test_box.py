@@ -283,6 +283,77 @@ class BoxManagerTest(unittest.TestCase):
                     with self.assertRaises(box.BoxError):
                         config.container_state(self.layout, name, podman_bin=self.fake_podman)
 
+    def test_unknown_or_inconsistent_status_preserves_runtime(self):
+        name = "uncertain"
+        box.create_box(self.layout, name, codex_auth_mode="login", host_home=self.owner_home)
+        self._minimal_start(name)
+        marker = self.layout.box_runtime(name) / "rootfs/keep"
+        marker.touch()
+        for output in ("paused", "stopping", "unknown", "", "invalid output", f"running\t{os.getpid()}\t99999999"):
+            for action in (box.start_box, box.stop_box):
+                with self.subTest(output=output, action=action), mock.patch.object(
+                    subprocess, "run", return_value=subprocess.CompletedProcess([], 0, output, "")
+                ) as run, self.assertRaises(box.BoxError):
+                    action(self.layout, name, podman_bin=self.fake_podman)
+                run.assert_called_once()
+                self.assertTrue(marker.is_file())
+                self.assertTrue(self.layout.box_podman_root(name).is_dir())
+                self.assertTrue((self.layout.gcroots_dir / f"box-{name}-guest").is_symlink())
+
+    def test_absent_container_with_live_credentials_preserves_old_roots(self):
+        name = "leftover"
+        box.create_box(self.layout, name, codex_auth_mode="login", host_home=self.owner_home)
+        root = self.layout.gcroots_dir / f"box-{name}-guest"
+        root.parent.mkdir(mode=0o700, parents=True)
+        root.symlink_to(self.tmp / "previous")
+        with mock.patch.object(box_lifecycle, "_stop_credentials_server", side_effect=box.BoxError("busy")), \
+                mock.patch.object(box_lifecycle, "register_runtime_gc_root") as register, \
+                self.assertRaisesRegex(box.BoxError, "busy"):
+            self._minimal_start(name)
+        register.assert_not_called()
+        self.assertEqual(root.readlink(), self.tmp / "previous")
+
+    def test_partial_helper_start_must_be_cleaned_before_releasing_roots(self):
+        self.layout.host_config.parent.mkdir(parents=True)
+        self.layout.host_config.write_text('[github_app]\napp_id = 1\nprivate_key = "/tmp/fake.pem"\n')
+        for helper in ("credentials", "publish"):
+            box.create_box(self.layout, helper, codex_auth_mode="login", host_home=self.owner_home)
+            with self.subTest(helper=helper), \
+                    mock.patch.object(box_lifecycle, f"_start_{helper}_server", side_effect=OSError("interrupted")), \
+                    mock.patch.object(box_lifecycle, f"_stop_{helper}_server",
+                                      side_effect=[None, box.BoxError("still running")]) as stop, \
+                    self.assertRaisesRegex(OSError, "interrupted") as caught:
+                box.start_box(self.layout, helper, github_credentials=helper == "credentials",
+                              network=helper == "publish", nested_podman=False, gpu=False,
+                              paseo=False, podman_bin=self.fake_podman,
+                              nft_bin=self.fake_nft, nsenter_bin=self.fake_nsenter)
+            self.assertEqual(stop.call_count, 2)
+            self.assertIn("still running", caught.exception.__notes__[0])
+            self.assertTrue((self.layout.gcroots_dir / f"box-{helper}-guest").is_symlink())
+            self.assertEqual(config.container_state(self.layout, helper, podman_bin=self.fake_podman), "absent")
+
+    def test_partial_podman_run_rechecks_state_and_retains_roots_on_cleanup_error(self):
+        for name, current, removed in (
+            ("gone", "absent", None), ("live", "running", True),
+            ("failed", "stopped", False), ("unknown", box.BoxError("locked"), None),
+        ):
+            box.create_box(self.layout, name, codex_auth_mode="login", host_home=self.owner_home)
+            with self.subTest(name=name), \
+                    mock.patch.object(box_lifecycle, "container_state", side_effect=["absent", current]) as inspect, \
+                    mock.patch.object(subprocess, "run", side_effect=KeyboardInterrupt), \
+                    mock.patch.object(box_lifecycle, "_remove_container", return_value=removed) as remove, \
+                    self.assertRaises(KeyboardInterrupt) as caught:
+                self._minimal_start(name)
+            self.assertEqual(inspect.call_count, 2)
+            if removed is None:
+                remove.assert_not_called()
+            else:
+                self.assertEqual(remove.call_args.args[2], current)
+            keep = name in ("failed", "unknown")
+            self.assertEqual((self.layout.gcroots_dir / f"box-{name}-guest").is_symlink(), keep)
+            if keep:
+                self.assertIn("failed to remove container", caught.exception.__notes__[0])
+
     def test_rollback_continues_after_publish_and_container_errors(self):
         name = "rollback"
         box.create_box(self.layout, name, codex_auth_mode="login", host_home=self.owner_home)
@@ -296,13 +367,13 @@ class BoxManagerTest(unittest.TestCase):
                 mock.patch.object(paseo, "wait_for_paseo_socket", side_effect=original), \
                 mock.patch.object(box_lifecycle, "_stop_publish_server", side_effect=[None, OSError("publish")]), \
                 mock.patch.object(box_lifecycle, "_remove_container", side_effect=box.BoxError("rm")) as remove, \
-                mock.patch.object(box_lifecycle, "_stop_credentials_server", side_effect=OSError("creds")) as stop, \
+                mock.patch.object(box_lifecycle, "_stop_credentials_server", side_effect=[None, OSError("creds")]) as stop, \
                 self.assertRaises(box.BoxError) as caught:
             box.start_box(self.layout, name, nested_podman=False, gpu=False, podman_bin=self.fake_podman,
                           nft_bin=self.fake_nft, nsenter_bin=self.fake_nsenter)
         self.assertIs(caught.exception, original)
         remove.assert_called_once()
-        stop.assert_called_once_with(self.layout, name)
+        self.assertEqual(stop.call_args_list, [mock.call(self.layout, name)] * 2)
         self.assertEqual(len(original.__notes__), 3)
         for note, detail in zip(original.__notes__, ("publish", "rm", "creds")):
             self.assertIn(detail, note)
@@ -330,9 +401,14 @@ class BoxManagerTest(unittest.TestCase):
                     self.assertFalse(pid_path.exists())
                     self.assertIsNone(child.poll())
                 pid_path.write_text(str(child.pid))
+                pub_pid = pid_path.with_name("publish.pid")
+                pub_pid.write_text("{")
                 status = box.box_status(self.layout, name, podman_bin=self.fake_podman)
                 self.assertFalse(status["github_credentials_running"])
-                self.assertFalse(pid_path.exists())
+                self.assertFalse(status["publish_running"])
+                box.list_boxes(self.layout, podman_bin=self.fake_podman)
+                self.assertEqual(pid_path.read_text(), str(child.pid))
+                self.assertEqual(pub_pid.read_text(), "{")
             finally:
                 child.terminate()
 
@@ -373,12 +449,19 @@ class BoxManagerTest(unittest.TestCase):
                 return config.container_state(self.layout, "test", podman_bin=self.fake_podman)
 
         self.assertEqual(state("running"), "running")
+        for status in ("created", "configured", "exited", "stopped"):
+            self.assertEqual(state(status), "stopped")
         for field in ("bad", "0", "", "99999999"):
             self.assertEqual(state(f"running\t{field}\t0"), "stopped")
         self.assertEqual(state(f"running\t{pid}\t99999999"), "stopped")
         self.assertEqual(state(f"running\t{pid}\t{pid}"), "stopped")
+        with mock.patch.object(Path, "read_text", return_value="conmon"), \
+                self.assertRaisesRegex(box.BoxError, "inconsistent container state"):
+            state(f"running\t{pid}\t{pid}")
         (self.layout.box_runtime("test") / "rootfs").mkdir()
-        self.assertEqual(state(f"running\t{pid}\t{pid}"), "stopped")  # PID recycled by Python.
+        for conmon in (pid, 99999999):  # Recycled by Python or no longer alive.
+            with self.assertRaisesRegex(box.BoxError, "inconsistent container state"):
+                state(f"running\t{pid}\t{conmon}")
         with mock.patch.object(Path, "read_text", return_value="conmon"):
             self.assertEqual(state(f"running\t{pid}\t{pid}"), "running")
 

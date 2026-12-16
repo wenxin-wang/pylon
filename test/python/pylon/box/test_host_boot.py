@@ -84,12 +84,12 @@ class HostBootTest(unittest.TestCase):
 
     def test_podman_env(self):
         layout = self.layout
-        os.environ["PATH"] = "/system/bin:/run/setuid-programs"
+        os.environ["PATH"] = f"/system/bin:/run/setuid-programs:/system/bin:{self.base}/bin:/run/privileged/bin"
         with mock.patch.object(Path, "is_dir", return_value=True):
             env = config.podman_env(layout, host_profile=self.base)
         self.assertEqual(env["PATH"].split(":"), [
-            str(self.base / "bin"), str(self.base / "sbin"), "/system/bin",
-            "/run/setuid-programs", "/run/privileged/bin",
+            str(self.base / "bin"), str(self.base / "sbin"),
+            "/run/privileged/bin", "/run/setuid-programs", "/system/bin",
         ])
         self.assertEqual(env["HOME"], str(layout.owner_home))
         self.assertEqual(env["USER"], layout.owner_name)
@@ -279,6 +279,19 @@ class HostBootTest(unittest.TestCase):
         with self.assertRaisesRegex(box.BoxError, "dedicated"):
             paseo_host.check(layout, paseo_home=alias)
 
+    def test_paseo_home_cannot_contain_profile_symlinks(self):
+        profile, _ = self.prepare_host()
+        guest = self.base / "guest-generation"
+        guest.mkdir()
+        self.layout.guest_profile.symlink_to(guest)
+        override = self.base / "custom/host"
+        override.parent.mkdir()
+        override.symlink_to(profile)
+        for home in (self.layout.host_profile.parent, override.parent):
+            (home / "config.json").write_text("{}")
+            with self.subTest(home=home), self.assertRaisesRegex(box.BoxError, "dedicated"):
+                paseo_host.check(self.layout, host_profile=override, paseo_home=home)
+
     def test_host_requires_config_and_strict_profile(self):
         profile, home = self.prepare_host()
         with mock.patch.dict(os.environ, PATH=str(profile / "bin")):
@@ -324,6 +337,24 @@ class HostBootTest(unittest.TestCase):
             "format": 1, "name": name, "box_profile": str(self.layout.guest_profile),
         })
         self.layout.box_lock(name).touch()
+
+    def test_invalid_policy_links_or_repositories_fail_only_the_affected_box(self):
+        self.prepare_box("bad")
+        self.prepare_box("ok")
+        meta = config.load_meta(self.layout, "bad")
+        for field, invalid in (
+            ("managed_policy_links", "link"), ("managed_policy_links", [None]),
+            ("repositories", {}), ("repositories", ["repo"]), ("repositories", [{}]),
+            ("repositories", [{"source": "a", "target": "b", "kind": 1}]),
+        ):
+            config.atomic_write_json(self.layout.box_meta("bad"), {**meta, field: invalid})
+            with self.subTest(field=field, invalid=invalid), self.assertRaisesRegex(box.BoxError, field):
+                box.box_status(self.layout, "bad")
+            with mock.patch.object(lifecycle, "container_state", return_value="running") as state:
+                results = box.autostart_boxes(self.layout, names=["bad", "ok"], podman_bin="/bin/podman")
+            self.assertEqual([row["status"] for row in results], ["failed", "already_running"])
+            state.assert_called_once()
+            self.assertEqual(state.call_args.args[1], "ok")
 
     def test_autostart_requires_profile_and_uses_strict_paseo(self):
         cfg = self.layout.host_config

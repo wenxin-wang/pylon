@@ -151,10 +151,9 @@ def _helper_alive(record):
         return False
 
 
-def _live_helper(pid_path):
+def _live_helper(pid_path, *, cleanup=True):
     try:
         with pid_path.open(encoding="utf-8") as stream:
-            original = os.fstat(stream.fileno())
             record = json.load(stream)
         if (isinstance(record, dict) and type(record.get("pid")) is int and 0 < record["pid"] < 2**31
                 and type(record.get("starttime")) is int and record.get("boot_id")
@@ -164,12 +163,8 @@ def _live_helper(pid_path):
         return None
     except ValueError:
         pass
-    # A concurrent start can replace a stale record while status is reading it.
-    try:
-        if os.path.samestat(original, pid_path.stat()):
-            pid_path.unlink(missing_ok=True)
-    except FileNotFoundError:
-        pass
+    if cleanup:
+        pid_path.unlink(missing_ok=True)
     return None
 
 
@@ -667,8 +662,8 @@ def _start_box_locked(
     if host_profile is not None:
         host_profile = Path(host_profile).resolve(strict=True)
     _stop_publish_server(layout, name)
+    _stop_credentials_server(layout, name)
     if state == "stopped":
-        _stop_credentials_server(layout, name)
         if not _remove_container(layout, name, state, podman_bin=podman_bin, host_profile=host_profile):
             _discard_container_db(layout, name, podman_bin=podman_bin, host_profile=host_profile)
 
@@ -753,7 +748,7 @@ def _start_box_locked(
     host_cfg = read_host_config(layout.host_config, layout.owner_home)
     cred_dir = None
     publish_dir = None
-    container_started = False
+    cred_attempted = container_attempted = publish_attempted = False
     publish_sock = None
     try:
         register_runtime_gc_root(layout.gcroots_dir / f"box-{name}-guest", guest_profile)
@@ -761,6 +756,7 @@ def _start_box_locked(
             register_runtime_gc_root(layout.gcroots_dir / f"box-{name}-host", host_profile)
 
         if github_credentials and host_cfg.github_app is not None:
+            cred_attempted = True
             cred_dir = _start_credentials_server(
                 layout, name, host_cfg.github_app,
                 pylon_bin=pylon_bin, host_profile=host_profile,
@@ -859,6 +855,7 @@ def _start_box_locked(
             "--rootfs", str(rootfs),
             str(python_bin), "/etc/pylon-box-init.py",
         ]
+        container_attempted = True
         result = subprocess.run(
             argv,
             env=podman_env(layout, host_profile=host_profile),
@@ -866,7 +863,6 @@ def _start_box_locked(
         )
         if result.returncode != 0:
             raise BoxError(f"podman run failed: {result.stderr.strip()}")
-        container_started = True
 
         network_result = None
         if network:
@@ -881,6 +877,7 @@ def _start_box_locked(
                 nsenter_bin=resolved_nsenter,
             )
             if publish:
+                publish_attempted = True
                 publish_sock = _start_publish_server(
                     layout,
                     name,
@@ -922,19 +919,23 @@ def _start_box_locked(
         }
     except BaseException as start_error:
         processes_stopped = True
-        if publish_dir is not None:
+        if publish_attempted:
             try:
                 _stop_publish_server(layout, name)
             except BaseException as error:
                 processes_stopped = False
                 start_error.add_note(f"failed to stop publish service: {error}")
-        if container_started:
+        if container_attempted:
             try:
-                _remove_container(layout, name, "running", podman_bin=podman_bin, host_profile=host_profile)
+                current = container_state(layout, name, podman_bin=podman_bin, host_profile=host_profile)
+                if current != "absent" and not _remove_container(
+                    layout, name, current, podman_bin=podman_bin, host_profile=host_profile,
+                ):
+                    raise BoxError(f"podman rm failed for box {name!r}")
             except BaseException as error:
                 processes_stopped = False
                 start_error.add_note(f"failed to remove container: {error}")
-        if cred_dir is not None:
+        if cred_attempted:
             try:
                 _stop_credentials_server(layout, name)
             except BaseException as error:
@@ -1138,8 +1139,8 @@ def box_status(
     except BoxError:
         state = "unknown"
     runtime = layout.box_runtime(name)
-    cred_running = _live_helper(runtime / "credentials.pid") is not None
-    pub_running = _live_helper(runtime / "publish.pid") is not None
+    cred_running = _live_helper(runtime / "credentials.pid", cleanup=False) is not None
+    pub_running = _live_helper(runtime / "publish.pid", cleanup=False) is not None
     pub_sock = runtime / "publish" / PUBLISH_SOCKET_NAME
     published_ports = []
     if pub_running and pub_sock.exists():

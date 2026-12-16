@@ -179,7 +179,7 @@ autostart = ["system-dev", "web"]
 |---|---|
 | `boxes/<name>/` | 盒子的 `rootfs`、`runroot`、凭据与发布代理的 socket、PID 文件和日志，宿主 Paseo 不挂载 |
 | `paseo/<name>/` | 挂到本盒 `/run/box`，用于 `paseo.sock` 和 `.network-ready`。宿主 Paseo 只读挂载整个 `paseo/` |
-| `xdg-runtime/` | Podman 和 pasta 专用的 `XDG_RUNTIME_DIR` |
+| `xdg-runtime/` | 宿主侧 Podman、pasta 和 Paseo CLI 调用共用的独立 `XDG_RUNTIME_DIR` |
 | `paseo-host-etc/` | 宿主 Paseo 容器的最小账号和名称解析配置 |
 | `gcroots/` | `box-<name>-guest` 和所用的 `box-<name>-host`，另有宿主 daemon 的 `paseo-host` |
 
@@ -189,8 +189,9 @@ autostart = ["system-dev", "web"]
 是运行时登记的盒内 profile。二者不同时，等任务空闲后再用 `pylon box rebuild <name>`
 切换，随后复查。缺少运行记录时显示 `None`，不能据此确认切换成功。
 
-停止辅助进程前核对本次开机标识、PID 和进程启动时间。旧版纯数字或损坏的 PID 文件会被移除，
-不会据此发送信号。升级前先用原版本停盒，以免留下仍在运行的辅助进程。
+停止辅助进程前核对本次开机标识、PID 和进程启动时间。内核支持时通过 `pidfd` 发送信号，
+否则在核实身份后调用 `kill`。起停时清理旧版纯数字或损坏的 PID 文件，不据此发信号。
+`status` 和 `list` 只读 PID 文件。升级前先用原版本停盒，以免留下仍在运行的辅助进程。
 
 主机重启后若 Podman 仍报运行，起停入口会核对容器 PID、conmon 和 `rootfs`。
 检查失败且无法确认容器状态时，保留数据库、文件树和 GC root。
