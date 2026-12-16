@@ -135,7 +135,7 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   删除保留一个月、agent 只能请求删自己所在盒子，均已定。请求和摘要的具体字段、失败
   后的重试清理仍是建议：实现最小请求队列可让 agent 代加；也可先只做人的主机命令，
   代码更少，但每次要人操作。建议前者，见[生命周期设计](box-design.md#建盒子和删盒子)。
-- **长期盒子的维护。** profile 和 Paseo 升级、开机自动启动、worktree 与 Podman 数据的
+- **长期盒子的维护。** profile 和 Paseo 升级、worktree 与 Podman 数据的
   空间回收还没定流程。建议先明确手动创建、删除和恢复，再单独讨论；重建要保住状态和
   `server-id`，不能等同删除。见[生命周期的待定项](box-design.md#生命周期的待定项)。
 - **部署接口的实际操作与权限。** 12/01 人已明确需要支持；具体行为尚不知道，等实现
@@ -221,9 +221,9 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   记录用于追溯和排错，不保证命令安全；部署行为与权限在实现 v2 时按实际需要盘点，见
   [审计与部署](box-design.md#审计与部署)。
 - 12/01：这次先不讨论虚拟机方案，当前沿用容器原型推进，见[以后再讨论](#以后再讨论)。
-- 12/01：v2 用独立 Guix profile 和用户级 Shepherd 服务部署，不等 uraj 的 system/Home
-  或其他模块迁完；宿主所需权限仍由宿主配置提供，v1 保持运行。见
-  [包和用户服务的部署](box-design.md#包和用户服务的部署)。独立部署尚未实现或实测。
+- 12/16：v2 用独立 Guix profile，System Shepherd 以目标用户运行宿主 Paseo 和盒子自动启动
+  入口，运行目录独立于桌面登录。宿主配置提供所需权限，v1 保持运行。见
+  [包和用户服务的部署](box-design.md#包和用户服务的部署)。
 - 12/03：可供其他服务复用的环境组合另由
   [guix-profile-composition](../../archive/projects/261203-guix-profile-composition/README.md)项目先验证；
   裸运行首例不改变本项目已定的主机 daemon 和盒子边界。
@@ -286,7 +286,7 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   `podman system service` 的用户级 Shepherd 服务，v1 要它是因为 Paseo broker 的
   user namespace 里用不了 subordinate ID）。少一个服务和一个 socket。没测过的一处见
   [box-design](box-design.md) 的“运行中改授权”。
-- 11/27：盒子 daemon 直接起 agent，主机 daemon 不跑 agent，仍关在 Guix 容器里，经
+- 11/27：盒子 daemon 直接起 agent，主机 daemon 不跑 agent，单独放在容器里，经
   connected hosts 连各盒子；v2 稳定后 v1 和 broker 一起退役。见
   [box-design 的“Paseo 接盒子（路线 C）”](box-design.md#paseo-接盒子路线-c)。
 - 12/16（更新 11/30 决定）：仍只需要 Paseo 直接启动的 agent 并保持不启用终端 agent

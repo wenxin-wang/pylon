@@ -449,7 +449,7 @@ class AgentAuthTest(unittest.TestCase):
         self.assertEqual(meta["claude_auth_result"], "login")
 
         # Prepare a fake running podman + unix socket + fake paseo CLI.
-        run_dir = layout.box_runtime("dev-multi") / "run"
+        run_dir = layout.box_run_dir("dev-multi")
         run_dir.mkdir(parents=True)
         sock_path = run_dir / PASEO_SOCKET_NAME
 

@@ -48,7 +48,9 @@ def _make_fake_podman(path, state_file, log_file):
                 sys.exit(1)
             fmt = rest[rest.index("--format") + 1] if "--format" in rest else ""
             entry = state[name]
-            if "{{{{.State.Pid}}}}" in fmt:
+            if "{{{{.State.Status}}}}" in fmt:
+                print(f"{{entry['status']}}\\t{{entry['pid']}}\\t0")
+            elif "{{{{.State.Pid}}}}" in fmt:
                 print(f"{{entry['pid']}}\\t{{entry['network']}}")
             else:
                 print(entry["status"])
@@ -338,7 +340,7 @@ class NetworkIsolationTest(unittest.TestCase):
         ruleset_out = self.tmp / "applied.nft"
         fake_podman = _make_fake_podman(self.tmp / "fake-podman", state_file, podman_log)
         fake_nsenter = _make_fake_nsenter(self.tmp / "fake-nsenter", ns_log)
-        marker_path = self.layout.box_runtime("net-box") / "run" / config.NETWORK_READY_NAME
+        marker_path = self.layout.box_run_dir("net-box") / config.NETWORK_READY_NAME
         fake_nft = _make_fake_nft(self.tmp / "fake-nft", ruleset_out, marker_check=marker_path)
 
         self.layout.host_config.parent.mkdir(parents=True)
@@ -349,7 +351,8 @@ class NetworkIsolationTest(unittest.TestCase):
         box.create_box(self.layout, "net-box", codex_auth_mode="login")
 
         # Seed a stale marker to verify start_box clears it before running nft and creates it after.
-        marker_path.parent.mkdir(parents=True, exist_ok=True)
+        self.layout.paseo_sockets_dir.mkdir(mode=0o700, parents=True)
+        marker_path.parent.mkdir(mode=0o700)
         marker_path.write_text("stale\n", encoding="utf-8")
 
         # Start applies nftables rules with allow_egress from host.toml.

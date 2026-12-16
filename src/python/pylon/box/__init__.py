@@ -3,6 +3,7 @@
 from pylon.box.config import (
     BoxError,
     EgressRule,
+    HostBoxes,
     HostConfig,
     HostGitHubApp,
     HostNetwork,
@@ -12,6 +13,7 @@ from pylon.box.config import (
 from pylon.box.lifecycle import (
     add_repo,
     apply_network,
+    autostart_boxes,
     box_status,
     create_box,
     enter_box,
@@ -30,6 +32,7 @@ from pylon.box.trash import delete_box, inspect_box_for_delete, list_trashed_box
 __all__ = [
     "BoxError",
     "EgressRule",
+    "HostBoxes",
     "HostConfig",
     "HostGitHubApp",
     "HostNetwork",
@@ -37,6 +40,7 @@ __all__ = [
     "Layout",
     "add_repo",
     "apply_network",
+    "autostart_boxes",
     "box_status",
     "create_box",
     "delete_box",

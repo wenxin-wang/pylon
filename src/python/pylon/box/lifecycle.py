@@ -36,10 +36,12 @@ from pylon.box.config import (
     box_lock,
     container_name,
     container_state,
+    ensure_private_dir,
     expand_owner_path,
     is_remote_url,
     load_meta,
     parse_repo_spec,
+    pid_alive,
     podman_base_cmd,
     podman_env,
     read_host_config,
@@ -48,6 +50,7 @@ from pylon.box.config import (
     validate_box_name,
     validate_codex_seed,
 )
+from pylon.box.gc_roots import register_runtime_gc_root
 
 
 def _check_target_overlap(target, owner_home, existing_targets):
@@ -98,22 +101,6 @@ def _clone_repository(git_bin, home, owner_home, source, is_remote, target):
         raise
 
 
-def _pid_alive(pid):
-    try:
-        waited, _ = os.waitpid(pid, os.WNOHANG)
-        if waited == pid:
-            return False
-    except ChildProcessError:
-        pass
-    try:
-        os.kill(pid, 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-
-
 def _resolve_pylon_cmd(layout, *, pylon_bin=None, host_profile=None):
     profile = Path(host_profile) if host_profile else (
         layout.host_profile if layout.host_profile.exists() else None
@@ -140,7 +127,7 @@ def _start_credentials_server(layout, name, app_cfg, *, pylon_bin=None, host_pro
             old_pid = int(pid_path.read_text(encoding="utf-8").strip())
         except ValueError:
             old_pid = None
-        if old_pid and _pid_alive(old_pid):
+        if old_pid and pid_alive(old_pid):
             raise BoxError(f"GitHub credentials service for {name!r} is already running (pid {old_pid})")
         pid_path.unlink(missing_ok=True)
     if sock_path.exists() or sock_path.is_symlink():
@@ -193,31 +180,32 @@ def _start_credentials_server(layout, name, app_cfg, *, pylon_bin=None, host_pro
     raise BoxError("timed out waiting for GitHub credentials socket")
 
 
-def _stop_credentials_server(layout, name):
-    runtime = layout.box_runtime(name)
-    pid_path = runtime / "credentials.pid"
-    sock_path = runtime / "credentials/credentials.sock"
+def _stop_helper(pid_path, sock_path):
     if pid_path.is_file():
         try:
             pid = int(pid_path.read_text(encoding="utf-8").strip())
         except ValueError:
             pid = None
-        if pid and _pid_alive(pid):
-            try:
-                os.kill(pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
-            deadline = time.monotonic() + 5.0
-            while time.monotonic() < deadline and _pid_alive(pid):
-                time.sleep(0.05)
-            if _pid_alive(pid):
+        if pid and pid_alive(pid):
+            for sig in (signal.SIGTERM, signal.SIGKILL):
                 try:
-                    os.kill(pid, signal.SIGKILL)
+                    os.kill(pid, sig)
                 except ProcessLookupError:
-                    pass
+                    break
+                deadline = time.monotonic() + 5.0
+                while time.monotonic() < deadline and pid_alive(pid):
+                    time.sleep(0.05)
+                if not pid_alive(pid):
+                    break
+            else:
+                raise BoxError(f"helper {pid_path} (pid {pid}) is still running")
         pid_path.unlink(missing_ok=True)
-    if sock_path.exists() or sock_path.is_symlink():
-        sock_path.unlink(missing_ok=True)
+    sock_path.unlink(missing_ok=True)
+
+
+def _stop_credentials_server(layout, name):
+    runtime = layout.box_runtime(name)
+    _stop_helper(runtime / "credentials.pid", runtime / "credentials/credentials.sock")
 
 
 def _start_publish_server(
@@ -243,7 +231,7 @@ def _start_publish_server(
             old_pid = int(pid_path.read_text(encoding="utf-8").strip())
         except ValueError:
             old_pid = None
-        if old_pid and _pid_alive(old_pid):
+        if old_pid and pid_alive(old_pid):
             raise BoxError(f"publish service for {name!r} is already running (pid {old_pid})")
         pid_path.unlink(missing_ok=True)
     if sock_path.exists() or sock_path.is_symlink():
@@ -296,29 +284,7 @@ def _start_publish_server(
 
 def _stop_publish_server(layout, name):
     runtime = layout.box_runtime(name)
-    pid_path = runtime / "publish.pid"
-    sock_path = runtime / "publish" / PUBLISH_SOCKET_NAME
-    if pid_path.is_file():
-        try:
-            pid = int(pid_path.read_text(encoding="utf-8").strip())
-        except ValueError:
-            pid = None
-        if pid and _pid_alive(pid):
-            try:
-                os.kill(pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
-            deadline = time.monotonic() + 5.0
-            while time.monotonic() < deadline and _pid_alive(pid):
-                time.sleep(0.05)
-            if _pid_alive(pid):
-                try:
-                    os.kill(pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-        pid_path.unlink(missing_ok=True)
-    if sock_path.exists() or sock_path.is_symlink():
-        sock_path.unlink(missing_ok=True)
+    _stop_helper(runtime / "publish.pid", runtime / "publish" / PUBLISH_SOCKET_NAME)
 
 
 def create_box(
@@ -495,6 +461,79 @@ def add_repo(layout, name, source, *, target=None, host_profile=None, git_bin=No
         return metadata
 
 
+def autostart_boxes(
+    layout,
+    *,
+    names=None,
+    wait_paseo_timeout=20.0,
+    host_profile=None,
+    podman_bin=None,
+    pylon_bin=None,
+    paseo_bin=None,
+    nft_bin=None,
+    nsenter_bin=None,
+):
+    host_cfg = read_host_config(layout.host_config, layout.owner_home)
+    targets = names or (host_cfg.boxes.autostart if host_cfg.boxes else ())
+    if targets and host_cfg.paseo:
+        box_paseo.wait_for_host_paseo(
+            layout, host_cfg.paseo, timeout=wait_paseo_timeout,
+            paseo_bin=paseo_bin, host_profile=host_profile,
+        )
+    results = []
+    for name in targets:
+        try:
+            validate_box_name(name)
+            state = container_state(layout, name, podman_bin=podman_bin, host_profile=host_profile)
+            if state == "running":
+                sock = layout.box_run_dir(name) / PASEO_SOCKET_NAME
+                if host_cfg.paseo and box_paseo.paseo_socket_ready(sock):
+                    box_paseo.register_paseo_host(
+                        layout, name, host_cfg.paseo, sock,
+                        paseo_bin=paseo_bin, host_profile=host_profile,
+                    )
+                results.append({"name": name, "status": "already_running"})
+            else:
+                start_box(
+                    layout, name, host_profile=host_profile, podman_bin=podman_bin,
+                    pylon_bin=pylon_bin, paseo_bin=paseo_bin, nft_bin=nft_bin, nsenter_bin=nsenter_bin,
+                )
+                results.append({"name": name, "status": "started"})
+        except (BoxError, OSError) as error:
+            results.append({"name": name, "status": "failed", "error": str(error)})
+    return results
+
+
+def _discard_container_db(layout, name, *, podman_bin, host_profile):
+    # Only the outer --rootfs container lives here. Nested storage is in box_dir.
+    for path in (layout.box_podman_root(name), layout.box_runtime(name) / "runroot"):
+        box_rootfs.remove_tree(path, layout, podman_bin=podman_bin, host_profile=host_profile)
+        if path.exists() or path.is_symlink():
+            raise BoxError(f"failed to remove disposable Podman state: {path}")
+
+
+def _remove_container(layout, name, state, *, podman_bin, host_profile):
+    """Return False only for a stopped container whose DB needs manual removal."""
+    if state == "absent":
+        return True
+    cmd = podman_base_cmd(layout, name, podman_bin=podman_bin, host_profile=host_profile)
+    result = subprocess.run(
+        [*cmd, "rm", "-f", "-t", "5", container_name(name)],
+        env=podman_env(layout, host_profile=host_profile), capture_output=True, text=True,
+    )
+    if result.returncode and state != "stopped":
+        raise BoxError(f"podman rm failed: {result.stderr.strip()}")
+    return result.returncode == 0
+
+
+def _release_box_roots(layout, name):
+    if not layout.gcroots_dir.exists():
+        return
+    ensure_private_dir(layout.gcroots_dir, layout.uid)
+    for role in ("guest", "host"):
+        (layout.gcroots_dir / f"box-{name}-{role}").unlink(missing_ok=True)
+
+
 def start_box(
     layout,
     name,
@@ -515,24 +554,25 @@ def start_box(
     validate_box_name(name)
     with box_lock(layout, name):
         metadata = load_meta(layout, name)
+        if host_profile is None and layout.host_profile.exists():
+            host_profile = layout.host_profile
+        if host_profile is not None:
+            host_profile = Path(host_profile).resolve(strict=True)
         state = container_state(layout, name, podman_bin=podman_bin, host_profile=host_profile)
         if state == "running":
             raise BoxError(f"box {name!r} is already running")
         _stop_publish_server(layout, name)
         if state == "stopped":
-            cmd = podman_base_cmd(layout, name, podman_bin=podman_bin, host_profile=host_profile)
-            subprocess.run(
-                [*cmd, "rm", "-f", container_name(name)],
-                env=podman_env(layout, host_profile=host_profile),
-                capture_output=True, text=True,
-            )
+            _stop_credentials_server(layout, name)
+            if not _remove_container(layout, name, state, podman_bin=podman_bin, host_profile=host_profile):
+                _discard_container_db(layout, name, podman_bin=podman_bin, host_profile=host_profile)
 
         guest_profile = Path(metadata["box_profile"])
         if not guest_profile.is_dir():
             raise BoxError(f"guest profile not found: {guest_profile}")
 
         # Use the same generation for executables, PATH and bundled skills.
-        guest_profile = guest_profile.resolve()
+        guest_profile = guest_profile.resolve(strict=True)
         python_bin = resolve_tool("python3", guest_profile)
         paseo_guest_bin = resolve_tool("paseo", guest_profile) if paseo else None
         sleep_bin = None if paseo else resolve_tool("sleep", guest_profile)
@@ -569,8 +609,8 @@ def start_box(
         layout.session_notes_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         runtime = layout.box_runtime(name)
         runtime.mkdir(mode=0o700, parents=True, exist_ok=True)
-        run_dir = runtime / "run"
-        run_dir.mkdir(mode=0o700, exist_ok=True)
+        ensure_private_dir(layout.paseo_sockets_dir, layout.uid)
+        run_dir = ensure_private_dir(layout.box_run_dir(name), layout.uid)
         paseo_sock = run_dir / PASEO_SOCKET_NAME
         paseo_sock.unlink(missing_ok=True)
         network_ready = run_dir / NETWORK_READY_NAME
@@ -607,22 +647,26 @@ def start_box(
 
         host_cfg = read_host_config(layout.host_config, layout.owner_home)
         cred_dir = None
-        if github_credentials and host_cfg.github_app is not None:
-            cred_dir = _start_credentials_server(
-                layout, name, host_cfg.github_app,
-                pylon_bin=pylon_bin, host_profile=host_profile,
-            )
-
         publish_dir = None
-        if network and publish:
-            publish_dir = runtime / "publish"
-            publish_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-            os.chmod(publish_dir, 0o700)
-            (publish_dir / PUBLISH_SOCKET_NAME).unlink(missing_ok=True)
-
         container_started = False
         publish_sock = None
         try:
+            register_runtime_gc_root(layout.gcroots_dir / f"box-{name}-guest", guest_profile)
+            if host_profile is not None:
+                register_runtime_gc_root(layout.gcroots_dir / f"box-{name}-host", host_profile)
+
+            if github_credentials and host_cfg.github_app is not None:
+                cred_dir = _start_credentials_server(
+                    layout, name, host_cfg.github_app,
+                    pylon_bin=pylon_bin, host_profile=host_profile,
+                )
+
+            if network and publish:
+                publish_dir = runtime / "publish"
+                publish_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+                os.chmod(publish_dir, 0o700)
+                (publish_dir / PUBLISH_SOCKET_NAME).unlink(missing_ok=True)
+
             mounts = [
                 (Path("/gnu/store"), "/gnu/store", True),
                 (home.resolve(), str(layout.owner_home), False),
@@ -741,7 +785,7 @@ def start_box(
                         pylon_bin=pylon_bin,
                         host_profile=host_profile,
                     )
-                network_ready.touch(mode=0o600)
+                network_ready.touch(mode=0o600, exist_ok=False)
 
             paseo_registered = None
             if paseo:
@@ -775,14 +819,10 @@ def start_box(
             if publish_sock is not None or publish_dir is not None:
                 _stop_publish_server(layout, name)
             if container_started:
-                cmd = podman_base_cmd(layout, name, podman_bin=podman_bin, host_profile=host_profile)
-                subprocess.run(
-                    [*cmd, "rm", "-f", "-t", "5", container_name(name)],
-                    env=podman_env(layout, host_profile=host_profile),
-                    capture_output=True, text=True,
-                )
+                _remove_container(layout, name, "running", podman_bin=podman_bin, host_profile=host_profile)
             if cred_dir is not None:
                 _stop_credentials_server(layout, name)
+            _release_box_roots(layout, name)
             network_ready.unlink(missing_ok=True)
             raise
 
@@ -795,27 +835,18 @@ def stop_box(layout, name, *, host_profile=None, podman_bin=None):
 
 
 def _stop_box_locked(layout, name, *, host_profile=None, podman_bin=None):
-    _stop_publish_server(layout, name)
     state = container_state(layout, name, podman_bin=podman_bin, host_profile=host_profile)
-    # A failed inspect also yields "absent". Confirm removal before discarding
-    # runtime storage, ignoring only a genuinely missing container.
-    cmd = podman_base_cmd(layout, name, podman_bin=podman_bin, host_profile=host_profile)
-    result = subprocess.run(
-        [*cmd, "rm", "--ignore", "-f", "-t", "5", container_name(name)],
-        env=podman_env(layout, host_profile=host_profile),
-        capture_output=True, text=True,
-    )
-    if result.returncode != 0:
-        raise BoxError(f"podman rm failed: {result.stderr.strip()}")
+    _stop_publish_server(layout, name)
+    _remove_container(layout, name, state, podman_bin=podman_bin, host_profile=host_profile)
     _stop_credentials_server(layout, name)
-    runtime = layout.box_runtime(name)
-    (runtime / "run" / PASEO_SOCKET_NAME).unlink(missing_ok=True)
-    (runtime / "run" / NETWORK_READY_NAME).unlink(missing_ok=True)
-    box_rootfs.remove_tree(runtime / "rootfs", layout, podman_bin=podman_bin, host_profile=host_profile)
-    box_rootfs.remove_tree(runtime / "runroot", layout, podman_bin=podman_bin, host_profile=host_profile)
+    _release_box_roots(layout, name)
+    run_dir = layout.box_run_dir(name)
+    (run_dir / PASEO_SOCKET_NAME).unlink(missing_ok=True)
+    (run_dir / NETWORK_READY_NAME).unlink(missing_ok=True)
     box_rootfs.remove_tree(
-        layout.box_podman_root(name), layout, podman_bin=podman_bin, host_profile=host_profile
+        layout.box_runtime(name) / "rootfs", layout, podman_bin=podman_bin, host_profile=host_profile
     )
+    _discard_container_db(layout, name, podman_bin=podman_bin, host_profile=host_profile)
     return {"name": name, "stopped": state != "absent"}
 
 
@@ -983,7 +1014,7 @@ def box_status(
     cred_running = False
     if pid_path.is_file():
         try:
-            cred_running = _pid_alive(int(pid_path.read_text(encoding="utf-8").strip()))
+            cred_running = pid_alive(int(pid_path.read_text(encoding="utf-8").strip()))
         except ValueError:
             cred_running = False
     pub_pid_path = layout.box_runtime(name) / "publish.pid"
@@ -991,7 +1022,7 @@ def box_status(
     pub_running = False
     if pub_pid_path.is_file():
         try:
-            pub_running = _pid_alive(int(pub_pid_path.read_text(encoding="utf-8").strip()))
+            pub_running = pid_alive(int(pub_pid_path.read_text(encoding="utf-8").strip()))
         except ValueError:
             pub_running = False
     published_ports = []
@@ -1000,7 +1031,7 @@ def box_status(
             published_ports = box_publish.list_ports(socket_path=pub_sock)["forwards"]
         except BoxError:
             published_ports = []
-    paseo_sock = layout.box_runtime(name) / "run" / PASEO_SOCKET_NAME
+    paseo_sock = layout.box_run_dir(name) / PASEO_SOCKET_NAME
     net_isolation = (
         box_network.check_box_egress_rules(
             layout,
@@ -1013,10 +1044,14 @@ def box_status(
         if state == "running"
         else "stopped"
     )
+    selected = Path(metadata["box_profile"])
+    running = layout.gcroots_dir / f"box-{name}-guest"
     return {
         "name": name,
         "state": state,
         "box_profile": metadata["box_profile"],
+        "selected_box_profile": str(selected.resolve()) if selected.exists() else None,
+        "running_box_profile": str(running.resolve()) if state == "running" and running.is_symlink() else None,
         "codex_auth": metadata.get("codex_auth"),
         "claude_auth": metadata.get("claude_auth"),
         "opencode_auth": metadata.get("opencode_auth"),
@@ -1050,7 +1085,7 @@ def refresh_paseo(
         state = container_state(layout, name, podman_bin=podman_bin, host_profile=host_profile)
         if state != "running":
             raise BoxError(f"box {name!r} is not running; start it before refreshing Paseo")
-        paseo_sock = layout.box_runtime(name) / "run" / PASEO_SOCKET_NAME
+        paseo_sock = layout.box_run_dir(name) / PASEO_SOCKET_NAME
         if not paseo_sock.exists():
             raise BoxError(f"in-box Paseo socket not found for {name!r}: {paseo_sock}")
         guest_profile = Path(metadata["box_profile"])
@@ -1141,7 +1176,7 @@ def sync_auth(
         running_agents = []
         providers = None
         if refresh_paseo_daemon and copied_agents:
-            paseo_sock = layout.box_runtime(name) / "run" / PASEO_SOCKET_NAME
+            paseo_sock = layout.box_run_dir(name) / PASEO_SOCKET_NAME
             state = container_state(layout, name, podman_bin=podman_bin, host_profile=host_profile)
             if state == "running" and paseo_sock.exists():
                 guest_profile = Path(metadata["box_profile"])

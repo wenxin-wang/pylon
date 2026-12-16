@@ -81,6 +81,13 @@ def _make_fake_podman(path, state_file, log_file):
         with log_path.open("a") as f:
             f.write(json.dumps(argv) + "\\n")
 
+        if "--root" in argv:
+            db = Path(argv[argv.index("--root") + 1])
+            if "inspect" in argv and (db / "inspect-error").exists():
+                sys.exit((db / "inspect-error").read_text())
+            if "rm" in argv and (db / "rm-error").exists():
+                sys.exit("podman rm failed")
+
         # Strip global --root / --runroot flags
         i = 0
         while i < len(argv) and argv[i].startswith("--"):
@@ -96,7 +103,9 @@ def _make_fake_podman(path, state_file, log_file):
             entry = state[name]
             if isinstance(entry, str):
                 entry = {{"status": entry, "pid": os.getpid(), "network": "pasta"}}
-            if "{{{{.State.Pid}}}}" in fmt:
+            if "{{{{.State.Status}}}}" in fmt:
+                print(f"{{entry['status']}}\\t{{entry['pid']}}\\t0")
+            elif "{{{{.State.Pid}}}}" in fmt:
                 print(f"{{entry['pid']}}\\t{{entry['network']}}")
             else:
                 print(entry["status"])
@@ -205,6 +214,116 @@ class BoxManagerTest(unittest.TestCase):
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _minimal_start(self, name):
+        return box.start_box(
+            self.layout, name, network=False, paseo=False, github_credentials=False,
+            nested_podman=False, gpu=False, podman_bin=self.fake_podman,
+        )
+
+    def test_dead_pid_and_runroot_migration_discard_only_outer_db(self):
+        for name in ("dead", "moved"):
+            box.create_box(self.layout, name, codex_auth_mode="login", host_home=self.owner_home)
+            keep = [self.layout.box_home(name) / "marker", self.layout.box_podman_dir(name) / "marker"]
+            for marker in keep:
+                marker.touch()
+            db = self.layout.box_podman_root(name)
+            runroot = self.layout.box_runtime(name) / "runroot"
+            for action in ("start", "stop"):
+                db.mkdir(parents=True, exist_ok=True)
+                runroot.mkdir(parents=True, exist_ok=True)
+                (db / "rm-error").touch()
+                (runroot / "old").touch()
+                if name == "dead":
+                    self.podman_state.write_text(json.dumps({
+                        config.container_name(name): {"status": "running", "pid": 99999999},
+                    }))
+                else:
+                    old = self.tmp / "old/runroot"
+                    (db / "inspect-error").write_text(
+                        f'Error: database run root "{old}" does not match: database configuration mismatch'
+                    )
+                self.assertEqual(config.container_state(self.layout, name, podman_bin=self.fake_podman), "stopped")
+                if action == "start":
+                    self._minimal_start(name)
+                    self.assertEqual(config.container_state(self.layout, name, podman_bin=self.fake_podman), "running")
+                else:
+                    box.stop_box(self.layout, name, podman_bin=self.fake_podman)
+                    self.assertFalse(db.exists())
+                    self.assertFalse(runroot.exists())
+                self.assertFalse((db / "rm-error").exists())
+                self.assertFalse((runroot / "old").exists())
+                self.assertTrue(all(marker.is_file() for marker in keep))
+
+    def test_active_old_runtime_prevents_cleanup(self):
+        name = "old"
+        box.create_box(self.layout, name, codex_auth_mode="login", host_home=self.owner_home)
+        db = self.layout.box_podman_root(name)
+        db.mkdir(parents=True)
+        old = self.tmp / "active/runroot"
+        old.mkdir(parents=True)
+        (old.parent / "rootfs").mkdir()
+        (db / "inspect-error").write_text(f'database run root "{old}" does not match')
+        for action in (config.container_state, box.start_box, box.stop_box):
+            with self.assertRaisesRegex(box.BoxError, "active runtime"):
+                action(self.layout, name, podman_bin=self.fake_podman)
+        self.assertTrue((db / "inspect-error").exists())
+        self.assertNotIn('"rm"', self.podman_log.read_text())
+
+    def test_inspect_pid_and_conmon_validation(self):
+        pid = os.getpid()
+
+        def state(fields):
+            result = subprocess.CompletedProcess([], 0, fields, "")
+            with mock.patch.object(subprocess, "run", return_value=result):
+                return config.container_state(self.layout, "test", podman_bin=self.fake_podman)
+
+        self.assertEqual(state("running"), "running")
+        for field in ("bad", "0", "", "99999999"):
+            self.assertEqual(state(f"running\t{field}\t0"), "stopped")
+        self.assertEqual(state(f"running\t{pid}\t99999999"), "stopped")
+        self.assertEqual(state(f"running\t{pid}\t{pid}"), "stopped")
+        (self.layout.box_runtime("test") / "rootfs").mkdir()
+        self.assertEqual(state(f"running\t{pid}\t{pid}"), "stopped")  # PID recycled by Python.
+        with mock.patch.object(Path, "read_text", return_value="conmon"):
+            self.assertEqual(state(f"running\t{pid}\t{pid}"), "running")
+
+    def test_generation_tracking_and_rollback(self):
+        name = "drift"
+        selected = self.tmp / "current"
+        selected.symlink_to(self.guest_profile)
+        box.create_box(self.layout, name, box_profile=selected, codex_auth_mode="login", host_home=self.owner_home)
+        self.layout.host_profile.mkdir()
+        guest_root = self.layout.gcroots_dir / "box-drift-guest"
+        host_root = self.layout.gcroots_dir / "box-drift-host"
+        with mock.patch.object(box_lifecycle, "podman_base_cmd", side_effect=box.BoxError("run failed")), \
+                self.assertRaisesRegex(box.BoxError, "run failed"):
+            self._minimal_start(name)
+        self.assertFalse(guest_root.is_symlink())
+        self.assertFalse(host_root.is_symlink())
+        self._minimal_start(name)
+        self.assertEqual(host_root.readlink(), self.layout.host_profile)
+        self.assertEqual(guest_root.readlink(), self.guest_profile)
+        selected.unlink()
+        new = _make_fake_guest_profile(self.tmp / "generation-2")
+        selected.symlink_to(new)
+        status = box.box_status(self.layout, name, podman_bin=self.fake_podman)
+        self.assertEqual(status["selected_box_profile"], str(new))
+        self.assertEqual(status["running_box_profile"], str(self.guest_profile))
+        self.assertEqual(status["paseo_socket"], str(self.layout.box_run_dir(name) / "paseo.sock"))
+        failure = self.layout.box_podman_root(name) / "rm-error"
+        failure.touch()
+        with self.assertRaisesRegex(box.BoxError, "podman rm failed"):
+            box.stop_box(self.layout, name, podman_bin=self.fake_podman)
+        self.assertTrue(host_root.is_symlink() and guest_root.is_symlink())
+        failure.unlink()
+        box.stop_box(self.layout, name, podman_bin=self.fake_podman)
+        self.assertFalse(host_root.is_symlink())
+        self.assertFalse(guest_root.is_symlink())
+        selected.unlink()
+        status = box.box_status(self.layout, name, podman_bin=self.fake_podman)
+        self.assertIsNone(status["running_box_profile"])
+        self.assertIsNone(status["selected_box_profile"])
 
     def test_validate_box_name(self):
         self.assertEqual(config.validate_box_name("system-dev"), "system-dev")
@@ -998,7 +1117,7 @@ class BoxManagerTest(unittest.TestCase):
 
             def wrapped_start_pub(layout, name, *args, **kwargs):
                 ready_seen_at_publish_start.append(
-                    (layout.box_runtime(name) / "run" / config.NETWORK_READY_NAME).exists()
+                    (layout.box_run_dir(name) / config.NETWORK_READY_NAME).exists()
                 )
                 return real_start_pub(layout, name, *args, **kwargs)
 
@@ -1018,7 +1137,7 @@ class BoxManagerTest(unittest.TestCase):
                 )
             self.assertEqual(ready_seen_at_publish_start, [False])
             self.assertTrue(started_one["publish"])
-            self.assertTrue((self.layout.box_runtime("box-one") / "run" / config.NETWORK_READY_NAME).is_file())
+            self.assertTrue((self.layout.box_run_dir("box-one") / config.NETWORK_READY_NAME).is_file())
             self.assertTrue(
                 (self.layout.box_runtime("box-one") / "rootfs" / str(config.PUBLISH_MOUNT).lstrip("/")).is_dir()
             )
@@ -1100,7 +1219,7 @@ class BoxManagerTest(unittest.TestCase):
                 config.container_state(self.layout, "box-one", podman_bin=self.fake_podman),
                 "absent",
             )
-            self.assertFalse((self.layout.box_runtime("box-one") / "run" / config.NETWORK_READY_NAME).exists())
+            self.assertFalse((self.layout.box_run_dir("box-one") / config.NETWORK_READY_NAME).exists())
             self.assertFalse((self.layout.box_runtime("box-one") / "publish.pid").exists())
 
             # Stale publish.pid with stopped container: start_box cleans it and succeeds on first try.

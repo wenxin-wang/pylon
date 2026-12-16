@@ -95,11 +95,14 @@ worker 的软件路径、连接、provider、身份、登录和原会话。不�
 
 ### 跨主机的服务归属
 
-人不希望同一个服务在交互主机随用户 Shepherd 启动，在其他主机又由 System Shepherd
-启动。统一的用户 Shepherd 常驻机制、桌面登录与退出的配合留待以后讨论；常驻用户
-Shepherd、交互桌面只锁屏而不登出是人提出的候选，尚未选定。独立服务账号的
-System Shepherd 用法限于[对应示例](../guix-packages/system-start-guide.md)，不据此
-决定交互主机、niri 会话或 v2 的服务归属。
+交互主机与无桌面的主机按同一规则选择管理者。独立于桌面会话的常驻用户服务由
+System Shepherd 以目标普通用户运行，开机准备用户专属的 `/run` 目录，避开 elogind 在
+注销时清理的 `/run/user/<uid>`。Guix Home 的用户 Shepherd 只管依赖桌面会话、随会话
+起停的服务。同一服务只交给一个管理者。
+
+例如，[v2 的启动入口](../boxes.md#无桌面登录时启动)使用 `/run/pylon/<uid>`，
+System Shepherd 同时负责常驻的 `paseo-host-v2` 和一次性的 `pylon-boxes-autostart`。
+[独立服务账号示例](../guix-packages/system-start-guide.md)使用不同的账号和软件组合。
 
 ## 参考
 

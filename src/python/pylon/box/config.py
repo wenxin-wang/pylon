@@ -10,6 +10,7 @@ from pathlib import Path
 import pwd
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import tomllib
@@ -18,6 +19,7 @@ from urllib.parse import urlsplit
 from pylon.policy import skills
 
 TRASH_RETENTION_DAYS = 30
+SYSTEM_RUNTIME = Path("/run/pylon")
 BOX_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 REPO_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 REMOTE_URL_RE = re.compile(r"^(?:https?|ssh|git)://")
@@ -105,10 +107,47 @@ class HostNetwork:
 
 
 @dataclass(frozen=True)
+class HostBoxes:
+    autostart: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class HostConfig:
     github_app: HostGitHubApp | None = None
     paseo: HostPaseo | None = None
     network: HostNetwork | None = None
+    boxes: HostBoxes | None = None
+
+
+def _check_private_dir(path, uid):
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid or info.st_mode & 0o077:
+        raise BoxError(f"unsafe runtime directory {path}: expected private directory owned by uid {uid}")
+    return path
+
+
+def ensure_private_dir(path, uid):
+    try:
+        path.mkdir(mode=0o700, parents=True)
+    except FileExistsError:
+        pass
+    return _check_private_dir(path, uid)
+
+
+def _runtime_base(uid):
+    override = os.environ.get("PYLON_RUNTIME_DIR")
+    if override:
+        if not Path(override).is_absolute():
+            raise BoxError("PYLON_RUNTIME_DIR must be an absolute path")
+        return ensure_private_dir(Path(override), uid)
+    try:
+        return _check_private_dir(SYSTEM_RUNTIME / str(uid), uid)
+    except FileNotFoundError:
+        pass
+    xdg = Path(os.environ.get("XDG_RUNTIME_DIR", ""))
+    if xdg.is_absolute():
+        return ensure_private_dir(xdg / "pylon", uid)
+    return ensure_private_dir(Path(f"/tmp/pylon-runtime-{uid}"), uid)
 
 
 @dataclass(frozen=True)
@@ -125,26 +164,52 @@ class Layout:
 
     @classmethod
     def default(cls):
-        pw = pwd.getpwuid(os.getuid())
+        uid = os.getuid()
+        pw = pwd.getpwuid(uid)
         owner_home = Path(pw.pw_dir)
         xdg_state = os.environ.get("XDG_STATE_HOME")
         state_base = Path(xdg_state) if xdg_state else owner_home / ".local/state"
         xdg_config = os.environ.get("XDG_CONFIG_HOME")
         config_base = Path(xdg_config) if xdg_config else owner_home / ".config"
-        xdg_runtime = os.environ.get("XDG_RUNTIME_DIR")
-        runtime_base = (Path(xdg_runtime) if xdg_runtime
-                        else Path(f"/tmp/pylon-runtime-{os.getuid()}"))
         return cls(
             state_root=state_base / "pylon",
-            runtime_root=runtime_base / "pylon/boxes",
+            runtime_root=_runtime_base(uid) / "boxes",
             host_config=config_base / "pylon/host.toml",
             sources_root=skills.CHECKOUTS,
             session_notes_dir=state_base / "agents",
             owner_home=owner_home,
             owner_name=pw.pw_name,
-            uid=os.getuid(),
+            uid=uid,
             gid=os.getgid(),
         )
+
+    def _runtime_dir(self, name):
+        if self.runtime_root.name == "boxes":
+            return self.runtime_root.parent / name
+        return self.runtime_root / f"_{name}"
+
+    @property
+    def paseo_sockets_dir(self):
+        return self._runtime_dir("paseo")
+
+    def box_run_dir(self, name):
+        return self.paseo_sockets_dir / name
+
+    @property
+    def podman_xdg_runtime_dir(self):
+        return self._runtime_dir("xdg-runtime")
+
+    @property
+    def gcroots_dir(self):
+        return self._runtime_dir("gcroots")
+
+    @property
+    def paseo_host_etc_dir(self):
+        return self._runtime_dir("paseo-host-etc")
+
+    @property
+    def paseo_host_dir(self):
+        return self.state_root / "paseo-host"
 
     @property
     def host_profile(self):
@@ -424,9 +489,22 @@ def read_host_config(path, owner_home):
         data = tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, tomllib.TOMLDecodeError) as error:
         raise BoxError(f"invalid host config {path}: {error}") from None
-    unknown_top = set(data) - {"github_app", "paseo", "network"}
+    unknown_top = set(data) - {"github_app", "paseo", "network", "boxes"}
     if unknown_top:
         raise BoxError(f"unknown keys in {path}: {', '.join(sorted(unknown_top))}")
+
+    boxes = None
+    if "boxes" in data:
+        raw_boxes = data["boxes"]
+        if not isinstance(raw_boxes, dict):
+            raise BoxError(f"[boxes] in {path} must be a table")
+        unknown = set(raw_boxes) - {"autostart"}
+        if unknown:
+            raise BoxError(f"unknown keys in [boxes]: {', '.join(sorted(unknown))}")
+        names = raw_boxes.get("autostart", [])
+        if not isinstance(names, list):
+            raise BoxError("[boxes].autostart must be an array of box names")
+        boxes = HostBoxes(autostart=tuple(dict.fromkeys(validate_box_name(name) for name in names)))
 
     github_app = None
     raw_app = data.get("github_app")
@@ -510,7 +588,7 @@ def read_host_config(path, owner_home):
             publish_port_range=port_range,
         )
 
-    return HostConfig(github_app=github_app, paseo=paseo_cfg, network=network_cfg)
+    return HostConfig(github_app=github_app, paseo=paseo_cfg, network=network_cfg, boxes=boxes)
 
 
 def atomic_write_json(path, data):
@@ -607,21 +685,71 @@ def podman_env(layout, *, host_profile=None):
     profile = Path(host_profile) if host_profile else (
         layout.host_profile if layout.host_profile.exists() else None
     )
-    env = dict(os.environ)
+    xdg = ensure_private_dir(layout.podman_xdg_runtime_dir, layout.uid)
+    env = dict(os.environ, XDG_RUNTIME_DIR=str(xdg), HOME=str(layout.owner_home),
+               USER=layout.owner_name, LOGNAME=layout.owner_name)
+    paths = env.get("PATH", os.defpath).split(os.pathsep)
     if profile is not None:
-        env["PATH"] = f"{profile / 'bin'}:{env.get('PATH', '')}"
+        paths[:0] = [str(profile / "bin"), str(profile / "sbin")]
+    for directory in ("/run/privileged/bin", "/run/setuid-programs"):
+        if directory not in paths and Path(directory).is_dir():
+            paths.append(directory)
+    env["PATH"] = os.pathsep.join(paths)
     return env
 
 
+def pid_alive(pid):
+    if pid <= 0:
+        return False
+    try:
+        waited, _ = os.waitpid(pid, os.WNOHANG)
+        if waited == pid:
+            return False
+    except ChildProcessError:
+        pass
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
 def container_state(layout, name, *, podman_bin=None, host_profile=None):
-    """Return 'running', 'stopped', or 'absent' for the box container."""
+    """A persistent Podman DB may still say 'running' after losing its runroot."""
     cmd = podman_base_cmd(layout, name, podman_bin=podman_bin, host_profile=host_profile)
-    env = podman_env(layout, host_profile=host_profile)
+    fmt = "{{.State.Status}}\t{{.State.Pid}}\t{{.State.ConmonPid}}"
     result = subprocess.run(
-        [*cmd, "container", "inspect", "--format", "{{.State.Status}}", container_name(name)],
-        env=env, capture_output=True, text=True,
+        [*cmd, "container", "inspect", "--format", fmt, container_name(name)],
+        env=podman_env(layout, host_profile=host_profile), capture_output=True, text=True,
     )
     if result.returncode != 0:
+        if "database configuration mismatch" in result.stderr or "database run root" in result.stderr:
+            match = re.search(r'database run root "([^"]+)"', result.stderr)
+            if match:
+                old = Path(match[1])
+                if old.exists() and (old.parent / "rootfs").is_dir():
+                    raise BoxError(f"box {name!r} has an active runtime at old runroot {old}")
+            return "stopped"
         return "absent"
-    status = result.stdout.strip()
-    return "running" if status == "running" else "stopped"
+
+    parts = result.stdout.rstrip("\r\n").split("\t")
+    if parts[0].strip() != "running":
+        return "stopped"
+    if len(parts) == 1:
+        return "running"
+    pid = int(parts[1]) if parts[1].isdecimal() else 0
+    if pid <= 0 or not pid_alive(pid):
+        return "stopped"
+    conmon = int(parts[2]) if len(parts) > 2 and parts[2].isdecimal() else 0
+    if conmon:
+        if not pid_alive(conmon) or not (layout.box_runtime(name) / "rootfs").is_dir():
+            return "stopped"
+        comm = Path(f"/proc/{conmon}/comm")
+        try:
+            if comm.is_file() and "conmon" not in comm.read_text(encoding="utf-8", errors="replace"):
+                return "stopped"
+        except FileNotFoundError:
+            return "stopped"
+    return "running"
