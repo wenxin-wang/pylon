@@ -15,7 +15,7 @@
   #:use-module (nonguix build-system chromium-binary)
   #:use-module ((nonguix licenses) #:prefix nonguix-license:)
   #:use-module (pylon packages chromium-binary)
-  #:export (antigravity-cli claude-code codex opencode paseo))
+  #:export (antigravity-cli claude-code codex opencode paseo qoder-cli))
 
 (define-public antigravity-cli
   (package
@@ -167,7 +167,7 @@ installs the official standalone Linux binary with auto-updates disabled.")
 (define-public opencode
   (package
     (name "opencode")
-    (version "1.17.14")
+    (version "2.5.1")
     (source
      (origin
        (method url-fetch)
@@ -175,7 +175,7 @@ installs the official standalone Linux binary with auto-updates disabled.")
              "https://github.com/anomalyco/opencode/releases/download/v"
              version "/opencode-linux-x64.tar.gz"))
        (sha256
-        (base32 "0bpdag6zg529xlfkwzsz82lf7i2b6qlignz7x90gcwqsjp871a1q"))))
+        (base32 "1vqx55j7p1kgp29d7bxgd57h8lk907ybbxd18bm9h731vsrrzys4"))))
     (build-system copy-build-system)
     (supported-systems '("x86_64-linux"))
     (arguments
@@ -281,3 +281,43 @@ as an HTTP/ACP server.  This package installs the official Linux executable.")
 The upstream application bundle supplies the desktop program and command-line
 client.  Run paseo-desktop for the GUI or paseo for the CLI.")
     (license license:asl2.0)))
+
+;; Standalone Bun executable from Qoder's release bucket.  Patch only the ELF
+;; interpreter so Bun's appended payload stays intact without LD_LIBRARY_PATH.
+(define-public qoder-cli
+  (package
+    (name "qoder-cli")
+    (version "1.1.113")
+    (source
+     (origin
+       (method url-fetch)
+       (uri (string-append
+             "https://qoder-ide.oss-accelerate.aliyuncs.com/qodercli/releases/"
+             version "/qodercli-linux-x64.tar.gz"))
+       (sha256
+        (base32 "05xkzqp5n1wa40hyp3wvzf4z1ph09ag6318y78gccdhmxkp3kbfr"))))
+    (build-system copy-build-system)
+    (supported-systems '("x86_64-linux"))
+    (arguments
+     (list
+      #:strip-binaries? #f
+      #:validate-runpath? #f
+      #:install-plan #~'(("qodercli" "bin/qodercli"))
+      #:phases
+      #~(modify-phases %standard-phases
+          (delete 'install-license-files)
+          (add-after 'install 'patch-elf
+            (lambda* (#:key inputs #:allow-other-keys)
+              (let ((bin (string-append #$output "/bin/qodercli"))
+                    (ld (search-input-file inputs "/lib/ld-linux-x86-64.so.2")))
+                (chmod bin #o755)
+                (invoke "patchelf" "--set-interpreter" ld bin)
+                (invoke ld "--list" bin)))))))
+    (native-inputs (list patchelf))
+    (inputs (list glibc))
+    (home-page "https://qoder.com")
+    (synopsis "Qoder AI coding agent for the terminal")
+    (description
+     "Qoder CLI runs Qoder interactively or as an Agent Client Protocol server.
+This package installs the official standalone Linux executable.")
+    (license (nonguix-license:nonfree "https://qoder.com"))))
