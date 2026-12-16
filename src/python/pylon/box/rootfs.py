@@ -95,6 +95,7 @@ SLEEP_BIN = {str(sleep_bin) if sleep_bin else None!r}
 
 def setup_nested_podman():
     HELPERS_DIR.mkdir(mode=0o755, parents=True, exist_ok=True)
+    os.chmod(HELPERS_DIR, 0o755)
     for src, cap in ((NEWUIDMAP, "cap_setuid=ep"), (NEWGIDMAP, "cap_setgid=ep")):
         src_path = Path(src)
         dst = HELPERS_DIR / src_path.name
@@ -175,6 +176,22 @@ def chown_rootfs_etc(rootfs, paths, layout, *, podman_bin=None, host_profile=Non
         raise BoxError(f"failed to chown rootfs system files: {detail}")
 
 
+def _mkdir_rootfs_dir(rootfs, rel):
+    target = rootfs / rel
+    target.mkdir(parents=True, exist_ok=True)
+    current = target
+    while True:
+        current.chmod(0o755)
+        if current == rootfs:
+            break
+        current = current.parent
+
+
+def _write_rootfs_file(path, content, *, mode=0o644):
+    path.write_text(content, encoding="utf-8")
+    path.chmod(mode)
+
+
 def build_rootfs(
     rootfs,
     guest_profile,
@@ -191,6 +208,7 @@ def build_rootfs(
 ):
     remove_tree(rootfs, layout, podman_bin=podman_bin, host_profile=host_profile)
     rootfs.mkdir(mode=0o755, parents=True)
+    rootfs.chmod(0o755)
     dirs = [
         "etc",
         "etc/containers",
@@ -213,7 +231,7 @@ def build_rootfs(
     for mount_dir in extra_mount_dirs:
         dirs.append(str(mount_dir).lstrip("/"))
     for rel in dirs:
-        (rootfs / rel).mkdir(parents=True, exist_ok=True)
+        _mkdir_rootfs_dir(rootfs, rel)
 
     shell = guest_profile / "bin/bash"
     if not shell.exists():
@@ -229,51 +247,51 @@ def build_rootfs(
 
     root_owned = []
     passwd_path = rootfs / "etc/passwd"
-    passwd_path.write_text(
+    _write_rootfs_file(
+        passwd_path,
         f"root:x:0:0:root:/root:{shell_resolved}\n"
         f"{layout.owner_name}:x:{layout.uid}:{layout.gid}:box:{layout.owner_home}:{shell_resolved}\n",
-        encoding="utf-8",
     )
     root_owned.append(passwd_path)
 
     group_path = rootfs / "etc/group"
-    group_path.write_text(
+    _write_rootfs_file(
+        group_path,
         f"root:x:0:\n{layout.owner_name}:x:{layout.gid}:\n",
-        encoding="utf-8",
     )
     root_owned.append(group_path)
 
     subuid_path = rootfs / "etc/subuid"
-    subuid_path.write_text(
+    _write_rootfs_file(
+        subuid_path,
         f"{layout.owner_name}:{NESTED_SUBID_START}:{NESTED_SUBID_COUNT}\n",
-        encoding="utf-8",
     )
     root_owned.append(subuid_path)
 
     subgid_path = rootfs / "etc/subgid"
-    subgid_path.write_text(
+    _write_rootfs_file(
+        subgid_path,
         f"{layout.owner_name}:{NESTED_SUBID_START}:{NESTED_SUBID_COUNT}\n",
-        encoding="utf-8",
     )
     root_owned.append(subgid_path)
 
-    (rootfs / "etc/nsswitch.conf").write_text(
+    _write_rootfs_file(
+        rootfs / "etc/nsswitch.conf",
         "passwd: files\ngroup: files\nhosts: files dns\n",
-        encoding="utf-8",
     )
-    (rootfs / "etc/hosts").write_text(
+    _write_rootfs_file(
+        rootfs / "etc/hosts",
         "127.0.0.1 localhost\n::1 localhost\n",
-        encoding="utf-8",
     )
 
     if nested_podman:
-        (rootfs / "etc/containers/policy.json").write_text(
+        _write_rootfs_file(
+            rootfs / "etc/containers/policy.json",
             '{"default": [{"type": "insecureAcceptAnything"}]}\n',
-            encoding="utf-8",
         )
-        (rootfs / "etc/containers/registries.conf").write_text(
+        _write_rootfs_file(
+            rootfs / "etc/containers/registries.conf",
             'unqualified-search-registries = ["docker.io"]\n',
-            encoding="utf-8",
         )
         storage_lines = [
             '[storage]',
@@ -288,19 +306,20 @@ def build_rootfs(
                 '[storage.options.overlay]',
                 f'mount_program = "{fuse_overlayfs_bin}"',
             ]
-        (rootfs / "etc/containers/storage.conf").write_text(
+        _write_rootfs_file(
+            rootfs / "etc/containers/storage.conf",
             "\n".join(storage_lines) + "\n",
-            encoding="utf-8",
         )
 
     if init_script is not None:
         init_path = rootfs / "etc/pylon-box-init.py"
-        init_path.write_text(init_script, encoding="utf-8")
-        init_path.chmod(0o755)
+        _write_rootfs_file(init_path, init_script, mode=0o755)
         root_owned.append(init_path)
 
     if ca_bundle is not None:
-        (rootfs / "etc/ssl/certs/ca-certificates.crt").touch()
+        ca_path = rootfs / "etc/ssl/certs/ca-certificates.crt"
+        ca_path.touch()
+        ca_path.chmod(0o644)
 
     if chown_root_files:
         chown_rootfs_etc(rootfs, root_owned, layout, podman_bin=podman_bin, host_profile=host_profile)

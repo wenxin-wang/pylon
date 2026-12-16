@@ -43,7 +43,7 @@
      - **删除与容错：** 删除后会自动释放本盒之前通过 `publish` 暴露的端口监听，且不改动宿主机共享目录（如共享笔记、策略快照原件）；若向宿主 Paseo 注销 host 失败，盒子数据留在原地不进回收站，修复配置后重跑 `delete` 即可完成。
      - **恢复与安全状态：** 按回收站 ID 恢复并立即启动（`--start`）、按盒名恢复并保持停机均通过。恢复后 Git 仓库、关联 worktree、stash、嵌套卷内容与文件属主、`server-id` 及一条人为构造的空闲会话记录均原样保留；宿主 Paseo 登记数按“1 → 0 → 1”正常变化。启动时会切到最新的 `agent-policy` 策略链接，之前撤销的网络放行规则和旧的 `publish` 端口转发都不会自动复活。
    - **尚未实测 / 延后项：** 桌面和手机 app 手动清理旧连接及恢复后是否出现重复 host 仍待实机核对；运行中 agent 检查仅靠模拟数据覆盖，尚未实测真实凭据撤权；30 天到期自动清理仍按计划延后。
-   - **实测顺带发现的既有问题：** 宿主以 `umask 077` 启动新盒时，rootfs 里生成的 `/etc/subuid`、`/etc/subgid` 为 root 所有且权限 0600，导致盒内嵌套 Podman 读不到映射、退回单 UID。本次卷验收临时改用 `umask 022` 通过，后续单独修复权限并补回归测试。
+   - **实测顺带发现的既有问题（已修复）：** 宿主以 `umask 077` 启动新盒时，rootfs 里生成的目录和 `/etc/passwd`、`/etc/group`、`/etc/subuid`、`/etc/subgid` 等文件受 umask 影响变成 `0700`/`0600`，其中 root 所有的文件对盒内普通用户不可读，导致嵌套 Podman 读不到映射、退回单 UID。已改为在 `build_rootfs` 中显式设置目录 `0755` 和普通文件 `0644`（先于 `chown`），并在 `umask 077` 下补齐回归测试。
 2. 验证 session 笔记能否跨重建保留。在测试盒已挂载的 `~/.local/state/agents/` 中写入一条笔记，重建测试盒后核对内容是否一致。
 3. 升级盒内 Claude Code（当前固定为 `2.1.287`，Paseo v0.21.3 注入 MCP 需要 `>= 2.1.326`），在主监听为 Unix socket 的测试盒中实测以下行为。
    - 分别用升级后的 Claude Code、Codex（`auto` 沙箱）、OpenCode 2.5.1 原生 bridge 和 Google Antigravity CLI 1.5.30 ACP 核对工具实际送达，发起委派并确认主 agent 收到 `notifyOnFinish` 回调。Codex 同时验证原生 MCP 的回环连通性和 `paseo` CLI 兜底（显式传 `--host unix:///run/box/paseo.sock`）。

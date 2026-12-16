@@ -706,6 +706,102 @@ class BoxManagerTest(unittest.TestCase):
             [[str(self.fake_podman), "unshare", "rm", "-rf", "--", str(target)]],
         )
 
+    def test_build_rootfs_sets_readable_modes_under_umask_077(self):
+        runtime = self.tmp / "umask-runtime"
+        runtime.mkdir(mode=0o700)
+        runtime.chmod(0o700)
+        rootfs = runtime / "rootfs"
+        ca_bundle = self.tmp / "ca.crt"
+        ca_bundle.write_text("dummy\n", encoding="utf-8")
+        init_script = box_rootfs.render_box_init_script(
+            uid=self.layout.uid,
+            gid=self.layout.gid,
+            owner_home=self.layout.owner_home,
+            nested_podman=True,
+            newuidmap_bin=Path("/usr/bin/newuidmap"),
+            newgidmap_bin=Path("/usr/bin/newgidmap"),
+            setcap_bin=Path("/usr/bin/setcap"),
+            sleep_bin=Path("/bin/sleep"),
+        )
+        self.assertIn("os.chmod(HELPERS_DIR, 0o755)", init_script)
+
+        modes_at_chown = {}
+
+        def fake_run(argv, **kwargs):
+            self.assertEqual(argv[1:4], ["unshare", "chown", "1:1"])
+            for path_str in argv[5:]:
+                p = Path(path_str)
+                modes_at_chown[p.relative_to(rootfs).as_posix()] = stat.S_IMODE(p.stat().st_mode)
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        old_umask = os.umask(0o077)
+        try:
+            with mock.patch.object(box_rootfs.subprocess, "run", side_effect=fake_run):
+                box_rootfs.build_rootfs(
+                    rootfs,
+                    self.layout.guest_profile,
+                    self.layout,
+                    ca_bundle=ca_bundle,
+                    podman_bin=self.fake_podman,
+                    nested_podman=True,
+                    init_script=init_script,
+                    extra_mount_dirs=["/sys/devices/pci0000:00/0000:63:00.0"],
+                    chown_root_files=True,
+                )
+        finally:
+            os.umask(old_umask)
+
+        self.assertEqual(stat.S_IMODE(runtime.stat().st_mode), 0o700)
+        self.assertEqual(
+            modes_at_chown,
+            {
+                "etc/passwd": 0o644,
+                "etc/group": 0o644,
+                "etc/subuid": 0o644,
+                "etc/subgid": 0o644,
+                "etc/pylon-box-init.py": 0o755,
+            },
+        )
+        for rel in (
+            ".",
+            "etc",
+            "etc/containers",
+            "etc/ssl",
+            "etc/ssl/certs",
+            "bin",
+            "usr",
+            "usr/bin",
+            "var",
+            "var/tmp",
+            "sys",
+            "sys/devices",
+            "sys/devices/pci0000:00",
+            "sys/devices/pci0000:00/0000:63:00.0",
+        ):
+            self.assertEqual(
+                stat.S_IMODE((rootfs / rel).stat().st_mode),
+                0o755,
+                f"expected 0755 on directory {rel}",
+            )
+        for rel in (
+            "etc/passwd",
+            "etc/group",
+            "etc/subuid",
+            "etc/subgid",
+            "etc/nsswitch.conf",
+            "etc/hosts",
+            "etc/containers/policy.json",
+            "etc/containers/registries.conf",
+            "etc/containers/storage.conf",
+            "etc/ssl/certs/ca-certificates.crt",
+        ):
+            self.assertEqual(
+                stat.S_IMODE((rootfs / rel).stat().st_mode),
+                0o644,
+                f"expected 0644 on file {rel}",
+            )
+        self.assertEqual(stat.S_IMODE((rootfs / "etc/pylon-box-init.py").stat().st_mode), 0o755)
+
     def test_paseo_config_preserves_user_keys(self):
         box_home = self.tmp / "paseo-home"
         box_home.mkdir()

@@ -418,9 +418,10 @@ def _prepare_restore(layout, directory, metadata, box_profile):
         pid.unlink()
     snapshot = box_snapshot.sync_agent_policy_snapshot(layout)
     if snapshot is not None:
-        updated["managed_policy_links"] = box_snapshot.sync_box_policy_links(
+        managed, _ = box_snapshot.sync_box_policy_links(
             home, metadata.get("managed_policy_links", []), *snapshot
         )
+        updated["managed_policy_links"] = managed
     if updated != metadata:
         atomic_write_json(directory / "box.json", updated)
     return updated["box_profile"]
