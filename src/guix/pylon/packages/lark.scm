@@ -10,8 +10,9 @@
   #:use-module ((guix licenses) #:prefix license:)
   #:use-module (guix packages))
 
-;; The static Go release (CGO_ENABLED=0) omits the skills.  Install them
-;; from the matching tag and leave update notifications to the package user.
+;; The release tarball ships a static Go executable (CGO_ENABLED=0) but no
+;; installable skill directories.  The embedded "skills read" documentation
+;; omits scripts and other resources, so install the trees from the same tag.
 (define-public lark-cli
   (package
     (name "lark-cli")

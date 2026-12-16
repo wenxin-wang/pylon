@@ -1,4 +1,4 @@
-领域：guix-packages（[领域表](../../README.md#areas)）。
+领域：[guix-packages](../guix-packages.md)、[boxes](../boxes.md)。
 
 # lark-cli 与配套 skill
 
@@ -9,6 +9,12 @@
 `uraj-home-reconfigure`，以后 Guix 配置迁到 `pylon` 或 `sketchpad` 时也可沿用。
 程序和 skill 取自[同一上游版本](https://github.com/larksuite/cli/releases)，
 入口默认关闭程序和 skill 的更新提醒。更新时审阅包定义及 skill 变化，重新构建 profile。
+
+包只安装下方列出的五个核心 skill。遇到它们引用的其他上游 skill，可用
+`lark-cli skills read <skill>` 查看内置说明，例如 `lark-cli skills read lark-drive`。
+内置说明不含完整的脚本和配套资源。`lark-sheets` 的可选辅助脚本需要 `python3`，
+其中 `lark_sheets_df.py` 还需要 `pandas`。`lark-cli` 包不附带这两项依赖，
+v2 盒子的 `box-guest.scm` 已提供 `python3`。
 
 ## 在宿主构建和使用
 
@@ -63,7 +69,8 @@ done
 ## 沙箱写入路径
 
 Linux 上的配置和锁文件写入 `~/.lark-cli`，可用 `LARKSUITE_CLI_CONFIG_DIR` 指定目录。
-加密 token 和本地密钥默认保存在 `~/.local/share/lark-cli`，设置
-`LARKSUITE_CLI_DATA_DIR` 后使用该目录下的 `lark-cli/`。沙箱需要允许相应目录写入，
+加密 token 和本地密钥默认保存在 `~/.local/share/lark-cli`。
+`LARKSUITE_CLI_DATA_DIR` 必须是有效的绝对路径，CLI 使用该目录下的 `lark-cli/`；
+路径无效时会退回默认目录。沙箱需要允许相应目录写入，
 包括刷新 token 和取得锁。保护这两个目录，勿放进仓库、Guix store 或公开日志。
 盒内使用自己的 HOME，登录状态由使用者单独管理。

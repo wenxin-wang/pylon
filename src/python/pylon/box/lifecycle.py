@@ -426,8 +426,8 @@ def create_box(
             raise BoxError(f"Antigravity auth initialization failed: {error}") from None
 
         skill_names, has_preferences = box_snapshot.sync_agent_policy_snapshot(layout) or (None, False)
-        managed_links = box_snapshot.sync_box_policy_links(
-            home, {}, skill_names, has_preferences, guest_profile=profile_path
+        managed_links, guest_links = box_snapshot.sync_box_policy_links(
+            home, (), skill_names, has_preferences, guest_profile=profile_path
         )
 
         repo_records = []
@@ -455,6 +455,7 @@ def create_box(
             "antigravity_auth_result": antigravity_result,
             "repositories": repo_records,
             "managed_policy_links": managed_links,
+            "managed_guest_skill_links": guest_links,
         }
         atomic_write_json(layout.box_meta(name), metadata)
         return metadata
@@ -550,12 +551,15 @@ def start_box(
             box_paseo.ensure_paseo_config(home)
 
         skill_names, has_preferences = box_snapshot.sync_agent_policy_snapshot(layout) or (None, False)
-        previous = metadata.get("managed_policy_links", {})
-        managed = box_snapshot.sync_box_policy_links(
-            home, previous, skill_names, has_preferences, guest_profile=guest_profile
+        previous = metadata.get("managed_policy_links", [])
+        previous_guest = metadata.get("managed_guest_skill_links", {})
+        managed, guest_links = box_snapshot.sync_box_policy_links(
+            home, previous, skill_names, has_preferences,
+            guest_profile=guest_profile, previous_guest_links=previous_guest,
         )
-        if managed != previous:
+        if managed != previous or guest_links != previous_guest:
             metadata["managed_policy_links"] = managed
+            metadata["managed_guest_skill_links"] = guest_links
             atomic_write_json(layout.box_meta(name), metadata)
 
         layout.session_notes_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
