@@ -163,6 +163,7 @@ class HostBootTest(unittest.TestCase):
         mounts = [(flag, *argv[i+1:i+3]) for i, flag in enumerate(argv) if flag in ("--bind", "--ro-bind")]
         self.assertEqual([m for m in mounts if m[0] == "--bind"], [("--bind", str(home), str(home))])
         sockets = layout.paseo_sockets_dir
+        self.assertIn(("--ro-bind", str(profile), str(profile)), mounts)
         self.assertIn(("--ro-bind", str(sockets), str(sockets)), mounts)
         self.assertIn(("--ro-bind", "/gnu/store", "/gnu/store"), mounts)
         for _, source, _ in mounts:
@@ -173,6 +174,7 @@ class HostBootTest(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o700)
         env = {argv[i+1]: argv[i+2] for i, flag in enumerate(argv) if flag == "--setenv"}
         self.assertEqual(env["PATH"], str(profile / "bin"))
+        self.assertEqual(env["SSL_CERT_DIR"], str(profile / "etc/ssl/certs"))
         self.assertEqual(env["PASEO_LISTEN"], "127.0.0.1:6768")
         self.assertEqual(env["HOME"], str(layout.owner_home))
         for name in ("SSL_CERT_FILE", "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS"):

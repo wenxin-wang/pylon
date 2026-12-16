@@ -71,7 +71,7 @@ def check(layout, *, host_profile=None, paseo_home=None, listen=None):
         "LANG": "C.UTF-8",
         "TMPDIR": "/tmp",
         "PASEO_HOME": str(home),
-        "SSL_CERT_DIR": "/etc/ssl/certs",
+        "SSL_CERT_DIR": str(resolved / "etc/ssl/certs"),
         "SSL_CERT_FILE": CA_BUNDLE,
         "GIT_SSL_CAINFO": CA_BUNDLE,
         "NODE_EXTRA_CA_CERTS": CA_BUNDLE,
@@ -79,12 +79,17 @@ def check(layout, *, host_profile=None, paseo_home=None, listen=None):
     if listen is not None:
         env["PASEO_LISTEN"] = listen
 
+    profile_mounts = (
+        [] if str(resolved).startswith("/gnu/store/")
+        else ["--ro-bind", str(resolved), str(resolved)]
+    )
     argv = [
         programs["bwrap"], "--unshare-user", "--uid", str(layout.uid), "--gid", str(layout.gid),
         "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--die-with-parent", "--clearenv",
         "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
         "--dir", str(layout.owner_home),
         "--ro-bind", "/gnu/store", "/gnu/store",
+        *profile_mounts,
         "--symlink", programs["bash"], "/bin/sh",
         "--symlink", programs["env"], "/usr/bin/env",
         "--ro-bind", str(bundle), CA_BUNDLE,
