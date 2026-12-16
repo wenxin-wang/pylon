@@ -425,11 +425,10 @@ def create_box(
         except (OSError, ValueError) as error:
             raise BoxError(f"Antigravity auth initialization failed: {error}") from None
 
-        managed_links = []
-        snapshot = box_snapshot.sync_agent_policy_snapshot(layout)
-        if snapshot is not None:
-            skill_names, has_preferences = snapshot
-            managed_links = box_snapshot.sync_box_policy_links(home, (), skill_names, has_preferences)
+        skill_names, has_preferences = box_snapshot.sync_agent_policy_snapshot(layout) or (None, False)
+        managed_links, guest_links = box_snapshot.sync_box_policy_links(
+            home, (), skill_names, has_preferences, guest_profile=profile_path
+        )
 
         repo_records = []
         for source, is_remote, target in parsed_repos:
@@ -456,6 +455,7 @@ def create_box(
             "antigravity_auth_result": antigravity_result,
             "repositories": repo_records,
             "managed_policy_links": managed_links,
+            "managed_guest_skill_links": guest_links,
         }
         atomic_write_json(layout.box_meta(name), metadata)
         return metadata
@@ -527,6 +527,8 @@ def start_box(
         if not guest_profile.is_dir():
             raise BoxError(f"guest profile not found: {guest_profile}")
 
+        # Use the same generation for executables, PATH and bundled skills.
+        guest_profile = guest_profile.resolve()
         python_bin = resolve_tool("python3", guest_profile)
         paseo_guest_bin = resolve_tool("paseo", guest_profile) if paseo else None
         sleep_bin = None if paseo else resolve_tool("sleep", guest_profile)
@@ -548,15 +550,17 @@ def start_box(
         if paseo:
             box_paseo.ensure_paseo_config(home)
 
-        snapshot = box_snapshot.sync_agent_policy_snapshot(layout)
-        if snapshot is not None:
-            skill_names, has_preferences = snapshot
-            managed = box_snapshot.sync_box_policy_links(
-                home, metadata.get("managed_policy_links", []), skill_names, has_preferences
-            )
-            if managed != metadata.get("managed_policy_links", []):
-                metadata["managed_policy_links"] = managed
-                atomic_write_json(layout.box_meta(name), metadata)
+        skill_names, has_preferences = box_snapshot.sync_agent_policy_snapshot(layout) or (None, False)
+        previous = metadata.get("managed_policy_links", [])
+        previous_guest = metadata.get("managed_guest_skill_links", {})
+        managed, guest_links = box_snapshot.sync_box_policy_links(
+            home, previous, skill_names, has_preferences,
+            guest_profile=guest_profile, previous_guest_links=previous_guest,
+        )
+        if managed != previous or guest_links != previous_guest:
+            metadata["managed_policy_links"] = managed
+            metadata["managed_guest_skill_links"] = guest_links
+            atomic_write_json(layout.box_meta(name), metadata)
 
         layout.session_notes_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         runtime = layout.box_runtime(name)
@@ -636,7 +640,7 @@ def start_box(
             path_entries = [str(layout.owner_home / ".local/bin")]
             if nested_podman:
                 path_entries.append(str(BOX_HELPERS_MOUNT))
-            path_entries.append(str(guest_profile.resolve() / "bin"))
+            path_entries.append(str(guest_profile / "bin"))
 
             box_env = {
                 "HOME": str(layout.owner_home),
@@ -761,7 +765,7 @@ def start_box(
                 "paseo_registered": paseo_registered,
                 "nested_podman": nested_podman,
                 "gpu_devices": [str(d) for d in gpu_devices],
-                "box_profile": str(guest_profile),
+                "box_profile": metadata["box_profile"],
             }
         except BaseException:
             if publish_sock is not None or publish_dir is not None:

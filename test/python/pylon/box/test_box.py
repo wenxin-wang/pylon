@@ -311,7 +311,7 @@ class BoxManagerTest(unittest.TestCase):
         local_skill.mkdir(parents=True)
         (local_skill / "SKILL.md").write_text("# local\n", encoding="utf-8")
 
-        managed = snapshot.sync_box_policy_links(box_home, (), ["workshop"], True)
+        managed, _ = snapshot.sync_box_policy_links(box_home, (), ["workshop"], True)
         self.assertIn(".agents/skills/workshop", managed)
         self.assertIn(".config/opencode/AGENTS.md", managed)
         self.assertIn(".gemini/AGENTS.md", managed)
@@ -322,7 +322,7 @@ class BoxManagerTest(unittest.TestCase):
         )
 
         # Removing a skill from managed set unlinks it cleanly.
-        managed2 = snapshot.sync_box_policy_links(box_home, managed, [], True)
+        managed2, _ = snapshot.sync_box_policy_links(box_home, managed, [], True)
         self.assertFalse((box_home / ".agents/skills/workshop").exists())
         self.assertTrue(local_skill.is_dir())
         self.assertNotIn(".agents/skills/workshop", managed2)
@@ -343,7 +343,7 @@ class BoxManagerTest(unittest.TestCase):
         self.assertEqual(os.readlink(box_home / ".gemini/AGENTS.md"), str(local_rules))
 
         # Removing preferences leaves the user's retargeted symlink intact while removing managed ones.
-        managed3 = snapshot.sync_box_policy_links(box_home, managed2, [], False)
+        managed3, _ = snapshot.sync_box_policy_links(box_home, managed2, [], False)
         self.assertEqual(managed3, [])
         self.assertEqual(os.readlink(box_home / ".gemini/AGENTS.md"), str(local_rules))
         self.assertFalse(os.path.lexists(box_home / ".codex/AGENTS.md"))
@@ -375,6 +375,169 @@ class BoxManagerTest(unittest.TestCase):
             snapshot.sync_box_policy_links(escape_home, (), ["workshop"], True)
         self.assertEqual(list(outside.iterdir()), [])
         self.assertFalse((escape_home / ".codex").exists())
+
+    def test_box_profile_skills_without_policy_checkout(self):
+        profile = self.tmp / "current"
+        profile.symlink_to(self.guest_profile)
+        skills = Path("share/lark-cli/skills")
+        for name in ("lark-doc", "lark-base", "lark-shared", "lark-sheets", "lark-wiki"):
+            skill = self.guest_profile / skills / name
+            skill.mkdir(parents=True)
+            (skill / "SKILL.md").touch()
+        (self.guest_profile / skills / "incomplete").mkdir()
+        meta = box.create_box(self.layout, "dev", box_profile=profile, codex_auth_mode="login")
+        self.assertEqual(meta["managed_policy_links"], [])
+        self.assertEqual(len(meta["managed_guest_skill_links"]), 10)
+        home = self.layout.box_home("dev")
+        for root in (".agents", ".claude"):
+            links = home / root / "skills"
+            self.assertEqual(len(list(links.iterdir())), 5)
+            for link in links.iterdir():
+                self.assertEqual(link.readlink(), self.guest_profile / skills / link.name)
+                self.assertTrue((link / "SKILL.md").is_file())
+
+        # Simulate a rollback: the old manager updates only its policy path list.
+        meta["managed_policy_links"] = [".codex/AGENTS.md"]
+        policy_link = home / ".codex/AGENTS.md"
+        policy_link.symlink_to(config.POLICY_MOUNT / "current/preferences.md")
+        config.atomic_write_json(self.layout.box_meta("dev"), meta)
+
+        # Change the generation behind the same profile path and collect the old one.
+        new = _make_fake_guest_profile(self.tmp / "next")
+        (new / skills / "lark-doc").mkdir(parents=True)
+        (new / skills / "lark-doc/SKILL.md").touch()
+        profile.unlink()
+        profile.symlink_to(new)
+        shutil.rmtree(self.guest_profile)
+        options = dict(network=False, github_credentials=False, paseo=False,
+                       nested_podman=False, gpu=False, podman_bin=self.fake_podman)
+        box.start_box(self.layout, "dev", **options)
+        updated = config.load_meta(self.layout, "dev")
+        self.assertEqual(updated["managed_policy_links"], [".codex/AGENTS.md"])
+        self.assertTrue(policy_link.is_symlink())
+        self.assertEqual(updated["managed_guest_skill_links"], {
+            f"{root}/skills/lark-doc": str(new / skills / "lark-doc")
+            for root in (".agents", ".claude")
+        })
+        for root in (".agents", ".claude"):
+            links = home / root / "skills"
+            self.assertEqual(list(links.iterdir()), [links / "lark-doc"])
+            self.assertEqual((links / "lark-doc").readlink(), new / skills / "lark-doc")
+
+        empty = _make_fake_guest_profile(self.tmp / "empty")
+        box.rebuild_box(self.layout, "dev", box_profile=empty, **options)
+        for root in (".agents", ".claude"):
+            self.assertEqual(list((home / root / "skills").iterdir()), [])
+
+    def test_no_links_to_sync_skips_unrelated_directories(self):
+        box.create_box(self.layout, "dev", codex_auth_mode="login")
+        home = self.layout.box_home("dev")
+        outside = self.tmp / "outside"
+        (home / ".gemini").rename(outside)
+        (home / ".gemini").symlink_to(outside)
+        (home / ".agents/skills").rmdir()
+        box.start_box(self.layout, "dev", network=False, github_credentials=False,
+                      paseo=False, nested_podman=False, gpu=False, podman_bin=self.fake_podman)
+        self.assertEqual((home / ".gemini").readlink(), outside)
+        self.assertFalse((home / ".agents/skills").exists())
+
+        skill = self.guest_profile / "share/lark-cli/skills/lark-doc"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").touch()
+        snapshot.sync_box_policy_links(home, [], None, False, guest_profile=self.guest_profile)
+        self.assertEqual((home / ".agents/skills/lark-doc").readlink(), skill)
+        self.assertFalse((outside / "AGENTS.md").is_symlink())
+
+    def test_profile_skill_does_not_adopt_matching_local_link(self):
+        home = self.tmp / "test-home"
+        skill = self.guest_profile / "share/lark-cli/skills/lark-doc"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").touch()
+        local = home / ".claude/skills/lark-doc"
+        local.parent.mkdir(parents=True)
+        local.symlink_to(skill)
+        with self.assertRaisesRegex(box.BoxError, "unregistered guest skill"):
+            snapshot.sync_box_policy_links(home, [], [], False, guest_profile=self.guest_profile)
+        self.assertEqual(local.readlink(), skill)
+        self.assertFalse((home / ".agents").exists())
+
+        # Partial creation failure rolls back newly created links so a retry succeeds.
+        local.unlink()
+        (home / ".claude/skills").chmod(0o500)
+        try:
+            with self.assertRaises(PermissionError):
+                snapshot.sync_box_policy_links(home, [], [], False, guest_profile=self.guest_profile)
+            self.assertFalse((home / ".agents/skills/lark-doc").exists())
+        finally:
+            (home / ".claude/skills").chmod(0o700)
+        _, guest = snapshot.sync_box_policy_links(home, [], [], False, guest_profile=self.guest_profile)
+        self.assertEqual((home / ".agents/skills/lark-doc").readlink(), skill)
+        self.assertEqual((home / ".claude/skills/lark-doc").readlink(), skill)
+
+        # Locally retargeting a managed link to the next profile must still conflict.
+        next_profile = self.tmp / "next-profile"
+        next_skill = next_profile / "share/lark-cli/skills/lark-doc"
+        next_skill.mkdir(parents=True)
+        (next_skill / "SKILL.md").touch()
+        local.unlink()
+        local.symlink_to(next_skill)
+        with self.assertRaisesRegex(box.BoxError, "symlink points elsewhere"):
+            snapshot.sync_box_policy_links(
+                home, [], [], False, guest_profile=next_profile, previous_guest_links=guest
+            )
+        self.assertEqual(local.readlink(), next_skill)
+
+    def test_profile_skill_conflicts_and_stale_targets(self):
+        home = self.tmp / "test-home"
+        home.mkdir()
+        skill = Path("share/lark-cli/skills/lark-doc")
+        for profile in (self.guest_profile, self.tmp / "next"):
+            (profile / skill).mkdir(parents=True)
+            (profile / skill / "SKILL.md").touch()
+        with self.assertRaisesRegex(box.BoxError, "duplicate skill"):
+            snapshot.sync_box_policy_links(home, [], ["lark-doc"], True, guest_profile=self.guest_profile)
+        self.assertEqual(list(home.iterdir()), [])
+
+        managed, guest = snapshot.sync_box_policy_links(
+            home, [], ["local"], False, guest_profile=self.guest_profile
+        )
+        self.assertEqual(managed, [".agents/skills/local", ".claude/skills/local"])
+        self.assertEqual((home / managed[0]).readlink(), config.POLICY_MOUNT / "current/skills/local")
+        self.assertEqual(set(home.iterdir()), {home / ".agents", home / ".claude"})
+
+        def sync(profile):
+            return snapshot.sync_box_policy_links(
+                home, managed, [], False, guest_profile=profile, previous_guest_links=guest
+            )
+
+        first = home / ".agents/skills/lark-doc"
+        second = home / ".claude/skills/lark-doc"
+        second.unlink()
+        second.write_text("local")
+        with self.assertRaisesRegex(box.BoxError, "local file"):
+            sync(self.tmp / "next")
+        self.assertEqual(second.read_text(), "local")
+        self.assertEqual(first.readlink(), self.guest_profile / skill)
+        self.assertTrue((home / managed[0]).is_symlink())
+
+        # Even a plausible profile path is foreign unless it matches the recorded target.
+        second.unlink()
+        foreign = self.tmp / "other" / skill
+        second.symlink_to(foreign)
+        with self.assertRaisesRegex(box.BoxError, "symlink points elsewhere"):
+            sync(self.tmp / "next")
+        self.assertEqual(first.readlink(), self.guest_profile / skill)
+        self.assertEqual(sync(self.tmp / "empty"), ([], {}))
+        self.assertFalse(first.is_symlink())
+        self.assertEqual(second.readlink(), foreign)
+
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        first.parent.rmdir()
+        first.parent.symlink_to(outside)
+        with self.assertRaisesRegex(box.BoxError, "not a real directory"):
+            snapshot.sync_box_policy_links(home, [], [], False, guest_profile=self.guest_profile)
+        self.assertEqual(list(outside.iterdir()), [])
 
     def test_full_box_lifecycle(self):
         # Prepare a local repo with a forge remote and one without.
