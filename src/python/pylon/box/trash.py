@@ -74,7 +74,7 @@ def check_worktree(path):
         if not line:
             continue
         if "R" in line[:2] or "C" in line[:2]:
-            next(entries)  # -z emits the previous path as a separate field.
+            next(entries, None)  # -z emits the previous path as a separate field.
         changes["untracked" if line.startswith("??") else "uncommitted"].append(line[3:])
     for kind, files in changes.items():
         if files:
@@ -398,7 +398,10 @@ def _prepare_restore(layout, directory, metadata, box_profile):
     # These paths are under guest control. Never follow a guest symlink to a
     # host directory when removing the old PID or updating policy links.
     home = directory / "home"
-    if home.is_symlink() or not home.is_dir() or (home / ".paseo").is_symlink():
+    paseo_dir = home / ".paseo"
+    if home.is_symlink() or not home.is_dir() or paseo_dir.is_symlink() or (
+        os.path.lexists(paseo_dir) and not paseo_dir.is_dir()
+    ):
         raise BoxError("unsafe box HOME or .paseo directory")
     updated = metadata.copy()
     if box_profile is not None:
@@ -408,7 +411,11 @@ def _prepare_restore(layout, directory, metadata, box_profile):
         raise BoxError("unsafe box lock")
     lock.touch(mode=0o600)
     lock.chmod(0o600)
-    (home / ".paseo/paseo.pid").unlink(missing_ok=True)
+    pid = paseo_dir / "paseo.pid"
+    if os.path.lexists(pid):
+        if not pid.is_symlink() and pid.is_dir():
+            raise BoxError("unsafe paseo.pid directory")
+        pid.unlink()
     snapshot = box_snapshot.sync_agent_policy_snapshot(layout)
     if snapshot is not None:
         updated["managed_policy_links"] = box_snapshot.sync_box_policy_links(

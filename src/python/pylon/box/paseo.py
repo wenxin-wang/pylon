@@ -140,10 +140,13 @@ def _box_registrations(layout, name, paseo_cfg, *, paseo_bin, host_profile):
     base_args = _paseo_host_base_args(paseo_cfg)
     env = podman_env(layout, host_profile=host_profile)
 
-    listed = subprocess.run(
-        [str(binary), "host", "ls", "--json", *base_args],
-        env=env, capture_output=True, text=True,
-    )
+    try:
+        listed = subprocess.run(
+            [str(binary), "host", "ls", "--json", *base_args],
+            env=env, capture_output=True, text=True, timeout=30,
+        )
+    except subprocess.TimeoutExpired:
+        raise BoxError("timed out listing host Paseo connected hosts") from None
     if listed.returncode != 0:
         raise BoxError(f"failed to list host Paseo connected hosts (exit code {listed.returncode})")
 
@@ -166,10 +169,13 @@ def unregister_paseo_host(layout, name, paseo_cfg, *, paseo_bin=None, host_profi
     if not all(ids):
         raise BoxError(f"missing Paseo registration ID for box {name!r}")
     for reg_id in ids:
-        result = subprocess.run(
-            [str(binary), "host", "rm", str(reg_id), "--json", *base_args],
-            env=env, capture_output=True, text=True,
-        )
+        try:
+            result = subprocess.run(
+                [str(binary), "host", "rm", str(reg_id), "--json", *base_args],
+                env=env, capture_output=True, text=True, timeout=30,
+            )
+        except subprocess.TimeoutExpired:
+            raise BoxError(f"timed out unregistering box {name!r} from host Paseo") from None
         if result.returncode != 0:
             raise BoxError(f"failed to unregister box {name!r} from host Paseo (exit code {result.returncode})")
     return "removed"

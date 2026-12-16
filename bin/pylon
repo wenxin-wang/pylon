@@ -152,7 +152,7 @@ def delete_box_command(layout, args):
     for key, label in (("repo_findings", "Git"), ("volumes", "Non-empty Podman volume"),
                        ("running_agents", "Paseo agent")):
         for item in report[key]:
-            print(f"  {label}: {json.dumps(item)}")
+            print(f"  {label}: {json.dumps(item, ensure_ascii=False)}")
     for warning in report["warnings"]:
         print(f"  Warning: {warning!r}")
     print(f"Box data will move to trash for {TRASH_RETENTION_DAYS} days. Shared paths stay untouched.",
@@ -234,6 +234,11 @@ def box_command(args):
                 status = "expired" if item["expired"] else f"{item['remaining_days']} days left"
                 print(f"{item['trash_id']}\t{item['name']}\t{item['deleted_at']}\t{item['expires_at']}\t{status}")
         elif args.action == "restore":
+            if not args.start and any((
+                args.no_network, args.no_github_credentials, args.no_paseo,
+                args.no_nested_podman, args.no_gpu,
+            )):
+                raise BoxError("startup options require --start")
             restored = box.restore_box(
                 layout, args.target, start=args.start, box_profile=args.box_profile,
                 network=not args.no_network, github_credentials=not args.no_github_credentials,

@@ -311,11 +311,13 @@ class InspectionTest(TrashTest):
         self.assertFalse(report["clean"])
 
     def test_interactive_cli_findings_and_cancel(self):
-        _make_git_repo(self.home / "local")
+        repo = self.home / "中文仓库"
+        _make_git_repo(repo)
         code, output = self.cli("delete", "dev", tty=True, answer="no\n")
         self.assertEqual(code, 1)
         self.assertIn("[y/N]", output)
         self.assertIn("no_upstream", output)
+        self.assertIn("中文仓库", output)
         self.assertIn("findings", output)
         self.assertTrue(self.home.exists())
         code, output = self.cli("delete", "dev", tty=True, answer="YES\n")
@@ -365,6 +367,14 @@ class UnregisterTest(TrashTest):
             self.unregister([], ls_code=1)
         with self.assertRaisesRegex(box.BoxError, "unregister"):
             self.unregister([{"id": "abc", "meta": {"sourceKey": "dev"}}], rm_code=1)
+        cfg = config.HostPaseo(home=self.tmp / "paseo")
+        with mock.patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired([], 30)), \
+             self.assertRaisesRegex(box.BoxError, "timed out listing"):
+            paseo.unregister_paseo_host(self.layout, "dev", cfg, paseo_bin="paseo")
+        result = subprocess.CompletedProcess([], 0, json.dumps([{"id": "abc", "meta": {"sourceKey": "dev"}}]), "")
+        with mock.patch.object(subprocess, "run", side_effect=[result, subprocess.TimeoutExpired([], 30)]), \
+             self.assertRaisesRegex(box.BoxError, "timed out unregistering"):
+            paseo.unregister_paseo_host(self.layout, "dev", cfg, paseo_bin="paseo")
 
 
 class LifecycleTest(TrashTest):
@@ -557,6 +567,19 @@ class LifecycleTest(TrashTest):
         self.assertTrue((outside / "paseo.pid").exists())
         self.assertTrue(self.layout.trash_meta(key).exists())
 
+    def test_non_directory_paseo_and_directory_pid_raise_box_error(self):
+        shutil.rmtree(self.home / ".paseo")
+        (self.home / ".paseo").write_text("file")
+        key = self.delete()["trash_id"]
+        with self.assertRaisesRegex(box.BoxError, "unsafe"):
+            box.restore_box(self.layout, key)
+        entry_home = self.layout.trash_entry_dir(key) / "box/home"
+        (entry_home / ".paseo").unlink()
+        (entry_home / ".paseo/paseo.pid").mkdir(parents=True)
+        with self.assertRaisesRegex(box.BoxError, "unsafe paseo.pid"):
+            box.restore_box(self.layout, key)
+        self.assertTrue(self.layout.trash_meta(key).exists())
+
     def test_unique_name_current_policy_and_profile(self):
         key = self.delete()["trash_id"]
         policy = self.layout.sources_root / "agent-policy"
@@ -617,6 +640,9 @@ class LifecycleTest(TrashTest):
         self.assertEqual(name, "dev")
         self.assertIn(expires, output)
         self.assertIn(f"pylon box restore {key}", output)
+        code, output = self.cli("restore", key, "--no-network")
+        self.assertEqual(code, 1)
+        self.assertIn("--start", output)
         code, output = self.cli("restore", key)
         self.assertEqual(code, 0, output)
         self.assertIn("pylon box start dev", output)
