@@ -120,24 +120,23 @@ def _paseo_host_base_args(paseo_cfg):
     return args
 
 
-def _parse_paseo_hosts_json(raw):
-    data = json.loads(raw) if raw.strip() else []
-    if isinstance(data, list):
-        return data
+def _parse_paseo_list(raw, keys):
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        raise BoxError("invalid Paseo JSON response") from None
     if isinstance(data, dict):
-        for key in ("hosts", "items", "registrations"):
-            if isinstance(data.get(key), list):
-                return data[key]
-    return []
+        data = next((data[key] for key in keys if isinstance(data.get(key), list)), None)
+    if not isinstance(data, list) or not all(isinstance(item, dict) for item in data):
+        raise BoxError(f"invalid Paseo {keys[0]} list")
+    return data
 
 
-def register_paseo_host(layout, name, paseo_cfg, sock_path, *, paseo_bin=None, host_profile=None):
-    """Idempotently register the box's unix socket on the host Paseo daemon via connected hosts."""
+def _box_registrations(layout, name, paseo_cfg, *, paseo_bin, host_profile):
     profile = Path(host_profile) if host_profile else (
         layout.host_profile if layout.host_profile.exists() else None
     )
     binary = Path(paseo_bin) if paseo_bin else resolve_tool("paseo", profile, allow_path=True)
-    target = f"unix://{sock_path.resolve()}"
     base_args = _paseo_host_base_args(paseo_cfg)
     env = podman_env(layout, host_profile=host_profile)
 
@@ -146,18 +145,43 @@ def register_paseo_host(layout, name, paseo_cfg, sock_path, *, paseo_bin=None, h
         env=env, capture_output=True, text=True,
     )
     if listed.returncode != 0:
-        detail = (listed.stderr or listed.stdout).strip() or f"exit code {listed.returncode}"
-        raise BoxError(f"failed to list host Paseo connected hosts: {detail}")
+        raise BoxError(f"failed to list host Paseo connected hosts (exit code {listed.returncode})")
 
-    existing = None
-    for item in _parse_paseo_hosts_json(listed.stdout):
-        if not isinstance(item, dict):
-            continue
+    matches = []
+    for item in _parse_paseo_list(listed.stdout, ("hosts", "items", "registrations")):
         meta = item.get("meta") or item.get("metadata") or {}
         if isinstance(meta, dict) and meta.get("sourceKey") == name:
-            existing = item
-            break
+            matches.append(item)
+    return binary, base_args, env, matches
 
+
+def unregister_paseo_host(layout, name, paseo_cfg, *, paseo_bin=None, host_profile=None):
+    """Remove all host registrations for this box, including stale duplicates."""
+    binary, base_args, env, matches = _box_registrations(
+        layout, name, paseo_cfg, paseo_bin=paseo_bin, host_profile=host_profile
+    )
+    if not matches:
+        return "absent"
+    ids = [item.get("registrationId") or item.get("id") for item in matches]
+    if not all(ids):
+        raise BoxError(f"missing Paseo registration ID for box {name!r}")
+    for reg_id in ids:
+        result = subprocess.run(
+            [str(binary), "host", "rm", str(reg_id), "--json", *base_args],
+            env=env, capture_output=True, text=True,
+        )
+        if result.returncode != 0:
+            raise BoxError(f"failed to unregister box {name!r} from host Paseo (exit code {result.returncode})")
+    return "removed"
+
+
+def register_paseo_host(layout, name, paseo_cfg, sock_path, *, paseo_bin=None, host_profile=None):
+    """Idempotently register the box's unix socket on the host Paseo daemon via connected hosts."""
+    binary, base_args, env, matches = _box_registrations(
+        layout, name, paseo_cfg, paseo_bin=paseo_bin, host_profile=host_profile
+    )
+    target = f"unix://{sock_path.resolve()}"
+    existing = matches[0] if matches else None
     if existing is None:
         result = subprocess.run(
             [
@@ -228,17 +252,6 @@ def list_paseo_providers(layout, sock_path, *, paseo_bin=None, host_profile=None
     return _parse_providers_json(result.stdout)
 
 
-def _parse_agents_json(raw):
-    data = json.loads(raw) if raw.strip() else []
-    if isinstance(data, list):
-        return data
-    if isinstance(data, dict):
-        for key in ("agents", "items"):
-            if isinstance(data.get(key), list):
-                return data[key]
-    return []
-
-
 def list_running_agents(layout, sock_path, *, paseo_bin=None, host_profile=None, guest_profile=None):
     """Return agents currently running or initializing on the in-box Paseo daemon."""
     profile = Path(host_profile) if host_profile else (
@@ -247,17 +260,20 @@ def list_running_agents(layout, sock_path, *, paseo_bin=None, host_profile=None,
     binary = Path(paseo_bin) if paseo_bin else resolve_tool("paseo", guest_profile, profile, allow_path=True)
     target = f"unix://{sock_path.resolve()}"
     env = podman_env(layout, host_profile=host_profile)
-    result = subprocess.run(
-        [str(binary), "ls", "--global", "--all", "--host", target, "--json"],
-        env=env, capture_output=True, text=True,
-    )
+    try:
+        result = subprocess.run(
+            [str(binary), "ls", "--global", "--all", "--host", target, "--json"],
+            env=env, capture_output=True, text=True, timeout=30,
+        )
+    except subprocess.TimeoutExpired:
+        raise BoxError(f"timed out listing Paseo agents at {target}") from None
     if result.returncode != 0:
         detail = (result.stderr or result.stdout).strip() or f"exit code {result.returncode}"
         raise BoxError(f"failed to list Paseo agents at {target}: {detail}")
-    return [
-        item for item in _parse_agents_json(result.stdout)
-        if isinstance(item, dict) and item.get("status") in ("running", "initializing")
-    ]
+    agents = _parse_paseo_list(result.stdout, ("agents", "items"))
+    if any(not isinstance(item.get("status"), str) for item in agents):
+        raise BoxError("missing Paseo agent status")
+    return [item for item in agents if item["status"] in ("running", "initializing")]
 
 
 def _ws_send_text(conn, obj):

@@ -44,6 +44,7 @@ from pylon.box.config import (
     podman_env,
     read_host_config,
     resolve_tool,
+    trash_lock,
     validate_box_name,
     validate_codex_seed,
 )
@@ -370,15 +371,17 @@ def create_box(
 
     layout.boxes_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     box_dir = layout.box_dir(name)
-    if box_dir.exists():
-        raise BoxError(f"box {name!r} already exists")
-
     git = (Path(git_bin) if git_bin else resolve_tool(
         "git", host_profile or (layout.host_profile if layout.host_profile.exists() else None),
         allow_path=True,
     ))
 
-    box_dir.mkdir(mode=0o700)
+    # Do not claim the name while a delete could still roll back or a
+    # restore is about to publish its box directory.
+    with trash_lock(layout):
+        if os.path.lexists(box_dir):
+            raise BoxError(f"box {name!r} already exists")
+        box_dir.mkdir(mode=0o700)
     try:
         home = layout.box_home(name)
         home.mkdir(mode=0o700)
@@ -783,27 +786,32 @@ def stop_box(layout, name, *, host_profile=None, podman_bin=None):
     validate_box_name(name)
     with box_lock(layout, name):
         load_meta(layout, name)
-        _stop_publish_server(layout, name)
-        state = container_state(layout, name, podman_bin=podman_bin, host_profile=host_profile)
-        if state != "absent":
-            cmd = podman_base_cmd(layout, name, podman_bin=podman_bin, host_profile=host_profile)
-            result = subprocess.run(
-                [*cmd, "rm", "-f", "-t", "5", container_name(name)],
-                env=podman_env(layout, host_profile=host_profile),
-                capture_output=True, text=True,
-            )
-            if result.returncode != 0:
-                raise BoxError(f"podman rm failed: {result.stderr.strip()}")
-        _stop_credentials_server(layout, name)
-        runtime = layout.box_runtime(name)
-        (runtime / "run" / PASEO_SOCKET_NAME).unlink(missing_ok=True)
-        (runtime / "run" / NETWORK_READY_NAME).unlink(missing_ok=True)
-        box_rootfs.remove_tree(runtime / "rootfs", layout, podman_bin=podman_bin, host_profile=host_profile)
-        box_rootfs.remove_tree(runtime / "runroot", layout, podman_bin=podman_bin, host_profile=host_profile)
-        box_rootfs.remove_tree(
-            layout.box_podman_root(name), layout, podman_bin=podman_bin, host_profile=host_profile
-        )
-        return {"name": name, "stopped": state != "absent"}
+        return _stop_box_locked(layout, name, host_profile=host_profile, podman_bin=podman_bin)
+
+
+def _stop_box_locked(layout, name, *, host_profile=None, podman_bin=None):
+    _stop_publish_server(layout, name)
+    state = container_state(layout, name, podman_bin=podman_bin, host_profile=host_profile)
+    # A failed inspect also yields "absent". Confirm removal before discarding
+    # runtime storage, ignoring only a genuinely missing container.
+    cmd = podman_base_cmd(layout, name, podman_bin=podman_bin, host_profile=host_profile)
+    result = subprocess.run(
+        [*cmd, "rm", "--ignore", "-f", "-t", "5", container_name(name)],
+        env=podman_env(layout, host_profile=host_profile),
+        capture_output=True, text=True,
+    )
+    if result.returncode != 0:
+        raise BoxError(f"podman rm failed: {result.stderr.strip()}")
+    _stop_credentials_server(layout, name)
+    runtime = layout.box_runtime(name)
+    (runtime / "run" / PASEO_SOCKET_NAME).unlink(missing_ok=True)
+    (runtime / "run" / NETWORK_READY_NAME).unlink(missing_ok=True)
+    box_rootfs.remove_tree(runtime / "rootfs", layout, podman_bin=podman_bin, host_profile=host_profile)
+    box_rootfs.remove_tree(runtime / "runroot", layout, podman_bin=podman_bin, host_profile=host_profile)
+    box_rootfs.remove_tree(
+        layout.box_podman_root(name), layout, podman_bin=podman_bin, host_profile=host_profile
+    )
+    return {"name": name, "stopped": state != "absent"}
 
 
 def rebuild_box(

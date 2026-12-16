@@ -25,6 +25,7 @@ from pylon.box.lifecycle import (
     sync_auth,
     unpublish_box_port,
 )
+from pylon.box.trash import delete_box, inspect_box_for_delete, list_trashed_boxes, restore_box
 
 __all__ = [
     "BoxError",
@@ -38,12 +39,16 @@ __all__ = [
     "apply_network",
     "box_status",
     "create_box",
+    "delete_box",
     "enter_box",
+    "inspect_box_for_delete",
     "list_box_ports",
     "list_boxes",
+    "list_trashed_boxes",
     "publish_box_port",
     "rebuild_box",
     "refresh_paseo",
+    "restore_box",
     "start_box",
     "stop_box",
     "sync_auth",

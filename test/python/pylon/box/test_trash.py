@@ -1,0 +1,607 @@
+"""Box deletion, guest-only checks, trash and restore with isolated host tools."""
+
+from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime, timedelta, timezone
+import io
+import json
+import os
+from pathlib import Path
+import runpy
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+from unittest import mock
+
+from pylon import box
+from pylon.box import config, paseo, trash
+from .test_box import _make_fake_guest_profile, _make_fake_podman, _make_git_repo, _run_git
+
+
+def _script(path, body):
+    path.write_text("#!/usr/bin/env python3\n" + textwrap.dedent(body))
+    path.chmod(0o755)
+    return path
+
+
+class TrashTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="pylon-trash-")
+        self.addCleanup(temp.cleanup)
+        self.tmp = Path(temp.name)
+        self.layout = config.Layout(
+            state_root=self.tmp / "state",
+            runtime_root=self.tmp / "runtime",
+            host_config=self.tmp / "host.toml",
+            sources_root=self.tmp / "sources",
+            session_notes_dir=self.tmp / "notes",
+            owner_home=self.tmp / "alice",
+            owner_name="alice",
+            uid=os.getuid(),
+            gid=os.getgid(),
+        )
+        self.home = self.layout.box_home("dev")
+        self.guest = _make_fake_guest_profile(self.layout.guest_profile)
+        self.host = self.layout.host_profile / "bin"
+        self.host.mkdir(parents=True)
+        self.state = self.tmp / "containers"
+        self.log = self.tmp / "podman.log"
+        self.podman = _make_fake_podman(self.host / "podman", self.state, self.log)
+        self.create()
+
+    def create(self, name="dev"):
+        return box.create_box(
+            self.layout, name, host_home=self.layout.owner_home, codex_auth_mode="login",
+            claude_auth_mode="login", opencode_auth_mode="login", antigravity_auth_mode="login",
+        )
+
+    def cli(self, *args, tty=False, answer=""):
+        entry = Path(__file__).resolve().parents[4] / "bin/pylon"
+        stdin = io.StringIO(answer)
+        stdin.isatty = lambda: tty
+        output = io.StringIO()
+        with (
+            mock.patch.object(config.Layout, "default", return_value=self.layout),
+            mock.patch.object(sys, "argv", [str(entry), "box", *args]),
+            mock.patch.object(sys, "stdin", stdin),
+            redirect_stdout(output), redirect_stderr(output),
+        ):
+            code = runpy.run_path(str(entry))["main"]()
+        return code, output.getvalue()
+
+
+class InspectionTest(TrashTest):
+    def setUp(self):
+        super().setUp()
+        self.sock = self.layout.box_runtime("dev") / "run" / config.PASEO_SOCKET_NAME
+        self.sock.parent.mkdir(parents=True)
+        self.sock.touch()
+        self.agents = self.tmp / "agents"
+        self.agents.write_text("[]")
+        self.paseo = _script(self.guest / "bin/paseo", f"""
+            import sys
+            from pathlib import Path
+            assert sys.argv[1:] == ["ls", "--global", "--all", "--host", "unix://{self.sock}", "--json"]
+            print(Path({str(self.agents)!r}).read_text())
+        """)
+        self.bin = self.tmp / "guest-bin"
+        self.bin.mkdir()
+        (self.bin / "git").symlink_to(shutil.which("git"))
+        (self.bin / "python3").symlink_to(sys.executable)
+        python = self.guest / "bin/python3"
+        python.unlink()
+        python.symlink_to(sys.executable)
+        self.volumes = self.tmp / "volumes"
+        self.volumes.write_text("[]")
+        self.nested = _script(self.bin / "podman", f"""
+            import sys
+            from pathlib import Path
+            assert sys.argv[1:] == ["volume", "ls", "--format", "json"]
+            print(Path({str(self.volumes)!r}).read_text())
+        """)
+        # Only this exec shim can see the simulated guest HOME and nested Podman.
+        _script(self.podman, f"""
+            import os, sys
+            from pathlib import Path
+            args = sys.argv[5:]
+            if args[:2] == ["container", "inspect"]:
+                print("running")
+            elif args[0] == "exec":
+                assert args[1:5] == ["--user={self.layout.uid}:{self.layout.gid}",
+                                     "pylon-box-dev", {str(python.resolve())!r}, "-c"]
+                os.chdir({str(self.home)!r})
+                os.execve(args[3], args[3:], dict(HOME=os.getcwd(), PATH={str(self.bin)!r},
+                          PYTHONPATH={str(self.bin)!r}, GIT_CONFIG_NOSYSTEM="1"))
+            elif args[0] != "rm":
+                sys.exit(1)
+        """)
+
+    def inspect(self):
+        with mock.patch.object(subprocess, "run", wraps=subprocess.run) as run:
+            report = box.inspect_box_for_delete(self.layout, "dev")
+        for call in run.call_args_list:
+            self.assertIn(Path(call.args[0][0]), (self.podman, self.paseo))
+        self.assertTrue(report["container_running"])
+        self.assertEqual(report["complete"], not report["warnings"])
+        self.assertEqual(report["clean"], not any(
+            report[key] for key in ("repo_findings", "volumes", "running_agents", "warnings")
+        ))
+        return report
+
+    def test_clean_local_tracking_and_skipped_paths(self):
+        repo = self.home / "src/project"
+        _make_git_repo(repo, remote="https://example.invalid/repo")
+        _run_git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        _run_git(repo, "branch", "-u", "origin/main")
+        _run_git(repo, "branch", "already-pushed")
+        for skip in (".local/share/containers", ".local/state/agents", ".cache", ".npm", ".cargo",
+                     "src/node_modules", "src/.venv"):
+            (self.home / skip / "ignored/.git").mkdir(parents=True)
+        (self.home / "link").symlink_to(self.home / ".cache")
+        report = self.inspect()
+        self.assertTrue(report["clean"], report)
+        self.assertIn("no fetch", report["coverage"])
+        self.assertIn(".local/state/agents", report["coverage"])
+
+    def test_linked_worktrees_and_common_repo_findings(self):
+        repo = self.home / "main"
+        _make_git_repo(repo, remote="https://example.invalid/repo")
+        _run_git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        _run_git(repo, "branch", "-u", "origin/main")
+        _run_git(repo, "commit", "--allow-empty", "-m", "ahead")
+        _run_git(repo, "branch", "gone")
+        _run_git(repo, "config", "branch.gone.remote", "origin")
+        _run_git(repo, "config", "branch.gone.merge", "refs/heads/gone")
+        _run_git(repo, "branch", "local")
+        (repo / "README.md").write_text("stash\n")
+        _run_git(repo, "stash", "push", "-m", "unfinished")
+        linked = self.home / ".paseo/worktrees/active"
+        _run_git(repo, "worktree", "add", "--detach", str(linked))
+        _run_git(linked, "commit", "--allow-empty", "-m", "detached")
+        # Only worktree list can find the third tree, hidden from the walk.
+        extra = self.home / ".cache/other tree"
+        _run_git(repo, "worktree", "add", str(extra), "local")
+        for tree in (repo, linked, extra):
+            (tree / "README.md").write_text("editing\n")
+            (tree / "new file").touch()
+        report = self.inspect()
+        self.assertTrue(report["complete"], report)
+        rows = report["repo_findings"]
+        for kind in ("untracked", "uncommitted"):
+            changes = [row for row in rows if row["kind"] == kind]
+            self.assertCountEqual([row["path"] for row in changes], list(map(str, (repo, linked, extra))))
+            for change in changes:
+                self.assertEqual(change["count"], 1)
+                self.assertEqual(change["samples"], ["new file" if kind == "untracked" else "README.md"])
+        rest = [row for row in rows if row["kind"] not in ("untracked", "uncommitted")]
+        self.assertCountEqual([row["kind"] for row in rest],
+                              ["stash", "ahead", "no_upstream", "upstream_gone", "detached"])
+        items = {row["kind"]: row for row in rest}
+        self.assertEqual(items["ahead"]["count"], 1)
+        self.assertEqual(items["upstream_gone"]["branch"], "gone")
+        self.assertEqual(items["no_upstream"]["branch"], "local")
+        self.assertEqual(items["detached"]["count"], 2)
+        self.assertIn("unfinished", items["stash"]["samples"][0])
+
+    def test_registered_only_and_unregistered_no_remote(self):
+        repo = self.home / ".cache/registered"
+        _make_git_repo(repo)
+        _run_git(repo, "update-ref", "refs/remotes/stale/main", "HEAD")
+        meta = config.load_meta(self.layout, "dev")
+        meta["repositories"] = [{"target": str(repo)}] * 2
+        config.atomic_write_json(self.layout.box_meta("dev"), meta)
+        _make_git_repo(self.home / "unregistered")
+        rows = self.inspect()["repo_findings"]
+        self.assertCountEqual([(r["kind"], r["count"]) for r in rows],
+                              [("no_upstream", 0), ("no_upstream", 1)])
+
+    def test_git_failure_and_walk_error(self):
+        (self.home / "bad/.git").mkdir(parents=True)
+        (self.bin / "sitecustomize.py").write_text(textwrap.dedent("""
+            import os
+            original = os.scandir
+            def scan(path):
+                if str(path).endswith("/blocked"):
+                    raise PermissionError(13, "denied", path)
+                return original(path)
+            os.scandir = scan
+        """))
+        (self.home / "blocked").mkdir()
+        report = self.inspect()
+        self.assertFalse(report["complete"])
+        self.assertIn("git status", str(report["warnings"]))
+        self.assertIn("blocked", str(report["warnings"]))
+
+    def test_volume_inspect_and_agents(self):
+        vol = self.tmp / "data"
+        vol.mkdir()
+        (vol / "one").touch()
+        (vol / "two").touch()
+        empty = self.tmp / "empty"
+        empty.mkdir()
+        _script(self.nested, f"""
+            import sys, json
+            if sys.argv[2] == "ls":
+                print(json.dumps([dict(Name="data"), dict(Name="empty", Mountpoint="{empty}")]))
+            else:
+                assert sys.argv[1:] == ["volume", "inspect", "data"]
+                print(json.dumps([dict(Mountpoint="{vol}")]))
+        """)
+        self.agents.write_text(json.dumps({"agents": [
+            {"id": status, "status": status, "prompt": "omit"} for status in ("running", "initializing", "idle")
+        ]}))
+        report = self.inspect()
+        self.assertTrue(report["complete"], report)
+        self.assertEqual(report["volumes"], [{"name": "data", "mountpoint": str(vol), "entry_count": 2}])
+        self.assertEqual(report["running_agents"], [
+            {"id": status, "status": status} for status in ("running", "initializing")
+        ])
+
+    def test_unshare_fallback_and_unreadable_volumes(self):
+        (self.bin / "sitecustomize.py").write_text(textwrap.dedent("""
+            import os
+            original = os.scandir
+            def scan(path):
+                if str(path).startswith("/subuid/"):
+                    raise PermissionError
+                return original(path)
+            os.scandir = scan
+        """))
+        _script(self.nested, """
+            import json, sys
+            if sys.argv[1] == "volume":
+                print(json.dumps([dict(Name=x, Mountpoint="/subuid/" + x) for x in ("ok", "bad")]))
+            else:
+                assert sys.argv[1:4] == ["unshare", "python3", "-c"]
+                if sys.argv[-1] == "/subuid/bad":
+                    sys.exit(1)
+                print(3)
+        """)
+        report = self.inspect()
+        self.assertFalse(report["complete"])
+        self.assertEqual(report["volumes"], [{"name": "ok", "mountpoint": "/subuid/ok", "entry_count": 3}])
+        self.assertIn("/subuid/bad", str(report["warnings"]))
+
+    def test_missing_and_failed_tools(self):
+        self.nested.unlink()
+        self.sock.unlink()
+        report = self.inspect()
+        self.assertFalse(report["clean"])
+        self.assertIn("socket", str(report["warnings"]))
+        self.assertIn("Podman", str(report["warnings"]))
+        self.sock.touch()
+        _script(self.nested, "raise SystemExit(1)")
+        _script(self.paseo, "raise SystemExit(1)")
+        report = self.inspect()
+        self.assertIn("podman volume", str(report["warnings"]))
+        self.assertIn("Paseo agents", str(report["warnings"]))
+        _script(self.nested, "print('{}')")
+        _script(self.paseo, "print('{}')")
+        self.assertEqual(len(self.inspect()["warnings"]), 2)
+
+    def test_failed_exec_and_timeout(self):
+        _script(self.podman, 'print("running")')
+        self.assertFalse(self.inspect()["complete"])
+        with mock.patch.object(trash, "container_state", return_value="running"), \
+             mock.patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired([], 300)):
+            self.sock.unlink()
+            report = box.inspect_box_for_delete(self.layout, "dev")
+        self.assertIn("timed out", str(report["warnings"]))
+        self.assertFalse(report["clean"])
+
+    def test_interactive_cli_findings_and_cancel(self):
+        _make_git_repo(self.home / "local")
+        code, output = self.cli("delete", "dev", tty=True, answer="no\n")
+        self.assertEqual(code, 1)
+        self.assertIn("[y/N]", output)
+        self.assertIn("no_upstream", output)
+        self.assertIn("findings", output)
+        self.assertTrue(self.home.exists())
+        code, output = self.cli("delete", "dev", tty=True, answer="YES\n")
+        self.assertEqual(code, 0, output)
+        self.assertFalse(self.home.exists())
+
+    def test_rename_and_embedded_newline(self):
+        repo = self.home / "src"
+        _make_git_repo(repo)
+        _run_git(repo, "mv", "README.md", "renamed")
+        (repo / "two\nlines").touch()
+        rows = self.inspect()["repo_findings"]
+        self.assertEqual([row["samples"] for row in rows if "samples" in row],
+                         [["renamed"], ["two\nlines"]])
+
+
+class UnregisterTest(TrashTest):
+    def unregister(self, hosts, *, ls_code=0, rm_code=0):
+        cfg = config.HostPaseo(home=self.tmp / "paseo")
+        result = subprocess.CompletedProcess
+        with mock.patch.object(subprocess, "run", side_effect=[
+            result([], ls_code, json.dumps(hosts), ""),
+            result([], rm_code, "", ""), result([], rm_code, "", ""),
+        ]) as run:
+            status = paseo.unregister_paseo_host(self.layout, "dev", cfg, paseo_bin="paseo")
+        args = [call.args[0] for call in run.call_args_list]
+        for argv in args:
+            self.assertEqual(argv[-3:], ["--json", "--home", str(cfg.home)])
+        return status, [argv[:-3] for argv in args]
+
+    def test_all_matches_and_idempotent_absence(self):
+        other = {"id": "other", "meta": {"sourceKey": "other"}}
+        first = {"registrationId": "one", "meta": {"sourceKey": "dev"}}
+        second = {"id": "two", "metadata": {"sourceKey": "dev"}}
+        listed = ["paseo", "host", "ls"]
+        self.assertEqual(self.unregister({"hosts": [other, first, second]}), ("removed", [
+            listed, ["paseo", "host", "rm", "one"], ["paseo", "host", "rm", "two"],
+        ]))
+        self.assertEqual(self.unregister([other]), ("absent", [listed]))
+
+    def test_invalid_registration_and_failed_commands(self):
+        with self.assertRaisesRegex(box.BoxError, "registration ID"):
+            self.unregister([{"meta": {"sourceKey": "dev"}}])
+        with self.assertRaises(box.BoxError):
+            self.unregister({})
+        with self.assertRaisesRegex(box.BoxError, "list"):
+            self.unregister([], ls_code=1)
+        with self.assertRaisesRegex(box.BoxError, "unregister"):
+            self.unregister([{"id": "abc", "meta": {"sourceKey": "dev"}}], rm_code=1)
+
+
+class LifecycleTest(TrashTest):
+    def delete(self):
+        return box.delete_box(self.layout, "dev")
+
+    def configure_paseo(self, fail=False):
+        self.layout.host_config.write_text('[paseo]\nhost = "unix:///tmp/test"\n')
+        _script(self.host / "paseo", f"""
+            import json, sys
+            from pathlib import Path
+            assert Path({str(self.layout.box_meta("dev"))!r}).exists()
+            assert not Path({str(self.layout.box_podman_root("dev"))!r}).exists()
+            assert sys.argv[-3:] == ["--json", "--host", "unix:///tmp/test"]
+            if sys.argv[1:3] == ["host", "ls"]:
+                print(json.dumps([dict(id="one", meta=dict(sourceKey="dev"))]))
+            else:
+                assert sys.argv[1:4] == ["host", "rm", "one"]
+                sys.exit({int(fail)})
+        """)
+
+    def test_stopped_box_never_uses_git_or_exec(self):
+        for state in ("absent", "exited"):
+            if state == "exited":
+                self.state.write_text(json.dumps({"pylon-box-dev": state}))
+            with mock.patch.object(subprocess, "run", wraps=subprocess.run) as run:
+                report = box.inspect_box_for_delete(self.layout, "dev")
+            self.assertEqual(run.call_count, 1)
+            self.assertIn("inspect", run.call_args.args[0])
+            self.assertFalse(report["container_running"])
+            self.assertFalse(report["complete"])
+            self.assertFalse(report["clean"])
+            self.assertIn("not running", str(report["warnings"]))
+
+    def test_delete_and_restore_preserve_data_and_isolation(self):
+        self.configure_paseo()
+        self.create("other")
+        layout = self.layout
+        outside = (layout.session_notes_dir, layout.policy_snapshot_dir, layout.box_home("other"),
+                   layout.box_podman_root("other"), layout.box_runtime("other"), layout.owner_home)
+        for path in outside:
+            path.mkdir(parents=True, exist_ok=True)
+            (path / "keep").write_text("untouched")
+        (self.home / "shared").symlink_to(layout.session_notes_dir)
+        files = ("home/src/repo", "home/.paseo/server-id", "home/.paseo/sessions/one",
+                 "home/.paseo/worktrees/one", "podman/volumes/data")
+        for rel in files:
+            path = layout.box_dir("dev") / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(rel)
+        pid = self.home / ".paseo/paseo.pid"
+        pid.touch()
+        self.state.write_text(json.dumps({"pylon-box-dev": "running", "pylon-box-other": "running"}))
+        runtime = layout.box_runtime("dev")
+        (runtime / "rootfs").mkdir(parents=True)
+        (runtime / "other.log").touch()
+        report = {"clean": False, "complete": True}
+        with mock.patch.object(trash, "inspect_box_for_delete", side_effect=AssertionError):
+            result = box.delete_box(layout, "dev", preflight=report)
+        self.assertTrue(result["stopped"])
+        self.assertEqual(json.loads(self.state.read_text()), {"pylon-box-other": "running"})
+        self.assertFalse(runtime.exists())
+        self.assertFalse(layout.box_podman_root("dev").exists())
+        self.assertFalse(layout.box_dir("dev").exists())
+        self.assertEqual(result["paseo_unregistered"], "removed")
+        trash_id = result["trash_id"]
+        entry = layout.trash_entry_dir(trash_id)
+        self.assertEqual(result["trash_path"], str(entry))
+        self.assertRegex(trash_id, r"^\d{8}T\d{6}Z-dev$")
+        record = json.loads(layout.trash_meta(trash_id).read_text())
+        self.assertEqual(record["preflight"], report)
+        self.assertEqual(record["retention_days"], 30)
+        self.assertEqual(datetime.fromisoformat(record["expires_at"]) - datetime.fromisoformat(record["deleted_at"]),
+                         timedelta(days=30))
+        for path, mode in ((layout.trash_lock, 0o600), (layout.trash_dir, 0o700), (entry, 0o700),
+                           (layout.trash_meta(trash_id), 0o600)):
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), mode)
+        for rel in files:
+            self.assertEqual((entry / "box" / rel).read_text(), rel)
+        (entry / "box/box.lock").unlink()
+        restored = box.restore_box(layout, trash_id)
+        self.assertFalse(restored["started"])
+        self.assertIsNone(restored["start_result"])
+        self.assertEqual(stat.S_IMODE(layout.box_lock("dev").stat().st_mode), 0o600)
+        self.assertFalse(pid.exists())
+        self.assertFalse(entry.exists())
+        for rel in files:
+            self.assertEqual((layout.box_dir("dev") / rel).read_text(), rel)
+        for path in outside:
+            self.assertEqual((path / "keep").read_text(), "untouched")
+
+    def test_unregister_failure_leaves_stopped_box_for_retry(self):
+        self.state.write_text(json.dumps({"pylon-box-dev": "running"}))
+        self.configure_paseo(fail=True)
+        with self.assertRaisesRegex(box.BoxError, "unregister"):
+            self.delete()
+        self.assertEqual(json.loads(self.state.read_text()), {})
+        self.assertTrue(self.home.exists())
+        self.assertEqual(box.list_trashed_boxes(self.layout), [])
+        self.configure_paseo()
+        self.assertEqual(self.delete()["paseo_unregistered"], "removed")
+
+    def test_confirmed_box_was_replaced(self):
+        report = box.inspect_box_for_delete(self.layout, "dev")
+        self.delete()
+        self.create()
+        with self.assertRaisesRegex(box.BoxError, "changed since inspection"):
+            box.delete_box(self.layout, "dev", preflight=report)
+        self.assertTrue(self.home.is_dir())
+
+    def test_failed_inspect_and_rm_cannot_discard_runtime(self):
+        runtime = self.layout.box_runtime("dev")
+        runtime.mkdir(parents=True)
+        (runtime / "marker").touch()
+        _script(self.podman, "raise SystemExit(125)")
+        with self.assertRaisesRegex(box.BoxError, "podman rm failed"):
+            self.delete()
+        self.assertTrue((runtime / "marker").is_file())
+        self.assertTrue(self.home.is_dir())
+        self.assertEqual(box.list_trashed_boxes(self.layout), [])
+
+    def test_rollback_and_busy_lock(self):
+        with config.box_lock(self.layout, "dev"), self.assertRaisesRegex(box.BoxError, "busy"):
+            self.delete()
+        with mock.patch.object(trash, "atomic_write_json", side_effect=OSError("disk full")), \
+             self.assertRaisesRegex(OSError, "disk full"):
+            self.delete()
+        self.assertTrue(self.home.exists())
+        self.assertTrue(self.layout.box_lock("dev").is_file())
+        self.assertEqual(list(self.layout.trash_dir.iterdir()), [])
+
+    def test_collision_sort_expiry_and_ambiguous_name(self):
+        now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        with mock.patch.object(trash, "datetime", wraps=datetime) as clock:
+            clock.now.return_value = now
+            first = self.delete()["trash_id"]
+            self.create()
+            clock.now.return_value = now + timedelta(microseconds=1)
+            second = self.delete()["trash_id"]
+        self.assertEqual(second, first + "-2")
+        rows = box.list_trashed_boxes(self.layout, now=now + timedelta(days=30))
+        self.assertEqual([r["trash_id"] for r in rows], [second, first])
+        self.assertEqual([r["remaining_days"] for r in rows], [1, 0])
+        self.assertEqual([r["expired"] for r in rows], [False, True])
+        self.assertFalse(rows[0]["preflight_complete"])
+        self.assertFalse(rows[0]["preflight_clean"])
+        with self.assertRaisesRegex(box.BoxError, "ambiguous") as exc:
+            box.restore_box(self.layout, "dev")
+        for key in (first, second):
+            self.assertIn(key, str(exc.exception))
+        box.restore_box(self.layout, second)
+        with self.assertRaisesRegex(box.BoxError, "already exists"):
+            box.restore_box(self.layout, first)
+        self.assertTrue(self.layout.trash_meta(first).exists())
+
+    def test_invalid_targets_and_metadata(self):
+        key = self.delete()["trash_id"]
+        for target in ("", "..", "a..b", ".", "/tmp", "../dev", "a/b", "a b", None, "a\n"):
+            with self.subTest(target=target), self.assertRaises(box.BoxError):
+                box.restore_box(self.layout, target)
+        with self.assertRaisesRegex(box.BoxError, "no trashed"):
+            box.restore_box(self.layout, "unknown")
+        entry = self.layout.trash_entry_dir(key)
+        for path in (entry / "trash.json", entry / "box/box.json"):
+            original = json.loads(path.read_text())
+            for fields in ({"name": "wrong"}, {"name": "../escape"}, {"format": 2}):
+                path.write_text(json.dumps({**original, **fields}))
+                with self.assertRaises(box.BoxError):
+                    box.restore_box(self.layout, key)
+                self.assertFalse(self.home.exists())
+            path.write_text(json.dumps(original))
+
+    def test_symlinked_paseo_does_not_remove_external_pid(self):
+        outside = self.layout.session_notes_dir
+        outside.mkdir()
+        (outside / "paseo.pid").touch()
+        (self.home / ".paseo").rename(self.home / "saved")
+        (self.home / ".paseo").symlink_to(outside)
+        key = self.delete()["trash_id"]
+        with self.assertRaisesRegex(box.BoxError, "unsafe"):
+            box.restore_box(self.layout, key)
+        self.assertTrue((outside / "paseo.pid").exists())
+        self.assertTrue(self.layout.trash_meta(key).exists())
+
+    def test_unique_name_current_policy_and_profile(self):
+        key = self.delete()["trash_id"]
+        policy = self.layout.sources_root / "agent-policy"
+        _make_git_repo(policy)
+        (policy / "preferences.md").write_text("new policy")
+        _run_git(policy, "add", ".")
+        _run_git(policy, "commit", "-m", "update")
+        restored = box.restore_box(self.layout, "dev", box_profile="~/new")
+        self.assertEqual(restored["trash_id"], key)
+        self.assertEqual(restored["box_profile"], str(self.layout.owner_home / "new"))
+        meta = config.load_meta(self.layout, "dev")
+        self.assertEqual(meta["box_profile"], restored["box_profile"])
+        self.assertIn(".codex/AGENTS.md", meta["managed_policy_links"])
+        self.assertEqual(os.readlink(self.home / ".codex/AGENTS.md"), "/run/box-agent-policy/current/preferences.md")
+        self.assertEqual((self.layout.policy_snapshot_dir / "current/preferences.md").read_text(), "new policy")
+
+    def test_policy_failure_keeps_entry_but_start_failure_leaves_box_restored(self):
+        key = self.delete()["trash_id"]
+        with mock.patch.object(trash.box_snapshot, "sync_agent_policy_snapshot",
+                               side_effect=box.BoxError("policy error")), \
+             self.assertRaisesRegex(box.BoxError, "policy error"):
+            box.restore_box(self.layout, key)
+        self.assertTrue(self.layout.trash_meta(key).exists())
+        self.assertFalse(self.home.exists())
+        with self.assertRaisesRegex(box.BoxError, "restored box 'dev', but start failed"):
+            box.restore_box(self.layout, key, start=True, box_profile=self.tmp / "missing")
+        self.assertTrue(self.home.exists())
+        self.assertFalse(self.layout.trash_meta(key).exists())
+
+    def test_start_forwards_flags_after_restore(self):
+        self.delete()
+        options = dict(network=False, publish=False, github_credentials=False, paseo=False,
+                       nested_podman=False, gpu=False, host_profile="host", podman_bin="podman",
+                       pylon_bin="pylon", paseo_bin="paseo", nft_bin="nft", nsenter_bin="nsenter")
+        with mock.patch.object(trash, "start_box", return_value={"name": "dev"}) as start:
+            restored = box.restore_box(self.layout, "dev", start=True, **options)
+        start.assert_called_once_with(self.layout, "dev", **options)
+        self.assertTrue(restored["started"])
+        self.assertEqual(restored["start_result"], {"name": "dev"})
+
+    def test_cli_round_trip(self):
+        self.configure_paseo()
+        self.assertEqual(self.cli("trash"), (0, "no trashed boxes\n"))
+        code, output = self.cli("delete", "dev", answer="y\n")
+        self.assertEqual(code, 1)
+        self.assertIn("--yes", output)
+        self.assertIn("incomplete", output)
+        self.assertIn("not running", output)
+        self.assertTrue(self.home.exists())
+        code, output = self.cli("delete", "dev", "--yes")
+        self.assertEqual(code, 0, output)
+        self.assertIn("30 days", output)
+        self.assertIn("Shared paths", output)
+        self.assertIn("Paseo app", output)
+        code, table = self.cli("trash")
+        self.assertEqual(code, 0, table)
+        key, name, deleted, expires, status = table.strip().split("\t")
+        self.assertEqual(name, "dev")
+        self.assertIn(expires, output)
+        self.assertIn(f"pylon box restore {key}", output)
+        code, output = self.cli("restore", key)
+        self.assertEqual(code, 0, output)
+        self.assertIn("pylon box start dev", output)
+        self.delete()
+        code, output = self.cli("restore", "dev", "--start", "--box-profile", str(self.guest),
+                                "--no-network", "--no-github-credentials", "--no-paseo",
+                                "--no-nested-podman", "--no-gpu")
+        self.assertEqual(code, 0, output)
+        self.assertIn("started box dev (network=none)", output)
+        self.assertEqual(json.loads(self.state.read_text())["pylon-box-dev"]["status"], "running")
+
+
+if __name__ == "__main__":
+    unittest.main()
