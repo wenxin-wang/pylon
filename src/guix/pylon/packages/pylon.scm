@@ -23,6 +23,9 @@
 (define pylon-bin-source
   (local-file (string-append %pylon-root "/bin/pylon") "pylon-cli"))
 
+(define register-root-source
+  (local-file (string-append %pylon-root "/src/guix/pylon/register-root.scm")))
+
 (define pylon-python-source
   (local-file (string-append %pylon-root "/src/python/pylon")
               "pylon-python"
@@ -45,9 +48,12 @@
           (use-modules (guix build utils))
           (let ((bin (string-append #$output "/bin"))
                 (app-bin (string-append #$output "/share/pylon/bin"))
+                (app-guix (string-append #$output "/share/pylon/src/guix/pylon"))
                 (app-python (string-append #$output "/share/pylon/src/python/pylon")))
             (mkdir-p bin)
             (mkdir-p app-bin)
+            (mkdir-p app-guix)
+            (copy-file #$register-root-source (string-append app-guix "/register-root.scm"))
             (mkdir-p (dirname app-python))
             (copy-file #$pylon-bin-source (string-append app-bin "/pylon"))
             (chmod (string-append app-bin "/pylon") #o555)

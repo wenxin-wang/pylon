@@ -30,7 +30,9 @@ v2 的部署接入复用[环境组合约定](resources/guix-environment-composit
 - [uraj-migration](projects/261119-uraj-migration/TODO.md)：整仓迁移继续暂缓；先推进 v2，
   其余模块的去向、领域级别和顺序以后再定。
 - [跨主机的服务归属](resources/guix-environment-composition.md#跨主机的服务归属)：
-  常驻用户 Shepherd、桌面登录与退出的配合继续暂缓，独立服务账号的首例不替其他主机作决定。
+  非桌面常驻用户服务统一由 System Shepherd 以目标用户运行，使用独立于 elogind 的
+  `/run` 目录。Guix Home 的用户 Shepherd 只管桌面会话服务。v2 先接入，其他服务的
+  全面迁移继续暂缓。
 - [agent-policy 的权限策略](projects/261120-agent-policy/TODO.md)：与 v2 一起做，
   不给 v1 另加一套策略来源。
 

@@ -2,6 +2,7 @@
 
 import base64
 import json
+import math
 import os
 from pathlib import Path
 import socket
@@ -132,11 +133,34 @@ def _parse_paseo_list(raw, keys):
     return data
 
 
-def _box_registrations(layout, name, paseo_cfg, *, paseo_bin, host_profile):
+def _host_paseo_binary(layout, paseo_bin, host_profile):
     profile = Path(host_profile) if host_profile else (
         layout.host_profile if layout.host_profile.exists() else None
     )
-    binary = Path(paseo_bin) if paseo_bin else resolve_tool("paseo", profile, allow_path=True)
+    return Path(paseo_bin) if paseo_bin else resolve_tool("paseo", profile, allow_path=profile is None)
+
+
+def wait_for_host_paseo(layout, paseo_cfg, *, timeout=20.0, paseo_bin=None, host_profile=None):
+    """Wait for the host daemon to accept the same CLI request registration needs."""
+    if not math.isfinite(timeout) or timeout < 0:
+        raise BoxError("Paseo timeout must be finite and non-negative")
+    binary = _host_paseo_binary(layout, paseo_bin, host_profile)
+    argv = [str(binary), "host", "ls", "--json", *_paseo_host_base_args(paseo_cfg)]
+    env = podman_env(layout, host_profile=host_profile)
+    deadline = time.monotonic() + timeout
+    while (remaining := deadline - time.monotonic()) > 0:
+        try:
+            result = subprocess.run(argv, env=env, capture_output=True, timeout=remaining)
+        except subprocess.TimeoutExpired:
+            break
+        if result.returncode == 0:
+            return
+        time.sleep(min(0.25, max(0, deadline - time.monotonic())))
+    raise BoxError(f"timed out waiting for host Paseo after {timeout:g}s")
+
+
+def _box_registrations(layout, name, paseo_cfg, *, paseo_bin, host_profile):
+    binary = _host_paseo_binary(layout, paseo_bin, host_profile)
     base_args = _paseo_host_base_args(paseo_cfg)
     env = podman_env(layout, host_profile=host_profile)
 
@@ -186,7 +210,7 @@ def register_paseo_host(layout, name, paseo_cfg, sock_path, *, paseo_bin=None, h
     binary, base_args, env, matches = _box_registrations(
         layout, name, paseo_cfg, paseo_bin=paseo_bin, host_profile=host_profile
     )
-    target = f"unix://{sock_path.resolve()}"
+    target = f"unix://{sock_path}"
     existing = matches[0] if matches else None
     if existing is None:
         result = subprocess.run(

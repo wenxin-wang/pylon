@@ -1,6 +1,6 @@
 (use-modules (guix store) (guix scripts build))
 
-;; Keep a build result alive during temporary-HOME checks without activation.
+;; Keep a store item alive for as long as the supplied root link exists.
 (let ((target (cadr (command-line)))
       (root (caddr (command-line))))
   (with-store store

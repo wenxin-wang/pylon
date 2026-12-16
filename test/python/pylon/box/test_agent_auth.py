@@ -449,7 +449,7 @@ class AgentAuthTest(unittest.TestCase):
         self.assertEqual(meta["claude_auth_result"], "login")
 
         # Prepare a fake running podman + unix socket + fake paseo CLI.
-        run_dir = layout.box_runtime("dev-multi") / "run"
+        run_dir = layout.box_run_dir("dev-multi")
         run_dir.mkdir(parents=True)
         sock_path = run_dir / PASEO_SOCKET_NAME
 
@@ -735,7 +735,7 @@ elif sys.argv[1] == "provider":
             host_home=self.host_home,
         )
         fake_podman = self.root / "fake-podman-absent"
-        _write_file(fake_podman, "#!/bin/sh\nexit 1\n", mode=0o755)
+        _write_file(fake_podman, "#!/bin/sh\necho Error: no such container >&2\nexit 1\n", mode=0o755)
         with self.assertRaisesRegex(BoxError, "not running"):
             refresh_paseo(layout, "stopped-box", podman_bin=fake_podman)
 

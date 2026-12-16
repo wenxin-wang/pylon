@@ -886,12 +886,14 @@ class PublishTest(unittest.TestCase):
 
             # (b) Idle control client holds unix socket open without sending newline; close() must finish < 1s.
             r2 = publish.publish_port(flood_port, socket_path=sock_path, scope="localhost")
+            # The publish request may still be closing. Wait for the new idle client.
+            previous = server._control_tasks.copy()
             idle_ctrl = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             idle_ctrl.connect(str(sock_path))
             deadline = time.monotonic() + 2.0
-            while time.monotonic() < deadline and not server._control_tasks:
+            while time.monotonic() < deadline and not server._control_tasks.difference(previous):
                 time.sleep(0.01)
-            self.assertTrue(server._control_tasks)
+            self.assertTrue(server._control_tasks.difference(previous))
 
             loop.call_soon_threadsafe(stop_ev.set)
             thread.join(timeout=3.0)

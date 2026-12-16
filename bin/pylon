@@ -12,7 +12,7 @@ import threading
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src/python"))
 
 from pylon import box  # noqa: E402
-from pylon.box import BoxError, Layout, publish as box_publish  # noqa: E402
+from pylon.box import BoxError, Layout, paseo_host, publish as box_publish  # noqa: E402
 from pylon.box.config import TRASH_RETENTION_DAYS  # noqa: E402
 from pylon.credentials import client  # noqa: E402
 from pylon.credentials.app import AppIssuer, AppSigner  # noqa: E402
@@ -172,10 +172,39 @@ def delete_box_command(layout, args):
     return 0
 
 
+def paseo_host_command(args):
+    try:
+        layout = Layout.default()
+        options = dict(host_profile=args.host_profile, paseo_home=args.paseo_home, listen=args.listen)
+        if args.action == "run":
+            paseo_host.run(layout, **options)
+        else:
+            plan = paseo_host.check(layout, **options)
+            if args.json:
+                print(json.dumps(plan, indent=2))
+            else:
+                for key, value in plan.items():
+                    print(f"{key}: {value}")
+    except (BoxError, OSError, ValueError) as error:
+        print(f"paseo-host {args.action} failed: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def box_command(args):
-    layout = Layout.default()
     host_profile = args.host_profile
     try:
+        layout = Layout.default()
+        if args.action == "autostart":
+            results = box.autostart_boxes(
+                layout, names=args.names, wait_paseo_timeout=args.wait_paseo, host_profile=host_profile,
+            )
+            if not results:
+                print("no autostart boxes configured")
+            for item in results:
+                detail = " ".join(item["error"].splitlines()) if "error" in item else ""
+                print(f"{item['name']}: {item['status']}" + (f" ({detail})" if detail else ""))
+            return 1 if any(item["status"] == "failed" for item in results) else 0
         if args.action == "create":
             meta = box.create_box(
                 layout,
@@ -288,6 +317,9 @@ def box_command(args):
             print(f"name: {item['name']}")
             print(f"state: {item['state']}")
             print(f"box_profile: {item['box_profile']}")
+            print(f"selected_box_profile: {item['selected_box_profile']}")
+            if item["state"] == "running":
+                print(f"running_box_profile: {item['running_box_profile']}")
             print(f"codex_auth: {item['codex_auth']}")
             print(f"claude_auth: {item['claude_auth']}")
             print(f"opencode_auth: {item['opencode_auth']}")
@@ -377,6 +409,8 @@ def box_command(args):
                 print(f"{entry['guest_port']}\t{entry['scope']}\t{entry['url']}")
     except (BoxError, OSError, ValueError) as error:
         print(f"box {args.action} failed: {error}", file=sys.stderr)
+        for note in getattr(error, "__notes__", ()):
+            print(note, file=sys.stderr)
         return 1
     return 0
 
@@ -432,6 +466,16 @@ def main():
     pub_del.add_argument("--scope", choices=box_publish.UNPUBLISH_SCOPES, default="all")
     pub_actions.add_parser("list", help="list active published ports for this box")
 
+    host_paseo = commands.add_parser("paseo-host", help="run the host Paseo daemon in bubblewrap")
+    host_paseo.set_defaults(run=paseo_host_command)
+    host_paseo.add_argument("--host-profile", type=Path)
+    host_paseo.add_argument("--paseo-home", type=Path)
+    host_paseo.add_argument("--listen")
+    paseo_actions = host_paseo.add_subparsers(dest="action", required=True)
+    paseo_actions.add_parser("run", help="run the daemon in the foreground")
+    check = paseo_actions.add_parser("check", help="validate inputs and show the launch command")
+    check.add_argument("--json", action="store_true")
+
     box = commands.add_parser("box", help="manage contained-agent v2 boxes")
     box.set_defaults(run=box_command)
     box.add_argument("--host-profile", type=Path, help="override host Guix profile path")
@@ -447,6 +491,10 @@ def main():
     b_create.add_argument("--antigravity-auth", choices=("copy-host", "login"), default=None)
     b_create.add_argument("--box-profile", type=Path)
     b_create.add_argument("--start", action="store_true", help="start the box immediately after creation")
+
+    autostart = box_actions.add_parser("autostart", help="start named boxes or [boxes].autostart")
+    autostart.add_argument("names", nargs="*")
+    autostart.add_argument("--wait-paseo", type=float, default=20.0, metavar="SECONDS")
 
     startup = argparse.ArgumentParser(add_help=False)
     startup.add_argument("--no-network", action="store_true", help="disable pasta networking")

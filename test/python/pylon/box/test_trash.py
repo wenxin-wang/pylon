@@ -76,7 +76,7 @@ class TrashTest(unittest.TestCase):
 class InspectionTest(TrashTest):
     def setUp(self):
         super().setUp()
-        self.sock = self.layout.box_runtime("dev") / "run" / config.PASEO_SOCKET_NAME
+        self.sock = self.layout.box_run_dir("dev") / config.PASEO_SOCKET_NAME
         self.sock.parent.mkdir(parents=True)
         self.sock.touch()
         self.agents = self.tmp / "agents"
@@ -190,7 +190,7 @@ class InspectionTest(TrashTest):
         _make_git_repo(repo)
         _run_git(repo, "update-ref", "refs/remotes/stale/main", "HEAD")
         meta = config.load_meta(self.layout, "dev")
-        meta["repositories"] = [{"target": str(repo)}] * 2
+        meta["repositories"] = [{"source": str(repo), "target": str(repo), "kind": "local"}] * 2
         config.atomic_write_json(self.layout.box_meta("dev"), meta)
         _make_git_repo(self.home / ".cache/unregistered")
         rows = self.inspect()["repo_findings"]
@@ -414,7 +414,8 @@ class LifecycleTest(TrashTest):
         self.create("other")
         layout = self.layout
         outside = (layout.session_notes_dir, layout.policy_snapshot_dir, layout.box_home("other"),
-                   layout.box_podman_root("other"), layout.box_runtime("other"), layout.owner_home)
+                   layout.box_podman_root("other"), layout.box_runtime("other"),
+                   layout.box_run_dir("other"), layout.owner_home)
         for path in outside:
             path.mkdir(parents=True, exist_ok=True)
             (path / "keep").write_text("untouched")
@@ -431,12 +432,15 @@ class LifecycleTest(TrashTest):
         runtime = layout.box_runtime("dev")
         (runtime / "rootfs").mkdir(parents=True)
         (runtime / "other.log").touch()
+        layout.box_run_dir("dev").mkdir(parents=True)
+        (layout.box_run_dir("dev") / config.PASEO_SOCKET_NAME).touch()
         report = {"clean": False, "complete": True}
         with mock.patch.object(trash, "inspect_box_for_delete", side_effect=AssertionError):
             result = box.delete_box(layout, "dev", preflight=report)
         self.assertTrue(result["stopped"])
         self.assertEqual(json.loads(self.state.read_text()), {"pylon-box-other": "running"})
         self.assertFalse(runtime.exists())
+        self.assertFalse(layout.box_run_dir("dev").exists())
         self.assertFalse(layout.box_podman_root("dev").exists())
         self.assertFalse(layout.box_dir("dev").exists())
         self.assertEqual(result["paseo_unregistered"], "removed")
@@ -485,16 +489,23 @@ class LifecycleTest(TrashTest):
             box.delete_box(self.layout, "dev", preflight=report)
         self.assertTrue(self.home.is_dir())
 
-    def test_failed_inspect_and_rm_cannot_discard_runtime(self):
+    def test_failed_inspect_or_rm_cannot_discard_runtime(self):
         runtime = self.layout.box_runtime("dev")
         runtime.mkdir(parents=True)
         (runtime / "marker").touch()
-        _script(self.podman, "raise SystemExit(125)")
-        with self.assertRaisesRegex(box.BoxError, "podman rm failed"):
-            self.delete()
-        self.assertTrue((runtime / "marker").is_file())
-        self.assertTrue(self.home.is_dir())
-        self.assertEqual(box.list_trashed_boxes(self.layout), [])
+        self.state.write_text(json.dumps({"pylon-box-dev": {"status": "running", "pid": os.getpid()}}))
+        db = self.layout.box_podman_root("dev")
+        db.mkdir(parents=True)
+        for command in ("inspect", "rm"):
+            with self.subTest(command=command):
+                failure = db / f"{command}-error"
+                failure.write_text("database locked")
+                with self.assertRaisesRegex(box.BoxError, f"podman {command} failed"):
+                    self.delete()
+                self.assertTrue((runtime / "marker").is_file())
+                self.assertTrue(self.home.is_dir())
+                self.assertEqual(box.list_trashed_boxes(self.layout), [])
+                failure.unlink()
 
     def test_rollback_and_busy_lock(self):
         with config.box_lock(self.layout, "dev"), self.assertRaisesRegex(box.BoxError, "busy"):

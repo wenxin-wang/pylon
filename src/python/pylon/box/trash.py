@@ -245,7 +245,7 @@ def inspect_box_for_delete(layout, name, *, host_profile=None, podman_bin=None, 
     except (BoxError, OSError, subprocess.CalledProcessError, ValueError, KeyError, TypeError):
         warnings.append("In-box Git and Podman inspection failed or returned invalid JSON")
 
-    sock = layout.box_runtime(name) / "run" / PASEO_SOCKET_NAME
+    sock = layout.box_run_dir(name) / PASEO_SOCKET_NAME
     try:
         if not sock.exists() or sock.is_symlink():
             warnings.append("In-box Paseo socket missing or invalid")
@@ -285,9 +285,8 @@ def delete_box(layout, name, *, host_profile=None, podman_bin=None, paseo_bin=No
             unregistered = box_paseo.unregister_paseo_host(
                 layout, name, host_cfg.paseo, paseo_bin=paseo_bin, host_profile=host_profile
             )
-        box_rootfs.remove_tree(
-            layout.box_runtime(name), layout, host_profile=host_profile, podman_bin=podman_bin
-        )
+        for path in (layout.box_run_dir(name), layout.box_runtime(name)):
+            box_rootfs.remove_tree(path, layout, host_profile=host_profile, podman_bin=podman_bin)
 
         with trash_lock(layout):
             layout.trash_dir.mkdir(mode=0o700, exist_ok=True)

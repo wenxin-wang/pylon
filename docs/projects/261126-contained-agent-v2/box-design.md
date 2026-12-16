@@ -45,24 +45,26 @@ UID 的镜像，盒子里访问发布的端口是透明的。
 [归档 TODO](../../archive/projects/261203-guix-profile-composition/TODO.md#首例验收汇总)；
 下面保留 v2 特有的部署与隔离要求。
 
-12/01 人确认：v2 先用独立 Guix profile 提供软件，配合用户级 Shepherd 服务运行，
+12/16 人确定 v2 由 System Shepherd 以目标普通用户启动，独立 Guix profile 提供软件。
 不以 uraj 的 system/Home 配置或其他模块迁进 pylon 为前提。软件部署和宿主配置分开：
 
 | 部分 | 部署边界 |
 |---|---|
 | 主机上的 v2 软件 | pylon 提供 `box-manager` 及所需软件的包定义和 manifest，装到独立 profile；Podman、passt 和辅助程序使用明确的版本与路径，不依赖主机登录 shell 的 PATH |
 | 盒子里的软件 | 沿用前节的 Guix rootfs 和盒内 profile；与主机管理程序的 profile 分开，保留盒内按需装包的能力 |
-| 用户服务 | pylon 提供管理程序、策略同步定时器等的 Shepherd 定义；profile 分发程序和定义，另由用户 Shepherd 加载、启动 |
+| 用户服务 | 宿主接入 System Shepherd，常驻的 `paseo-host-v2` 运行 `pylon paseo-host run`，一次性的 `pylon-boxes-autostart` 运行 `pylon box autostart` |
 | 宿主条件 | 主机 Guix daemon、subordinate ID、主机上具备特权的 `newuidmap/newgidmap`、cgroup 委托、设备访问及防火墙配置，由宿主配置提供；profile 不能授予这些权限 |
 
 profile 固定所用的 channel 与包定义提交，可独立于主机系统选择包版本。
 安装可以先加载本地模块，不以 pylon 成为正式 Guix channel 为前提。需要沿用 uraj
 包定义时复用固定版本，不把整个 system/Home 作为部署依赖，不复制共用实现。
 
-初期在主机终端显式加载、启动用户服务；Shepherd 支持 `herd load root …` 加载服务
-定义。自动启动以后接入宿主已有的登录或启动流程，不为 v2 另行激活一套覆盖现有 HOME
-的 Guix Home 配置。主机 Paseo daemon 仍保留已定的 Guix 容器边界，不能因换成 profile
-部署而直接运行在宿主环境中。
+开机先准备目标用户所有的 `/run/pylon/<uid>`（`0700`），再启动宿主 Paseo 和盒子。
+桌面终端和服务优先共用这个目录，Podman 和 pasta 单独用其中的 `xdg-runtime/` 作为
+`XDG_RUNTIME_DIR`，避免 elogind 注销清理影响常驻进程。Guix Home 的用户 Shepherd
+只管桌面会话服务。配置了 `[paseo]` 时，自动启动入口先等宿主 daemon 就绪，再按
+`[boxes].autostart` 逐盒启动或更新登记。入口、目录和恢复见
+[无桌面登录时启动](../../boxes.md#无桌面登录时启动)。
 
 profile 更新或回滚不自动重启服务、不回滚盒子数据。管理服务加载哪个版本、何时
 切换运行中的盒子须显式安排，不能在 profile 更新后自动打断 agent。
@@ -73,10 +75,9 @@ v1 在 v2 稳定前照常运行。v2 的服务名、可变状态和 Podman 存�
 通用的启动、版本与 GC 保留建议见
 [环境组合设计](../../resources/guix-environment-composition.md)，不能代替 v2 实测。
 
-还没实现或验证：正式包和服务入口、完整 channel 锁定、Podman 辅助程序路径、GC root、
-现有宿主条件和 v1 并存。第 3 步从主机终端验证独立安装、加载、起停及版本切换，
-确认不需要整套 system/Home reconfigure，并核对已有的盒子边界、资源限制和服务访问。
-KVM 仍按“设备”一节暂缓。长期盒子的升级和自动启动流程仍见“生命周期的待定项”。
+宿主接入后仍须验证无登录开机、退出桌面后继续运行、版本切换和 GC 保留，核对
+channel 锁定、Podman 辅助程序路径、v1 并存、盒子边界、资源限制和服务访问。
+KVM 仍按“设备”一节暂缓。
 
 ### 从首例复用的约定
 
@@ -87,13 +88,13 @@ KVM 仍按“设备”一节暂缓。长期盒子的升级和自动启动流程�
 | 固定输入 | 记录 pylon 提交、channel 锁文件、manifest 和实际程序路径；包自身携带运行依赖，profile 只选择所需软件 |
 | 宿主边界 | 软件构建和更新不依赖整套 System/Home；账号、subordinate ID、设备、网络及特权 helper 由宿主单独提供 |
 | 启动入口 | 指定用户、HOME、工作目录、所选 profile、PATH 和证书，前台执行；缺失软件或条件时明确失败，不回退到人的其他环境 |
-| 服务管理 | v2 沿用用户 Shepherd，服务只由一个管理者负责；profile 分发的定义由它显式加载，不把包安装当作服务启动 |
+| 服务管理 | 每项服务只由一个管理者负责。System Shepherd 用普通用户身份运行 v2，软件更新与开机启动分开 |
 | generation 切换 | 先构建检查，等任务空闲并暂停新任务，再由管理者停止、切换和启动；等应用就绪后核对实际 worker 的程序与环境 |
-| GC 保留 | 在运行前登记所用 profile/Home 的 root，并由 daemon 核实 root/target；路径与保留方式随 v2 生命周期接入，旧进程及子进程退出前不释放对应 root |
+| GC 保留 | 启动前用 `register-root.scm` 在 `/run/pylon/<uid>/gcroots/` 登记宿主和盒内 profile，旧进程及子进程退出前不释放对应 root。用 `pylon box status` 比对当前选择与运行时登记的盒内 generation |
 | 可变状态 | 身份、登录、配置、会话和盒子数据留在持久可写目录；软件回滚不回滚数据，也不把凭据放入 store |
 
-首例用 Home 提供软件并由独立服务账号的 System Shepherd 管理。v2 使用独立 profile、
-用户 Shepherd 和已定的主机 daemon Guix 容器边界，不直接采用首例的服务定义。
+首例用 Home 提供软件，System Shepherd 以独立服务账号运行程序。v2 使用独立 profile，
+System Shepherd 以盒子所属用户运行入口，宿主 daemon 由 `bwrap` 隔离。
 第 3 步仍须验证服务加载、版本切换、GC 保留、v1 并存、盒子资源与网络边界；
 包能构建或首例可用不能替代这些证据。
 
@@ -533,9 +534,12 @@ Paseo v0.21.3 以 Unix socket 为主监听时，会[自动绑定内部 HTTP 端�
   反向访问，“一跳”限制是额外的约束，不代替这些边界，见上游的 [connected hosts 文档][connected-hosts]。
 - 宿主汇集 daemon（`paseo-host-v2`）不跑本地 agent、不配 provider、不放项目。
   可按需在宿主配置中显式设置 `daemon.tools.enabled = false` 作为纵深防御。
-  汇集 daemon 仍须放在 Guix 容器里，只挂
-  `~/.paseo` 和放盒子 socket 的目录；因为即使不配 provider，app 仍能让它开终端、跑 git，
-  不关起来就等于给配对的 app 人在主机上的 shell。代价是继续维护这层容器服务。
+  即使不配 provider，配对的 app 仍能让它开终端、跑 git。因此入口用 `bwrap` 创建独立的
+  用户、PID、IPC、UTS 和挂载命名空间，清空继承环境，提供临时 HOME，只读挂载 store、
+  证书和必要的账号与名称解析文件。保留宿主网络供回环监听和 relay 使用。
+  持久可写的挂载只有专用 Paseo 数据目录（默认 `~/.local/state/pylon/paseo-host`）。
+  盒子运行目录中只读挂载 `/run/pylon/<uid>/paseo`，各盒子只挂自己的子目录到
+  `/run/box`。凭据、发布 socket、rootfs 与 runroot 都在另一棵 `boxes/` 目录下。
   v1 退役后不留 agent 直接跑在主机上的那一档；以后真有要主机权限的需求，另起带特权的
   盒子，现在没有这种需求。登记由 `box-manager` 调 CLI 完成，主机 daemon 不用反过来找它。
 - 盒子里的 agent 不经 v1 的 Paseo broker，盒子本身就是沙箱（11/27）。broker 在 v2 稳定后
@@ -974,7 +978,7 @@ app 里的旧 host 自动消失，也不能把 app 仍保存的连接记录当�
   摘要，让 agent 请求、人在主机确认，要实现请求标识、有效期和待确认队列；B：第一版
   只提供人的主机命令，agent 准备参数，少做请求队列，但每次要人操作。建议 A，沿用
   agent 代加的方向，具体字段和失败处理先定清。
-- profile 和 Paseo 的升级、开机自动启动、worktree 与 Podman 镜像和卷的空间回收，
+- profile 和 Paseo 的升级、worktree 与 Podman 镜像和卷的空间回收，
   旧设计只提出了需求，没有定流程。重建须保住状态和 `server-id`，不能把它当成删除。
   建议先明确手动创建、删除和恢复，再单独讨论升级和自动回收。
 

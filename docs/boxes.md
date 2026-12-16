@@ -37,8 +37,8 @@
 ## 用法与接入
 
 `pylon box`（实现位于 `src/python/pylon/box/`，宿/盒双 profile 见
-`env/guix/manifests/box-host.scm` 与 `env/guix/manifests/box-guest.scm`）提供单盒生命周期管理：
-`create`、`start`、`enter`、`rebuild`、`stop`、`delete`、`trash`、`restore`、`list`、`status`、`add-repo`、`sync-auth`、
+`env/guix/manifests/box-host.scm` 与 `env/guix/manifests/box-guest.scm`）提供盒子管理命令：
+`create`、`start`、`autostart`、`enter`、`rebuild`、`stop`、`delete`、`trash`、`restore`、`list`、`status`、`add-repo`、`sync-auth`、
 `refresh-paseo`、`apply-network`、`publish`、`unpublish`、`ports`。
 启动时默认挂载每盒持久 HOME 与 Podman 存储、共享只读 `agent-policy` 快照、`/dev/fuse` 与
 `/dev/net/tun`（嵌套 Podman）及 `/dev/dri/renderD*`（GPU render nodes），并在盒内拉起监听
@@ -125,6 +125,80 @@ provider/模型快照：仅更新 Claude/Codex/Antigravity 时通过 Paseo WebSo
 `server-id` 和会话，按当前策略授权并按配置重新登记。若恢复已成功但启动失败，
 修复后用 `pylon box start <name>` 重试。需要的服务端口须重新发布。
 
+### 无桌面登录时启动
+
+宿主用 System Shepherd 以目标普通用户运行两个服务。常驻的 `paseo-host-v2` 执行
+`pylon paseo-host run`，一次性的 `pylon-boxes-autostart` 执行 `pylon box autostart`。
+服务定义和开机创建目录由宿主配置负责。安装 profile 不会启动服务。Guix Home 的用户
+Shepherd 只管跟桌面会话一起起停的服务。首次从 Secret Service 导出 Google Antigravity CLI
+认证仍须在已解锁的桌面会话里建盒或同步。以后开机沿用盒内家目录中权限为 `0600` 的文件。
+
+宿主 Paseo 使用独立数据目录，默认是 `~/.local/state/pylon/paseo-host`。先由人准备
+`config.json`，保留配对身份，关闭本地 provider。可用以下命令核对启动参数：
+
+```sh
+pylon paseo-host --listen 127.0.0.1:6768 check --json
+```
+
+`--host-profile` 和 `--paseo-home` 可在 `check` 或 `run` 前指定。默认宿主 profile 是
+`~/.local/state/pylon/profiles/box-host`。Paseo 数据目录须与盒子、Podman、策略快照、
+profile、策略来源、session 笔记和运行目录分开。`check` 检查程序和 CA 证书，确认
+`config.json` 是 JSON 对象，准备运行目录与容器内的账号、名称解析文件，保留 `paseo.pid`。
+`run` 取得独占锁后登记 GC root、移除旧 PID 文件，以前台方式执行 `bwrap`。
+两个入口都不改写 `config.json`。同一运行目录已有实例时拒绝重复启动。
+DNS 只读挂载宿主的 `/etc/resolv.conf` 文件。宿主替换文件后，容器可能仍读到旧内容。
+
+在 `~/.config/pylon/host.toml` 选择已创建的盒子。以下例子按顺序启动两个盒子，
+并通过与宿主 daemon 一致的地址登记：
+
+```toml
+[paseo]
+host = "127.0.0.1:6768"
+
+[boxes]
+autostart = ["system-dev", "web"]
+```
+
+`pylon box autostart` 对清单和命令行指定的盒子都按首次出现的顺序去重。
+没有目标时直接成功退出。有目标时需要安装宿主 profile，找不到 Podman 或 Paseo 时不会
+从登录环境的 PATH 补选。
+`pylon box autostart web --wait-paseo 30` 只处理指定的盒子。配置了 `[paseo]` 且有目标时，
+先等宿主 `paseo host ls --json` 成功，默认等 20 秒，超时则整次退出。已运行的盒子保留
+原会话，socket 就绪时重新核对登记。逐盒输出 `started`、`already_running` 或 `failed`，
+单盒忙、元数据损坏或启动失败时继续处理后续盒子，最后退出码为 1。修正后可重跑。移出清单只影响下次启动，
+立即停盒用 `pylon box stop <name>`。
+
+### 运行目录与 generation
+
+宿主开机在服务启动前创建目标用户所有、权限为 `0700` 的 `/run/pylon/<uid>`。桌面终端和
+服务共用该目录，不受 elogind 注销时清理 `/run/user/<uid>` 的影响。非空的绝对路径
+`PYLON_RUNTIME_DIR` 优先级最高。没有指定且系统目录不存在时，依次使用绝对路径
+`$XDG_RUNTIME_DIR/pylon`、`/tmp/pylon-runtime-<uid>`。系统目录不安全时拒绝运行。
+
+| 相对路径 | 内容和访问范围 |
+|---|---|
+| `boxes/<name>/` | 盒子的 `rootfs`、`runroot`、凭据与发布代理的 socket、PID 文件和日志，宿主 Paseo 不挂载 |
+| `paseo/<name>/` | 挂到本盒 `/run/box`，用于 `paseo.sock` 和 `.network-ready`。宿主 Paseo 只读挂载整个 `paseo/` |
+| `xdg-runtime/` | 宿主侧 Podman、pasta 和 Paseo CLI 调用共用的独立 `XDG_RUNTIME_DIR` |
+| `paseo-host-etc/` | 宿主 Paseo 容器的最小账号和名称解析配置 |
+| `gcroots/` | `box-<name>-guest` 和所用的 `box-<name>-host`，另有宿主 daemon 的 `paseo-host` |
+
+启动时用 `register-root.scm` 向 Guix 登记解析后的 store 路径。停盒等容器和辅助进程退出后
+再释放本盒的 GC root。宿主 daemon 的 root 随下次启动替换，重启主机后由启动入口重新登记。
+`pylon box status <name>` 的 `selected_box_profile` 是当前选择，`running_box_profile`
+是运行时登记的盒内 profile。二者不同时，等任务空闲后再用 `pylon box rebuild <name>`
+切换，随后复查。缺少运行记录时显示 `None`，不能据此确认切换成功。
+
+停止辅助进程前核对本次开机标识、PID 和进程启动时间。内核支持时通过 `pidfd` 发送信号，
+否则在核实身份后调用 `kill`。起停时清理旧版纯数字或损坏的 PID 文件，不据此发信号。
+`status` 和 `list` 只读 PID 文件。升级前先用原版本停盒，以免留下仍在运行的辅助进程。
+
+主机重启后若 Podman 仍报运行，起停入口会核对容器 PID、conmon 和 `rootfs`。
+检查失败且无法确认容器状态时，保留数据库、文件树和 GC root。
+旧 runroot 和相邻 `rootfs` 都还在时，先回原运行目录停盒再迁移。确认已停止且
+`podman rm` 失败时，只清理外层容器数据库 `~/.local/state/pylon/podman/boxes/<name>`
+和运行目录下的 `runroot`，保留本盒 HOME 和嵌套 Podman 存储。
+
 盒子的边界与生命周期设计见
 [box-design](projects/261126-contained-agent-v2/box-design.md)。实现与验收由
 [contained-agent-v2](projects/261126-contained-agent-v2/README.md)推进，证据和未完成项
@@ -133,7 +207,10 @@ provider/模型快照：仅更新 Claude/Codex/Antigravity 时通过 Paseo WebSo
 ## 影响范围
 
 - **权限与主机。** 管理服务以宿主普通用户运行，操作该用户的盒子容器、获准挂载、
-  网络、设备和每盒凭据 socket。系统部署、服务重启及新增目标机权限须另有人的明确授权。
+  网络、设备和每盒凭据 socket。宿主 Paseo 的 `bwrap` 容器保留宿主网络供回环监听与 relay
+  使用，能访问宿主回环服务。它有独立的临时 HOME，只读访问 store、证书、名称解析文件
+  和盒子 Paseo socket 目录，可写自己的持久数据目录。配对的 app 仍可在该容器里开终端。
+  系统部署、服务重启及新增目标机权限须另有人的明确授权。
 - **数据。** 本盒 HOME、仓库与 worktree、Paseo 身份、Podman 数据和回收站是持久状态。
   `~/.paseo/schedules` 随 HOME 保留。盒内创建的定时任务与 heartbeat 在重启或重建后
   仍存在，daemon 启动后会恢复调度已启用的任务，可能持续消耗模型额度或执行本盒已获授权的操作。
