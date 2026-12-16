@@ -56,10 +56,14 @@ sources:
   - https://github.com/getpaseo/paseo/blob/v0.15.4/packages/server/src/server/bootstrap.ts#L1692-L1700
   - https://github.com/getpaseo/paseo/blob/v0.15.4/packages/app/src/agent-stream/view.tsx#L1699-L1731
   - https://reactnative.dev/docs/text#selectable
+  - https://github.com/getpaseo/paseo/blob/v0.21.3/public-docs/mcp.md
+  - https://github.com/getpaseo/paseo/blob/v0.21.3/packages/server/src/server/loopback-agent-endpoint.ts
+  - https://github.com/getpaseo/paseo/blob/v0.21.3/packages/server/src/server/agent/runtime-mcp-config.ts
+  - https://github.com/getpaseo/paseo/blob/v0.21.3/packages/server/src/server/bootstrap.ts
   - https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/paseo/daemon-guide.md
   - https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/contained-agent/container-guide.md
   - https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/paseo-connected-hosts-review-20261115.md
-checked: 2026-12-04
+checked: 2026-12-16
 ---
 
 # Paseo
@@ -258,39 +262,62 @@ Checked docs and source at v0.18.1 on 2026-12-01; not tested on a device.
 
 ## Paseo MCP tools reach every agent and workspace
 
-- Tool injection is off by default (`daemon.mcp.injectIntoAgents`, Settings, Enable
-  Paseo tools); when on, each agent gets an MCP URL
-  `/mcp/agents?callerAgentId=<id>` with one daemon-wide capability token
-  ([mcp.md](https://github.com/getpaseo/paseo/blob/v0.15.4/public-docs/mcp.md),
-  [runtime-mcp-config.ts](https://github.com/getpaseo/paseo/blob/v0.15.4/packages/server/src/server/agent/runtime-mcp-config.ts#L29-L58),
-  [bootstrap.ts](https://github.com/getpaseo/paseo/blob/v0.15.4/packages/server/src/server/bootstrap.ts#L1692-L1700)).
-  The caller id is a query parameter that the caller supplies; the per-provider tool
-  policy below is looked up from it, so an agent can step around that policy by sending
-  another id or none (read from code, not run).
-- With no daemon password the token is not checked at all: `/mcp/agents` accepts every
-  request, and the route is served whenever `daemon.mcp.enabled` is on (default `true`),
-  even with injection off
-  ([auth.ts](https://github.com/getpaseo/paseo/blob/v0.15.4/packages/server/src/server/auth.ts#L136-L155)).
-- `create_agent` takes any existing `workspaceId`, so an agent can start a child in
-  another project's workspace; `create_workspace` takes a `path`, and an absolute path
-  is used as given (no cwd lock outside voice sessions)
-  ([resolveScopedCwd](https://github.com/getpaseo/paseo/blob/v0.15.4/packages/server/src/server/agent/tools/paseo-tools.ts#L873-L893),
-  [create_agent](https://github.com/getpaseo/paseo/blob/v0.15.4/packages/server/src/server/agent/tools/paseo-tools.ts#L1589-L1660)).
-- `send_agent_prompt` accepts any existing `agentId`. `list_pending_permissions` lists
-  pending requests of all agents and `respond_to_permission` takes any `agentId` and
-  `requestId`, so one agent can approve another's permission request
-  ([send](https://github.com/getpaseo/paseo/blob/v0.15.4/packages/server/src/server/agent/tools/paseo-tools.ts#L1945-L1975),
-  [permissions](https://github.com/getpaseo/paseo/blob/v0.15.4/packages/server/src/server/agent/tools/paseo-tools.ts#L3215-L3280)).
-- Per-provider `paseoTools.disabledTools` (for example `respond_to_permission`,
-  `create_agent`, `send_agent_prompt`) removes tools from the catalog; upstream says
-  this "is not a security boundary for an agent that can access the host through a
-  shell" (mcp.md).
+Rechecked source, docs and live behavior at v0.21.3 on 2026-12-16 (replacing earlier v0.15.4 defaults where noted).
 
-## Terminal activity needs TCP and installed hooks, independently of MCP
+- **Enabled by default since v0.18.2+ (checked at v0.21.3)**: `daemon.tools.enabled`
+  defaults to `true` (superseding the older `daemon.mcp.injectIntoAgents` default `false`),
+  with tool groups `orchestration`, `schedules`, and `changeRequests` on by default and
+  `browser` off ([mcp.md](https://github.com/getpaseo/paseo/blob/v0.21.3/public-docs/mcp.md),
+  [bootstrap.ts](https://github.com/getpaseo/paseo/blob/v0.21.3/packages/server/src/server/bootstrap.ts#L555-L586)).
+- **Per-agent Bearer token authentication (v0.21.3)**: each local agent receives a
+  per-agent 256-bit random capability token (`AgentMcpTokenRegistry`, kept strictly in
+  memory and revoked on close, archive, delete, or daemon shutdown) sent via
+  `Authorization: Bearer <token>`, binding caller identity server-side rather than
+  trusting a spoofable `callerAgentId` query parameter
+  ([runtime-mcp-config.ts](https://github.com/getpaseo/paseo/blob/v0.21.3/packages/server/src/server/agent/runtime-mcp-config.ts),
+  [bootstrap.ts](https://github.com/getpaseo/paseo/blob/v0.21.3/packages/server/src/server/bootstrap.ts#L770-L774)).
+  (Earlier v0.15.4 used `/mcp/agents?callerAgentId=<id>` with a daemon-wide token and
+  skipped checking when no password was set.)
+- **Dedicated internal loopback endpoint for Unix-socket daemons (v0.21.3)**: when the
+  primary listener is not a loopback TCP interface (including Unix sockets such as
+  `/run/box/paseo.sock`), `createLoopbackAgentEndpoint` automatically binds a dedicated
+  internal `127.0.0.1:0` HTTP server serving only `/mcp/agents` and
+  `/api/terminal-activity`, enforcing loopback remote address and loopback `Host` header
+  validation
+  ([loopback-agent-endpoint.ts](https://github.com/getpaseo/paseo/blob/v0.21.3/packages/server/src/server/loopback-agent-endpoint.ts)).
+  A unix-only daemon inside a box's own netns therefore still exposes Paseo MCP to
+  in-box agents without adding external TCP listeners or `socat`.
+- **Scope remains daemon-wide**: `create_agent` accepts any existing `workspaceId`,
+  `create_workspace` accepts a `path`, `send_agent_prompt` accepts any `agentId`, and
+  `list_pending_permissions`/`respond_to_permission` cover all agents on the daemon
+  (v0.15.4 tool implementations; unchanged in v0.21.3 docs).
+- **Per-provider catalog policy**: `paseoTools.enabled: false` or
+  `paseoTools.disabledTools: [...]` limits the catalog presented to an agent (not
+  inherited across `extends`; upstream still warns this is not a security boundary for
+  an agent with shell access).
+- **Live v0.21.3 observations (2026-12-16)**:
+  - `create_workspace(isolation="worktree", background=true)` hides the worktree from
+    default `list_workspaces` and the sidebar while linking `parentWorkspaceId`;
+    `archive_workspace` archives owned agents and removes the worktree directory.
+  - `create_agent(..., background=true, notifyOnFinish=true)` and `send_agent_prompt`
+    return immediately and push async finish/error/permission notifications back to the
+    parent agent (unlike `paseo run` CLI, which exits on `permission` without later
+    callbacks).
+  - The default 44-tool catalog is ~28 KB (~7k tokens raw; core 14 collaboration tools
+    are ~13.3 KB / ~3.3k tokens). On a live Codex `gpt-6.3-astra` subagent, turn 1 with
+    all 44 tools plus system prompt, `AGENTS.md`, `preferences.md`, and `workshop/SKILL.md`
+    used 16,102 input tokens (15,834 cached) out of a 258,400-token window; lazy-loading
+    clients (such as Antigravity) only load tool names (~185 tokens) upfront.
+  - Claude Code provider on Paseo v0.21.3 requires Claude Code `>= 2.1.326` when MCP is
+    injected (observed failure on `2.1.287`).
 
-- At v0.18.1, `createTerminalActivityUrl` and `createAgentMcpBaseUrl` return null for
-  non-TCP listeners. A unix-only daemon therefore has no terminal activity callback
-  URL ([bootstrap.ts](https://github.com/getpaseo/paseo/blob/v0.18.1/packages/server/src/server/bootstrap.ts#L229-L248)).
+## Terminal activity hooks and Unix-socket listeners
+
+- At v0.18.1, `createTerminalActivityUrl` and `createAgentMcpBaseUrl` returned `null` for
+  non-TCP listeners ([v0.18.1 bootstrap.ts](https://github.com/getpaseo/paseo/blob/v0.18.1/packages/server/src/server/bootstrap.ts#L229-L248)).
+  At v0.21.3, `createLoopbackAgentEndpoint` binds an internal `127.0.0.1:0` endpoint for
+  both `/mcp/agents` and `/api/terminal-activity` when the primary listener is a Unix
+  socket ([loopback-agent-endpoint.ts](https://github.com/getpaseo/paseo/blob/v0.21.3/packages/server/src/server/loopback-agent-endpoint.ts)).
 - In a Paseo terminal, provider hooks run `paseo hooks` and POST activity to the local
   `/api/terminal-activity` endpoint. This drives terminal dots and finished notifications;
   the generated hooks no-op without `PASEO_TERMINAL_ID`, even when installed
@@ -305,10 +332,8 @@ Checked docs and source at v0.18.1 on 2026-12-01; not tested on a device.
   Install/report failures silently leave activity unavailable, without preventing daemon
   startup. Verify actual transitions, not just that the daemon and terminal start
   (same doc).
-- The orchestration CLI does not require MCP tool injection
+- The orchestration CLI remains independent of MCP tool injection
   ([orchestration.md](https://github.com/getpaseo/paseo/blob/v0.18.1/public-docs/orchestration.md)).
-  Using a CLI skill does not remove the TCP/hook requirements for terminal activity.
-  These are separate features. Checked from source/docs, not run.
 
 ## Permission popups on the phone
 

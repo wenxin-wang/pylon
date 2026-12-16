@@ -1,6 +1,6 @@
 ---
 name: agent-collaboration-trial
-description: Trial skill for two-role (executor / reviewer) delegation via Paseo CLI and the thin wrapper in exp/261130-agent-collaboration/delegate.py.
+description: Trial skill for two-role (executor / reviewer) delegation via Paseo CLI and the thin wrapper in exp/archive/261130-agent-collaboration/delegate.py.
 ---
 
 # Agent Collaboration (Step 2 Trial Skill)
@@ -29,14 +29,14 @@ When the human does not name a model, pick an available model from a **different
 Preview resolution and command:
 
 ```bash
-python3 exp/261130-agent-collaboration/delegate.py resolve \
+python3 exp/archive/261130-agent-collaboration/delegate.py resolve \
   --role executor --model gpt --base refs/remotes/origin/main
 ```
 
 Launch an **executor** in a new worktree:
 
 ```bash
-python3 exp/261130-agent-collaboration/delegate.py run \
+python3 exp/archive/261130-agent-collaboration/delegate.py run \
   --role executor \
   --model astra \
   --base refs/remotes/origin/main \
@@ -49,14 +49,14 @@ Record `agent_id`, `workspace_id`, and `cwd` from the JSON output.
 Send follow-up fixes to the **same executor**:
 
 ```bash
-python3 exp/261130-agent-collaboration/delegate.py send <executor_agent_id> \
+python3 exp/archive/261130-agent-collaboration/delegate.py send <executor_agent_id> \
   --task-file /path/to/followup.md
 ```
 
 Launch a **reviewer** (round 1 or 2) targeting the executor's worktree:
 
 ```bash
-python3 exp/261130-agent-collaboration/delegate.py run \
+python3 exp/archive/261130-agent-collaboration/delegate.py run \
   --role reviewer \
   --model opus \
   --round 1 \
@@ -68,7 +68,7 @@ python3 exp/261130-agent-collaboration/delegate.py run \
 If a run times out while still executing, continue waiting instead of treating it as clean:
 
 ```bash
-python3 exp/261130-agent-collaboration/delegate.py collect <agent_id> --wait --cwd <expected_cwd>
+python3 exp/archive/261130-agent-collaboration/delegate.py collect <agent_id> --wait --cwd <expected_cwd>
 ```
 
 ## Delegation Brief Requirements

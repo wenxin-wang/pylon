@@ -1,4 +1,4 @@
-"""Unit tests for exp/261130-agent-collaboration/delegate.py."""
+"""Unit tests for exp/archive/261130-agent-collaboration/delegate.py."""
 
 from __future__ import annotations
 

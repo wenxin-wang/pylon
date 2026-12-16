@@ -135,7 +135,7 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   root 后不能保证该机日志不受 agent 影响，后端批准记录与目标端报告分别标明来源。
   见[审计与部署](box-design.md#审计与部署)。
 - **同盒内不同 session 怎样复用构建缓存。** 人反馈 v1 按 agent 隔离环境时，构建缓存
-  无法互用；[agent 协作](../261130-agent-collaboration/README.md)已定每轮新起 reviewer，
+  无法互用；[agent 协作](../../archive/projects/261130-agent-collaboration/README.md)已定每轮新起 reviewer，
   重复构建的成本需要考虑。已定同盒 session 共用持久 HOME，但 session 各有 worktree，
   具体工具的共享缓存路径、有效性和并发支持尚未验证。建议先用 pylon 已有的精简 Home
   构建，对比不同 worktree、不同 session 的派生与实际复用；方案、替代选择和限制见
