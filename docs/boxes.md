@@ -38,7 +38,7 @@
 
 `pylon box`（实现位于 `src/python/pylon/box/`，宿/盒双 profile 见
 `env/guix/manifests/box-host.scm` 与 `env/guix/manifests/box-guest.scm`）提供单盒生命周期管理：
-`create`、`start`、`enter`、`rebuild`、`stop`、`list`、`status`、`add-repo`、`sync-auth`、
+`create`、`start`、`enter`、`rebuild`、`stop`、`delete`、`trash`、`restore`、`list`、`status`、`add-repo`、`sync-auth`、
 `refresh-paseo`、`apply-network`、`publish`、`unpublish`、`ports`。
 启动时默认挂载每盒持久 HOME 与 Podman 存储、共享只读 `agent-policy` 快照、`/dev/fuse` 与
 `/dev/net/tun`（嵌套 Podman）及 `/dev/dri/renderD*`（GPU render nodes），并在盒内拉起监听
@@ -100,6 +100,30 @@ provider/模型快照：仅更新 Claude/Codex/Antigravity 时通过 Paseo WebSo
 以重载 `opencode.json`，若检测到运行中 agent 则降级为无损刷新并提示空闲后执行
 `pylon box refresh-paseo <name>`（盒内直接登录后也可手动执行，`--soft` 仅无损刷新，`--force` 强制重启）。
 
+### 删除和恢复
+
+在宿主运行 `pylon box delete <name>`。建议在盒子运行时检查，阅读摘要后输入 `y` 确认，
+直接回车取消。`--yes` 跳过确认，即使发现未保存的工作或检查不完整也会继续。
+
+- `clean` 表示检查范围内没有发现风险。`findings` 列出未提交改动、未跟踪文件、
+  stash、可能未推送的提交、非空 Podman 卷或正在启动和运行的 Paseo agent。
+  Git 只比较本地已有的远端跟踪引用，不联网核实。扫描覆盖已登记仓库、盒内 HOME
+  下带 `.git` 的目录及 Git 列出的关联 worktree，跳过符号链接、Git 内部目录、
+  共享笔记和 Podman 存储目录。卷单独检查。
+- `incomplete` 表示有项目无法核实，例如盒子已停、疑似裸仓库、卷不可读或 Paseo
+  无响应。可先取消，启动盒子或排查警告后重试。
+
+确认后会停止本盒、释放发布端口和凭据服务，按宿主配置注销 Paseo host，再把整份专属数据移入
+`$XDG_STATE_HOME/pylon/trash/<id>/box`（默认在 `~/.local/state` 下）。注销失败时盒子已停，
+数据仍在原处，修复后重试。app 中保存的连接需要手动清理。回收站仍含登录状态和会话，
+请像保护盒内 HOME 一样保护它。
+
+用 `pylon box trash` 查看 ID、删除时间和到期时间。保留期 30 天，当前到期仅标记
+`expired`，数据还在就能恢复。`pylon box restore <name-or-id>` 默认恢复到停机状态，
+同名记录有多份时用 ID，已有同名盒子时拒绝覆盖。加 `--start` 可立即启动，沿用原
+`server-id` 和会话，按当前策略授权并按配置重新登记。若恢复已成功但启动失败，
+修复后用 `pylon box start <name>` 重试。需要的服务端口须重新发布。
+
 盒子的边界与生命周期设计见
 [box-design](projects/261126-contained-agent-v2/box-design.md)。实现与验收由
 [contained-agent-v2](projects/261126-contained-agent-v2/README.md)推进，证据和未完成项
@@ -145,5 +169,4 @@ provider/模型快照：仅更新 Claude/Codex/Antigravity 时通过 Paseo WebSo
   最多继续有效一小时，已发 PAT 的到期或平台撤销另管；
   仍打开的文件、尚未结束的 SSH 会话与仍有效的 sudo 授权分别记录，是否重建由人决定。
 - **恢复。** 从保留数据与获准的 profile generation 恢复，先核对当前策略，再恢复授权与发布入口。
-  失败时保留仍在使用的数据和 GC root，报告未恢复的部分；实际停止与恢复命令随正式
-  接入指南提供，不能用删除持久 HOME 代替重建。
+  失败时保留仍在使用的数据和 GC root，报告未恢复的部分；停盒用 `pylon box stop <name>`，误删见[删除和恢复](#删除和恢复)。

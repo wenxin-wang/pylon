@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 
 from pylon.policy import skills
 
+TRASH_RETENTION_DAYS = 30
 BOX_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 REPO_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 REMOTE_URL_RE = re.compile(r"^(?:https?|ssh|git)://")
@@ -168,6 +169,20 @@ class Layout:
     def boxes_dir(self):
         return self.state_root / "boxes"
 
+    @property
+    def trash_dir(self):
+        return self.state_root / "trash"
+
+    @property
+    def trash_lock(self):
+        return self.state_root / "trash.lock"
+
+    def trash_entry_dir(self, trash_id):
+        return self.trash_dir / validate_trash_id(trash_id)
+
+    def trash_meta(self, trash_id):
+        return self.trash_entry_dir(trash_id) / "trash.json"
+
     def box_dir(self, name):
         return self.boxes_dir / name
 
@@ -194,6 +209,12 @@ def validate_box_name(name):
     if not isinstance(name, str) or not BOX_NAME_RE.fullmatch(name):
         raise BoxError(f"invalid box name {name!r}: use lowercase letters, digits and hyphens")
     return name
+
+
+def validate_trash_id(trash_id):
+    if not isinstance(trash_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,254}", trash_id):
+        raise BoxError(f"invalid trash ID or box name: {trash_id!r}")
+    return trash_id
 
 
 def container_name(name):
@@ -517,6 +538,19 @@ def box_lock(layout, name):
             fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise BoxError(f"box {name!r} is busy with another operation") from None
+        try:
+            yield
+        finally:
+            fcntl.flock(stream, fcntl.LOCK_UN)
+
+
+@contextmanager
+def trash_lock(layout):
+    """Serialize trash operations. When deleting, take the box lock first."""
+    layout.state_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    layout.trash_lock.touch(mode=0o600, exist_ok=True)
+    with layout.trash_lock.open("r+") as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX)
         try:
             yield
         finally:
