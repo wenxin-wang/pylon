@@ -141,9 +141,12 @@ pylon paseo-host --listen 127.0.0.1:6768 check --json
 ```
 
 `--host-profile` 和 `--paseo-home` 可在 `check` 或 `run` 前指定。默认宿主 profile 是
-`~/.local/state/pylon/profiles/box-host`。`check` 检查程序、CA 证书和配置文件，准备运行
-目录与容器内的账号、名称解析文件，保留 `paseo.pid`。`run` 登记 GC root、移除旧 PID 文件，
-再以前台方式执行 `bwrap`。两个入口都不改写 `config.json`。已有管理者时避免重复启动。
+`~/.local/state/pylon/profiles/box-host`。Paseo 数据目录须与盒子、Podman、策略快照、
+profile、策略来源、session 笔记和运行目录分开。`check` 检查程序和 CA 证书，确认
+`config.json` 是 JSON 对象，准备运行目录与容器内的账号、名称解析文件，保留 `paseo.pid`。
+`run` 取得独占锁后登记 GC root、移除旧 PID 文件，以前台方式执行 `bwrap`。
+两个入口都不改写 `config.json`。同一运行目录已有实例时拒绝重复启动。
+DNS 只读挂载宿主的 `/etc/resolv.conf` 文件。宿主替换文件后，容器可能仍读到旧内容。
 
 在 `~/.config/pylon/host.toml` 选择已创建的盒子。以下例子按顺序启动两个盒子，
 并通过与宿主 daemon 一致的地址登记：
@@ -156,11 +159,13 @@ host = "127.0.0.1:6768"
 autostart = ["system-dev", "web"]
 ```
 
-`pylon box autostart` 按首次出现的顺序去重，未配置时直接成功退出。
+`pylon box autostart` 对清单和命令行指定的盒子都按首次出现的顺序去重。
+没有目标时直接成功退出。有目标时需要安装宿主 profile，找不到 Podman 或 Paseo 时不会
+从登录环境的 PATH 补选。
 `pylon box autostart web --wait-paseo 30` 只处理指定的盒子。配置了 `[paseo]` 且有目标时，
 先等宿主 `paseo host ls --json` 成功，默认等 20 秒，超时则整次退出。已运行的盒子保留
 原会话，socket 就绪时重新核对登记。逐盒输出 `started`、`already_running` 或 `failed`，
-单盒失败继续处理后续盒子，最后退出码为 1。修正后可重跑。移出清单只影响下次启动，
+单盒忙、元数据损坏或启动失败时继续处理后续盒子，最后退出码为 1。修正后可重跑。移出清单只影响下次启动，
 立即停盒用 `pylon box stop <name>`。
 
 ### 运行目录与 generation
@@ -184,7 +189,11 @@ autostart = ["system-dev", "web"]
 是运行时登记的盒内 profile。二者不同时，等任务空闲后再用 `pylon box rebuild <name>`
 切换，随后复查。缺少运行记录时显示 `None`，不能据此确认切换成功。
 
+停止辅助进程前核对本次开机标识、PID 和进程启动时间。旧版纯数字或损坏的 PID 文件会被移除，
+不会据此发送信号。升级前先用原版本停盒，以免留下仍在运行的辅助进程。
+
 主机重启后若 Podman 仍报运行，起停入口会核对容器 PID、conmon 和 `rootfs`。
+检查失败且无法确认容器状态时，保留数据库、文件树和 GC root。
 旧 runroot 和相邻 `rootfs` 都还在时，先回原运行目录停盒再迁移。确认已停止且
 `podman rm` 失败时，只清理外层容器数据库 `~/.local/state/pylon/podman/boxes/<name>`
 和运行目录下的 `runroot`，保留本盒 HOME 和嵌套 Podman 存储。

@@ -183,10 +183,12 @@ class Layout:
             gid=os.getgid(),
         )
 
+    @property
+    def runtime_base(self):
+        return self.runtime_root.parent if self.runtime_root.name == "boxes" else self.runtime_root
+
     def _runtime_dir(self, name):
-        if self.runtime_root.name == "boxes":
-            return self.runtime_root.parent / name
-        return self.runtime_root / f"_{name}"
+        return self.runtime_base / (name if self.runtime_root.name == "boxes" else f"_{name}")
 
     @property
     def paseo_sockets_dir(self):
@@ -644,7 +646,8 @@ def load_meta(layout, name):
         data = json.loads(meta_path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
         raise BoxError(f"corrupt metadata for box {name!r}: {error}") from None
-    if data.get("format") != 1 or data.get("name") != name:
+    if (not isinstance(data, dict) or data.get("format") != 1 or data.get("name") != name
+            or not isinstance(data.get("box_profile"), str) or not data["box_profile"].strip()):
         raise BoxError(f"unsupported metadata format for box {name!r}")
     return data
 
@@ -727,12 +730,16 @@ def container_state(layout, name, *, podman_bin=None, host_profile=None):
     if result.returncode != 0:
         if "database configuration mismatch" in result.stderr or "database run root" in result.stderr:
             match = re.search(r'database run root "([^"]+)"', result.stderr)
-            if match:
-                old = Path(match[1])
-                if old.exists() and (old.parent / "rootfs").is_dir():
-                    raise BoxError(f"box {name!r} has an active runtime at old runroot {old}")
+            if not match:
+                raise BoxError(f"unrecognized Podman database configuration mismatch for box {name!r}")
+            old = Path(match[1])
+            if old.exists() and (old.parent / "rootfs").is_dir():
+                raise BoxError(f"box {name!r} has an active runtime at old runroot {old}")
             return "stopped"
-        return "absent"
+        if "no such container" in result.stderr.lower() or "no such container" in (result.stdout or "").lower():
+            return "absent"
+        detail = result.stderr.strip() or f"exit code {result.returncode}"
+        raise BoxError(f"podman inspect failed for box {name!r}: {detail}")
 
     parts = result.stdout.rstrip("\r\n").split("\t")
     if parts[0].strip() != "running":

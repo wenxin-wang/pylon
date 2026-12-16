@@ -1,6 +1,7 @@
 """Headless boot entry points, runtime boundaries and GC roots."""
 
 from dataclasses import replace
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -110,20 +111,45 @@ class HostBootTest(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(link.parent.stat().st_mode), 0o700)
         store = Path("/gnu/store/test-profile")
         self.assertTrue(gc_roots.REGISTER_ROOT.is_file())
+        staging = link.with_name(f".test.{os.getpid()}")
+        old = link.readlink()
+
+        def register(argv, **kwargs):
+            self.assertTrue(kwargs["close_fds"])
+            self.assertEqual(argv[:-1], ["/bin/guix", "repl", "--", str(gc_roots.REGISTER_ROOT), str(store)])
+            destination = Path(argv[-1])
+            if destination == staging:
+                self.assertEqual(link.readlink(), old)
+            else:
+                self.assertEqual(destination, link)
+                self.assertEqual(staging.readlink(), store)
+            destination.symlink_to(store)
+            return subprocess.CompletedProcess([], 0)
+
         with mock.patch.object(Path, "resolve", return_value=store), \
-                mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run:
+                mock.patch.object(subprocess, "run", side_effect=register) as run:
             self.assertEqual(gc_roots.register_runtime_gc_root(link, target, guix_bin="/bin/guix"), store)
-            self.assertEqual(run.call_args.args[0], [
-                "/bin/guix", "repl", "--", str(gc_roots.REGISTER_ROOT), str(store), str(link),
-            ])
-            self.assertFalse(link.is_symlink())
-            run.return_value = subprocess.CompletedProcess([], 1, "", "failed")
-            with self.assertRaisesRegex(box.BoxError, "failed to register"):
-                gc_roots.register_runtime_gc_root(link, target, guix_bin="/bin/guix")
+            self.assertEqual(run.call_count, 2)
+            self.assertEqual(link.readlink(), store)
+            self.assertFalse(staging.is_symlink())
+            link.unlink()
+            link.symlink_to(old)
+            failure = subprocess.CompletedProcess([], 1, "", "failed")
+            for outcomes in ([failure], [subprocess.CompletedProcess([], 0), failure]):
+                run.side_effect = outcomes
+                with self.assertRaisesRegex(box.BoxError, "failed to register"):
+                    gc_roots.register_runtime_gc_root(link, target, guix_bin="/bin/guix")
+                self.assertEqual(link.readlink(), old)
+                self.assertFalse(staging.is_symlink())
             with mock.patch.object(os, "access", return_value=False), \
                     mock.patch.object(gc_roots.shutil, "which", return_value=None), \
                     self.assertRaisesRegex(box.BoxError, "guix is required"):
                 gc_roots.register_runtime_gc_root(link, target)
+            self.assertEqual(link.readlink(), old)
+        with mock.patch.object(Path, "replace", side_effect=OSError("replace")), self.assertRaises(OSError):
+            gc_roots.register_runtime_gc_root(link, self.base)
+        self.assertEqual(link.readlink(), old)
+        self.assertFalse(staging.is_symlink())
 
     def prepare_host(self):
         profile = self.base / "generation"
@@ -179,31 +205,79 @@ class HostBootTest(unittest.TestCase):
         self.assertEqual(env["HOME"], str(layout.owner_home))
         for name in ("SSL_CERT_FILE", "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS"):
             self.assertEqual(env[name], paseo_host.CA_BUNDLE)
-        with mock.patch.object(os, "execv") as execute:
+
+        def verify_exec(binary, args):
+            self.assertEqual(binary, argv[0])
+            self.assertEqual(args[1], "--sync-fd")
+            self.assertTrue(os.get_inheritable(int(args[2])))
+            self.assertEqual(args[3:], argv[1:])
+            with self.assertRaisesRegex(box.BoxError, "already running"):
+                paseo_host.run(layout)
+
+        with mock.patch.object(os, "execv", side_effect=verify_exec) as execute:
             paseo_host.run(layout, listen="127.0.0.1:6768")
-            execute.assert_called_once_with(argv[0], argv)
+            execute.assert_called_once()
+        self.assertEqual(stat.S_IMODE((layout.runtime_base / "paseo-host.lock").stat().st_mode), 0o600)
         self.assertEqual((layout.gcroots_dir / "paseo-host").readlink(), profile)
         self.assertFalse((home / "paseo.pid").exists())
         self.assertEqual((home / "config.json").read_text(), "{}")
 
+    def test_host_lock_blocks_duplicate_and_closes_on_error(self):
+        profile, home = self.prepare_host()
+        lock = self.layout.runtime_base / "paseo-host.lock"
+        root = self.layout.gcroots_dir / "paseo-host"
+        gc_roots.register_runtime_gc_root(root, profile)
+        with lock.open("w") as stream, mock.patch.object(paseo_host, "register_runtime_gc_root") as register:
+            fcntl.flock(stream, fcntl.LOCK_EX)
+            with self.assertRaisesRegex(box.BoxError, "already running"):
+                paseo_host.run(self.layout)
+            register.assert_not_called()
+        self.assertEqual((home / "paseo.pid").read_text(), "123")
+        self.assertEqual(root.readlink(), profile)
+        with mock.patch.object(paseo_host, "register_runtime_gc_root", side_effect=box.BoxError("guix")), \
+                self.assertRaisesRegex(box.BoxError, "guix"):
+            paseo_host.run(self.layout)
+        with lock.open() as stream:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.assertEqual((home / "paseo.pid").read_text(), "123")
+
     def test_host_dns_and_synthetic_hosts(self):
         self.prepare_host()
-        nm = self.base / "NetworkManager/resolv.conf"
-        nm.parent.mkdir()
-        nm.touch()
         resolv = self.base / "resolv.conf"
         resolv.touch()
-        with mock.patch.multiple(paseo_host, NM_RESOLV=nm, RESOLV=resolv, HOSTS=self.base / "none"):
-            args = paseo_host.check(self.layout)["argv"]
-            i = args.index(str(nm))
-            self.assertEqual(args[i-4:i+2], ["--ro-bind", str(nm.parent), str(nm.parent),
-                                             "--symlink", str(nm), "/etc/resolv.conf"])
-            self.assertNotIn(str(resolv), args)
-            self.assertIn("localhost", (self.layout.paseo_host_etc_dir / "hosts").read_text())
-            nm.unlink()
+        with mock.patch.multiple(paseo_host, RESOLV=resolv, HOSTS=self.base / "none"):
             args = paseo_host.check(self.layout)["argv"]
             i = args.index(str(resolv))
             self.assertEqual(args[i-1:i+2], ["--ro-bind", str(resolv), "/etc/resolv.conf"])
+            self.assertFalse(any("NetworkManager" in arg for arg in args))
+            self.assertIn("localhost", (self.layout.paseo_host_etc_dir / "hosts").read_text())
+            resolv.unlink()
+            self.assertNotIn("/etc/resolv.conf", paseo_host.check(self.layout)["argv"])
+
+    def test_host_rejects_malformed_config_without_echoing_contents(self):
+        _, home = self.prepare_host()
+        config_file = home / "config.json"
+        for raw in (b'["invalid"]', b"not-json", b"null", b"42", b"\xff"):
+            config_file.write_bytes(raw)
+            with self.assertRaises(box.BoxError) as caught:
+                paseo_host.check(self.layout)
+            self.assertEqual(str(caught.exception), f"invalid Paseo config {config_file}")
+            self.assertEqual(config_file.read_bytes(), raw)
+
+    def test_host_rejects_overlapping_paths_in_both_directions(self):
+        profile, _ = self.prepare_host()
+        layout = replace(self.layout, sources_root=self.base / "sources/accepted")
+        for path in (layout.boxes_dir, layout.podman_root, layout.policy_snapshot_dir, profile,
+                     layout.guest_profile, layout.sources_root, layout.session_notes_dir, layout.runtime_base):
+            for home in (path.parent, path, path / "nested"):
+                home.mkdir(parents=True, exist_ok=True)
+                (home / "config.json").write_text("{}")
+                with self.subTest(home=home), self.assertRaisesRegex(box.BoxError, "dedicated"):
+                    paseo_host.check(layout, paseo_home=home)
+        alias = self.base / "alias"
+        alias.symlink_to(layout.boxes_dir)
+        with self.assertRaisesRegex(box.BoxError, "dedicated"):
+            paseo_host.check(layout, paseo_home=alias)
 
     def test_host_requires_config_and_strict_profile(self):
         profile, home = self.prepare_host()
@@ -245,17 +319,73 @@ class HostBootTest(unittest.TestCase):
                 paseo.wait_for_host_paseo(self.layout, cfg, timeout=1, paseo_bin="/bin/paseo")
             self.assertLessEqual(run.call_args.kwargs["timeout"], 1)
 
+    def prepare_box(self, name):
+        config.atomic_write_json(self.layout.box_meta(name), {
+            "format": 1, "name": name, "box_profile": str(self.layout.guest_profile),
+        })
+        self.layout.box_lock(name).touch()
+
+    def test_autostart_requires_profile_and_uses_strict_paseo(self):
+        cfg = self.layout.host_config
+        cfg.parent.mkdir(parents=True)
+        with self.assertRaisesRegex(box.BoxError, "host profile not found"):
+            box.autostart_boxes(self.layout, names=["a"])
+        cfg.write_text('[paseo]\nhome = "~/.paseo"')
+        with self.assertRaisesRegex(box.BoxError, "host profile not found"):
+            box.autostart_boxes(self.layout, names=["a"], podman_bin="/bin/podman")
+        self.layout.host_profile.mkdir(parents=True)
+        with mock.patch.object(config.shutil, "which", return_value="/bin/paseo") as which, \
+                self.assertRaisesRegex(box.BoxError, "required tool 'paseo'"):
+            box.autostart_boxes(self.layout, names=["a"])
+        which.assert_not_called()
+
+    def test_autostart_handles_busy_and_corrupt_boxes_under_lock(self):
+        for name in ("busy", "list", "missing-profile", "invalid-profile", "empty", "ok"):
+            self.prepare_box(name)
+        self.layout.box_meta("list").write_text("[]")
+        for name, extra in (("missing-profile", {}), ("invalid-profile", {"box_profile": 42}),
+                            ("empty", {"box_profile": "  "})):
+            config.atomic_write_json(self.layout.box_meta(name), {"format": 1, "name": name, **extra})
+
+        def assert_locked(layout, name, *args, **kwargs):
+            self.assertEqual(name, "ok")
+            with self.assertRaisesRegex(box.BoxError, "busy"), config.box_lock(layout, name):
+                self.fail("lock was released")
+            return "absent"
+
+        with config.box_lock(self.layout, "busy"), \
+                mock.patch.object(lifecycle, "container_state", side_effect=assert_locked) as state, \
+                mock.patch.object(lifecycle, "_start_box_locked", side_effect=assert_locked) as start:
+            results = box.autostart_boxes(
+                self.layout, names=["busy", "missing", "list", "missing-profile", "invalid-profile",
+                                    "empty", "ok", "ok"], podman_bin="/bin/podman",
+            )
+        self.assertEqual([row["status"] for row in results], ["failed"] * 6 + ["started"])
+        self.assertIn("busy", results[0]["error"])
+        self.assertIn("does not exist", results[1]["error"])
+        state.assert_called_once()
+        start.assert_called_once()
+
     def test_autostart_continues_and_reregisters(self):
+        self.layout.host_profile.mkdir(parents=True)
+        for name in "abcd":
+            self.prepare_box(name)
+
+        def assert_locked(layout, name, *args, **kwargs):
+            with self.assertRaisesRegex(box.BoxError, "busy"), config.box_lock(layout, name):
+                self.fail("registration outside lock")
+
         cfg = self.layout.host_config
         cfg.parent.mkdir(parents=True)
         cfg.write_text('[paseo]\nhome = "~/.paseo"\n[boxes]\nautostart = ["a", "b", "c", "d"]')
         with mock.patch.object(paseo, "wait_for_host_paseo") as wait, \
                 mock.patch.object(lifecycle, "container_state", side_effect=["running", "absent", "stopped", "absent"]), \
                 mock.patch.object(paseo, "paseo_socket_ready", return_value=True), \
-                mock.patch.object(paseo, "register_paseo_host") as register, \
-                mock.patch.object(lifecycle, "start_box", side_effect=[box.BoxError("bad"), OSError("io"), {}]) as start:
+                mock.patch.object(paseo, "register_paseo_host", side_effect=assert_locked) as register, \
+                mock.patch.object(lifecycle, "_start_box_locked", side_effect=[box.BoxError("bad"), OSError("io"), {}]) as start:
             results = box.autostart_boxes(self.layout, wait_paseo_timeout=3)
             wait.assert_called_once()
+            self.assertEqual(wait.call_args.kwargs["host_profile"], self.layout.host_profile)
             self.assertEqual(wait.call_args.kwargs["timeout"], 3)
             register.assert_called_once()
             self.assertEqual(register.call_args.args[3], self.layout.box_run_dir("a") / "paseo.sock")
@@ -290,12 +420,13 @@ class HostBootTest(unittest.TestCase):
         self.assertIn(f"running_box_profile: {old}", result.stdout)
 
     def test_autostart_cli(self):
+        self.prepare_box("live")
         result = self.cli("box", "autostart")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(), "no autostart boxes configured")
         binary = self.layout.host_profile / "bin/podman"
         binary.parent.mkdir(parents=True)
-        binary.write_text('#!/bin/sh\ncase "$*" in *pylon-box-live) echo running;; *) exit 1;; esac\n')
+        binary.write_text('#!/bin/sh\ncase "$*" in *pylon-box-live) echo running;; *) echo Error: no such container >&2; exit 1;; esac\n')
         binary.chmod(0o755)
         cfg = self.layout.host_config
         cfg.parent.mkdir(parents=True)
@@ -305,6 +436,6 @@ class HostBootTest(unittest.TestCase):
         self.assertEqual(len(result.stdout.splitlines()), 2)
         self.assertIn("missing: failed", result.stdout)
         self.assertIn("live: already_running", result.stdout)
-        explicit = self.cli("box", "autostart", "live")
+        explicit = self.cli("box", "autostart", "live", "live")
         self.assertEqual(explicit.returncode, 0, explicit.stderr)
         self.assertEqual(explicit.stdout.strip(), "live: already_running")

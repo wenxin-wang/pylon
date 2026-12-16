@@ -45,7 +45,7 @@ def _make_fake_podman(path, state_file, log_file):
         if rest[:2] == ["container", "inspect"]:
             name = rest[-1]
             if name not in state:
-                sys.exit(1)
+                sys.exit("Error: no such container")
             fmt = rest[rest.index("--format") + 1] if "--format" in rest else ""
             entry = state[name]
             if "{{{{.State.Status}}}}" in fmt:

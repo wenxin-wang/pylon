@@ -409,6 +409,8 @@ def box_command(args):
                 print(f"{entry['guest_port']}\t{entry['scope']}\t{entry['url']}")
     except (BoxError, OSError, ValueError) as error:
         print(f"box {args.action} failed: {error}", file=sys.stderr)
+        for note in getattr(error, "__notes__", ()):
+            print(note, file=sys.stderr)
         return 1
     return 0
 

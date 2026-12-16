@@ -735,7 +735,7 @@ elif sys.argv[1] == "provider":
             host_home=self.host_home,
         )
         fake_podman = self.root / "fake-podman-absent"
-        _write_file(fake_podman, "#!/bin/sh\nexit 1\n", mode=0o755)
+        _write_file(fake_podman, "#!/bin/sh\necho Error: no such container >&2\nexit 1\n", mode=0o755)
         with self.assertRaisesRegex(BoxError, "not running"):
             refresh_paseo(layout, "stopped-box", podman_bin=fake_podman)
 

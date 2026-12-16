@@ -137,7 +137,7 @@ def _host_paseo_binary(layout, paseo_bin, host_profile):
     profile = Path(host_profile) if host_profile else (
         layout.host_profile if layout.host_profile.exists() else None
     )
-    return Path(paseo_bin) if paseo_bin else resolve_tool("paseo", profile, allow_path=True)
+    return Path(paseo_bin) if paseo_bin else resolve_tool("paseo", profile, allow_path=profile is None)
 
 
 def wait_for_host_paseo(layout, paseo_cfg, *, timeout=20.0, paseo_bin=None, host_profile=None):

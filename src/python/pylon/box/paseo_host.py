@@ -1,5 +1,7 @@
 """Run the host connected-hosts daemon in a minimal bubblewrap filesystem."""
 
+import fcntl
+import json
 import os
 from pathlib import Path
 
@@ -8,7 +10,6 @@ from pylon.box.gc_roots import register_runtime_gc_root
 
 CA_BUNDLE = "/etc/ssl/certs/ca-certificates.crt"
 HOSTS = Path("/etc/hosts")
-NM_RESOLV = Path("/var/run/NetworkManager/resolv.conf")
 RESOLV = Path("/etc/resolv.conf")
 
 
@@ -29,11 +30,7 @@ def _etc_mounts(layout, shell):
     for name, content in files.items():
         (etc / name).write_text(content, encoding="utf-8")
         args += ["--ro-bind", str(etc / name), f"/etc/{name}"]
-    if NM_RESOLV.is_file():
-        # Follow NetworkManager's atomic replacements of resolv.conf.
-        args += ["--ro-bind", str(NM_RESOLV.parent), str(NM_RESOLV.parent),
-                 "--symlink", str(NM_RESOLV), "/etc/resolv.conf"]
-    elif RESOLV.is_file():
+    if RESOLV.is_file():
         args += ["--ro-bind", str(RESOLV), "/etc/resolv.conf"]
     return args
 
@@ -55,11 +52,21 @@ def check(layout, *, host_profile=None, paseo_home=None, listen=None):
     if not home.is_dir() or not (home / "config.json").is_file():
         raise BoxError(f"host Paseo requires an existing {home / 'config.json'}")
     home = home.resolve(strict=True)
+    protected = (
+        layout.boxes_dir.resolve(), layout.podman_root.resolve(), layout.policy_snapshot_dir.resolve(),
+        resolved, layout.guest_profile.resolve() if layout.guest_profile.exists() else layout.guest_profile,
+        layout.sources_root.resolve(), layout.session_notes_dir.resolve(), layout.runtime_base.resolve(),
+    )
     if (layout.owner_home.resolve().is_relative_to(home)
             or layout.state_root.resolve().is_relative_to(home)
-            or layout.runtime_root.resolve().is_relative_to(home)
-            or home.is_relative_to(layout.runtime_root.resolve())):
+            or any(home.is_relative_to(path) or path.is_relative_to(home) for path in protected)):
         raise BoxError(f"expected a dedicated Paseo home: {home}")
+    config = home / "config.json"
+    try:
+        if not isinstance(json.loads(config.read_text(encoding="utf-8")), dict):
+            raise ValueError
+    except (OSError, ValueError):
+        raise BoxError(f"invalid Paseo config {config}") from None
 
     sockets = ensure_private_dir(layout.paseo_sockets_dir, layout.uid)
     env = {
@@ -112,7 +119,20 @@ def check(layout, *, host_profile=None, paseo_home=None, listen=None):
 
 
 def run(layout, *, host_profile=None, paseo_home=None, listen=None):
-    plan = check(layout, host_profile=host_profile, paseo_home=paseo_home, listen=listen)
-    register_runtime_gc_root(layout.gcroots_dir / "paseo-host", plan["resolved_host_profile"])
-    (Path(plan["paseo_home"]) / "paseo.pid").unlink(missing_ok=True)
-    os.execv(plan["argv"][0], plan["argv"])
+    base = ensure_private_dir(layout.runtime_base, layout.uid)
+    fd = os.open(base / "paseo-host.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise BoxError("host Paseo daemon is already running") from None
+        os.fchmod(fd, 0o600)
+        plan = check(layout, host_profile=host_profile, paseo_home=paseo_home, listen=listen)
+        register_runtime_gc_root(layout.gcroots_dir / "paseo-host", plan["resolved_host_profile"])
+        (Path(plan["paseo_home"]) / "paseo.pid").unlink(missing_ok=True)
+        os.set_inheritable(fd, True)
+        # Have bwrap retain the descriptor for the lifetime of the sandbox.
+        argv = plan["argv"]
+        os.execv(argv[0], [argv[0], "--sync-fd", str(fd), *argv[1:]])
+    finally:
+        os.close(fd)
