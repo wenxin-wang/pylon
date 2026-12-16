@@ -1,11 +1,14 @@
 """Build shared read-only agent-policy snapshots and maintain per-box HOME links."""
 
+import errno
 import fcntl
 import hashlib
 import json
 import os
 import shutil
+import stat
 import uuid
+from pathlib import Path
 
 from pylon.box.config import BoxError, POLICY_MOUNT
 from pylon.policy import skills
@@ -141,6 +144,66 @@ def sync_agent_policy_snapshot(layout, *, sources=None):
             fcntl.flock(lock_file, fcntl.LOCK_UN)
 
 
+def _split_safe_rel(rel):
+    """Validate and split a relative path inside a box HOME."""
+    parts = Path(rel).parts
+    if not parts or Path(rel).is_absolute() or any(p in ("", ".", "..") for p in parts):
+        raise BoxError(f"invalid box policy link path: {rel!r}")
+    return parts
+
+
+def _open_box_home_fd(home):
+    try:
+        return os.open(home, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as error:
+        raise BoxError(f"box HOME is not a real directory ({home}): {error}") from None
+
+
+def _open_dir_chain(home_fd, dir_parts, *, create):
+    """Walk or create directories under home_fd without following symlinks.
+
+    Returns an open directory fd (caller closes), or None if create=False and
+    a component does not exist yet.
+    """
+    cur_fd = os.dup(home_fd)
+    walked = []
+    try:
+        for part in dir_parts:
+            walked.append(part)
+            try:
+                nxt_fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=cur_fd)
+            except FileNotFoundError:
+                if not create:
+                    os.close(cur_fd)
+                    return None
+                try:
+                    os.mkdir(part, 0o700, dir_fd=cur_fd)
+                except FileExistsError:
+                    pass
+                try:
+                    nxt_fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=cur_fd)
+                except OSError as error:
+                    raise BoxError(
+                        f"box HOME path component is not a real directory ({'/'.join(walked)}): {error}"
+                    ) from None
+            except OSError as error:
+                if error.errno in (errno.ELOOP, errno.ENOTDIR):
+                    raise BoxError(
+                        f"box HOME path component is not a real directory ({'/'.join(walked)}): {error}"
+                    ) from None
+                raise BoxError(f"cannot access box HOME directory {'/'.join(walked)}: {error}") from None
+            os.close(cur_fd)
+            cur_fd = nxt_fd
+        return cur_fd
+    except BaseException:
+        os.close(cur_fd)
+        raise
+
+
+def _is_policy_target(target):
+    return target.startswith(str(POLICY_MOUNT) + "/")
+
+
 def sync_box_policy_links(home, previous_managed, skill_names, has_preferences):
     """Maintain per-skill and preference symlinks inside a box HOME without overwriting local files."""
     desired = {}
@@ -153,34 +216,95 @@ def sync_box_policy_links(home, previous_managed, skill_names, has_preferences):
         for rel in (".codex/AGENTS.md", ".claude/CLAUDE.md", ".config/opencode/AGENTS.md", ".gemini/AGENTS.md"):
             desired[rel] = pref_target
 
-    for directory in (".agents/skills", ".claude/skills", ".codex", ".claude", ".config/opencode", ".gemini"):
-        (home / directory).mkdir(mode=0o700, parents=True, exist_ok=True)
+    base_dirs = (
+        (".agents", "skills"),
+        (".claude", "skills"),
+        (".codex",),
+        (".claude",),
+        (".config", "opencode"),
+        (".gemini",),
+    )
+    desired_parts = {rel: _split_safe_rel(rel) for rel in desired}
+    stale_rels = sorted(set(previous_managed) - set(desired))
+    stale_parts = {rel: _split_safe_rel(rel) for rel in stale_rels}
 
-    # Check conflicts before mutating anything.
-    conflicts = []
-    for rel, target in desired.items():
-        link = home / rel
-        if link.is_symlink():
-            if os.readlink(link) != target and rel not in previous_managed:
-                conflicts.append(f"{rel}: symlink points elsewhere ({os.readlink(link)})")
-        elif link.exists():
-            conflicts.append(f"{rel}: occupied by local file or directory")
-    if conflicts:
-        raise BoxError("agent-policy link conflict in box HOME: " + "; ".join(conflicts))
+    home_fd = _open_box_home_fd(home)
+    try:
+        # Phase 1: validate existing parent chains and detect link conflicts before mutating anything.
+        for dir_parts in base_dirs:
+            fd = _open_dir_chain(home_fd, dir_parts, create=False)
+            if fd is not None:
+                os.close(fd)
+        for rel, parts in stale_parts.items():
+            fd = _open_dir_chain(home_fd, parts[:-1], create=False)
+            if fd is not None:
+                os.close(fd)
 
-    # Remove stale managed links.
-    for rel in sorted(set(previous_managed) - set(desired)):
-        link = home / rel
-        if link.is_symlink() and os.readlink(link).startswith(str(POLICY_MOUNT) + "/"):
-            link.unlink()
-
-    # Create or update desired links.
-    for rel, target in desired.items():
-        link = home / rel
-        if link.is_symlink():
-            if os.readlink(link) == target:
+        conflicts = []
+        for rel, target in desired.items():
+            parts = desired_parts[rel]
+            parent_fd = _open_dir_chain(home_fd, parts[:-1], create=False)
+            if parent_fd is None:
                 continue
-            link.unlink()
-        link.symlink_to(target)
+            try:
+                try:
+                    st = os.lstat(parts[-1], dir_fd=parent_fd)
+                except FileNotFoundError:
+                    continue
+                if stat.S_ISLNK(st.st_mode):
+                    current = os.readlink(parts[-1], dir_fd=parent_fd)
+                    if current != target and not _is_policy_target(current):
+                        conflicts.append(f"{rel}: symlink points elsewhere ({current})")
+                else:
+                    conflicts.append(f"{rel}: occupied by local file or directory")
+            finally:
+                os.close(parent_fd)
+        if conflicts:
+            raise BoxError("agent-policy link conflict in box HOME: " + "; ".join(conflicts))
+
+        # Phase 2: remove stale managed links strictly within box HOME.
+        for rel in stale_rels:
+            parts = stale_parts[rel]
+            parent_fd = _open_dir_chain(home_fd, parts[:-1], create=False)
+            if parent_fd is None:
+                continue
+            try:
+                try:
+                    st = os.lstat(parts[-1], dir_fd=parent_fd)
+                except FileNotFoundError:
+                    continue
+                if stat.S_ISLNK(st.st_mode) and _is_policy_target(os.readlink(parts[-1], dir_fd=parent_fd)):
+                    os.unlink(parts[-1], dir_fd=parent_fd)
+            finally:
+                os.close(parent_fd)
+
+        # Ensure base directories exist without following symlinks.
+        for dir_parts in base_dirs:
+            fd = _open_dir_chain(home_fd, dir_parts, create=True)
+            os.close(fd)
+
+        # Create or update desired links strictly via no-follow parent fds.
+        for rel, target in desired.items():
+            parts = desired_parts[rel]
+            parent_fd = _open_dir_chain(home_fd, parts[:-1], create=True)
+            try:
+                try:
+                    st = os.lstat(parts[-1], dir_fd=parent_fd)
+                except FileNotFoundError:
+                    os.symlink(target, parts[-1], dir_fd=parent_fd)
+                    continue
+                if not stat.S_ISLNK(st.st_mode):
+                    raise BoxError(f"agent-policy link conflict in box HOME: {rel}: occupied by local file or directory")
+                current = os.readlink(parts[-1], dir_fd=parent_fd)
+                if current == target:
+                    continue
+                if not _is_policy_target(current):
+                    raise BoxError(f"agent-policy link conflict in box HOME: {rel}: symlink points elsewhere ({current})")
+                os.unlink(parts[-1], dir_fd=parent_fd)
+                os.symlink(target, parts[-1], dir_fd=parent_fd)
+            finally:
+                os.close(parent_fd)
+    finally:
+        os.close(home_fd)
 
     return sorted(desired)

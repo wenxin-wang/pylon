@@ -324,6 +324,34 @@ class BoxManagerTest(unittest.TestCase):
         (box_home / ".agents/skills/workshop").mkdir()
         with self.assertRaises(config.BoxError):
             snapshot.sync_box_policy_links(box_home, managed2, ["workshop"], True)
+        (box_home / ".agents/skills/workshop").rmdir()
+
+        # Retargeting a previously managed preference symlink to a local file must conflict and be preserved.
+        local_rules = box_home / "my-antigravity.md"
+        local_rules.write_text("# local rules\n", encoding="utf-8")
+        (box_home / ".gemini/AGENTS.md").unlink()
+        (box_home / ".gemini/AGENTS.md").symlink_to(local_rules)
+        with self.assertRaises(config.BoxError):
+            snapshot.sync_box_policy_links(box_home, managed2, [], True)
+        self.assertEqual(os.readlink(box_home / ".gemini/AGENTS.md"), str(local_rules))
+
+        # Removing preferences leaves the user's retargeted symlink intact while removing managed ones.
+        managed3 = snapshot.sync_box_policy_links(box_home, managed2, [], False)
+        self.assertEqual(managed3, [])
+        self.assertEqual(os.readlink(box_home / ".gemini/AGENTS.md"), str(local_rules))
+        self.assertFalse((box_home / ".codex/AGENTS.md").exists())
+        self.assertFalse((box_home / ".config/opencode/AGENTS.md").exists())
+
+        # A symlinked parent directory escaping box HOME must be rejected with zero external writes.
+        outside = self.tmp / "outside-dir"
+        outside.mkdir()
+        escape_home = self.tmp / "escape-home"
+        escape_home.mkdir()
+        (escape_home / ".gemini").symlink_to(outside)
+        with self.assertRaises(config.BoxError):
+            snapshot.sync_box_policy_links(escape_home, (), ["workshop"], True)
+        self.assertEqual(list(outside.iterdir()), [])
+        self.assertFalse((escape_home / ".codex").exists())
 
     def test_full_box_lifecycle(self):
         # Prepare a local repo with a forge remote and one without.
