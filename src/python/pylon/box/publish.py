@@ -34,6 +34,7 @@ DIALER_MAX_WORKERS = 32
 DIALER_MAX_STALE_IDS = 1024
 DEFAULT_MAX_FORWARDS = 32
 DEFAULT_MAX_CONNECTIONS = 256
+DEFAULT_MAX_CONTROL_CONNECTIONS = 32
 RELAY_CHUNK = 65536
 SCOPES = ("lan", "localhost")
 UNPUBLISH_SCOPES = ("lan", "localhost", "all")
@@ -559,6 +560,7 @@ class PublishServer:
         lan_detector=detect_lan_ipv4,
         max_forwards=DEFAULT_MAX_FORWARDS,
         max_connections=DEFAULT_MAX_CONNECTIONS,
+        max_control_connections=DEFAULT_MAX_CONTROL_CONNECTIONS,
     ):
         self.box_name = box_name
         self.socket_path = Path(socket_path)
@@ -566,16 +568,16 @@ class PublishServer:
         self.lan_address = validate_lan_address(lan_address, allow_auto=True)
         self.port_range = validate_publish_port_range(port_range)
         self.lan_detector = lan_detector
-        if not isinstance(max_forwards, int) or isinstance(max_forwards, bool) or max_forwards <= 0:
-            raise BoxError("max_forwards must be a positive integer")
-        if (
-            not isinstance(max_connections, int)
-            or isinstance(max_connections, bool)
-            or max_connections <= 0
+        for name, limit in (
+            ("max_forwards", max_forwards),
+            ("max_connections", max_connections),
+            ("max_control_connections", max_control_connections),
         ):
-            raise BoxError("max_connections must be a positive integer")
+            if not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0:
+                raise BoxError(f"{name} must be a positive integer")
         self.max_forwards = max_forwards
         self.max_connections = max_connections
+        self.max_control_connections = max_control_connections
         self._forwards = {}  # (guest_port, scope) -> ActiveForward
         self._closing_forwards = {}  # id(forward) -> ActiveForward
         self._control_tasks = set()
@@ -633,6 +635,32 @@ class PublishServer:
             await asyncio.gather(*tasks, return_exceptions=True)
         await forward.server.wait_closed()
 
+    async def _dial(self, guest_port):
+        # Cancelling to_thread can discard its result even after the worker returns.
+        # Serialize only the socket handoff with cancellation, never the dial itself.
+        lock = threading.Lock()
+        cancelled = False
+        guest_sock = None
+
+        def dial():
+            nonlocal guest_sock
+            sock = self.dialer.dial(guest_port)
+            with lock:
+                if cancelled:
+                    sock.close()
+                else:
+                    guest_sock = sock
+
+        try:
+            await asyncio.to_thread(dial)
+        except asyncio.CancelledError:
+            with lock:
+                cancelled = True
+                if guest_sock is not None:
+                    guest_sock.close()
+            raise
+        return guest_sock
+
     async def _handle_tcp_client(self, forward, client_reader, client_writer):
         if forward.closed or self._closing or self._active_connections >= self.max_connections:
             await _close_writer(
@@ -645,11 +673,7 @@ class PublishServer:
         guest_writer = None
         aborted = False
         try:
-            try:
-                guest_sock = await asyncio.to_thread(self.dialer.dial, forward.guest_port)
-            except OSError:
-                aborted = True
-                return
+            guest_sock = await self._dial(forward.guest_port)
             try:
                 guest_reader, guest_writer = await asyncio.open_connection(sock=guest_sock)
             except BaseException:
@@ -680,7 +704,7 @@ class PublishServer:
                 self._active_connections -= 1
 
     async def _handle_control(self, reader, writer):
-        if self._closing:
+        if self._closing or len(self._control_tasks) >= self.max_control_connections:
             await _close_writer(writer, abort=True)
             return
         task = asyncio.current_task()
