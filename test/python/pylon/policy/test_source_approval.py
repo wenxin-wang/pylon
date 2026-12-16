@@ -336,9 +336,12 @@ class CommandTest(unittest.TestCase):
                                     env={**os.environ, "HOME": directory})
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(str(Path(directory) / ".agents/skills"), result.stdout)
+            self.assertIn(str(Path(directory) / ".qoder/skills"), result.stdout)
             self.assertIn(f"{Path(directory) / '.config/opencode/AGENTS.md'}: (none)",
                           result.stdout)
             self.assertIn(f"{Path(directory) / '.gemini/AGENTS.md'}: (none)",
+                          result.stdout)
+            self.assertIn(f"{Path(directory) / '.qoder/AGENTS.md'}: (none)",
                           result.stdout)
             self.assertEqual(list(Path(directory).iterdir()), [])
 

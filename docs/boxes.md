@@ -48,7 +48,8 @@
 盒子沿用上游工具组默认值，开启 `orchestration`、`schedules` 和 `changeRequests`，关闭 `browser`。
 
 `box-guest.scm` 提供 [lark-cli 和五个配套 skill](guix-packages/lark-cli-guide.md)。
-建盒和启动时，管理程序把这些 skill 链接到盒内 `~/.agents/skills/` 和 `~/.claude/skills/`。
+建盒和启动时，管理程序把这些 skill 链接到盒内 `~/.agents/skills/`、`~/.claude/skills/`
+和 `~/.qoder/skills/`。
 切换 profile 后只更新或清理仍指向上次记录目标的链接。与全局 skill 同名或路径被本盒文件、
 其他链接占用时，先解决冲突再重试。盒内不会自动取得宿主的 lark-cli 登录状态。
 

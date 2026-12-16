@@ -44,7 +44,7 @@ lark-cli --version
 
 ```sh
 profile="$HOME/.local/state/pylon/profiles/lark-cli"
-for dir in "$HOME/.agents/skills" "$HOME/.claude/skills"; do
+for dir in "$HOME/.agents/skills" "$HOME/.claude/skills" "$HOME/.qoder/skills"; do
   mkdir -p "$dir"
   for name in lark-doc lark-base lark-sheets lark-wiki lark-shared; do
     ln -sT "$profile/share/lark-cli/skills/$name" "$dir/$name"
@@ -57,7 +57,7 @@ profile 的链接，保留另行改过的链接和登录数据：
 
 ```sh
 profile="$HOME/.local/state/pylon/profiles/lark-cli"
-for dir in "$HOME/.agents/skills" "$HOME/.claude/skills"; do
+for dir in "$HOME/.agents/skills" "$HOME/.claude/skills" "$HOME/.qoder/skills"; do
   for name in lark-doc lark-base lark-sheets lark-wiki lark-shared; do
     if [ "$(readlink "$dir/$name")" = "$profile/share/lark-cli/skills/$name" ]; then
       unlink "$dir/$name"

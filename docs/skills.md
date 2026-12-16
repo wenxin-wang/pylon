@@ -2,8 +2,8 @@
 
 领域：skills（[领域表](../README.md#areas)）。
 
-把全局 skill 装给 Claude Code 和 Codex，声明的 hook 装进 Claude Code；
-人的偏好同时提供给 Claude Code、Codex、OpenCode 和 Google Antigravity CLI。
+把全局 skill 装给 Claude Code、Codex 和 Qoder CLI，声明的 hook 装进 Claude Code；
+人的偏好同时提供给 Claude Code、Codex、OpenCode、Google Antigravity CLI 和 Qoder CLI。
 
 维护标准：获准来源的 `main` 上的全局 skill 和偏好在预定工具中可用，声明的 hook 装入
 Claude Code；来源更新经过批准与盒子策略格式检查，所有盒子能取得相同的获准 agent 策略。
@@ -75,11 +75,13 @@ bin/pylon box-policy check /path/to/source  # 只检查待审工作目录，不�
 OpenCode 的默认全局指令入口是 `~/.config/opencode/AGENTS.md`，Google Antigravity 的
 全局规则入口是 `~/.gemini/AGENTS.md`（对 App、CLI 与 IDE 扩展均生效；安装不会修改
 独立 `gemini-cli` 使用的 `~/.gemini/GEMINI.md`，但按 Antigravity 官方规则，若本机已存在
-`~/.gemini/GEMINI.md`，Antigravity 仍会累计加载它）。`update` 把这两个入口都链接到同一份
-`preferences.md`；`status` 报告链接状态，`remove` 只删除本程序创建的链接。
-入口已有其他文件或符号链接时，`update` 报告冲突并保留原内容。更新后新开会话即可使用
-获准的偏好。此接入只安装全局偏好入口（Google Antigravity 的全局 skill 沿用
-`~/.agents/skills/`）。
+`~/.gemini/GEMINI.md`，Antigravity 仍会累计加载它）。Qoder CLI 的用户级全局指令入口是
+`~/.qoder/AGENTS.md`（不读取 `~/.claude/CLAUDE.md`），用户级 skill 入口是
+`~/.qoder/skills/<name>/SKILL.md`。`update` 把这些入口都链接到同一份 `preferences.md`，
+并把全局 skill 链接进 `~/.qoder/skills/`；`status` 报告链接状态，`remove` 只删除本程序创建的
+链接。入口已有其他文件或符号链接时，`update` 报告冲突并保留原内容。更新后新开会话即可使用
+获准的偏好。OpenCode 与 Google Antigravity 的接入只安装全局偏好入口（Google Antigravity 的
+全局 skill 沿用 `~/.agents/skills/`）。
 
 `pylon box-policy check` 可同时传入多个来源目录，检查每盒文件并拒绝跨来源重名；无
 `boxes` 的来源也可通过。命令不联网，不执行来源脚本，错误只报告来源、文件、字段与原因，
@@ -129,11 +131,12 @@ PYTHONPATH=src/python python3 -m unittest discover -s test/python/pylon
     来源根目录中的 `.update.lock` 串行化命令的多来源更新，使重名检查读取其他来源的已安装版本；
     旁边的 `.<来源>.update.lock` 保证同一来源一次只有一个更新程序执行；初次克隆的临时
     目录成功或失败后删除。
-  - `~/.claude/skills/<name>`、`~/.agents/skills/<name>`：符号链接，指向某个检出里的
+  - `~/.claude/skills/<name>`、`~/.agents/skills/<name>`、`~/.qoder/skills/<name>`：
+    符号链接，指向某个检出里的
     `skills/<name>`。同名的东西如果不是这个模块建的链接，就跳过并报错，不覆盖；
     两个来源有同名 skill 时，两边都不链接，报错；来源里删掉的 skill，链接也删掉。
   - `~/.claude/CLAUDE.md`、`~/.codex/AGENTS.md`、`~/.config/opencode/AGENTS.md`、
-    `~/.gemini/AGENTS.md`：
+    `~/.gemini/AGENTS.md`、`~/.qoder/AGENTS.md`：
     符号链接，指向策略仓库的 `preferences.md`。父目录不存在时创建；已有的文件不覆盖，
     跳过并报错；`preferences.md` 删掉后链接也删掉。
   - Claude Code 的配置：`~/.claude/settings.json`，和旁边所有 `settings.json.*` 变体。人用
@@ -170,7 +173,8 @@ PYTHONPATH=src/python python3 -m unittest discover -s test/python/pylon
   备份目录里的文件拷回原路径；要回到旧版本，在检出里
   `git checkout <提交>`，下次 `update` 会因为不在 `main` 而停下，直到人切回 `main`。
 - **容器**：容器里要只读挂载 `~/.local/share/agent-policies`、`~/.agents`，用 Codex 的话还有
-  `~/.codex`，否则链接是断的。这种直挂方式只适用于通用容器。
+  `~/.codex`，用 Qoder CLI 的话还有 `~/.qoder/AGENTS.md` 和 `~/.qoder/skills`，否则链接是断的。
+  这种直挂方式只适用于通用容器。
   [v2 盒子](boxes.md#用法与接入)通过共享只读的 agent 策略快照分发偏好和 skills。
 
 ### 盒子接入的影响范围
@@ -208,3 +212,5 @@ reconfigure 慢，skill 和偏好要合并后马上生效，所以直接用只�
 - [gh api](https://cli.github.com/manual/gh_api)：认证、`--hostname` 与 `--paginate --slurp`。
 - [OpenCode instructions](https://opencode.ai/docs/instructions/)：默认全局指令入口与加载规则。
 - [Antigravity rules](https://antigravity.google/docs/rules.md)：Google Antigravity 的全局规则路径（`~/.gemini/AGENTS.md`）与加载规则。
+- [Qoder CLI memory](https://docs.qoder.com/cli/memory.md)：Qoder CLI 的用户级全局指令入口（`~/.qoder/AGENTS.md`）与加载规则。
+- [Qoder CLI skills](https://docs.qoder.com/cli/Skills.md)：Qoder CLI 的用户级 skill 目录（`~/.qoder/skills/`）。

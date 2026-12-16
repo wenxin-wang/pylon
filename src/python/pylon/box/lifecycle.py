@@ -387,7 +387,8 @@ def create_box(
         home.mkdir(mode=0o700)
         layout.box_podman_dir(name).mkdir(mode=0o700)
         for rel in (".codex", ".claude", ".agents/skills", ".claude/skills",
-                    ".config/opencode", ".local/share/opencode", ".gemini/antigravity-cli",
+                    ".qoder/skills", ".config/opencode", ".local/share/opencode",
+                    ".gemini/antigravity-cli",
                     ".local/state/agents", ".local/bin", ".local/share/containers/storage", ".paseo"):
             (home / rel).mkdir(mode=0o700, parents=True, exist_ok=True)
 
