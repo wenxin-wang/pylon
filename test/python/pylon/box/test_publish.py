@@ -1,6 +1,7 @@
 """Unit tests for pylon.box.publish and [network] publish host configuration."""
 
 import asyncio
+import gc
 import http.server
 import json
 import os
@@ -16,6 +17,7 @@ import threading
 import time
 import unittest
 from unittest import mock
+import warnings
 
 from pylon import box
 from pylon.box import config, publish
@@ -535,6 +537,40 @@ class PublishTest(unittest.TestCase):
             echo_stop.set()
             echo_srv.close()
 
+    def test_control_connection_limit(self):
+        sock_path = self.tmp / "pub-control/publish.sock"
+        dialer = mock.Mock()
+        for limit in (0, -1, True, False, 1.5, "2"):
+            with self.subTest(limit=limit), self.assertRaisesRegex(
+                config.BoxError, "max_control_connections"
+            ):
+                publish.PublishServer("b", sock_path, dialer, max_control_connections=limit)
+
+        async def run():
+            server = publish.PublishServer("b", sock_path, dialer, max_control_connections=2)
+            await server.start()
+            writers = []
+            try:
+                for _ in range(3):
+                    reader, writer = await asyncio.open_unix_connection(sock_path)
+                    writers.append(writer)
+                self.assertEqual(await asyncio.wait_for(reader.read(1), timeout=1.0), b"")
+                self.assertEqual(len(server._control_tasks), 2)
+
+                for writer in writers:
+                    writer.close()
+                await asyncio.wait_for(asyncio.gather(*server._control_tasks), timeout=2.0)
+                self.assertFalse(server._control_tasks)
+                response = await asyncio.to_thread(publish.list_ports, socket_path=sock_path)
+                self.assertEqual(response["forwards"], [])
+            finally:
+                for writer in writers:
+                    writer.close()
+                    await writer.wait_closed()
+                await server.close()
+
+        asyncio.run(run())
+
     def test_large_list_response_exceeding_16kib(self):
         nsenter = _make_passthrough_nsenter(self.tmp / "fake-nsenter-biglist")
         pylon_bin = Path(__file__).resolve().parents[4] / "bin/pylon"
@@ -617,6 +653,8 @@ class PublishTest(unittest.TestCase):
                 stderr=subprocess.PIPE,
                 text=True,
             )
+            self.addCleanup(serve_proc.stdout.close)
+            self.addCleanup(serve_proc.stderr.close)
             deadline = time.monotonic() + 5.0
             while time.monotonic() < deadline and not sock_path.exists():
                 self.assertIsNone(serve_proc.poll())
@@ -662,6 +700,65 @@ class PublishTest(unittest.TestCase):
         asyncio.run(run())
         self.assertTrue(sock_path.is_file())
         self.assertEqual(sock_path.read_text(encoding="utf-8"), "replacement")
+
+    def test_unpublish_closes_cancelled_dial_socket(self):
+        async def run(sockets, pause_after_dial):
+            loop = asyncio.get_running_loop()
+            ready = asyncio.Event()
+            release = threading.Event()
+
+            class Dialer:
+                def dial(self, port):
+                    if not pause_after_dial:
+                        loop.call_soon_threadsafe(ready.set)
+                        if not release.wait(timeout=5.0):
+                            raise TimeoutError
+                    sock = socket.socket()
+                    sockets.append(sock)
+                    return sock
+
+                def close(self):
+                    pass
+
+            # Also force cancellation after the worker returns but before the relay resumes.
+            to_thread = asyncio.to_thread
+
+            async def dial_in_thread(func, *args):
+                result = await to_thread(func, *args)
+                if pause_after_dial:
+                    ready.set()
+                    await asyncio.Future()
+                return result
+
+            server = publish.PublishServer("b", self.tmp / "publish.sock", Dialer())
+            pub = await server._publish(8080, "localhost", "http", "")
+            forward = server._forwards[(8080, "localhost")]
+            try:
+                with mock.patch.object(asyncio, "to_thread", dial_in_thread):
+                    _, writer = await asyncio.open_connection("127.0.0.1", pub["host_port"])
+                    try:
+                        await asyncio.wait_for(ready.wait(), timeout=2.0)
+                        self.assertEqual(server._active_connections, 1)
+                        await asyncio.wait_for(server._unpublish(8080, "localhost"), timeout=1.0)
+                        self.assertEqual(server._active_connections, 0)
+                        self.assertFalse(forward.tasks)
+                    finally:
+                        writer.close()
+                        await writer.wait_closed()
+            finally:
+                release.set()
+                await server.close()
+
+        for pause_after_dial in (False, True):
+            with self.subTest(pause_after_dial=pause_after_dial):
+                sockets = []
+                with warnings.catch_warnings(record=True) as caught:
+                    warnings.simplefilter("always", ResourceWarning)
+                    asyncio.run(run(sockets, pause_after_dial))
+                    fd = sockets.pop().fileno()
+                    gc.collect()
+                self.assertEqual([w.message for w in caught if w.category is ResourceWarning], [])
+                self.assertEqual(fd, -1)
 
     def test_unpublish_and_close_do_not_hang_with_stalled_tcp_or_idle_control(self):
         # Backend server that streams data continuously to fill client send buffers.
