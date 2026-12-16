@@ -260,7 +260,7 @@ class BoxManagerTest(unittest.TestCase):
         self.layout.host_config.parent.mkdir(parents=True)
         self.layout.host_config.write_text(
             '[github_app]\napp_id = 42\nprivate_key = "~/keys/app.pem"\npermission_issue = "owner/policy"\n'
-            '[paseo]\nhost = "unix:///tmp/host-paseo.sock"\nhome = "~/.paseo"\n',
+            '[paseo]\nhost = "unix:///tmp/host-paseo.sock"\n',
             encoding="utf-8",
         )
         cfg = config.read_host_config(self.layout.host_config, self.owner_home)
@@ -268,11 +268,18 @@ class BoxManagerTest(unittest.TestCase):
         self.assertEqual(cfg.github_app.private_key, self.owner_home / "keys/app.pem")
         self.assertEqual(cfg.github_app.permission_issue, "owner/policy")
         self.assertEqual(cfg.paseo.host, "unix:///tmp/host-paseo.sock")
+        self.assertIsNone(cfg.paseo.home)
+
+        self.layout.host_config.write_text('[paseo]\nhome = "~/.paseo"\n', encoding="utf-8")
+        cfg = config.read_host_config(self.layout.host_config, self.owner_home)
+        self.assertIsNone(cfg.paseo.host)
         self.assertEqual(cfg.paseo.home, self.owner_home / ".paseo")
 
-        self.layout.host_config.write_text("[paseo]\n", encoding="utf-8")
-        with self.assertRaises(config.BoxError):
-            config.read_host_config(self.layout.host_config, self.owner_home)
+        for fields in ("", 'host = "unix:///tmp/host-paseo.sock"\nhome = "~/.paseo"\n'):
+            with self.subTest(fields=fields):
+                self.layout.host_config.write_text("[paseo]\n" + fields, encoding="utf-8")
+                with self.assertRaisesRegex(config.BoxError, "exactly one of host or home"):
+                    config.read_host_config(self.layout.host_config, self.owner_home)
 
         self.layout.host_config.write_text("unknown = 1\n", encoding="utf-8")
         with self.assertRaises(config.BoxError):
@@ -545,17 +552,22 @@ class BoxManagerTest(unittest.TestCase):
         self.assertEqual(data["daemon"]["listen"], config.PASEO_LISTEN_URI)
         self.assertFalse(data["daemon"]["relay"]["enabled"])
         self.assertFalse(data["daemon"]["enableTerminalAgentHooks"])
+        self.assertNotIn("tools", data["daemon"])
         self.assertFalse(data["features"]["dictation"]["enabled"])
         self.assertFalse(data["features"]["voiceMode"]["enabled"])
 
         # User customizations must be preserved while listen/relay stay enforced.
-        data["custom"] = "keep-me"
+        data["daemon"]["tools"] = {"enabled": True, "groups": {"browser": True}}
+        data["daemon"]["enableTerminalAgentHooks"] = True
+        data["agents"] = {"providers": {"codex": {"paseoTools": {"enabled": False}}}}
         data["daemon"]["listen"] = "127.0.0.1:6767"
         data["daemon"]["relay"]["enabled"] = True
         cfg_path.write_text(json.dumps(data), encoding="utf-8")
         paseo.ensure_paseo_config(box_home)
         updated = json.loads(cfg_path.read_text(encoding="utf-8"))
-        self.assertEqual(updated["custom"], "keep-me")
+        self.assertEqual(updated["daemon"]["tools"], data["daemon"]["tools"])
+        self.assertTrue(updated["daemon"]["enableTerminalAgentHooks"])
+        self.assertEqual(updated["agents"]["providers"], data["agents"]["providers"])
         self.assertEqual(updated["daemon"]["listen"], config.PASEO_LISTEN_URI)
         self.assertFalse(updated["daemon"]["relay"]["enabled"])
 

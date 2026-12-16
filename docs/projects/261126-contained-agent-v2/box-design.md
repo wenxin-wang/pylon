@@ -228,10 +228,13 @@ agent 在盒子里启动网页或应用后，要给人一个可打开的地址�
 - 保留只向主机 `127.0.0.1:<端口>` 转发的入口；这一范围 agent 可以自己开，不用确认。
   局域网发布限定在盒外配置的主机局域网监听地址，agent 只能请求发布本盒端口，不能
   自选主机监听地址或把接口当作访问其他主机的代理。所选局域网中的其他可达设备也可能
-  访问发布的服务；本次不把端口开放到公网，也不开放主机或盒子的 Paseo 管理接口。
-- 从局域网进入已发布的服务，与盒子主动访问内网是两个方向；继续按“网络”一节限制
-  盒子主动连接的地址。转发的回包要能通过现有规则，具体规则与主机防火墙的配合在
-  第 3 步实测。
+  访问发布的服务。发布代理不接受公网监听地址。
+- 正常发布业务服务不会附带暴露 Paseo Unix socket 或未发布端口。发布代理接受本盒
+  `127.0.0.1` 上任意端口，盒内进程若主动发布 Paseo 内部回环端口，TCP 连接也能转发。
+  内部 HTTP 端点仍校验回环 `Host`，MCP 还要求运行时 Bearer 凭据，终端活动上报需要
+  对应终端的 token。`OpenCodeBridge` 另验自己的 Bearer 凭据。
+- 从局域网进入已发布的服务，与盒子主动访问内网是两个方向。转发的回包可以通过，
+  盒子主动连接的地址仍按“网络”一节限制。
 - 正式实现（`pylon.box.publish`）：采用宿主侧 `asyncio` 转发服务 + `nsenter` netns `SCM_RIGHTS`
   dialer，不新增 `socat` 依赖，也不在盒内 PID namespace 运行额外进程。宿主在 `pylon box start`
   时为每个联网盒子启动独立发布进程，把只读控制目录挂入盒内 `/run/box-publish/publish.sock`；
@@ -249,11 +252,10 @@ agent 在盒子里启动网页或应用后，要给人一个可打开的地址�
   转发；恢复或重新发布时，agent 重新取得当前链接。
 - 以后再做：按域名分发 HTTP 的反向代理，以及从局域网以外访问。
 
-Paseo v0.18.1 已有远端桌面浏览器代理，但[路由判定源码][paseo-browser-routing]明确对
-`routed` 返回 `routed_unsupported`；[上游功能说明][paseo-browser-proxy-pr]也不支持
-手机或外部浏览器。因此不能用它代替路线 C 的服务转发，也不能把 app 经 relay 连接
-成功当作服务 URL 可达的证据。这里给人的局域网链接应能在普通浏览器中打开，不依赖
-Paseo 的内置浏览器。
+Paseo 自 v0.18.3 引入 `routedNetworkTunnel`。v0.21.3 的[桌面浏览器路由判定][paseo-browser-routing]
+已支持经主机 daemon 连接盒子，要求两端 daemon 都支持该能力，盒子还须支持 `networkTunnel`。
+v0.18.1 的 `routed_unsupported` 限制已过时。仍保留局域网发布，是为了给人一个在手机和
+电脑的普通浏览器里都能直接打开的链接，无需使用 Paseo 内置浏览器。
 
 为什么：
 
@@ -273,7 +275,7 @@ Paseo 的内置浏览器。
   链接指向各自内容；重复发布幂等复用原端口；`localhost` 范围不暴露到局域网；停盒释放本盒监听且不影响
   另一盒子；未发布端口与 Paseo Unix socket 均未暴露。
 - 主机防火墙允许选定范围访问，盒子主动连接内网的限制仍有效；只向宿主本机地址发布
-  的服务不能从手机访问，未发布端口和 Paseo 管理接口不因服务发布而暴露。
+  的服务不能从手机访问。上述验收只覆盖业务端口发布，不能据此推断代理会拒绝 Paseo 内部回环端口。
 
 ## 盒子策略
 
@@ -316,8 +318,9 @@ agent-policy 的新提交要过两道检查才在主机上生效。做在 `bin/p
 删除临时克隆并拒绝。检查与应用使用同一固定提交，
 失败不改已安装文件、链接或 hook，用法与人工恢复边界见 [skills](../../skills.md#来源批准与恢复)。
 盒子策略格式检查共用 `pylon.policy.box_policy`，读取同一提交的 tree 和 blob，拒绝未知字段、
-非法文件和跨来源盒子重名；独立命令可检查待审工作目录。共用全局策略的盒内分发、定时器、
-CI、变更报告与运行中应用盒子策略仍待实现。
+非法文件和跨来源盒子重名；独立命令可检查待审工作目录。创建和启动盒子时，
+`pylon.box.snapshot` 从已接受的来源准备[共享只读快照](home-init-design.md#agent-策略怎样提供)，
+维护本盒的全局偏好与 skill 链接。定时器、CI、变更报告与运行中应用盒子策略仍待实现。
 
 触发（11/28）：每台主机上一个 Shepherd 定时器，每分钟用 `git ls-remote` 查一次 `main` 的
 提交号，变了才跑完整的 `update`；没变就只通知 `box-manager` 检查策略版本，已应用过该版本就不重复修改。
@@ -499,30 +502,38 @@ app 只和主机 daemon 配对（11/15）。盒子里的 daemon 直接起 agent�
 [provider 源码][paseo-codex-provider]。
 
 终端里手动启动的 agent 另靠 hook 向本盒 daemon 的 `/api/terminal-activity` 报告状态。
-这条路径这次不需要，因此盒子 daemon 仍不启用 `daemon.enableTerminalAgentHooks`。
+`ensure_paseo_config` 只在 `daemon.enableTerminalAgentHooks` 缺省时写入 `false`，保留旧盒
+的显式值。它不写 `daemon.tools`。按 Paseo v0.21.3 的[默认配置][paseo-mcp]，工具总开关
+开启，`orchestration`、`schedules` 和 `changeRequests` 开启，`browser` 关闭。升级旧盒时，
+若未设 `daemon.tools.enabled`，须检查旧的 `daemon.mcp.enabled` 和
+`daemon.mcp.injectIntoAgents`，其中任一为 `false` 仍会关闭工具。
 
-agent 编排优先使用 Paseo MCP（支持后台 worktree、左下角子 agent 面板可见、非阻塞
-`notifyOnFinish` 回调与 `send_agent_prompt` 纠偏），并保留 `paseo` CLI（显式传
-`--host unix:///run/box/paseo.sock`）作为兜底。在 Paseo v0.18.1 时只监听 unix socket
-不会生成 MCP URL；升级至 v0.21.3 后，主监听为 unix socket 时 daemon 会自动绑定一个
-仅限本盒回环的内部 `127.0.0.1:0` HTTP 端点，同时注册 `/mcp/agents` 与
-`/api/terminal-activity`（校验回环地址与 `Host` 头，并为 `/mcp/agents` 签发每 agent
-独立的 256-bit Bearer token），详见上游
-[loopback-agent-endpoint.ts][paseo-loopback-endpoint] 与 [mcp.md][paseo-mcp]（12/16
-核对 v0.21.3）。盒子拥有独立 netns 且 `nftables` 本就放行本盒 `lo`，该端点不会暴露给
-宿主、局域网或其他盒子，无需新增盒外网络权限或 `socat`；盒内 Claude Code 走 MCP 时须
-升级至 `>= 2.1.326`，升级与盒内 MCP 实测列入 [TODO 下一步](TODO.md#下一步补齐-boxes-维护标准与日常能力)。
+agent 编排优先使用 Paseo MCP，支持后台 worktree、子 agent 面板、非阻塞 `notifyOnFinish`
+回调与 `send_agent_prompt` 纠偏。保留 `paseo` CLI（显式传 `--host unix:///run/box/paseo.sock`）
+作为兜底。Claude Code 注入 MCP 需要 `>= 2.1.326`，升级与盒内实测见 [TODO](TODO.md)。
+
+Paseo v0.21.3 以 Unix socket 为主监听时，会[自动绑定内部 HTTP 端点][paseo-loopback-endpoint]
+`127.0.0.1:0`，供 `/mcp/agents` 与 `/api/terminal-activity` 使用，校验来源地址和
+`Host` 头均为回环地址。另有独立的 `OpenCodeBridge` 回环服务。本盒有独立的网络命名空间，
+`nftables` 放行本盒回环，无需新增盒外网络权限。这些端口默认只在盒内可达，但可被
+[服务发布代理](#访问盒子里的服务)转发。
 
 ### 权限边界
 
-- 同一盒子里的 agent 彼此不设防。任何能连本盒 daemon 的进程，都能用 CLI 或 API 建
-  agent、开终端、给别的 agent 发消息、回答同盒其他 agent 的权限请求。设密码也隔不开
-  同用户进程，它们能读 daemon 的本地凭据。所以 Paseo 权限弹窗不能作为盒子授权或主机
-  特权操作的批准；加授权走盒子策略 PR，主机特权操作走[盒外审批通道](#审批通道和-sudo)。
+- MCP 为每个 agent 单独签发运行时 Bearer 凭据，daemon 据此识别调用者。
+  通过 MCP 调用 `list_pending_permissions` 和 `respond_to_permission` 时，只能查看和回答后代 agent
+  的权限请求。workspace 不是独立安全域，agent 仍可跨 workspace 创建 agent、发消息。
+  两级委派和检索、审阅时不修改目标工作区等约定靠协作规范落实，MCP 不强制执行。
+- 同盒 agent 彼此不设防。能以同一用户执行命令的进程仍可通过本盒 Unix socket 用
+  CLI 或 API 取得 owner 权限，建 agent、开终端、回答同盒任意 agent 的权限请求。
+  即使设密码，同用户进程也能读取 daemon 的本地凭据。Paseo 权限弹窗不能代替盒外批准。
+  加授权走盒子策略 PR，主机特权操作走[盒外审批通道](#审批通道和-sudo)。
 - 盒子之间的隔离靠文件和网络边界：盒子只拿到自己的 socket，连不到宿主上仅监听回环
   地址的服务和其他盒子的 daemon，本盒也不登记其他 host。connected hosts 登记不给
   反向访问，“一跳”限制是额外的约束，不代替这些边界，见上游的 [connected hosts 文档][connected-hosts]。
-- 主机 daemon 不跑 agent、不配 provider、不放项目（11/27）。它仍关在 Guix 容器里，只挂
+- 宿主汇集 daemon（`paseo-host-v2`）不跑本地 agent、不配 provider、不放项目。
+  可按需在宿主配置中显式设置 `daemon.tools.enabled = false` 作为纵深防御。
+  汇集 daemon 仍须放在 Guix 容器里，只挂
   `~/.paseo` 和放盒子 socket 的目录；因为即使不配 provider，app 仍能让它开终端、跑 git，
   不关起来就等于给配对的 app 人在主机上的 shell。代价是继续维护这层容器服务。
   v1 退役后不留 agent 直接跑在主机上的那一档；以后真有要主机权限的需求，另起带特权的
@@ -536,9 +547,10 @@ uraj 的 [路线 C 原型][route-c-measure] 用 Paseo 0.15.4 验证了 TCP 加 s
 盒子、重建后连回同一 `server-id`，以及桌面 app 里的 host 发现、workspace、终端、文件和
 diff。测试主机 daemon 开了 relay，但记录没有确认 app 实际经 relay 还是本机直连。
 原型没装 coding agent 和凭据，也没同时跑嵌套 Podman。
-直接监听挂到主机上的 unix socket 还没测，原型的 TCP 加 socat 不能代替这一项验证。
+当时的原型没有验证直接监听挂到主机上的 Unix socket。正式盒子已采用 Unix socket，
+并完成桌面和手机接入验收。实际进度、验收证据和剩余项以 [TODO](TODO.md) 为准。
 
-第 3 步必须验证：
+以下是原计划第 3 步的历史验收门槛，保留用于对照原型的覆盖范围。
 
 - 盒子 daemon 直接监听 `/run/box/paseo.sock`，主机 daemon 经挂出来的 socket 连接，
   盒子内 CLI 显式传 `--host` 能创建 workspace、管理 agent。
@@ -1028,8 +1040,7 @@ agent 沿用 11/30 的取舍，不增加终端 hooks；Paseo 的状态和完成�
 [paseo-host-remove]: https://github.com/getpaseo/paseo/blob/v0.18.1/packages/app/src/runtime/host-runtime.ts#L2399-L2433
 [podman-exec]: https://docs.podman.io/en/latest/markdown/podman-exec.1.html
 [paseo-codex-provider]: https://github.com/getpaseo/paseo/blob/v0.18.1/packages/server/src/server/agent/providers/codex-app-server-agent.ts#L2829-L2851
-[paseo-browser-routing]: https://github.com/getpaseo/paseo/blob/v0.18.1/packages/app/src/desktop/browser/proxy/internal/classify.ts#L130-L182
-[paseo-browser-proxy-pr]: https://github.com/getpaseo/paseo/pull/10944
+[paseo-browser-routing]: https://github.com/getpaseo/paseo/blob/v0.21.3/packages/app/src/desktop/browser/proxy/internal/classify.ts#L167-L203
 [github-installation-auth]: https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/authenticating-as-a-github-app-installation
 [github-app-permissions]: https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/choosing-permissions-for-a-github-app
 [github-installation-token]: https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app

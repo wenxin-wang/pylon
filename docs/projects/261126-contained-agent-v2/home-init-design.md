@@ -6,11 +6,11 @@
 这里明确盒子第一次启动时提供哪些数据、以后由谁更新。总体边界沿用
 [盒子边界清单](box-boundary-design.md)，进度和证据见 [TODO](TODO.md)。
 
-已有产物是[项目工作目录](../../../exp/261126-contained-agent-v2/)中的临时入口，
-用于真实登录与人的首次信任。下表描述它的接入清单；[正式接入提议](#正式接入提议)
-接着说明谁负责更新配置、凭据流程和验证顺序。人本轮确认先做设计；其中的新处理方式仍是
-建议，正式宿主路径与策略字段尚待确定；实现责任按
-[boxes 与 skills 的分工](box-maintenance-design.md)承接。
+正式入口 `pylon box` 提供持久 HOME、只读 agent 策略快照、四个 provider 的认证初始化和
+同步，以及 GitHub 凭据服务。用法与影响范围见 [boxes](../../boxes.md#用法与接入)，
+实现责任见 [boxes 与 skills 的分工](box-maintenance-design.md)。
+下表末列和后文的临时入口记录[已冻结的原型](../../../exp/261126-contained-agent-v2/)，
+其中的手选参数和限制只适用于原型。
 
 ## 首次提供什么
 
@@ -18,7 +18,7 @@
 |---|---|---|
 | 盒内家目录 | 每盒新建，0700；同盒配置和数据持续保留。重建 rootfs 不重置 HOME | `STATE/home` 挂到人的家目录路径；每次进入创建新 rootfs |
 | Codex 用户配置 | 首次导入明确选择的非秘密初始设置；以后由 Codex 和人在盒内修改，重建时不覆盖 | 默认启用 hooks、使用文件认证存储；可选导入模型和 provider 配置，字段限制见下文 |
-| 全局偏好 | 所有盒子使用相同的已批准偏好，宿主更新；两个工具保持原有入口路径 | 显式 `--preferences FILE`，链接到 `.codex/AGENTS.md` 和 `.claude/CLAUDE.md` |
+| 全局偏好 | 所有盒子使用相同的已批准偏好，宿主更新；四个 provider 各用自己的偏好入口 | 显式 `--preferences FILE`，链接到 `.codex/AGENTS.md` 和 `.claude/CLAUDE.md` |
 | 全局 skills | 所有盒子都能发现和按需加载同一套已批准的全局 skills，含配套脚本、hook 定义和资源；不带无关检出和 Git 历史 | 原型仍需显式 `--skill NAME=DIRECTORY`，复制选定目录，只读挂载；默认整目录链接，快照原型逐 skill 链接 |
 | 项目 | 按已有仓库来源设计 clone，只带已提交内容，沿用宿主目录布局；一盒可放多个仓库 | 重复传入本地 `--repository PATH`，以 `--no-hardlinks --dissociate` clone 到盒内相同绝对路径；本例同盒放 sketchpad 与 pylon |
 | 项目信任、hook 信任 | 全新 HOME 中由人首次分别确认；同盒重启、重建和恢复会话保留 | 初始化不写任何信任，也不传 bypass；人通过 TUI 和 `/hooks` 审阅 |
@@ -30,7 +30,7 @@
 | GitHub 凭据 | 通过本盒 socket 显式领取短期登录，私钥留在宿主；公开贡献 PAT 仍须列获准盒子 | `enter` 可显式接入本盒 socket、客户端和原生 gh；领取后独立 gh/Git 复用临时登录，重建后重新领取；PAT 尚未接入 |
 | 浏览器登录、其他秘密 | 依既定授权逐项提供 | 此入口尚未提供，也不继承宿主 provider key、代理和其他环境变量 |
 
-GitHub 凭据可在 `enter` 时显式添加 `--github-credentials DIRECTORY --gh NATIVE_GH`：
+临时入口的 GitHub 凭据可在 `enter` 时显式添加 `--github-credentials DIRECTORY --gh NATIVE_GH`：
 只读挂入本盒 socket 和受维护的客户端，把原生 gh 放入 PATH，不复制宿主登录、私钥或
 身份包装脚本，不改持久 Git 配置。服务启动、原生 gh 调用与 Git helper 用法统一见
 [GitHub 凭据入口](../../boxes/github-credentials-guide.md)，其真实接入证据仍以 [TODO](TODO.md)为准。
@@ -46,16 +46,23 @@ GitHub 凭据可在 `enter` 时显式添加 `--github-credentials DIRECTORY --gh
 ## agent 策略怎样提供
 
 全局偏好和 skills 统称 **agent 策略（agent policy）**，包含 skill 所需的脚本、hook
-定义和资源。正式接入时，Host 从已批准的固定提交整理并复制偏好、全部全局 skills 和
-配套文件，供所有盒子读取相同内容；不带来源 Git 历史、盒子策略或登录凭据。
-不设按盒筛选全局偏好和 skills 的配置。盒子策略只规定资源访问权限；能加载 skill
-不代表取得它所需的目录、网络或凭据。
-为更新准备的一版完整文件称为 **agent 策略快照（agent policy snapshot）**，见
-[术语表](../../glossary.md)。它不包含盒子策略或登录凭据。
+定义和资源。`pylon skills update` 在宿主做[生效前检查](box-design.md#生效前检查)，
+通过后更新受管来源。创建或启动盒子时，[snapshot.py](../../../src/python/pylon/box/snapshot.py)
+从已接受的干净 `main` 检出准备[agent 策略快照](../../glossary.md)，包含共用的偏好和
+全部全局 skills，不含来源 Git 历史、盒子策略或登录凭据。各盒的资源权限由盒子策略另定。
 
-下面的路径与显式文件选择是临时原型的接口，用来验证初始化和更新，不是正式接入的
-每盒选择规则。正式接入要把原型的手选输入改为共用来源，怎样供各盒读取仍待确认。
+快照清单记录来源提交、文件 SHA-256 值、权限和链接目标。内容和来源不变时复用现有版本，
+否则先准备完整版本，再原子替换 `current` 链接。所有盒子只读挂载同一父目录到
+`/run/box-agent-policy`。本盒 HOME 中的 `.codex/AGENTS.md`、`.claude/CLAUDE.md`、
+`.config/opencode/AGENTS.md` 和 `.gemini/AGENTS.md` 指向 `current/preferences.md`，
+全局 skill 则[逐个链接](#盒内添加-skill-与临时软件)。
 
+创建或启动时只维护本盒的入口链接，清理仍指向原目标的过期受管链接，遇到本地文件冲突
+则报错。`pylon skills update` 本身不刷新盒内链接。已挂载同一目录的其他盒子能看到
+`current` 切换，但新增入口和进程已加载的内容不会随之自动更新。定时同步和运行中刷新
+见 [TODO](TODO.md)。
+
+以下仅说明临时原型的手选输入与布局。
 `STATE/agent-policy` 只包含显式选定的偏好和 skills，整体只读挂到
 `/run/box-agent-policy`，HOME 中的标准入口链接到这里。不挂来源仓库、源检出的父目录
 或整个宿主 `.agents`。选定 skill 内的相对/绝对内部链接转换后仍可解析，指向所选目录外
@@ -70,11 +77,8 @@ GitHub 凭据可在 `enter` 时显式添加 `--github-credentials DIRECTORY --gh
 新建时显式选择的[固定清单快照原型](#固定清单快照原型)改为可写目录内逐个链接，
 供验证[盒内添加 skill 与临时软件](#盒内添加-skill-与临时软件)；已有 HOME 保留原布局。
 
-临时入口不验证来源仓库的批准状态，也不运行 `pylon skills update`；调用者要先选定
-获准输入。正式接入继续复用 [skills](../../skills.md) 的来源与更新流程，提供所有盒子
-共用的全局偏好和 skills；不另设每盒文件选择清单。本原型不改宿主链接、hook 或来源检出。
-默认布局由盒外直接修改文件；固定清单原型先准备完整版本，再切换 `current` 链接。
-自动向各盒提供文件、增删偏好或 skill 及工具自动刷新仍待接入；实测范围见 [TODO](TODO.md)。
+临时入口不验证来源仓库的批准状态，也不运行 `pylon skills update`，调用者要先选定
+获准输入。原型不改宿主链接、hook 或来源检出。
 
 只读挂载保护提供的文件，同盒程序仍能改自己的 HOME 或替换入口链接。它不强制 agent
 遵守偏好，也不在同盒进程间隔离秘密。Codex 的 hook 信任针对 hook 定义，不能当成
@@ -82,10 +86,8 @@ GitHub 凭据可在 `enter` 时显式添加 `--github-credentials DIRECTORY --gh
 
 ## 正式接入提议
 
-先沿用已定的每盒持久 HOME、Host 向盒子提供获准 agent 策略、GitHub App 和专用 SSH agent，
-把临时入口中仍由调用人手工准备的内容接到 `box-manager`。下面是设计提议，
-用于审阅接入边界；正式盒子入口与凭据服务仍未提供，来源批准的当前能力见
-[skills](../../skills.md#来源批准与恢复)。
+以下按对象说明正式入口的更新边界。专用 SSH agent、公开贡献 PAT 和缓存等后续方案
+的范围与进度见 [TODO](TODO.md)。来源批准见 [skills](../../skills.md#来源批准与恢复)。
 
 ### 谁负责更新配置
 
@@ -93,15 +95,15 @@ GitHub 凭据可在 `enter` 时显式添加 `--github-credentials DIRECTORY --gh
 
 | 对象 | 负责更新的人或程序 | 更新与冲突处理 |
 |---|---|---|
-| 模型、provider 等非秘密初始设置 | 建盒时由人明确选择，初始化程序按允许字段导入 | 只在首次创建写入；以后由人在盒内或工具自己的设置入口修改，不因重建、软件升级或模板更新而重置 |
+| Codex 模型、provider 等非秘密初始设置 | 建盒时由人明确选择，初始化程序按允许字段导入 | 只在首次创建写入；以后由人在盒内或工具自己的设置入口修改，不因重建、软件升级或模板更新而重置 |
 | 项目信任、hook 信任、登录、session 数据 | 人确认后由工具保存到本盒 HOME | 管理程序保留文件，不合并或代写信任；hook 定义改变后由人重新审阅 |
-| 全局偏好与 skills | 宿主从通过生效前检查的来源准备相同内容，向所有盒子提供 | 盒内入口指向只读文件；采用快照时，更新失败保留上一份完整快照并报告 |
+| 全局偏好与 skills | 宿主从通过生效前检查的来源准备相同内容，向所有盒子提供 | 盒内入口指向只读文件；快照构建失败保留上一份完整快照并报告 |
 | 本盒自行添加的 skills 与软件 | 人或 agent 在本盒 HOME 内安装和更新 | 保留可写安装位置，重建保留；宿主更新全局文件时不覆盖，也不自动提升为全局来源 |
 | 仓库内配置与项目 skills | 各仓库自己的提交与 PR | 与仓库代码一起更新；不混入宿主全局配置模板 |
 | Git 的 `user.name`、`user.email` | 人选择盒内默认署名，初始化程序写入 | 仓库可设自己的署名；建议启用 [`user.useConfigOnly`](https://git-scm.com/docs/git-config#Documentation/git-config.txt-useruseConfigOnly)，缺失就报错，不猜宿主身份 |
 | Git helper、凭据 socket 路径、`known_hosts` 与 SSH 客户端配置 | 管理程序按当前盒子授权提供 | 与可修改的用户设置分开保存；入口被替换或占用时报告冲突，不覆盖用户文件 |
 | PATH、CA 与 XDG 状态路径 | 所选软件入口和盒子运行环境 | 每次启动从明确的 profile 与本盒 HOME 构造，不导入宿主整套环境 |
-| Paseo 可变配置、身份和 worktree 状态 | 本盒 Paseo 与人 | 独立保留；具体首次配置随路线 C 验证，切换 profile generation 不重置身份 |
+| Paseo 可变配置、身份和 worktree 状态 | 盒子管理服务、本盒 Paseo 与人 | 管理服务固定主监听和关闭 relay，其他配置见[状态和工具](box-design.md#agent-的状态和工具)；切换 profile generation 不重置身份 |
 
 Codex 的项目配置可覆盖用户默认值，CLI 也可作本次覆盖；因此表里的模型初始设置只提供
 默认设置，盒子权限仍由外层挂载、网络与凭据服务执行。OpenAI Docs 的
@@ -111,29 +113,16 @@ Codex 的项目配置可覆盖用户默认值，CLI 也可作本次覆盖；因�
 “首次”按 HOME 区分：全新盒子从未确认信任，需要人审阅；同盒重启、重建 rootfs 和
 恢复会话沿用 HOME，不重复初始化。换到新项目路径是否提示，以所选版本行为为准；
 hook 定义改变须重新审阅，见 OpenAI Docs 的 [Hooks](https://learn.chatgpt.com/docs/hooks)。
-初始化不从宿主或另一盒复制信任、登录和整份工具配置，MCP、权限和凭据 helper 等
-也不由初始设置文件自动继承。
+Codex 初始设置不导入项目信任、hook 信任、MCP 或权限配置。认证另由 `pylon box create`
+按 provider 初始化，默认从宿主复制，也可选择 `login`。Codex 复制 `auth.json`。
+Claude Code 复制已有的 `.credentials.json`，从 `settings.json` 复制整段 `env`、`model`
+和 `skipDangerousModePermissionPrompt`，不复制顶层 `hooks`。OpenCode 复制 `auth.json`
+和整份 `opencode.json`，可带入 MCP、插件和权限设置。Google Antigravity CLI 从宿主文件
+或已解锁的 Secret Service 导出 OAuth 凭据到盒内文件。显式同步与覆盖条件见
+[boxes](../../boxes.md#用法与接入)。
 
-agent 策略建议仍走既有来源同步流程：按
-[生效前检查](box-design.md#生效前检查)验证来源提交，再从该提交准备共用的全局偏好
-和全部全局 skills。记录来源提交、文件清单和文件内容的 SHA-256 值，用于核对内容是否
-相同，不带来源 Git 历史；重用现有的文件复制与链接检查，补查 skill 正文引用的外部依赖。
-当前 `pylon skills` 已接来源批准、盒子策略格式检查与宿主安装；向盒子提供和更新全局策略
-文件的流程仍未接入。`update` 成功表示已安装的来源通过检查，盒子授权的执行和盒内文件
-更新仍须另行接入。
-
-为避免盒子读到只更新一半的文件，建议先在宿主准备完整快照，通过检查后再切换到新版本。
-只读挂载使用稳定父目录，内部以 `current` 链接选择完整快照，HOME 的工具入口指向
-该链接下的文件；更新替换内部链接，不替换被 bind mount 固定的父目录。
-供盒子读取的目录只装共用的全局偏好和 skills，所有盒子取得相同内容。共用同一份只读目录，
-还是为各盒保存相同副本，在接入时确定；这不需要每盒选择规则。失败时保留上一份，
-修复后重试；正常版本更新暂留旧快照，避免立即删除仍被引用的文件。旧版本何时可以
-安全清理、怎样确认已不再使用，仍待接入确定。来源删除偏好或 skill 时同步处理旧版本
-和程序创建的对应偏好、skill 链接；清理失败、已打开文件或仍被进程使用的内容须报告，
-不能只换链接就宣称完成。这一机制保证切换前快照完整，不保证执行中的脚本或分次读文件的
-进程始终看到同一版。
-旧 session 已加载的偏好和 skill 内容也不会自动消失；新 session、恢复和压缩后的加载分别留证据，
-需要重新读取配置的进程按工具实际行为处理，不为更新自动打断所有 session。
+[共享快照](#agent-策略怎样提供)切换前已完整，分次读文件的进程仍可能读到不同版本。
+旧快照暂时保留，清理时机和运行中工具的重新加载行为仍须验证。
 
 用户可写设置的显式迁移建议单独执行：先停下会写同一文件的进程，备份、检查差异，
 再以临时文件和改名替换写入。遇到未知字段或本地改动不猜合并结果；失败恢复原文件。
@@ -141,7 +130,7 @@ agent 策略建议仍走既有来源同步流程：按
 
 ### 盒内添加 skill 与临时软件
 
-建议 `~/.agents/skills/` 与 `~/.claude/skills/` 都保留为本盒可写目录。宿主为每个获准
+`~/.agents/skills/` 与 `~/.claude/skills/` 都保留为本盒可写目录。宿主为每个获准
 skill 建单独的链接，目标是 `/run/box-agent-policy/current/skills/<name>`；盒内自行
 添加的 skill 则放在目录内，随 HOME 保留。管理程序记录自己创建的 skill 链接，只更新
 这些链接；路径被本地目录或其他链接占用时报告冲突，不覆盖。本地安装也须避开已有路径
@@ -369,10 +358,6 @@ Guix 客户端缓存先使用本盒持久 HOME 中的路径，不共享宿主整
 
 下面只保留尚未确认的接入选择；已定的 gh 方向见上文，具体部署值在部署侧选择：
 
-- **agent 策略发布方式。** A：先构造完整快照，再切换稳定挂载内的链接；B：在已挂载目录里
-  逐文件替换。建议 A，可避免把半成品作为新版本发布，代价是要管理旧快照的回收。
-  B 的实现较少，但多文件更新中断时可能留下混合版本。已有 HOME 和信任保留的决定
-  继续沿用；运行中加载与旧快照清理按上面的验证计划核对。
 - **缓存首例。** A：先用 pylon 的锁定 Home 构建；B：先选另一个实际工程和工具链。
   建议 A，已有固定输入与构建记录；它的证据只覆盖 Guix。实际工程若有更迫切的缓存
   问题，应以该任务替换首例，并明确需要共享的具体缓存。
@@ -462,7 +447,7 @@ python3 exp/261126-contained-agent-v2/home_init.py \
 
 `--repository` 可重复，来源可用绝对路径、`~/...` 或相对当前目录的路径，目标固定为
 盒内同一绝对路径。这个临时入口只处理人的 HOME 下的本地仓库；远端 URL、自选目标和
-运行中添加仓库仍由后续正式入口接入。重复、嵌套或与工具配置重叠的目标会被拒绝；任一
+运行中添加仓库见正式入口 `pylon box create` 和 `pylon box add-repo`。重复、嵌套或与工具配置重叠的目标会被拒绝；任一
 clone 失败会移除本次初始化的半成品。来源中的未提交、未跟踪文件不带入。
 
 若要提供初始模型配置，加 `--codex-config FILE`；提供全局偏好则加
@@ -561,7 +546,8 @@ DNS/TLS 成功只说明该主机的连接与证书检查通过；认证和真实
 Codex 支持在盒内单独登录，也支持复制已有的文件认证缓存，见
 [OpenAI Docs](https://learn.chatgpt.com/docs/auth#fallback-authenticate-locally-and-copy-your-auth-cache)。
 认证来源由盒子初始化配置选择，和 Codex 自己的 `config.toml`、agent-policy 中的资源
-授权文件分开。当前配置只接受 `codex.auth`；其他字段、类型或取值报错。
+授权文件分开。正式入口通过 `pylon box create --codex-auth` 选择认证方式。
+下面的临时原型配置只接受 `codex.auth`；其他字段、类型或取值报错。
 `system-dev` 的配置保存在
 [`system-dev.toml`](../../../exp/261126-contained-agent-v2/system-dev.toml)：
 
@@ -601,7 +587,7 @@ python3 exp/261126-contained-agent-v2/home_init.py \
 不执行复制，因此盒内 logout 后不会因下次进入而自动恢复宿主登录。
 
 复制逻辑由 [`pylon.box.codex_auth`](../../../src/python/pylon/box/codex_auth.py) 共用实现，
-当前调用者为 `home_init.py` 的初始化和显式配置入口；正式盒子管理服务仍待接入。
+正式入口 `pylon box create` 和临时原型 `home_init.py` 均调用它。
 来源为调用环境中 `$CODEX_HOME/auth.json`；未指定时使用宿主用户的 `~/.codex/auth.json`。
 读取宿主 `config.toml` 时跟随符号链接，支持相对路径与指向其他目录的绝对路径；实际打开的
 目标须为普通文件。配置文件不存在时采用默认的文件存储，断链、循环链接、不可读、无效配置
@@ -612,8 +598,8 @@ python3 exp/261126-contained-agent-v2/home_init.py \
 写入完整副本后再发布到 `auth.json`，权限为 `0600`，已有目标不覆盖。
 只复制认证文件，不复制配置、会话或项目与 hook 信任，错误和输出不包含凭据内容。
 
-这次复制只用于首次提供认证。以后进入或重建 rootfs 均保留本盒文件，不从宿主重新
-覆盖，也不回写宿主。盒内使用相同的模型账号和额度；后续认证更新由本盒 Codex 保存。
+初始化只复制一次。以后进入或重建 rootfs 均保留本盒文件，不回写宿主。
+正式入口可用 `pylon box sync-auth <name> --force` 显式覆盖。盒内使用相同的模型账号和额度；后续认证更新由本盒 Codex 保存。
 认证文件不决定模型服务地址；非默认 provider 仍须明确提供匹配的模型配置。
 原生 `login status` 能检查登录缓存是否被识别，真实请求和刷新仍须分别验证。
 项目与 hook 首次信任继续由人操作；证据和下一项见 [TODO](TODO.md)。
@@ -649,8 +635,7 @@ python3 exp/261126-contained-agent-v2/home_init.py \
 pylon 的 hook 审阅和浏览器登录由人操作，不通过配置接口代写信任。
 
 文件认证会使同用户脚本读到本盒 `auth.json`。去掉环境变量仍不满足 agent 自用 key 与
-脚本额度 key 的隔离要求；其通用机制继续待定。这一轮先取得首次使用的具体证据，
-再把配置、凭据和 agent 策略分发接入正式入口。
+脚本额度 key 的隔离要求，通用隔离机制仍待确定。
 
 ## 参考
 

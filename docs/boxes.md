@@ -42,7 +42,12 @@
 `refresh-paseo`、`apply-network`、`publish`、`unpublish`、`ports`。
 启动时默认挂载每盒持久 HOME 与 Podman 存储、共享只读 `agent-policy` 快照、`/dev/fuse` 与
 `/dev/net/tun`（嵌套 Podman）及 `/dev/dri/renderD*`（GPU render nodes），并在盒内拉起监听
-`unix:///run/box/paseo.sock` 的 Paseo daemon。启用网络（默认 `pasta`）的盒子在启动后由宿主通过
+`unix:///run/box/paseo.sock` 的 Paseo daemon。Paseo v0.21.3 使用这个 Unix socket 作主监听时，
+还会在本盒回环地址 `127.0.0.1:0` 自动分配一个端口，供 `/mcp/agents` 和
+`/api/terminal-activity` 使用。另有独立的 `OpenCodeBridge` 回环服务。
+盒子沿用上游工具组默认值，开启 `orchestration`、`schedules` 和 `changeRequests`，关闭 `browser`。
+
+启用网络（默认 `pasta`）的盒子在启动后由宿主通过
 `nsenter` 与 `nft` 在盒内 netns 写入 `table inet pylon_box_egress` 规则（失败则回滚停盒），
 规则落地后才释放 `/run/box/.network-ready` 允许盒内初始化脚本拉起 Paseo 等业务进程：
 放行本盒回环、已建立连接的回包（`ct direction reply`）、pasta DNS（`169.254.1.1:53`）、IPv6 邻居发现、公网以及
@@ -64,7 +69,8 @@
 修改 `[network].lan_address` 或 `[network].publish_port_range` 需重启盒子生效（`pylon box apply-network` 仅热更新 `allow_egress`）。
 宿主还可在 `~/.config/pylon/host.toml` 中配置
 `[github_app]`（自动启停每盒凭据服务）与 `[paseo]`（通过 `paseo host add` 幂等登记 connected
-hosts）。
+hosts）。配置 `[paseo]` 时，`host`（宿主 daemon 地址）与 `home`（宿主 Paseo 数据目录）
+必须二选一，分别对应 CLI 的 `--host` 和 `--home`。
 
 `pylon github-credentials` 提供前台凭据服务和显式领取入口；领取后原生 gh 复用本次盒子
 运行期间的临时登录，Git 使用 gh 自带 helper。用法、OpenSSL 依赖、宿主输入与停止恢复
@@ -73,8 +79,16 @@ hosts）。
 字段检查；不自行批准或推进来源。
 
 Codex 认证初始化使用 `pylon.box.codex_auth`；Claude Code、OpenCode 与 Google Antigravity CLI 认证初始化和显式同步使用
-`pylon.box.agent_auth`。建盒时默认按需从宿主复制认证（Claude Code 仅提取认证与模型配置，不复制宿主
-`hooks`；OpenCode 复制 `auth.json` 与 `opencode.json`；Google Antigravity CLI 从宿主私有 OAuth 文件或已解锁的桌面 Secret Service keyring 导出并写入盒内 `~/.gemini/antigravity-cli/` 文件存储），也可通过 `--codex-auth` / `--claude-auth` /
+`pylon.box.agent_auth`。建盒时默认按需从宿主复制认证。
+
+- Codex 复制 `auth.json`。
+- Claude Code 复制已有的 `.credentials.json`，从 `settings.json` 复制整段 `env`、
+  `model` 和 `skipDangerousModePermissionPrompt`，不复制宿主顶层 `hooks`。
+- OpenCode 复制 `auth.json` 与整份 `opencode.json`。
+- Google Antigravity CLI 从宿主私有 OAuth 文件或已解锁的桌面 Secret Service keyring
+  导出凭据，写入盒内 `~/.gemini/antigravity-cli/` 文件存储。
+
+也可通过 `--codex-auth` / `--claude-auth` /
 `--opencode-auth` / `--antigravity-auth` 显式选择 `login` 在盒内独立登录；已有认证保留。宿主更新认证后可通过 `pylon box sync-auth <name> --force` 同步进盒子并自动刷新运行中盒子的
 provider/模型快照：仅更新 Claude/Codex/Antigravity 时通过 Paseo WebSocket 发送无损 `refresh_providers_snapshot_request`
 （不重启 daemon，不中断运行中的会话）；更新 OpenCode 时仅在盒内无运行中 agent 时自动执行 `paseo restart`
@@ -91,11 +105,17 @@ provider/模型快照：仅更新 Claude/Codex/Antigravity 时通过 Paseo WebSo
 - **权限与主机。** 管理服务以宿主普通用户运行，操作该用户的盒子容器、获准挂载、
   网络、设备和每盒凭据 socket。系统部署、服务重启及新增目标机权限须另有人的明确授权。
 - **数据。** 本盒 HOME、仓库与 worktree、Paseo 身份、Podman 数据和回收站是持久状态。
+  `~/.paseo/schedules` 随 HOME 保留。盒内创建的定时任务与 heartbeat 在重启或重建后
+  仍存在，daemon 启动后会恢复调度已启用的任务，可能持续消耗模型额度或执行本盒已获授权的操作。
+  不再需要时须显式删除任务。
   重建与删除分别处理，清理不得删除共享路径原件、其他盒子或仍在使用的数据与 GC root。
   应用数据与秘密不能写入公开 store。
 - **秘密。** App 私钥与公开贡献 PAT 留在宿主，SSH key 由每盒专用 agent 提供签名。
-  Codex、Claude Code、OpenCode 与 Google Antigravity CLI 在首次初始化时默认按需复制宿主认证（本盒与宿主使用相同模型账号和额度；
-  Claude Code 仅提取认证与模型设置，不复制宿主 `hooks`；Google Antigravity CLI 因盒内无 D-Bus 桌面会话，会将宿主私有文件或已解锁 Secret Service 中的 Google OAuth 凭据以 mode `0600` 写入盒内 `~/.gemini/antigravity-cli/`）；选择 `login` 时在盒内单独提供认证。
+  四个 provider 默认按需复制宿主认证，本盒与宿主共用模型账号和额度。Claude Code 复制
+  整段 `env`，可能带入宿主自定义环境变量和其他秘密。OpenCode 复制整份 `opencode.json`，
+  可能一并带入宿主配置的 MCP 服务、插件或权限设置。Google Antigravity CLI 因盒内无 D-Bus
+  桌面会话，会将 Google OAuth 凭据以 mode `0600` 写入盒内 `~/.gemini/antigravity-cli/`。
+  选择 `login` 时在盒内单独提供认证。
   已有盒内认证与后续刷新均保留，不回写宿主；仅在显式执行 `pylon box sync-auth --force` 时覆盖。
   盒内取得的 token 和文件登录仍可被同盒程序读取；provider key 与脚本额度 key 的隔离
   尚待项目验证。日志不记录 token、私钥或完整环境，真实凭据目标与获准范围按任务选择。
@@ -107,7 +127,10 @@ provider/模型快照：仅更新 Claude/Codex/Antigravity 时通过 Paseo WebSo
   拦截 `64:ff9b::/96` 可防止经公用 NAT64 绕过私网限制，代价是纯 IPv6 宿主无法经 NAT64 访问公网。
   动态探测仅覆盖盒内路由表中的同链路前缀；若宿主在其他网卡上还有公网地址（如多网卡服务器或额外公网 IPv6 地址），
   盒内仍可能经 pasta 访问宿主在这些地址上监听的服务。
-  局域网入口可能被同网段其他设备访问。服务发布不同时开放 Paseo 管理接口或未发布端口。
+  局域网入口可能被同网段其他设备访问。正常发布业务服务不会附带暴露 Paseo Unix socket
+  或未发布端口。但发布代理接受盒内任意 `127.0.0.1` 端口，盒内进程若主动发布 Paseo 内部
+  回环端口，代理也能转发 TCP 连接。内部 HTTP 端点仍校验回环 `Host`，MCP 请求还须提供
+  运行时 Bearer 凭据，终端活动上报须提供对应终端的 token。`OpenCodeBridge` 另验自己的 Bearer 凭据。
   凭据服务从宿主通过 HTTPS 查询目标仓库的 App 安装并签发受限 App token，不跟随重定向；
   盒内经每盒 Unix socket 取用，不接触 App 私钥。
 - **失败影响。** 错误授权可能泄漏宿主数据、凭据或扩大访问目标；错误清理可能损坏本盒
