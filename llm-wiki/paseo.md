@@ -26,6 +26,10 @@ sources:
   - https://github.com/getpaseo/paseo/blob/v0.15.4/packages/app/src/runtime/host-runtime.ts#L2452-L2500
   - https://github.com/getpaseo/paseo/blob/v0.18.1/packages/app/src/runtime/host-runtime.ts#L2613-L2661
   - https://github.com/getpaseo/paseo/blob/v0.18.1/packages/app/src/runtime/host-runtime.ts#L2399-L2433
+  - https://github.com/getpaseo/paseo/blob/v0.21.3/packages/app/src/runtime/host-runtime.ts#L2939-L2970
+  - https://github.com/getpaseo/paseo/blob/v0.21.3/packages/app/src/types/host-connection.ts#L343-L374
+  - https://github.com/getpaseo/paseo/blob/v0.21.3/packages/server/src/server/connected-hosts/index.ts#L195-L241
+  - https://github.com/getpaseo/paseo/blob/v0.21.3/packages/protocol/src/hosts.ts#L5-L13
   - https://github.com/getpaseo/paseo/blob/v0.15.4/SECURITY.md#L49-L55
   - https://github.com/getpaseo/paseo/blob/v0.15.4/packages/server/src/server/config.ts#L476-L490
   - https://github.com/getpaseo/paseo/blob/v0.15.4/packages/server/src/server/auth.ts#L81-L85
@@ -67,7 +71,7 @@ sources:
   - https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/paseo/daemon-guide.md
   - https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/contained-agent/container-guide.md
   - https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/paseo-connected-hosts-review-20261115.md
-checked: 2026-12-16
+checked: 2026-12-17
 ---
 
 # Paseo
@@ -228,6 +232,15 @@ and identity-generation source on 2026-12-04.
   Inference from source: removing the daemon's registration alone leaves a saved app
   connection. Manual removal and restored-host display need desktop/mobile testing;
   the code paths do not establish which UI entry is available on each device.
+- At v0.21.3, use `paseo host update <registration-id> --label <name>` alone to rename
+  a registration. Supplying even the same `--connection` restarts the link
+  ([server](https://github.com/getpaseo/paseo/blob/v0.21.3/packages/server/src/server/connected-hosts/index.ts#L195-L241)).
+  A label-only update between two temporary Unix-socket daemons preserved
+  `registrationId`, `serverId` and `connectedAt`. The [schema](https://github.com/getpaseo/paseo/blob/v0.21.3/packages/protocol/src/hosts.ts#L5-L13)
+  limits labels to 256 UTF-16 code units.
+  [App discovery](https://github.com/getpaseo/paseo/blob/v0.21.3/packages/app/src/runtime/host-runtime.ts#L2939-L2970)
+  uses the label for a new profile, but [keeps an existing label](https://github.com/getpaseo/paseo/blob/v0.21.3/packages/app/src/types/host-connection.ts#L343-L374)
+  unless it equals the server ID. Checked in source, without a device test.
 
 ## Remote service links and browser network routing
 

@@ -1,9 +1,12 @@
 """Unit tests for pylon.box."""
 
+from concurrent.futures import ThreadPoolExecutor
+import fcntl
 import http.server
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import socket
 import socketserver
@@ -51,6 +54,36 @@ def _make_git_repo(path, *, remote=None, branch="main"):
     _run_git(path, "commit", "-m", "init")
     if remote:
         _run_git(path, "remote", "add", "origin", remote)
+
+
+def _assert_waits_for_policy_update(case, operation):
+    """Hold the writer lock until the box operation actually contends for it."""
+    repo = case.layout.sources_root / skills.POLICY
+    _make_git_repo(repo, remote=skills.SOURCES[skills.POLICY])
+    published = case.layout.box_meta("dev").exists()
+    waiting = threading.Event()
+    flock = fcntl.flock
+
+    def observe_lock(stream, mode):
+        if mode == fcntl.LOCK_SH and Path(stream.name) == case.layout.sources_root / ".update.lock":
+            try:
+                return flock(stream, mode | fcntl.LOCK_NB)
+            except BlockingIOError:
+                waiting.set()
+        return flock(stream, mode)
+
+    with ThreadPoolExecutor(max_workers=1) as pool, mock.patch.object(fcntl, "flock", observe_lock):
+        with skills.source_lock(case.layout.sources_root):
+            (repo / "preferences.md").write_text("updated")
+            future = pool.submit(operation)
+            case.assertTrue(waiting.wait(5))
+            case.assertFalse(future.done())
+            case.assertEqual(case.layout.box_meta("dev").exists(), published)
+            _run_git(repo, "add", ".")
+            _run_git(repo, "commit", "-m", "preferences")
+        future.result(timeout=10)
+    case.assertEqual((case.layout.policy_snapshot_dir / "current/preferences.md").read_text(), "updated")
+    case.assertTrue((case.layout.box_home("dev") / ".codex/AGENTS.md").is_symlink())
 
 
 def _make_fake_guest_profile(path):
@@ -196,6 +229,97 @@ class BoxManagerTest(unittest.TestCase):
             self.layout, name, network=False, paseo=False, github_credentials=False,
             nested_podman=False, gpu=False, podman_bin=self.fake_podman,
         )
+
+    def test_models_config_is_per_box_and_only_replaced_on_explicit_force(self):
+        rel = Path(".config/agent-collaboration/models.toml")
+        source = self.owner_home / rel
+        target = self.layout.box_home("dev") / rel
+        source.parent.mkdir(parents=True)
+        source.write_bytes(b'# local defaults\n[defaults]\nreview = ["example"]\n')
+        source.chmod(0o644)
+        meta = box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
+        self.assertEqual(meta["models_result"], "copied")
+        self.assertEqual(target.read_bytes(), source.read_bytes())
+        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+        self.assertFalse(target.samefile(source))
+
+        target.write_text("# box only")
+        source.write_text("# updated")
+        synced = box.sync_auth(self.layout, "dev", host_home=self.owner_home)
+        self.assertEqual(synced["models_result"], "retained")
+        self.assertEqual(target.read_text(), "# box only")
+        with mock.patch.object(box_lifecycle, "container_state") as state:
+            synced = box.sync_auth(self.layout, "dev", host_home=self.owner_home, force=True)
+            state.assert_not_called()
+        self.assertEqual(synced["models_result"], "copied")
+        self.assertEqual(synced["paseo_refresh_mode"], "skipped")
+        self.assertEqual(target.read_text(), "# updated")
+        source.unlink()
+        synced = box.sync_auth(self.layout, "dev", host_home=self.owner_home, force=True)
+        self.assertEqual(synced["models_result"], "absent")
+        self.assertEqual(target.read_text(), "# updated")
+
+    def test_sync_auth_adds_models_to_an_existing_box_even_with_agent_filter(self):
+        rel = Path(".config/agent-collaboration/models.toml")
+        source = self.owner_home / rel
+        target = self.layout.box_home("dev") / rel
+        meta = box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
+        self.assertEqual(meta["models_result"], "absent")
+        self.assertFalse(target.parent.exists())
+
+        source.parent.mkdir(parents=True)
+        source.write_text("# new")
+        auth = self.layout.box_home("dev") / ".codex/auth.json"
+        auth.touch(mode=0o600)
+        synced = box.sync_auth(self.layout, "dev", agents=("codex",), host_home=self.owner_home)
+        self.assertEqual(synced["agents"], {"codex": "retained"})
+        self.assertEqual(synced["models_result"], "copied")
+        self.assertEqual(target.read_bytes(), source.read_bytes())
+
+    def test_failed_auth_does_not_overwrite_local_models(self):
+        box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
+        rel = Path(".config/agent-collaboration/models.toml")
+        target = self.layout.box_home("dev") / rel
+        source = self.owner_home / rel
+        target.parent.mkdir()
+        target.write_text("# box only")
+        source.parent.mkdir(parents=True)
+        source.write_text("# host")
+        with self.assertRaisesRegex(box.BoxError, "claude auth sync failed"):
+            box.sync_auth(self.layout, "dev", agents=("claude",), force=True, host_home=self.owner_home)
+        self.assertEqual(target.read_text(), "# box only")
+        self.assertEqual(config.load_meta(self.layout, "dev")["models_result"], "absent")
+
+    def test_models_failure_reports_already_copied_auth(self):
+        box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
+        source = self.owner_home / ".config/agent-collaboration/models.toml"
+        source.parent.mkdir(parents=True)
+        source.write_text("# host")
+        (self.layout.box_home("dev") / ".config/agent-collaboration").symlink_to(self.tmp)
+        auth = self.owner_home / ".claude/.credentials.json"
+        auth.parent.mkdir()
+        auth.touch(mode=0o600)
+        auth.write_text('{"synthetic": true}')
+        with self.assertRaisesRegex(box.BoxError, "models.toml sync failed") as caught:
+            box.sync_auth(self.layout, "dev", agents=("claude",), host_home=self.owner_home)
+        self.assertIn("Already copied auth for claude", caught.exception.__notes__[0])
+        self.assertEqual(config.load_meta(self.layout, "dev")["claude_auth_result"], "copied")
+        self.assertFalse((self.tmp / "models.toml").exists())
+
+    def test_sync_auth_rejects_linked_config_before_any_config_write(self):
+        box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
+        config_dir = self.layout.box_home("dev") / ".config"
+        config_dir.rename(config_dir.with_name("original"))
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        config_dir.symlink_to(outside)
+        for rel in ("opencode/opencode.json", "agent-collaboration/models.toml"):
+            source = self.owner_home / ".config" / rel
+            source.parent.mkdir(parents=True)
+            source.write_text('{"key": "example"}' if rel.endswith(".json") else "# host")
+        with self.assertRaises(box.BoxError):
+            box.sync_auth(self.layout, "dev", host_home=self.owner_home, force=True)
+        self.assertEqual(list(outside.iterdir()), [])
 
     def test_dead_pid_and_runroot_migration_discard_only_outer_db(self):
         for name in ("dead", "moved"):
@@ -476,6 +600,17 @@ class BoxManagerTest(unittest.TestCase):
         self.assertEqual(status["selected_box_profile"], str(new))
         self.assertEqual(status["running_box_profile"], str(self.guest_profile))
         self.assertEqual(status["paseo_socket"], str(self.layout.box_run_dir(name) / "paseo.sock"))
+        for profile in (self.guest_profile, new):
+            shutil.copy(profile / "bin/sh", profile / "bin/opencode")
+        with mock.patch.object(box_lifecycle.agent_auth, "initialize_opencode", return_value="absent") as sync:
+            box.sync_auth(self.layout, name, agents=("opencode",), host_home=self.owner_home,
+                          podman_bin=self.fake_podman, refresh_paseo_daemon=False)
+            self.assertEqual(sync.call_args.kwargs["opencode_bin"], self.guest_profile / "bin/opencode")
+        guest_root.unlink()
+        with self.assertRaisesRegex(box.BoxError, "running guest profile"):
+            box.sync_auth(self.layout, name, agents=("opencode",), host_home=self.owner_home,
+                          podman_bin=self.fake_podman, refresh_paseo_daemon=False)
+        guest_root.symlink_to(self.guest_profile)
         failure = self.layout.box_podman_root(name) / "rm-error"
         failure.touch()
         with self.assertRaisesRegex(box.BoxError, "podman rm failed"):
@@ -555,11 +690,22 @@ class BoxManagerTest(unittest.TestCase):
         self.assertEqual(cfg.github_app.permission_issue, "owner/policy")
         self.assertEqual(cfg.paseo.host, "unix:///tmp/host-paseo.sock")
         self.assertIsNone(cfg.paseo.home)
+        self.assertIsNone(cfg.paseo.label_suffix)
 
-        self.layout.host_config.write_text('[paseo]\nhome = "~/.paseo"\n', encoding="utf-8")
+        self.layout.host_config.write_text('[paseo]\nhome = "~/.paseo"\nlabel_suffix = "-lab"\n', encoding="utf-8")
         cfg = config.read_host_config(self.layout.host_config, self.owner_home)
         self.assertIsNone(cfg.paseo.host)
         self.assertEqual(cfg.paseo.home, self.owner_home / ".paseo")
+        self.assertEqual(cfg.paseo.label_suffix, "-lab")
+
+        for value in (42, " -lab", "bad\nname", "😀" * 97):
+            with self.subTest(value=value):
+                self.layout.host_config.write_text(
+                    f'[paseo]\nhost = "localhost:6768"\nlabel_suffix = {json.dumps(value, ensure_ascii=False)}\n',
+                    encoding="utf-8",
+                )
+                with self.assertRaisesRegex(config.BoxError, "label_suffix"):
+                    config.read_host_config(self.layout.host_config, self.owner_home)
 
         for fields in ("", 'host = "unix:///tmp/host-paseo.sock"\nhome = "~/.paseo"\n'):
             with self.subTest(fields=fields):
@@ -576,6 +722,312 @@ class BoxManagerTest(unittest.TestCase):
         self.layout.host_profile.mkdir()
         with self.assertRaisesRegex(box.BoxError, "required tool 'git'"):
             snapshot.sync_agent_policy_snapshot(self.layout)
+
+    def test_start_waits_for_source_update_before_reading_policy(self):
+        box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
+        _assert_waits_for_policy_update(self, lambda: self._minimal_start("dev"))
+
+    def test_create_waits_for_source_update_before_reading_policy(self):
+        _assert_waits_for_policy_update(self, lambda: box.create_box(
+            self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home,
+        ))
+
+    def test_sync_policy_live_and_stopped_boxes(self):
+        bundled = self.guest_profile / "share/lark-cli/skills/lark-doc"
+        bundled.mkdir(parents=True)
+        (bundled / "SKILL.md").touch()
+        for name in ("live", "idle"):
+            box.create_box(self.layout, name, codex_auth_mode="login", host_home=self.owner_home)
+        self._minimal_start("live")
+        calls = self.podman_log.read_text()
+        self.assertIn(f"source={self.layout.policy_snapshot_dir},destination={config.POLICY_MOUNT},readonly=true",
+                      calls)
+        # Simulate switching the profile symlink while the running box stays pinned.
+        self.guest_profile.rename(self.tmp / "old-profile")
+        _make_fake_guest_profile(self.guest_profile)
+        repo = self.layout.sources_root / skills.POLICY
+        _make_git_repo(repo, remote=skills.SOURCES[skills.POLICY])
+        (repo / "preferences.md").write_text("first")
+        skill = repo / "skills/example"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text("example")
+        _run_git(repo, "add", ".")
+        _run_git(repo, "commit", "-m", "add policy")
+
+        with mock.patch.object(snapshot, "sync_agent_policy_snapshot",
+                               wraps=snapshot.sync_agent_policy_snapshot) as build:
+            self.assertEqual(box.sync_policy(self.layout), [
+                {"name": "idle", "status": "synced"}, {"name": "live", "status": "synced"},
+            ])
+            build.assert_called_once()
+        current = self.layout.policy_snapshot_dir / "current"
+        first = current.readlink()
+        self.assertEqual((current / "preferences.md").read_text(), "first")
+        live = self.layout.box_home("live")
+        idle = self.layout.box_home("idle")
+        for home in (live, idle):
+            self.assertTrue((home / ".codex/AGENTS.md").is_symlink())
+            self.assertEqual((home / ".agents/skills/lark-doc").readlink(), bundled)
+            for root in (".agents", ".claude", ".qoder"):
+                self.assertEqual((home / root / "skills/example").readlink(),
+                                 config.POLICY_MOUNT / "current/skills/example")
+        (repo / "preferences.md").write_text("second")
+        shutil.rmtree(skill)
+        _run_git(repo, "commit", "-am", "remove skill")
+        box.sync_policy(self.layout, ["live"])
+        self.assertNotEqual(current.readlink(), first)
+        self.assertEqual((current / "preferences.md").read_text(), "second")
+        self.assertFalse((live / ".agents/skills/example").is_symlink())
+        self.assertTrue((idle / ".agents/skills/example").is_symlink())
+        meta = config.load_meta(self.layout, "live")
+        self.assertEqual(meta["managed_policy_links"], sorted(snapshot.PREFERENCE_LINKS))
+        self.assertEqual(meta["managed_guest_skill_links"][".agents/skills/lark-doc"], str(bundled))
+        with mock.patch.object(box_lifecycle, "atomic_write_json") as write:
+            box.sync_policy(self.layout, ["live"])
+            write.assert_not_called()
+        self.assertEqual(self.podman_log.read_text(), calls)
+
+        # Reserve the bundled name even if its links are missing from HOME.
+        for root in (".agents", ".claude", ".qoder"):
+            (live / root / "skills/lark-doc").unlink()
+        duplicate = repo / "skills/lark-doc"
+        duplicate.mkdir()
+        (duplicate / "SKILL.md").touch()
+        _run_git(repo, "add", ".")
+        _run_git(repo, "commit", "-m", "duplicate skill")
+        self.assertIn("duplicate skill", box.sync_policy(self.layout, ["live"])[0]["error"])
+        self.assertEqual(config.load_meta(self.layout, "live"), meta)
+
+    def test_snapshot_reads_only_committed_files(self):
+        repo = self.layout.sources_root / skills.POLICY
+        _make_git_repo(repo, remote=skills.SOURCES[skills.POLICY])
+        (repo / ".gitignore").write_text("preferences.md\nskills/local/\n*.private\n")
+        skill = repo / "skills/demo"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text("approved")
+        script = skill / "run"
+        script.write_bytes(b"\x00\xff")
+        script.chmod(0o755)
+        (skill / "alias").symlink_to("run")
+        _run_git(repo, "add", ".")
+        _run_git(repo, "commit", "-m", "tracked files")
+        (repo / "preferences.md").touch()
+        (skill / "ignored.private").touch()
+        (repo / "skills/local").mkdir()
+        (repo / "skills/local/SKILL.md").touch()
+        self.assertEqual(snapshot.sync_agent_policy_snapshot(self.layout), (["demo"], False))
+        current = self.layout.policy_snapshot_dir / "current"
+        self.assertFalse((current / "preferences.md").exists())
+        self.assertFalse((current / "skills/local").exists())
+        self.assertFalse((current / "skills/demo/ignored.private").exists())
+        self.assertEqual((current / "skills/demo/alias").read_bytes(), script.read_bytes())
+        self.assertTrue(os.access(current / "skills/demo/run", os.X_OK))
+
+    def test_policy_does_not_adopt_matching_local_links(self):
+        home = self.tmp / "home"
+        for rel, target in ((".codex/AGENTS.md", "preferences.md"),
+                            (".agents/skills/demo", "skills/demo")):
+            local = home / rel
+            local.parent.mkdir(parents=True, exist_ok=True)
+            local.symlink_to(config.POLICY_MOUNT / "current" / target)
+            with self.assertRaisesRegex(box.BoxError, "unregistered policy"):
+                snapshot.sync_box_policy_links(home, [], ["demo"], True)
+            self.assertFalse((home / ".claude/CLAUDE.md").is_symlink())
+            snapshot.sync_box_policy_links(home, [], [], False)
+            self.assertTrue(local.is_symlink())
+            local.unlink()
+
+    def test_policy_link_replaced_during_removal_preserves_both_saves(self):
+        rename = os.rename
+        for save_again in (False, True):
+            home = self.tmp / str(save_again) / "home"
+            home.mkdir(parents=True)
+            managed, _ = snapshot.sync_box_policy_links(home, [], [], True)
+            local = home / managed[0]
+
+            def race(src, dst, **kwargs):
+                local.unlink()
+                local.write_text("replacement")
+                rename(src, dst, **kwargs)
+                if save_again:
+                    local.write_text("later save")
+
+            with mock.patch.object(os, "rename", side_effect=race), self.assertRaises(box.BoxError) as error:
+                snapshot.sync_box_policy_links(home, managed, [], False)
+            self.assertIn(managed[0], str(error.exception))
+            held = list(home.parent.glob(".policy-link-*"))
+            if save_again:
+                self.assertEqual(local.read_text(), "later save")
+                self.assertEqual(len(held), 1)
+                self.assertEqual(held[0].read_text(), "replacement")
+                self.assertIn(held[0].name, str(error.exception))
+            else:
+                self.assertEqual(local.read_text(), "replacement")
+                self.assertEqual(held, [])
+
+    def test_cleanup_error_identifies_relative_path(self):
+        home = self.tmp / "home"
+        managed, _ = snapshot.sync_box_policy_links(home, [], ["demo"], False)
+        with mock.patch.object(os, "readlink", side_effect=OSError(22, "Invalid argument")), \
+                self.assertRaisesRegex(box.BoxError, ".agents/skills/demo: .*Invalid argument"):
+            snapshot.sync_box_policy_links(home, managed, [], False)
+        self.assertTrue((home / managed[0]).is_symlink())
+
+    def test_policy_rollback_reports_all_uncleared_links(self):
+        home = self.tmp / "home"
+        save = mock.Mock(side_effect=OSError("disk full"))
+        with mock.patch.object(os, "rename", side_effect=PermissionError("denied")), \
+                self.assertRaisesRegex(box.BoxError, "disk full.*rollback incomplete") as error:
+            snapshot.sync_box_policy_links(home, [], ["demo"], False, save=save)
+        for root in (".agents", ".claude", ".qoder"):
+            rel = f"{root}/skills/demo"
+            self.assertEqual(str(error.exception).count(rel), 1)
+            self.assertTrue((home / rel).is_symlink())
+        self.assertNotIn(str(config.POLICY_MOUNT), str(error.exception))
+
+    def test_rollback_reports_link_when_parent_is_replaced(self):
+        home = self.tmp / "home"
+        parent = home / ".claude/skills"
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        local = outside / "demo"
+        local.symlink_to(config.POLICY_MOUNT / "current/skills/demo")
+
+        def save(*_):
+            parent.rename(home / ".claude/saved")
+            parent.symlink_to(outside)
+            raise OSError("disk full")
+
+        with self.assertRaisesRegex(box.BoxError, "disk full.*rollback incomplete") as error:
+            snapshot.sync_box_policy_links(home, [], ["demo"], False, save=save)
+        self.assertEqual(str(error.exception).count(".claude/skills/demo"), 1)
+        self.assertTrue(local.is_symlink())
+
+    def test_sync_policy_failed_save_rolls_back_new_links(self):
+        box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
+        repo = self.layout.sources_root / skills.POLICY
+        _make_git_repo(repo, remote=skills.SOURCES[skills.POLICY])
+        (repo / "preferences.md").touch()
+        _run_git(repo, "add", ".")
+        _run_git(repo, "commit", "-m", "preferences")
+        home = self.layout.box_home("dev")
+        with mock.patch.object(box_lifecycle, "atomic_write_json", side_effect=OSError("disk full")):
+            self.assertIn("disk full", box.sync_policy(self.layout)[0]["error"])
+        (repo / "preferences.md").unlink()
+        _run_git(repo, "commit", "-am", "remove preferences")
+        self.assertEqual(box.sync_policy(self.layout)[0]["status"], "synced")
+        for rel in snapshot.PREFERENCE_LINKS:
+            self.assertFalse((home / rel).is_symlink())
+
+    def test_sync_policy_preserves_snapshot_without_a_safe_source(self):
+        box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
+        repo = self.layout.sources_root / skills.POLICY
+        _make_git_repo(repo, remote=skills.SOURCES[skills.POLICY])
+        pref = repo / "preferences.md"
+        pref.write_text("approved")
+        _run_git(repo, "add", ".")
+        _run_git(repo, "commit", "-m", "preferences")
+        box.sync_policy(self.layout)
+        current = self.layout.policy_snapshot_dir / "current"
+        first = current.readlink()
+        pref.unlink()
+        pref.symlink_to(self.tmp / "outside")
+        _run_git(repo, "commit", "-am", "symlink")
+        with self.assertRaisesRegex(box.BoxError, "symlink"):
+            box.sync_policy(self.layout)
+        repo.rename(self.tmp / "removed")
+        with self.assertRaisesRegex(box.BoxError, "no accepted"):
+            box.sync_policy(self.layout)
+        self.assertEqual(current.readlink(), first)
+        self.assertTrue((self.layout.box_home("dev") / ".codex/AGENTS.md").is_symlink())
+
+    def test_sync_policy_cli_partial_failure_and_retry(self):
+        for name in ("busy", "conflict", "ok"):
+            box.create_box(self.layout, name, codex_auth_mode="login", host_home=self.owner_home)
+        repo = self.layout.sources_root / skills.POLICY
+        _make_git_repo(repo, remote=skills.SOURCES[skills.POLICY])
+        pref = repo / "preferences.md"
+        pref.write_text("approved")
+        _run_git(repo, "add", ".")
+        _run_git(repo, "commit", "-m", "preferences")
+        local = self.layout.box_home("conflict") / ".codex/AGENTS.md"
+        local.write_text("keep")
+
+        def sync(*names):
+            cli = Path(__file__).resolve().parents[4] / "bin/pylon"
+            return subprocess.run(
+                [sys.executable, cli, "box", "sync-policy", *names], capture_output=True, text=True,
+                env={**os.environ, "HOME": str(self.tmp / "host"),
+                     "XDG_STATE_HOME": str(self.layout.state_root.parent),
+                     "PYLON_RUNTIME_DIR": str(self.tmp / "run")},
+            )
+
+        (self.tmp / "host/.local").mkdir(parents=True)
+        (self.tmp / "host/.local/share").symlink_to(self.tmp / "share")
+        with config.box_lock(self.layout, "busy"):
+            result = sync()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("busy with another operation", result.stderr)
+        self.assertIn("conflict: policy link sync failed", result.stderr)
+        self.assertIn("ok: policy links synced", result.stdout)
+        self.assertEqual(local.read_text(), "keep")
+        self.assertFalse((self.layout.box_home("conflict") / ".claude/CLAUDE.md").is_symlink())
+        local.unlink()
+        local.symlink_to("private-target")
+        result = sync("conflict")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("symlink points elsewhere", result.stderr)
+        self.assertNotIn("private-target", result.stderr)
+        local.unlink()
+        result = sync("busy", "conflict")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(local.is_symlink())
+        self.assertNotIn("ok:", result.stdout)
+        self.assertEqual(sync("../bad").returncode, 1)
+        self.assertEqual(sync("missing").returncode, 1)
+        current = self.layout.policy_snapshot_dir / "current"
+        pref.write_text("dirty")
+        self.assertEqual(sync().returncode, 1)
+        self.assertEqual((current / "preferences.md").read_text(), "approved")
+
+    def test_skills_update_syncs_boxes_after_source_approval(self):
+        cli = runpy.run_path(str(Path(__file__).resolve().parents[4] / "bin/pylon"))
+        home = self.owner_home
+        repo = self.layout.sources_root / skills.POLICY
+        _make_git_repo(repo, remote=skills.SOURCES[skills.POLICY])
+        (repo / "preferences.md").write_text("approved")
+        _run_git(repo, "add", ".")
+        _run_git(repo, "commit", "-m", "preferences")
+        self.enterContext(mock.patch.dict(os.environ, {
+            "XDG_STATE_HOME": str(self.layout.state_root.parent),
+            "PYLON_RUNTIME_DIR": str(self.tmp / "run"),
+        }))
+        self.enterContext(mock.patch.multiple(
+            skills, CHECKOUTS=self.layout.sources_root, TOOL_DIRS=[home / ".agents/skills"],
+            GLOBAL_FILES=[home / ".codex/AGENTS.md"], HOOK_DIR=home / ".agents/skills",
+            CLAUDE_SETTINGS=home / ".claude/settings.json", BACKUPS=self.tmp / "backups",
+        ))
+        self.enterContext(mock.patch("sys.stdout"))
+        self.enterContext(mock.patch("sys.stderr"))
+        self.enterContext(mock.patch.object(skills, "update_sources"))
+        self.enterContext(mock.patch.object(sys, "argv", ["pylon", "skills", "update"]))
+        self.assertEqual(cli["main"](), 0)
+        self.assertFalse((self.tmp / "run").exists())
+        box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=home)
+        link = self.layout.box_home("dev") / ".codex/AGENTS.md"
+        link.unlink()
+        link.write_text("local")
+        self.assertEqual(cli["main"](), 1)
+        self.assertEqual(link.read_text(), "local")
+        link.unlink()
+        self.assertEqual(cli["main"](), 0)
+        self.assertTrue(link.is_symlink())
+        self.assertEqual((home / ".codex/AGENTS.md").read_text(), "approved")
+        link.unlink()
+        (home / ".agents/skills").rmdir()
+        (home / ".agents/skills").touch()
+        self.assertEqual(cli["main"](), 1)
+        self.assertTrue(link.is_symlink())
 
     def test_policy_snapshot_and_box_links(self):
         policy_repo = self.layout.sources_root / "agent-policy"
@@ -686,7 +1138,7 @@ class BoxManagerTest(unittest.TestCase):
             skill.mkdir(parents=True)
             (skill / "SKILL.md").touch()
         (self.guest_profile / skills / "incomplete").mkdir()
-        meta = box.create_box(self.layout, "dev", box_profile=profile, codex_auth_mode="login")
+        meta = box.create_box(self.layout, "dev", box_profile=profile, codex_auth_mode="login", host_home=self.owner_home)
         self.assertEqual(meta["managed_policy_links"], [])
         self.assertEqual(len(meta["managed_guest_skill_links"]), 15)
         home = self.layout.box_home("dev")
@@ -731,7 +1183,7 @@ class BoxManagerTest(unittest.TestCase):
             self.assertEqual(list((home / root / "skills").iterdir()), [])
 
     def test_no_links_to_sync_skips_unrelated_directories(self):
-        box.create_box(self.layout, "dev", codex_auth_mode="login")
+        box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
         home = self.layout.box_home("dev")
         outside = self.tmp / "outside"
         (home / ".gemini").rename(outside)
@@ -854,6 +1306,7 @@ class BoxManagerTest(unittest.TestCase):
             "system-dev",
             repos=["~/src/pylon"],
             codex_auth_mode="login",
+            host_home=self.owner_home,
         )
         self.assertEqual(meta["name"], "system-dev")
         self.assertEqual(meta["codex_auth"], "login")
@@ -1140,7 +1593,7 @@ class BoxManagerTest(unittest.TestCase):
         self.assertFalse(updated["daemon"]["relay"]["enabled"])
 
     def test_nested_podman_paseo_and_gpu_start(self):
-        box.create_box(self.layout, "full-box", codex_auth_mode="login")
+        box.create_box(self.layout, "full-box", codex_auth_mode="login", host_home=self.owner_home)
         fake_gpu_dev = Path("/dev/dri/renderD128")
         fake_pci_dir = Path("/sys/devices/pci0000:00/0000:63:00.0")
 
@@ -1219,6 +1672,7 @@ class BoxManagerTest(unittest.TestCase):
             )
         self.assertEqual(res, "added")
         self.assertIn("add", mrun.call_args_list[1].args[0])
+        self.assertIn("--label", mrun.call_args_list[1].args[0])
 
         # Case 2: existing with matching targetDescription -> unchanged
         existing = [{
@@ -1257,6 +1711,39 @@ class BoxManagerTest(unittest.TestCase):
         self.assertEqual(res, "updated")
         self.assertIn("update", mrun.call_args_list[1].args[0])
 
+    def test_paseo_label_suffix_keeps_box_identity_and_live_connection(self):
+        sock = self.layout.box_run_dir("dev") / "paseo.sock"
+        target = f"unix://{sock}"
+        existing = {
+            "registrationId": "hst_1", "metadata": {"sourceKey": "dev"},
+            "targetDescription": target, "label": "dev-old",
+        }
+
+        def register(suffix, rows):
+            cfg = config.HostPaseo(host="localhost:6768", label_suffix=suffix)
+            with mock.patch.object(paseo.subprocess, "run", return_value=subprocess.CompletedProcess(
+                [], 0, json.dumps(rows), "",
+            )) as run:
+                result = paseo.register_paseo_host(self.layout, "dev", cfg, sock, paseo_bin="paseo")
+            return result, [call.args[0][2:] for call in run.call_args_list[1:]]
+
+        base = ["--json", "--host", "localhost:6768"]
+        self.assertEqual(register("-lab", []), ("added", [
+            ["add", target, "--label", "dev-lab", "--meta", "sourceKey=dev", *base],
+        ]))
+        self.assertEqual(register("-lab", [existing]), ("updated", [
+            ["update", "hst_1", "--label", "dev-lab", *base],
+        ]))
+        self.assertEqual(register("-old", [existing]), ("unchanged", []))
+        self.assertEqual(register(None, [existing]), ("unchanged", []))
+        self.assertEqual(register("", [existing]), ("updated", [
+            ["update", "hst_1", "--label", "dev", *base],
+        ]))
+        stale = dict(existing, targetDescription="unix:///old.sock")
+        self.assertEqual(register("-lab", [stale]), ("updated", [
+            ["update", "hst_1", "--connection", target, "--meta", "sourceKey=dev", "--label", "dev-lab", *base],
+        ]))
+
     def test_publish_true_lifecycle_isolation_rollback_and_stale_recovery(self):
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
@@ -1277,8 +1764,8 @@ class BoxManagerTest(unittest.TestCase):
 
         stale_proc = None
         try:
-            box.create_box(self.layout, "box-one", codex_auth_mode="login")
-            box.create_box(self.layout, "box-two", codex_auth_mode="login")
+            box.create_box(self.layout, "box-one", codex_auth_mode="login", host_home=self.owner_home)
+            box.create_box(self.layout, "box-two", codex_auth_mode="login", host_home=self.owner_home)
 
             # Per-box Podman roots live under podman/boxes/<name>, isolated from legacy podman/<dir>.
             self.assertEqual(

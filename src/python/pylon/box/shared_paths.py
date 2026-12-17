@@ -29,7 +29,7 @@ class ResolvedSharedPath:
 
 def load_box_policy(layout, name, *, sources=None, host_profile=None):
     """Read only immutable objects from verified revisions; return both for startup."""
-    with skills.sources_lock(layout.sources_root):
+    with skills.source_lock(layout.sources_root, shared=True):
         git, revisions = snapshot.accepted_revisions(layout, host_profile=host_profile, sources=sources)
         try:
             policies = box_policy.combine(

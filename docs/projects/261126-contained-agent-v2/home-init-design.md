@@ -47,7 +47,7 @@
 
 全局偏好和 skills 统称 **agent 策略（agent policy）**，包含 skill 所需的脚本、hook
 定义和资源。`pylon skills update` 在宿主做[生效前检查](box-design.md#生效前检查)，
-通过后更新受管来源。创建或启动盒子时，[snapshot.py](../../../src/python/pylon/box/snapshot.py)
+通过后更新受管来源。分发更新和创建、启动或恢复盒子时，[snapshot.py](../../../src/python/pylon/box/snapshot.py)
 从已接受的干净 `main` 检出准备[agent 策略快照](../../glossary.md)，包含共用的偏好和
 全部全局 skills，不含来源 Git 历史、盒子策略或登录凭据。各盒的资源权限由盒子策略另定。
 
@@ -57,10 +57,10 @@
 `.config/opencode/AGENTS.md`、`.gemini/AGENTS.md` 和 `.qoder/AGENTS.md` 指向 `current/preferences.md`，
 全局 skill 则[逐个链接](#盒内添加-skill-与临时软件)。
 
-创建或启动时只维护本盒的入口链接，清理仍指向原目标的过期受管链接，遇到本地文件冲突
-则报错。`pylon skills update` 本身不刷新盒内链接。已挂载同一目录的其他盒子能看到
-`current` 切换，但新增入口和进程已加载的内容不会随之自动更新。定时同步和运行中刷新
-见 [TODO](TODO.md)。
+创建或启动时只维护本盒的入口链接。`pylon skills update` 会同步所有盒子，
+清理仍指向原目标的过期受管链接，遇到本地文件冲突则逐盒报错。
+已挂载同一目录的盒子都能看到 `current` 切换，进程已加载的内容仍由工具决定何时重读。
+按盒重试与旧版挂载限制见 [boxes](../../boxes.md#用法与接入)。
 
 以下仅说明临时原型的手选输入与布局。
 `STATE/agent-policy` 只包含显式选定的偏好和 skills，整体只读挂到

@@ -1,23 +1,31 @@
-"""Initialize and synchronize Claude Code, OpenCode, Antigravity and Codex credentials for boxes.
+"""Initialize and synchronize agent credentials and model routing for boxes.
 
 Box HOME is persistent across rebuilds.  Ordinary box start never overwrites
 in-box credentials; updates happen only at box creation or via explicit sync.
 """
 
+from contextlib import ExitStack, contextmanager, suppress
+from functools import partial
 import json
 import os
 from pathlib import Path
 import pwd
 import secrets
+import shutil
 import stat
+import subprocess
+import tempfile
 
 from pylon.box import codex_auth, secret_service
+from pylon.box.config import resolve_tool
 
 MODES = ("login", "copy-host")
 AGENTS = ("codex", "claude", "opencode", "antigravity")
 MAX_FILE_SIZE = 1024 * 1024
 CLAUDE_SETTINGS_KEYS = ("env", "model", "skipDangerousModePermissionPrompt")
 CLAUDE_AUTH_ENV_KEYS = ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY")
+OPENCODE_DATA = Path(".local/share/opencode")
+OPENCODE_SIDECARS = ("opencode.db-wal", "opencode.db-shm", "opencode.db-journal")
 ANTIGRAVITY_REL_DIR = Path(".gemini/antigravity-cli")
 ANTIGRAVITY_TOKEN_NAME = "antigravity-oauth-token"
 ANTIGRAVITY_UNIFIED_TOKEN_NAME = "antigravity-oauth-token-unified"
@@ -31,14 +39,14 @@ def _default_host_home():
     return Path(pwd.getpwuid(os.getuid()).pw_dir)
 
 
-def _read_json_file(path, *, allow_symlink=False, require_private=False, label="file"):
+def _read_file(path, *, allow_symlink=False, require_private=False, label="file", dir_fd=None):
     flags = os.O_RDONLY | os.O_NONBLOCK
     if not allow_symlink:
         flags |= os.O_NOFOLLOW
     try:
-        fd = os.open(path, flags)
+        fd = os.open(path, flags, dir_fd=dir_fd)
     except FileNotFoundError:
-        return None, None
+        return None
     with os.fdopen(fd, "rb") as stream:
         before = os.fstat(stream.fileno())
         if not stat.S_ISREG(before.st_mode) or before.st_uid != os.getuid():
@@ -50,36 +58,80 @@ def _read_json_file(path, *, allow_symlink=False, require_private=False, label="
     if (len(raw) > MAX_FILE_SIZE or before.st_size != len(raw)
             or (before.st_mtime_ns, before.st_ctime_ns) != (after.st_mtime_ns, after.st_ctime_ns)):
         raise ValueError(f"{label} is too large or changed while reading")
-    try:
-        data = json.loads(raw.decode("utf-8"))
-    except (UnicodeError, ValueError):
-        raise ValueError(f"invalid JSON in {label}") from None
-    if not isinstance(data, dict):
-        raise ValueError(f"{label} must contain a JSON object")
-    return raw, data
+    return raw
 
 
-def _atomic_write_private(path, content, *, replace=False):
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    os.chmod(path.parent, 0o700)
+def _read_json_file(path, *, label="file", **kwargs):
+    raw = _read_file(path, label=label, **kwargs)
+    if raw is None:
+        return None, None
+    return raw, _parse_json_bytes(raw, label=label)
+
+
+def _atomic_write_private(path, content, *, replace=False, dir_fd=None):
+    if dir_fd is None:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(path.parent, 0o700)
     tmp_name = f".{path.name}.tmp-{secrets.token_hex(8)}"
     tmp_path = path.parent / tmp_name
-    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=dir_fd)
     try:
         with os.fdopen(fd, "wb") as stream:
             stream.write(content)
             stream.flush()
             os.fsync(stream.fileno())
         if replace:
-            os.replace(tmp_path, path)
+            os.replace(tmp_path, path, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
             return True
         try:
-            os.link(tmp_path, path)
+            os.link(tmp_path, path, src_dir_fd=dir_fd, dst_dir_fd=dir_fd, follow_symlinks=False)
             return True
         except FileExistsError:
             return False
     finally:
-        tmp_path.unlink(missing_ok=True)
+        try:
+            os.unlink(tmp_path, dir_fd=dir_fd)
+        except FileNotFoundError:
+            pass
+
+
+@contextmanager
+def _config_directory(home, app):
+    """Pin each component under the untrusted box HOME, including the shared .config."""
+    with (
+        codex_auth.directory(home) as root,
+        codex_auth.directory(".config", parent=root, create=True) as config,
+        codex_auth.directory(app, parent=config, create=True) as target,
+    ):
+        yield target
+
+
+def _has_config(directory, name, *, accept_link=False, owner="box"):
+    try:
+        info = os.lstat(name, dir_fd=directory)
+    except FileNotFoundError:
+        return False
+    if accept_link and stat.S_ISLNK(info.st_mode):
+        return True
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError(f"{owner} {name} must be a regular file")
+    return True
+
+
+def sync_models(home, *, host_home, force=False):
+    """Copy the optional agent-collaboration config independently of harness auth."""
+    source = Path(host_home) / ".config/agent-collaboration/models.toml"
+    if not source.is_absolute():
+        raise ValueError("host home must be an absolute directory")
+    raw = _read_file(source, label="host agent-collaboration models.toml")
+    if raw is None:
+        return "absent"
+
+    with _config_directory(home, "agent-collaboration") as target:
+        if _has_config(target, source.name) and not force:
+            return "retained"
+        copied = _atomic_write_private(Path(source.name), raw, replace=force, dir_fd=target)
+        return "copied" if copied else "retained"
 
 
 def _ensure_claude_onboarding(home):
@@ -174,52 +226,286 @@ def initialize_claude(home, mode, *, host_home=None, force=False, allow_missing=
     return "copied"
 
 
-def _opencode_box_has_auth(home):
-    return (
-        (home / ".local/share/opencode/auth.json").is_file()
-        or (home / ".config/opencode/opencode.json").is_file()
-    )
+@contextmanager
+def _opencode_data(home, *, create=False):
+    with ExitStack() as stack:
+        try:
+            directory = stack.enter_context(codex_auth.directory(home))
+            for part in OPENCODE_DATA.parts:
+                directory = stack.enter_context(codex_auth.directory(part, parent=directory, create=create))
+        except FileNotFoundError:
+            if create:
+                raise
+            directory = None
+        yield directory
 
 
-def initialize_opencode(home, mode, *, host_home=None, force=False, allow_missing=False):
-    """Initialize or sync OpenCode OAuth auth.json and provider opencode.json."""
+def _check_opencode_file(info, name):
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
+        raise ValueError(f"OpenCode {name} must be a regular file owned by this user with a single link")
+
+
+@contextmanager
+def _opencode_file(data, name, *, host=False):
+    flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
+    if host:
+        flags |= os.O_NOATIME
+    fd = os.open(name, flags, dir_fd=data)
+    try:
+        info = os.fstat(fd)
+        _check_opencode_file(info, name)
+        if host and name == "opencode.db" and stat.S_IMODE(info.st_mode) != 0o600:
+            raise ValueError("host OpenCode opencode.db must be private (mode 0600)")
+        yield fd
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def _opencode_snapshot(source):
+    # Even read-only SQLite connections can write shared memory. Copy the
+    # database and journals together and let SQLite rebuild its own WAL index.
+    def version(info):
+        return info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns, info.st_mtime_ns
+
+    with tempfile.TemporaryDirectory(prefix="pylon-opencode-") as tmp, codex_auth.directory(tmp) as data:
+        with ExitStack() as stack:
+            files = {"opencode.db": stack.enter_context(_opencode_file(source, "opencode.db", host=True))}
+            for name in OPENCODE_SIDECARS:
+                with suppress(FileNotFoundError):
+                    files[name] = stack.enter_context(_opencode_file(source, name, host=True))
+            before = {name: version(os.fstat(fd)) for name, fd in files.items()}
+            for name, fd in files.items():
+                if name == "opencode.db-shm":
+                    continue
+                dest = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=data)
+                with os.fdopen(dest, "wb") as output, os.fdopen(fd, "rb", closefd=False) as stream:
+                    shutil.copyfileobj(stream, output)
+            # Reject checkpoints, journal rotation or writes during the copy.
+            after = {}
+            for name in ("opencode.db", *OPENCODE_SIDECARS):
+                with suppress(FileNotFoundError):
+                    after[name] = version(os.lstat(name, dir_fd=source))
+            if before != after:
+                raise ValueError("host OpenCode database changed while copying")
+        yield data
+
+
+@contextmanager
+def _opencode_cli(home, data, opencode_bin, host_profile, *, host=False):
+    if opencode_bin is None:
+        raise ValueError("OpenCode opencode.db credentials require the opencode executable")
+    opencode_bin = Path(opencode_bin)
+    env = {
+        "HOME": str(home),
+        "XDG_DATA_HOME": str(home / ".local/share"),
+        "XDG_CONFIG_HOME": str(home / ".config"),
+        "XDG_CACHE_HOME": str(home / ".cache"),
+        "XDG_STATE_HOME": str(home / ".local/state"),
+        "PATH": str(opencode_bin.parent),
+    }
+    # Pin box files across logout and import. Host export sees only a snapshot.
+    args = [
+        resolve_tool("bwrap", host_profile, allow_path=True),
+        "--unshare-all", "--die-with-parent", "--chdir", "/",
+        "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
+        "--ro-bind", "/gnu/store", "/gnu/store",
+    ]
+    if not opencode_bin.is_relative_to("/gnu/store"):
+        args.extend(["--ro-bind", opencode_bin, opencode_bin])
+    target = home / OPENCODE_DATA
+    with ExitStack() as stack:
+        if host:
+            data = stack.enter_context(_opencode_snapshot(data))
+        args.extend(["--bind-fd", str(data), target])
+        fds = [data]
+        if not host:
+            for name in OPENCODE_SIDECARS:
+                with suppress(FileNotFoundError):
+                    _check_opencode_file(os.lstat(name, dir_fd=data), name)
+            for name in ("opencode.db", "auth.json"):
+                with suppress(FileNotFoundError):
+                    fd = stack.enter_context(_opencode_file(data, name))
+                    fds.append(fd)
+                    args.extend(["--bind-fd", str(fd), target / name])
+        args.extend(["--", opencode_bin, "auth"])
+        yield partial(_opencode_auth, args, env, fds)
+
+
+def _opencode_auth(args, env, fds, action, *ids, records=None):
+    # Never propagate command output or a subprocess exception containing argv.
+    try:
+        result = subprocess.run(
+            [*args, action, "--standalone", *ids], env=env, pass_fds=fds, umask=0o077, timeout=30,
+            stdin=subprocess.DEVNULL if records is None else None,
+            input=json.dumps(records).encode() if records is not None else None,
+            stdout=subprocess.PIPE if action == "export" else subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raise ValueError(f"OpenCode auth {action} failed") from None
+    if result.returncode:
+        raise ValueError(f"OpenCode auth {action} failed")
+    if action == "export":
+        return _parse_opencode_export(result.stdout)
+
+
+def _parse_opencode_export(raw):
+    try:
+        entries = json.loads(raw)
+    except (ValueError, RecursionError):
+        raise ValueError("invalid OpenCode auth export JSON") from None
+    if not isinstance(entries, list) or not all(
+        isinstance(entry, dict) and all(
+            isinstance(entry.get(key), str) and entry[key].strip()
+            and not entry[key].startswith("-") and "\0" not in entry[key]
+            for key in ("id", "integrationID")
+        ) for entry in entries
+    ):
+        raise ValueError("invalid OpenCode auth export credentials")
+    # Import can deactivate later credentials for an integration.
+    return sorted(entries, key=lambda entry: not entry.get("active"))
+
+
+def _opencode_payload(entry):
+    # Includes both IDs. Only activation can drift as siblings are removed.
+    payload = {k: v for k, v in entry.items() if k != "active"}
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"))
+
+
+def _opencode_state(entries):
+    return sorted((_opencode_payload(e), bool(e.get("active"))) for e in entries)
+
+
+def _replace_opencode(run, previous, credentials):
+    # OpenCode skips duplicate IDs and keeps an existing integration's active
+    # credential even when a replacement has a different ID.
+    removed = []
+    import_attempted = False
+    try:
+        # Logging out an active credential promotes a remaining sibling.
+        for entry in sorted(previous, key=lambda e: bool(e.get("active"))):
+            run("logout", entry["integrationID"], entry["id"])
+            removed.append(entry)
+        import_attempted = True
+        run("import", records=credentials)
+    except (OSError, ValueError):
+        failed = False
+        try:
+            if import_attempted:
+                # Even a first import into an empty box can fail partway.
+                attempted = {_opencode_payload(entry) for entry in credentials}
+                occupied = set()
+                for entry in run("export"):
+                    if _opencode_payload(entry) not in attempted:
+                        occupied.add(entry["id"])
+                        continue
+                    try:
+                        run("logout", entry["integrationID"], entry["id"])
+                    except (OSError, ValueError):
+                        failed = True
+                        occupied.add(entry["id"])
+                removed = [entry for entry in removed if entry["id"] not in occupied]
+            if removed:
+                run("import", records=sorted(removed, key=lambda e: not e.get("active")))
+        except (OSError, ValueError):
+            failed = True
+        try:
+            if _opencode_state(run("export")) != _opencode_state(previous):
+                failed = True
+        except (OSError, ValueError):
+            failed = True
+        if failed:
+            raise ValueError("OpenCode replacement failed and recovery failed") from None
+        raise
+
+
+def _host_opencode(home, opencode_bin, host_profile):
+    with _opencode_data(home) as source:
+        if source is None:
+            return [], None
+        if _has_config(source, "opencode.db", owner="host"):
+            with _opencode_cli(home, source, opencode_bin, host_profile, host=True) as run:
+                return run("export"), None
+        raw, legacy = _read_json_file(
+            "auth.json", dir_fd=source, require_private=True, label="host OpenCode auth.json",
+        )
+        return [], raw if legacy else None
+
+
+def initialize_opencode(
+    home, mode, *, host_home=None, force=False, allow_missing=False, opencode_bin=None, host_profile=None,
+):
+    """Initialize or sync OpenCode credentials and provider configuration."""
     if mode not in MODES:
         raise ValueError("opencode.auth must be login or copy-host")
     home = Path(home)
-    (home / ".local/share/opencode").mkdir(mode=0o700, parents=True, exist_ok=True)
-    (home / ".config/opencode").mkdir(mode=0o700, parents=True, exist_ok=True)
-    if mode == "login":
-        return "login"
-    if not force and _opencode_box_has_auth(home):
-        return "retained"
+    with _config_directory(home, "opencode") as config, _opencode_data(home, create=True) as data:
+        if mode == "login":
+            return "login"
+        # Retain a locally linked config, or replace the link itself on force.
+        has_config = _has_config(config, "opencode.json", accept_link=True)
+        has_auth = _has_config(data, "auth.json")
+        has_db = _has_config(data, "opencode.db")
+        if not force:
+            if has_config or has_auth:
+                return "retained"
+            if has_db:
+                with _opencode_cli(home, data, opencode_bin, host_profile) as run:
+                    if run("export"):
+                        return "retained"
 
-    src_home = Path(host_home) if host_home is not None else _default_host_home()
-    if not src_home.is_absolute():
-        raise ValueError("host home must be an absolute directory")
+        src_home = Path(host_home) if host_home is not None else _default_host_home()
+        if not src_home.is_absolute():
+            raise ValueError("host home must be an absolute directory")
+        credentials, auth_raw = _host_opencode(src_home, opencode_bin, host_profile)
+        cfg_raw, cfg_data = _read_json_file(
+            src_home / ".config/opencode/opencode.json", allow_symlink=True, label="host OpenCode opencode.json",
+        )
+        config_only = not credentials and not auth_raw
+        if config_only and cfg_data is None:
+            if allow_missing:
+                return "absent"
+            raise ValueError("host OpenCode has no credentials or opencode.json to copy")
 
-    auth_raw, auth_data = _read_json_file(
-        src_home / ".local/share/opencode/auth.json",
-        allow_symlink=False,
-        require_private=True,
-        label="host OpenCode auth.json",
-    )
-    cfg_raw, cfg_data = _read_json_file(
-        src_home / ".config/opencode/opencode.json",
-        allow_symlink=True,
-        require_private=False,
-        label="host OpenCode opencode.json",
-    )
-
-    if not auth_data and not cfg_data:
-        if allow_missing:
-            return "absent"
-        raise ValueError("host OpenCode has no auth.json or opencode.json to copy")
-
-    if auth_data:
-        _atomic_write_private(home / ".local/share/opencode/auth.json", auth_raw, replace=force)
-    if cfg_data:
-        _atomic_write_private(home / ".config/opencode/opencode.json", cfg_raw, replace=force)
-    return "copied"
+        if credentials:
+            with _opencode_cli(home, data, opencode_bin, host_profile) as run:
+                # A login may have arrived while we exported the host snapshot.
+                previous = run("export")
+                if previous and not force:
+                    return "retained"
+                os.fchmod(data, 0o700)
+                with _opencode_file(data, "opencode.db") as db:
+                    os.fchmod(db, 0o600)
+                _replace_opencode(run, previous, credentials)
+            # Reopen the published file in case a concurrent login replaced
+            # the pinned database. Report conflicts without rolling them back.
+            with _opencode_cli(home, data, opencode_bin, host_profile) as run:
+                if _opencode_state(run("export")) != _opencode_state(credentials):
+                    raise ValueError("OpenCode credentials changed during sync")
+            with _opencode_file(data, "opencode.db") as db:
+                os.fchmod(db, 0o600)
+                if force and has_auth:
+                    os.unlink("auth.json", dir_fd=data)
+        elif auth_raw:
+            if has_db or _has_config(data, "opencode.db"):
+                raise ValueError("existing box opencode.db will not migrate auth.json; log in inside the box")
+            os.fchmod(data, 0o700)
+            if not _atomic_write_private(Path("auth.json"), auth_raw, replace=force, dir_fd=data):
+                return "retained"
+        elif not force:
+            if _has_config(data, "auth.json"):
+                return "retained"
+            if _has_config(data, "opencode.db"):
+                with _opencode_cli(home, data, opencode_bin, host_profile) as run:
+                    if run("export"):
+                        return "retained"
+        if cfg_data is not None:
+            os.fchmod(config, 0o700)
+            copied = _atomic_write_private(Path("opencode.json"), cfg_raw, replace=force, dir_fd=config)
+            if not copied and config_only:
+                return "retained"
+        return "copied"
 
 
 def _parse_json_bytes(raw, *, label="secret"):

@@ -25,6 +25,7 @@ from pylon.box.lifecycle import (
     start_box,
     stop_box,
     sync_auth,
+    sync_policy,
     unpublish_box_port,
 )
 from pylon.box.trash import delete_box, inspect_box_for_delete, list_trashed_boxes, restore_box
@@ -56,5 +57,6 @@ __all__ = [
     "start_box",
     "stop_box",
     "sync_auth",
+    "sync_policy",
     "unpublish_box_port",
 ]

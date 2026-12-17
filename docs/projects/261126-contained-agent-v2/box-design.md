@@ -325,9 +325,9 @@ agent-policy 的新提交要过两道检查才在主机上生效。做在 `bin/p
 删除临时克隆并拒绝。检查与应用使用同一固定提交，
 失败不改已安装文件、链接或 hook，用法与人工恢复边界见 [skills](../../skills.md#来源批准与恢复)。
 盒子策略格式检查共用 `pylon.policy.box_policy`，读取同一提交的 tree 和 blob，拒绝未知字段、
-非法文件和跨来源盒子重名；独立命令可检查待审工作目录。创建和启动盒子时，
+非法文件和跨来源盒子重名；独立命令可检查待审工作目录。更新来源和创建、启动、恢复盒子时，
 `pylon.box.snapshot` 从已接受的来源准备[共享只读快照](home-init-design.md#agent-策略怎样提供)，
-维护本盒的全局偏好与 skill 链接。定时器、CI、变更报告与运行中应用盒子策略仍待实现。
+维护相应盒子的全局偏好与 skill 链接。定时器、CI、变更报告与运行中应用盒子策略仍待实现。
 
 触发（11/28）：每台主机上一个 Shepherd 定时器，每分钟用 `git ls-remote` 查一次 `main` 的
 提交号，变了才跑完整的 `update`；没变就只通知 `box-manager` 检查策略版本，已应用过该版本就不重复修改。
@@ -492,9 +492,11 @@ app 只和主机 daemon 配对（11/15）。盒子里的 daemon 直接起 agent�
   自己的。
 - 盒子 daemon 关 relay、不设密码。unix socket 连接不支持密码，访问控制靠 socket 和
   所在目录的权限。
-- 盒子管理服务调 `paseo host add` 在主机 daemon 登记盒子，`sourceKey` 用盒子名来保证
-  重复登记不多建一份；删盒子时 `host rm` 注销。盒子在 app 里是单独的 host，名字用盒子名，
-  新建 workspace 时选这个 host（11/15 接受）。
+- 盒子管理服务按 `metadata.sourceKey` 中的盒子名查找已有登记，找不到才调用
+  `paseo host add` 在主机 daemon 登记盒子。删盒子时用 `host rm` 注销。
+  盒子在 app 里是单独的 host，新建 workspace
+  时选这个 host（11/15 接受）。显示名默认用盒子名，可在[宿主配置](../../boxes.md#用法与接入)
+  中为同一宿主的盒子统一加后缀。
 - 重建盒子保留 `$PASEO_HOME`，包括 `server-id`、会话状态和 worktree；启动新 daemon 前
   删旧的 `paseo.pid`。主机 daemon 按 `server-id` 认出同一个盒子，PID 锁不删会把新进程
   当成旧 daemon，直接退出。

@@ -138,17 +138,17 @@ def update_checkout(checkout, remote, *, approve=source_approval.check, other_ch
 
 
 @contextmanager
-def sources_lock(root, *, write=False):
-    """Keep the set of accepted revisions stable across snapshot and mount operations."""
+def source_lock(root, *, shared=False):
+    """Keep accepted checkouts stable while distributing them to boxes."""
     root.mkdir(parents=True, exist_ok=True)
     with (root / ".update.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX if write else fcntl.LOCK_SH)
+        fcntl.flock(lock, fcntl.LOCK_SH if shared else fcntl.LOCK_EX)
         yield
 
 
 def update_sources(root, sources):
     """Serialize source updates so duplicate box checks see other installed sources."""
-    with sources_lock(root, write=True):
+    with source_lock(root):
         checkouts = [root / name for name in sources]
         for name, remote in sources.items():
             checkout = root / name

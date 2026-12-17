@@ -11,35 +11,57 @@ import uuid
 from pathlib import Path
 
 from pylon.box.config import BoxError, POLICY_MOUNT, resolve_tool
-from pylon.policy import skills
+from pylon.policy import box_policy, skills
 
 
-def _copy_skill_tree(source, target):
-    """Copy a skill directory, validating internal symlinks and rejecting special files."""
-    source = source.resolve(strict=True)
-    if not (source / "SKILL.md").is_file():
-        raise BoxError(f"SKILL.md missing in {source}")
+def _stage_policy(checkout, revision, git, staging):
+    """Only committed blobs may enter the shared mount, even on a clean checkout."""
+    def read(*args):
+        return box_policy.git(checkout, checkout.name, *args, git_bin=git)
 
-    def copy(src_dir, dst_dir):
-        dst_dir.mkdir()
-        for entry in sorted(src_dir.iterdir()):
-            if entry.name in (".git", "__pycache__"):
-                continue
-            dst = dst_dir / entry.name
-            if entry.is_symlink():
-                resolved = entry.resolve(strict=True)
-                if not resolved.is_relative_to(source):
-                    raise BoxError(f"skill symlink escapes skill directory: {entry}")
-                dst.symlink_to(os.path.relpath(resolved, entry.parent))
-            elif entry.is_dir():
-                copy(entry, dst)
-            elif entry.is_file():
-                shutil.copyfile(entry, dst)
-                dst.chmod(entry.stat().st_mode & 0o777)
-            else:
-                raise BoxError(f"skill contains unsupported special file: {entry}")
+    paths = ["skills"]
+    if checkout.name == skills.POLICY:
+        paths.append("preferences.md")
+    entries = box_policy.entries(read("ls-tree", "-rz", revision, "--", *paths), checkout.name)
+    names = set()
+    for _, _, _, path in entries:
+        parts = path.split("/")
+        if len(parts) == 3 and parts[0] == "skills" and parts[2] == "SKILL.md":
+            names.add(parts[1])
+    for name in sorted(names):
+        if (staging / "skills" / name).exists():
+            raise BoxError(f"duplicate global skill {name!r}")
 
-    copy(source, target)
+    for mode, kind, oid, path in entries:
+        parts = path.split("/")
+        if any(part in ("", ".", "..", ".git") for part in parts):
+            raise BoxError("unsafe path in agent-policy source")
+        if path == "preferences.md":
+            if mode == "120000":
+                raise BoxError("preferences cannot be a symlink")
+        elif len(parts) < 3:
+            if mode == "120000":
+                raise BoxError(f"skill directory cannot be a symlink: {path}")
+            continue
+        elif parts[0] != "skills" or parts[1] not in names or "__pycache__" in parts:
+            continue
+        if kind != "blob" or mode not in ("100644", "100755", "120000"):
+            raise BoxError(f"unsupported agent-policy entry: {path}")
+
+        dst = staging / path
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        data = read("cat-file", "blob", oid)
+        if mode == "120000":
+            target = Path(os.fsdecode(data))
+            if target.is_absolute():
+                source = checkout / "skills" / parts[1]
+                if not target.is_relative_to(source):
+                    raise BoxError(f"skill symlink escapes skill directory: {path}")
+                target = os.path.relpath(target, (checkout / path).parent)
+            dst.symlink_to(target)
+        else:
+            dst.write_bytes(data)
+            dst.chmod(0o755 if mode == "100755" and path != "preferences.md" else 0o644)
 
 
 def accepted_revisions(layout, *, host_profile=None, sources=None):
@@ -70,37 +92,21 @@ def sync_agent_policy_snapshot(layout, *, sources=None, host_profile=None, expec
 
     Returns (skill_names, has_preferences) or None if no accepted sources exist yet.
     """
-    with skills.sources_lock(layout.sources_root):
-        _, revisions = accepted_revisions(layout, host_profile=host_profile, sources=sources)
+    with skills.source_lock(layout.sources_root, shared=True):
+        git, revisions = accepted_revisions(layout, host_profile=host_profile, sources=sources)
         if expected_revisions is not None and revisions != expected_revisions:
             raise BoxError("agent-policy changed before snapshot; retry")
         if not revisions:
             return None
-        return _publish_snapshot(layout, revisions)
+        return _publish_snapshot(layout, revisions, git)
 
 
-def _publish_snapshot(layout, revisions):
+def _publish_snapshot(layout, revisions, git):
     layout.state_root.mkdir(mode=0o700, parents=True, exist_ok=True)
     layout.policy_snapshot_lock.touch(mode=0o600, exist_ok=True)
     with layout.policy_snapshot_lock.open("r+") as lock_file:
         fcntl.flock(lock_file, fcntl.LOCK_EX)
         try:
-            skill_dirs = {}
-            preferences_file = None
-            for name in revisions:
-                checkout = layout.sources_root / name
-                skills_parent = checkout / "skills"
-                if skills_parent.is_dir():
-                    for candidate in sorted(skills_parent.iterdir()):
-                        if candidate.is_dir() and (candidate / "SKILL.md").is_file():
-                            if candidate.name in skill_dirs:
-                                raise BoxError(f"duplicate global skill {candidate.name!r}")
-                            skill_dirs[candidate.name] = candidate
-                if checkout.name == skills.POLICY:
-                    pref = checkout / "preferences.md"
-                    if pref.is_file():
-                        preferences_file = pref
-
             snapshot_dir = layout.policy_snapshot_dir
             versions_dir = snapshot_dir / "versions"
             versions_dir.mkdir(mode=0o755, parents=True, exist_ok=True)
@@ -110,19 +116,30 @@ def _publish_snapshot(layout, revisions):
             staging.mkdir(mode=0o755)
             try:
                 (staging / "skills").mkdir(mode=0o755)
-                for skill_name, src in skill_dirs.items():
-                    _copy_skill_tree(src, staging / "skills" / skill_name)
-                if preferences_file is not None:
-                    shutil.copyfile(preferences_file, staging / "preferences.md")
-                    (staging / "preferences.md").chmod(0o644)
+                for name in revisions:
+                    checkout = layout.sources_root / name
+                    try:
+                        _stage_policy(checkout, revisions[name], git, staging)
+                    except box_policy.Error as error:
+                        raise BoxError(f"cannot read committed agent policy for {checkout.name}") from error
+                names = sorted(path.name for path in (staging / "skills").iterdir())
+                has_preferences = (staging / "preferences.md").is_file()
 
                 files = {}
                 for path in sorted(staging.rglob("*")):
                     key = str(path.relative_to(staging))
                     if path.is_symlink():
-                        if not path.resolve(strict=True).is_relative_to(staging):
-                            raise BoxError(f"snapshot link escapes root: {key}")
-                        files[key] = {"link": os.readlink(path)}
+                        skill = staging / "skills" / path.relative_to(staging).parts[1]
+                        try:
+                            resolved = path.resolve(strict=True)
+                        except (RuntimeError, OSError):
+                            raise BoxError(f"invalid skill symlink: {key}") from None
+                        if not resolved.is_relative_to(skill.resolve()):
+                            raise BoxError(f"skill symlink escapes skill directory: {key}")
+                        target = os.path.relpath(resolved, path.parent)
+                        path.unlink()
+                        path.symlink_to(target)
+                        files[key] = {"link": target}
                     elif path.is_file():
                         files[key] = {
                             "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
@@ -138,7 +155,7 @@ def _publish_snapshot(layout, revisions):
                             if (existing.get("source_revisions") == revisions
                                     and existing.get("files") == files):
                                 shutil.rmtree(staging)
-                                return sorted(skill_dirs), preferences_file is not None
+                                return names, has_preferences
                         except ValueError:
                             pass
 
@@ -162,7 +179,7 @@ def _publish_snapshot(layout, revisions):
                 os.replace(tmp_link, snapshot_dir / "current")
             finally:
                 tmp_link.unlink(missing_ok=True)
-            return sorted(skill_dirs), preferences_file is not None
+            return names, has_preferences
         finally:
             fcntl.flock(lock_file, fcntl.LOCK_UN)
 
@@ -246,8 +263,6 @@ def _expected_policy_target(rel):
 
 def _guest_skill_links(guest_profile, policy_paths):
     links = {}
-    if guest_profile is None:
-        return links
     bundled = guest_profile.resolve() / "share/lark-cli/skills"
     for skill in sorted(bundled.glob("*")):
         if not (skill / "SKILL.md").is_file():
@@ -260,11 +275,50 @@ def _guest_skill_links(guest_profile, policy_paths):
     return links
 
 
+def _remove_managed_link(home, home_fd, parts, target):
+    """Only unlink in the host-only box directory, never under a racing guest."""
+    rel = "/".join(parts)
+    try:
+        parent_fd = _open_dir_chain(home_fd, parts[:-1], create=False)
+    except (BoxError, OSError) as error:
+        raise BoxError(f"{rel}: {error}") from None
+    if parent_fd is None:
+        return
+    name = parts[-1]
+    try:
+        held = home.parent / f".policy-link-{uuid.uuid4().hex}"
+        try:
+            before = os.lstat(name, dir_fd=parent_fd)
+            if not stat.S_ISLNK(before.st_mode) or os.readlink(name, dir_fd=parent_fd) != target:
+                return
+            os.rename(name, held, src_dir_fd=parent_fd)
+        except FileNotFoundError:
+            return
+        except OSError as error:
+            raise BoxError(f"{rel}: cannot isolate managed link ({error.strerror or error})") from None
+
+        try:
+            moved = held.lstat()
+            changed = not (os.path.samestat(before, moved) and stat.S_ISLNK(moved.st_mode)
+                           and os.readlink(held) == target)
+            if changed:
+                # Restore without replacing another file saved at the original name.
+                os.link(held, name, dst_dir_fd=parent_fd, follow_symlinks=False)
+            held.unlink()
+        except OSError as error:
+            raise BoxError(f"{rel}: check {held.name} beside box.json before retrying "
+                           f"({error.strerror})") from None
+        if changed:
+            raise BoxError(f"{rel}: changed during cleanup; preserved replacement")
+    finally:
+        os.close(parent_fd)
+
+
 def sync_box_policy_links(home, previous_managed, skill_names, has_preferences, *,
-                          guest_profile=None, previous_guest_links=None):
-    """Sync both sources together. Return sorted policy paths and exact guest targets."""
+                          guest_profile=None, previous_guest_links=None, save=None):
+    """Sync policy links and, only when given a profile, its bundled skills."""
     previous_guest_links = previous_guest_links or {}
-    previous = previous_guest_links.copy()
+    previous = previous_guest_links.copy() if guest_profile is not None else {}
     desired = {}
     if skill_names is None:
         # Without a checkout, reserve the last snapshot's names but leave its links alone.
@@ -277,12 +331,20 @@ def sync_box_policy_links(home, previous_managed, skill_names, has_preferences, 
         previous.update((rel, _expected_policy_target(rel)) for rel in previous_managed)
         desired = {rel: _expected_policy_target(rel) for rel in sorted(policy_paths)}
 
-    guest_links = _guest_skill_links(guest_profile, policy_paths)
-    new_guest_paths = guest_links.keys() - previous_guest_links.keys()
-    desired.update(guest_links)
+    if guest_profile is None:
+        # A running box may still use a different generation from the profile symlink.
+        overlap = policy_paths.intersection(previous_guest_links)
+        if overlap:
+            raise BoxError(f"duplicate skill in agent-policy and guest profile: {min(overlap)}")
+        guest_links = previous_guest_links
+    else:
+        guest_links = _guest_skill_links(guest_profile, policy_paths)
+        desired.update(guest_links)
     # A profile switch retires the old target even when the skill name is unchanged.
     stale_rels = sorted(rel for rel, target in previous.items() if desired.get(rel) != target)
     if not desired and not stale_rels:
+        if save is not None:
+            save(sorted(policy_paths), guest_links)
         return sorted(policy_paths), guest_links
     desired_parts = {rel: _split_safe_rel(rel) for rel in desired}
     stale_parts = {rel: _split_safe_rel(rel) for rel in stale_rels}
@@ -308,12 +370,11 @@ def sync_box_policy_links(home, previous_managed, skill_names, has_preferences, 
                     continue
                 if stat.S_ISLNK(st.st_mode):
                     current = os.readlink(parts[-1], dir_fd=parent_fd)
-                    if rel in new_guest_paths:
-                        conflicts.append(f"{rel}: unregistered guest skill symlink ({current})")
-                    elif rel in guest_links and current != previous.get(rel):
-                        conflicts.append(f"{rel}: symlink points elsewhere ({current})")
-                    elif current != target and current != previous.get(rel):
-                        conflicts.append(f"{rel}: symlink points elsewhere ({current})")
+                    if rel not in previous and current == target:
+                        kind = "guest skill" if rel in guest_links else "policy"
+                        conflicts.append(f"{rel}: unregistered {kind} symlink")
+                    elif current != previous.get(rel):
+                        conflicts.append(f"{rel}: symlink points elsewhere")
                 else:
                     conflicts.append(f"{rel}: occupied by local file or directory")
             finally:
@@ -325,26 +386,12 @@ def sync_box_policy_links(home, previous_managed, skill_names, has_preferences, 
         for rel in stale_rels:
             if _expected_policy_target(rel) is None:
                 continue
-            expected_target = previous[rel]
-            parts = stale_parts[rel]
-            parent_fd = _open_dir_chain(home_fd, parts[:-1], create=False)
-            if parent_fd is None:
-                continue
-            try:
-                try:
-                    st = os.lstat(parts[-1], dir_fd=parent_fd)
-                except FileNotFoundError:
-                    continue
-                if stat.S_ISLNK(st.st_mode) and os.readlink(parts[-1], dir_fd=parent_fd) == expected_target:
-                    os.unlink(parts[-1], dir_fd=parent_fd)
-            finally:
-                os.close(parent_fd)
+            _remove_managed_link(home, home_fd, stale_parts[rel], previous[rel])
 
         # Create or update desired links strictly via no-follow parent fds.
         # Roll back links created in this call on partial failure so retries do
         # not see them as unregistered local links.
         created = []
-        stale_set = set(stale_rels)
         try:
             for rel, target in desired.items():
                 parts = desired_parts[rel]
@@ -358,32 +405,27 @@ def sync_box_policy_links(home, previous_managed, skill_names, has_preferences, 
                         continue
                     if not stat.S_ISLNK(st.st_mode):
                         raise BoxError(f"agent-policy link conflict in box HOME: {rel}: occupied by local file or directory")
-                    if rel in new_guest_paths:
-                        raise BoxError(f"agent-policy link conflict in box HOME: {rel}: unregistered guest skill symlink")
-                    current = os.readlink(parts[-1], dir_fd=parent_fd)
-                    if rel in guest_links and rel in stale_set:
-                        raise BoxError(f"agent-policy link conflict in box HOME: {rel}: symlink points elsewhere ({current})")
-                    if current == target:
-                        continue
-                    raise BoxError(f"agent-policy link conflict in box HOME: {rel}: symlink points elsewhere ({current})")
+                    if previous.get(rel) != target:
+                        raise BoxError(f"agent-policy link conflict in box HOME: {rel}: unexpected symlink")
+                    if os.readlink(parts[-1], dir_fd=parent_fd) != target:
+                        raise BoxError(f"agent-policy link conflict in box HOME: {rel}: symlink points elsewhere")
                 finally:
                     os.close(parent_fd)
-        except BaseException:
+            # A failed metadata write must not strand newly created, unrecorded links.
+            if save is not None:
+                save(sorted(policy_paths), guest_links)
+        except BaseException as error:
+            failures = []
             for parts, target in reversed(created):
                 try:
-                    parent_fd = _open_dir_chain(home_fd, parts[:-1], create=False)
-                except BoxError:
-                    continue
-                if parent_fd is None:
-                    continue
-                try:
-                    st = os.lstat(parts[-1], dir_fd=parent_fd)
-                    if stat.S_ISLNK(st.st_mode) and os.readlink(parts[-1], dir_fd=parent_fd) == target:
-                        os.unlink(parts[-1], dir_fd=parent_fd)
-                except OSError:
-                    pass
-                finally:
-                    os.close(parent_fd)
+                    _remove_managed_link(home, home_fd, parts, target)
+                except BoxError as failure:
+                    failures.append(str(failure))
+                except OSError as failure:
+                    failures.append(f"{'/'.join(parts)} ({failure})")
+            if failures:
+                raise BoxError(f"{error}; rollback incomplete; check before retrying: "
+                               + "; ".join(failures)) from error
             raise
     finally:
         os.close(home_fd)

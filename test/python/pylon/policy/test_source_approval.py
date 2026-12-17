@@ -356,11 +356,13 @@ class CommandTest(unittest.TestCase):
                 mock.patch.object(skills, "link_skills") as links, \
                 mock.patch.object(skills, "link_preferences") as preferences, \
                 mock.patch.object(skills, "sync_hooks") as hooks, \
+                mock.patch.object(command.box, "sync_policy") as sync_policy, \
                 mock.patch("sys.stderr"):
             self.assertEqual(command.main(), 1)
         links.assert_not_called()
         preferences.assert_not_called()
         hooks.assert_not_called()
+        sync_policy.assert_not_called()
 
 
 if __name__ == "__main__":
