@@ -257,6 +257,40 @@ def _guest_skill_links(guest_profile, policy_paths):
     return links
 
 
+def _remove_managed_link(home, home_fd, parts, target):
+    """Only unlink in the host-only box directory, never under a racing guest."""
+    parent_fd = _open_dir_chain(home_fd, parts[:-1], create=False)
+    if parent_fd is None:
+        return
+    name = parts[-1]
+    rel = "/".join(parts)
+    try:
+        held = home.parent / f".policy-link-{uuid.uuid4().hex}"
+        try:
+            before = os.lstat(name, dir_fd=parent_fd)
+            if not stat.S_ISLNK(before.st_mode) or os.readlink(name, dir_fd=parent_fd) != target:
+                return
+            os.rename(name, held, src_dir_fd=parent_fd)
+        except FileNotFoundError:
+            return
+
+        try:
+            moved = held.lstat()
+            changed = not (os.path.samestat(before, moved) and stat.S_ISLNK(moved.st_mode)
+                           and os.readlink(held) == target)
+            if changed:
+                # Restore without replacing another file saved at the original name.
+                os.link(held, name, dst_dir_fd=parent_fd, follow_symlinks=False)
+            held.unlink()
+        except OSError as error:
+            raise BoxError(f"{rel}: check {held.name} beside box.json before retrying "
+                           f"({error.strerror})") from None
+        if changed:
+            raise BoxError(f"{rel}: changed during cleanup; preserved replacement")
+    finally:
+        os.close(parent_fd)
+
+
 def sync_box_policy_links(home, previous_managed, skill_names, has_preferences, *,
                           guest_profile=None, previous_guest_links=None, save=None):
     """Sync policy links and, only when given a profile, its bundled skills."""
@@ -283,10 +317,11 @@ def sync_box_policy_links(home, previous_managed, skill_names, has_preferences, 
     else:
         guest_links = _guest_skill_links(guest_profile, policy_paths)
         desired.update(guest_links)
-    new_guest_paths = guest_links.keys() - previous_guest_links.keys()
     # A profile switch retires the old target even when the skill name is unchanged.
     stale_rels = sorted(rel for rel, target in previous.items() if desired.get(rel) != target)
     if not desired and not stale_rels:
+        if save is not None:
+            save(sorted(policy_paths), guest_links)
         return sorted(policy_paths), guest_links
     desired_parts = {rel: _split_safe_rel(rel) for rel in desired}
     stale_parts = {rel: _split_safe_rel(rel) for rel in stale_rels}
@@ -312,11 +347,10 @@ def sync_box_policy_links(home, previous_managed, skill_names, has_preferences, 
                     continue
                 if stat.S_ISLNK(st.st_mode):
                     current = os.readlink(parts[-1], dir_fd=parent_fd)
-                    if rel in new_guest_paths:
-                        conflicts.append(f"{rel}: unregistered guest skill symlink")
-                    elif rel in guest_links and current != previous.get(rel):
-                        conflicts.append(f"{rel}: symlink points elsewhere")
-                    elif current != target and current != previous.get(rel):
+                    if rel not in previous and current == target:
+                        kind = "guest skill" if rel in guest_links else "policy"
+                        conflicts.append(f"{rel}: unregistered {kind} symlink")
+                    elif current != previous.get(rel):
                         conflicts.append(f"{rel}: symlink points elsewhere")
                 else:
                     conflicts.append(f"{rel}: occupied by local file or directory")
@@ -329,26 +363,12 @@ def sync_box_policy_links(home, previous_managed, skill_names, has_preferences, 
         for rel in stale_rels:
             if _expected_policy_target(rel) is None:
                 continue
-            expected_target = previous[rel]
-            parts = stale_parts[rel]
-            parent_fd = _open_dir_chain(home_fd, parts[:-1], create=False)
-            if parent_fd is None:
-                continue
-            try:
-                try:
-                    st = os.lstat(parts[-1], dir_fd=parent_fd)
-                except FileNotFoundError:
-                    continue
-                if stat.S_ISLNK(st.st_mode) and os.readlink(parts[-1], dir_fd=parent_fd) == expected_target:
-                    os.unlink(parts[-1], dir_fd=parent_fd)
-            finally:
-                os.close(parent_fd)
+            _remove_managed_link(home, home_fd, stale_parts[rel], previous[rel])
 
         # Create or update desired links strictly via no-follow parent fds.
         # Roll back links created in this call on partial failure so retries do
         # not see them as unregistered local links.
         created = []
-        stale_set = set(stale_rels)
         try:
             for rel, target in desired.items():
                 parts = desired_parts[rel]
@@ -362,35 +382,25 @@ def sync_box_policy_links(home, previous_managed, skill_names, has_preferences, 
                         continue
                     if not stat.S_ISLNK(st.st_mode):
                         raise BoxError(f"agent-policy link conflict in box HOME: {rel}: occupied by local file or directory")
-                    if rel in new_guest_paths:
-                        raise BoxError(f"agent-policy link conflict in box HOME: {rel}: unregistered guest skill symlink")
-                    current = os.readlink(parts[-1], dir_fd=parent_fd)
-                    if rel in guest_links and rel in stale_set:
+                    if previous.get(rel) != target:
+                        raise BoxError(f"agent-policy link conflict in box HOME: {rel}: unexpected symlink")
+                    if os.readlink(parts[-1], dir_fd=parent_fd) != target:
                         raise BoxError(f"agent-policy link conflict in box HOME: {rel}: symlink points elsewhere")
-                    if current == target:
-                        continue
-                    raise BoxError(f"agent-policy link conflict in box HOME: {rel}: symlink points elsewhere")
                 finally:
                     os.close(parent_fd)
             # A failed metadata write must not strand newly created, unrecorded links.
             if save is not None:
                 save(sorted(policy_paths), guest_links)
-        except BaseException:
+        except BaseException as error:
+            failures = []
             for parts, target in reversed(created):
                 try:
-                    parent_fd = _open_dir_chain(home_fd, parts[:-1], create=False)
-                except BoxError:
-                    continue
-                if parent_fd is None:
-                    continue
-                try:
-                    st = os.lstat(parts[-1], dir_fd=parent_fd)
-                    if stat.S_ISLNK(st.st_mode) and os.readlink(parts[-1], dir_fd=parent_fd) == target:
-                        os.unlink(parts[-1], dir_fd=parent_fd)
-                except OSError:
-                    pass
-                finally:
-                    os.close(parent_fd)
+                    _remove_managed_link(home, home_fd, parts, target)
+                except (BoxError, OSError) as failure:
+                    failures.append(f"{'/'.join(parts)} ({failure})")
+            if failures:
+                raise BoxError(f"{error}; rollback incomplete; check before retrying: "
+                               + "; ".join(failures)) from error
             raise
     finally:
         os.close(home_fd)

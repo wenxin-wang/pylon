@@ -624,6 +624,22 @@ class LifecycleTest(TrashTest):
         self.assertTrue(self.home.exists())
         self.assertFalse(self.layout.trash_meta(key).exists())
 
+    def test_restore_failed_metadata_write_rolls_back_policy_links(self):
+        key = self.delete()["trash_id"]
+        (self.host / "git").symlink_to(shutil.which("git"))
+        policy = self.layout.sources_root / "agent-policy"
+        _make_git_repo(policy)
+        (policy / "preferences.md").touch()
+        _run_git(policy, "add", ".")
+        _run_git(policy, "commit", "-m", "preferences")
+        with mock.patch.object(trash, "atomic_write_json", side_effect=OSError("disk full")), \
+                self.assertRaisesRegex(OSError, "disk full"):
+            box.restore_box(self.layout, key)
+        entry_home = self.layout.trash_entry_dir(key) / "box/home"
+        self.assertFalse((entry_home / ".codex/AGENTS.md").is_symlink())
+        box.restore_box(self.layout, key)
+        self.assertTrue((self.home / ".codex/AGENTS.md").is_symlink())
+
     def test_start_forwards_flags_after_restore(self):
         self.delete()
         options = dict(network=False, publish=False, github_credentials=False, paseo=False,

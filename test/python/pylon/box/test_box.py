@@ -760,6 +760,60 @@ class BoxManagerTest(unittest.TestCase):
         self.assertEqual((current / "skills/demo/alias").read_bytes(), script.read_bytes())
         self.assertTrue(os.access(current / "skills/demo/run", os.X_OK))
 
+    def test_policy_does_not_adopt_matching_local_links(self):
+        home = self.tmp / "home"
+        for rel, target in ((".codex/AGENTS.md", "preferences.md"),
+                            (".agents/skills/demo", "skills/demo")):
+            local = home / rel
+            local.parent.mkdir(parents=True, exist_ok=True)
+            local.symlink_to(config.POLICY_MOUNT / "current" / target)
+            with self.assertRaisesRegex(box.BoxError, "unregistered policy"):
+                snapshot.sync_box_policy_links(home, [], ["demo"], True)
+            self.assertFalse((home / ".claude/CLAUDE.md").is_symlink())
+            snapshot.sync_box_policy_links(home, [], [], False)
+            self.assertTrue(local.is_symlink())
+            local.unlink()
+
+    def test_policy_link_replaced_during_removal_preserves_both_saves(self):
+        rename = os.rename
+        for save_again in (False, True):
+            home = self.tmp / str(save_again) / "home"
+            home.mkdir(parents=True)
+            managed, _ = snapshot.sync_box_policy_links(home, [], [], True)
+            local = home / managed[0]
+
+            def race(src, dst, **kwargs):
+                local.unlink()
+                local.write_text("replacement")
+                rename(src, dst, **kwargs)
+                if save_again:
+                    local.write_text("later save")
+
+            with mock.patch.object(os, "rename", side_effect=race), self.assertRaises(box.BoxError) as error:
+                snapshot.sync_box_policy_links(home, managed, [], False)
+            self.assertIn(managed[0], str(error.exception))
+            held = list(home.parent.glob(".policy-link-*"))
+            if save_again:
+                self.assertEqual(local.read_text(), "later save")
+                self.assertEqual(len(held), 1)
+                self.assertEqual(held[0].read_text(), "replacement")
+                self.assertIn(held[0].name, str(error.exception))
+            else:
+                self.assertEqual(local.read_text(), "replacement")
+                self.assertEqual(held, [])
+
+    def test_policy_rollback_reports_all_uncleared_links(self):
+        home = self.tmp / "home"
+        save = mock.Mock(side_effect=OSError("disk full"))
+        with mock.patch.object(os, "rename", side_effect=PermissionError("denied")), \
+                self.assertRaisesRegex(box.BoxError, "disk full.*rollback incomplete") as error:
+            snapshot.sync_box_policy_links(home, [], ["demo"], False, save=save)
+        for root in (".agents", ".claude", ".qoder"):
+            rel = f"{root}/skills/demo"
+            self.assertIn(rel, str(error.exception))
+            self.assertTrue((home / rel).is_symlink())
+        self.assertNotIn(str(config.POLICY_MOUNT), str(error.exception))
+
     def test_sync_policy_failed_save_rolls_back_new_links(self):
         box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
         repo = self.layout.sources_root / skills.POLICY
@@ -768,17 +822,13 @@ class BoxManagerTest(unittest.TestCase):
         _run_git(repo, "add", ".")
         _run_git(repo, "commit", "-m", "preferences")
         home = self.layout.box_home("dev")
-        existing = home / ".codex/AGENTS.md"
-        existing.symlink_to(config.POLICY_MOUNT / "current/preferences.md")
         with mock.patch.object(box_lifecycle, "atomic_write_json", side_effect=OSError("disk full")):
             self.assertIn("disk full", box.sync_policy(self.layout)[0]["error"])
-        self.assertTrue(existing.is_symlink())
         (repo / "preferences.md").unlink()
         _run_git(repo, "commit", "-am", "remove preferences")
         self.assertEqual(box.sync_policy(self.layout)[0]["status"], "synced")
         for rel in snapshot.PREFERENCE_LINKS:
-            if home / rel != existing:
-                self.assertFalse((home / rel).is_symlink())
+            self.assertFalse((home / rel).is_symlink())
 
     def test_sync_policy_preserves_snapshot_without_a_safe_source(self):
         box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
