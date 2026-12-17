@@ -1116,7 +1116,7 @@ class BoxManagerTest(unittest.TestCase):
             skill.mkdir(parents=True)
             (skill / "SKILL.md").touch()
         (self.guest_profile / skills / "incomplete").mkdir()
-        meta = box.create_box(self.layout, "dev", box_profile=profile, codex_auth_mode="login")
+        meta = box.create_box(self.layout, "dev", box_profile=profile, codex_auth_mode="login", host_home=self.owner_home)
         self.assertEqual(meta["managed_policy_links"], [])
         self.assertEqual(len(meta["managed_guest_skill_links"]), 15)
         home = self.layout.box_home("dev")
@@ -1161,7 +1161,7 @@ class BoxManagerTest(unittest.TestCase):
             self.assertEqual(list((home / root / "skills").iterdir()), [])
 
     def test_no_links_to_sync_skips_unrelated_directories(self):
-        box.create_box(self.layout, "dev", codex_auth_mode="login")
+        box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
         home = self.layout.box_home("dev")
         outside = self.tmp / "outside"
         (home / ".gemini").rename(outside)
@@ -1284,6 +1284,7 @@ class BoxManagerTest(unittest.TestCase):
             "system-dev",
             repos=["~/src/pylon"],
             codex_auth_mode="login",
+            host_home=self.owner_home,
         )
         self.assertEqual(meta["name"], "system-dev")
         self.assertEqual(meta["codex_auth"], "login")
@@ -1570,7 +1571,7 @@ class BoxManagerTest(unittest.TestCase):
         self.assertFalse(updated["daemon"]["relay"]["enabled"])
 
     def test_nested_podman_paseo_and_gpu_start(self):
-        box.create_box(self.layout, "full-box", codex_auth_mode="login")
+        box.create_box(self.layout, "full-box", codex_auth_mode="login", host_home=self.owner_home)
         fake_gpu_dev = Path("/dev/dri/renderD128")
         fake_pci_dir = Path("/sys/devices/pci0000:00/0000:63:00.0")
 
@@ -1707,8 +1708,8 @@ class BoxManagerTest(unittest.TestCase):
 
         stale_proc = None
         try:
-            box.create_box(self.layout, "box-one", codex_auth_mode="login")
-            box.create_box(self.layout, "box-two", codex_auth_mode="login")
+            box.create_box(self.layout, "box-one", codex_auth_mode="login", host_home=self.owner_home)
+            box.create_box(self.layout, "box-two", codex_auth_mode="login", host_home=self.owner_home)
 
             # Per-box Podman roots live under podman/boxes/<name>, isolated from legacy podman/<dir>.
             self.assertEqual(

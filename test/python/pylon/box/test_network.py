@@ -348,7 +348,7 @@ class NetworkIsolationTest(unittest.TestCase):
             '[network]\nallow_egress = ["192.168.10.8:4000"]\n',
             encoding="utf-8",
         )
-        box.create_box(self.layout, "net-box", codex_auth_mode="login")
+        box.create_box(self.layout, "net-box", codex_auth_mode="login", host_home=self.owner_home)
 
         # Seed a stale marker to verify start_box clears it before running nft and creates it after.
         self.layout.paseo_sockets_dir.mkdir(mode=0o700, parents=True)
@@ -466,7 +466,7 @@ class NetworkIsolationTest(unittest.TestCase):
         nft_inactive = _make_fake_nft(self.tmp / "nft-inactive", ruleset_out, active=False)
         nft_error = _make_fake_nft(self.tmp / "nft-error", ruleset_out, list_fail=True)
 
-        box.create_box(self.layout, "check-box", codex_auth_mode="login")
+        box.create_box(self.layout, "check-box", codex_auth_mode="login", host_home=self.owner_home)
         box.start_box(
             self.layout,
             "check-box",
