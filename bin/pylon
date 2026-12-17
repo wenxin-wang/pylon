@@ -20,6 +20,17 @@ from pylon.credentials.broker import Broker, CredentialError, PublishedPolicy, s
 from pylon.policy import box_policy, skills  # noqa: E402
 
 
+def sync_policy_links(layout, names=(), *, host_profile=None):
+    results = box.sync_policy(layout, names, host_profile=host_profile)
+    problems = []
+    for item in results:
+        if item["status"] == "failed":
+            problems.append(f"{item['name']}: policy link sync failed: {item['error']}")
+        else:
+            print(f"{item['name']}: policy links synced")
+    return problems
+
+
 def skills_command(args):
     checkouts = [skills.CHECKOUTS / name for name in skills.SOURCES]
     policy = skills.CHECKOUTS / skills.POLICY
@@ -34,6 +45,16 @@ def skills_command(args):
             wanted, found = skills.skill_hooks(checkouts, skill_dir)
             problems += found
             problems += skills.sync_hooks(wanted, *hook_args, skills.BACKUPS)
+            # A skills-only installation needs no box runtime directory.
+            state = Layout.state_base(Path.home()) / "pylon"
+            if (state / "boxes").is_dir():
+                try:
+                    layout = Layout.default()
+                    if layout.state_root != state:
+                        raise BoxError("HOME does not match the box owner's state directory")
+                    problems += sync_policy_links(layout)
+                except (BoxError, OSError, ValueError) as error:
+                    problems.append(f"box sync-policy failed: {error}")
         elif args.command == "remove":
             skills.remove_links(checkouts, skills.TOOL_DIRS)
             skills.remove_preferences(policy, skills.GLOBAL_FILES)
@@ -42,7 +63,7 @@ def skills_command(args):
                      + skills.preferences_status(policy, skills.GLOBAL_FILES)
                      + skills.hooks_status(*hook_args)):
             print(line)
-    except skills.Error as e:
+    except (skills.Error, OSError) as e:
         print(e, file=sys.stderr)
         return 1
     for problem in problems:
@@ -195,6 +216,11 @@ def box_command(args):
     host_profile = args.host_profile
     try:
         layout = Layout.default()
+        if args.action == "sync-policy":
+            problems = sync_policy_links(layout, args.names, host_profile=host_profile)
+            for problem in problems:
+                print(problem, file=sys.stderr)
+            return 1 if problems else 0
         if args.action == "autostart":
             results = box.autostart_boxes(
                 layout, names=args.names, wait_paseo_timeout=args.wait_paseo, host_profile=host_profile,
@@ -546,6 +572,12 @@ def main():
     b_add_repo.add_argument("name")
     b_add_repo.add_argument("source")
     b_add_repo.add_argument("--target")
+
+    b_sync_policy = box_actions.add_parser(
+        "sync-policy", help="refresh the shared agent-policy snapshot and HOME links without restarting boxes",
+    )
+    b_sync_policy.add_argument("names", nargs="*", metavar="name",
+                               help="limit HOME link updates to these boxes (default: all)")
 
     b_sync_auth = box_actions.add_parser(
         "sync-auth",

@@ -70,14 +70,20 @@ def sync_agent_policy_snapshot(layout, *, sources=None, host_profile=None):
                 except skills.Error as error:
                     raise BoxError(f"unclean agent-policy source {checkout}: {error}") from None
                 skills_parent = checkout / "skills"
+                if skills_parent.is_symlink():
+                    raise BoxError(f"skills directory cannot be a symlink: {skills_parent}")
                 if skills_parent.is_dir():
                     for candidate in sorted(skills_parent.iterdir()):
                         if candidate.is_dir() and (candidate / "SKILL.md").is_file():
+                            if candidate.is_symlink():
+                                raise BoxError(f"skill directory cannot be a symlink: {candidate}")
                             if candidate.name in skill_dirs:
                                 raise BoxError(f"duplicate global skill {candidate.name!r}")
                             skill_dirs[candidate.name] = candidate
                 if checkout.name == skills.POLICY:
                     pref = checkout / "preferences.md"
+                    if pref.is_symlink():
+                        raise BoxError(f"preferences cannot be a symlink: {pref}")
                     if pref.is_file():
                         preferences_file = pref
 
@@ -242,9 +248,9 @@ def _guest_skill_links(guest_profile, policy_paths):
 
 def sync_box_policy_links(home, previous_managed, skill_names, has_preferences, *,
                           guest_profile=None, previous_guest_links=None):
-    """Sync both sources together. Return sorted policy paths and exact guest targets."""
+    """Sync policy links and, only when given a profile, its bundled skills."""
     previous_guest_links = previous_guest_links or {}
-    previous = previous_guest_links.copy()
+    previous = previous_guest_links.copy() if guest_profile is not None else {}
     desired = {}
     if skill_names is None:
         # Without a checkout, reserve the last snapshot's names but leave its links alone.
@@ -257,6 +263,11 @@ def sync_box_policy_links(home, previous_managed, skill_names, has_preferences, 
         previous.update((rel, _expected_policy_target(rel)) for rel in previous_managed)
         desired = {rel: _expected_policy_target(rel) for rel in sorted(policy_paths)}
 
+    if guest_profile is None:
+        # A running box may still use a different generation from the profile symlink.
+        overlap = policy_paths.intersection(previous_guest_links)
+        if overlap:
+            raise BoxError(f"duplicate skill in agent-policy and guest profile: {min(overlap)}")
     guest_links = _guest_skill_links(guest_profile, policy_paths)
     new_guest_paths = guest_links.keys() - previous_guest_links.keys()
     desired.update(guest_links)
