@@ -184,6 +184,20 @@ class IssuerTest(unittest.TestCase):
                 self.assertNotIn("private-marker", str(error.exception))
 
 
+class PublishedPolicyNameTest(unittest.TestCase):
+    def test_box_name_validation_does_not_depend_on_runtime_services(self):
+        with tempfile.TemporaryDirectory() as root:
+            for name in ("dev-", "dev--ops", "a" * 64, "Upper"):
+                with self.subTest(name=name), self.assertRaisesRegex(
+                    CredentialError, "invalid_policy"
+                ):
+                    PublishedPolicy(Path(root) / "missing", name, 99, sources={})
+            self.assertIsInstance(
+                PublishedPolicy(Path(root) / "missing", "a" * 63, 99, sources={}),
+                PublishedPolicy,
+            )
+
+
 class IntegrationTest(RSAFixture):
     def setUp(self):
         self.stack = ExitStack()
@@ -277,12 +291,6 @@ class IntegrationTest(RSAFixture):
     def commit(self):
         skills.git(self.checkout, "add", "-A")
         skills.git(self.checkout, "commit", "-qm", "synthetic accepted policy")
-
-    def test_invalid_box_names_are_rejected_before_reading_policy(self):
-        for name in ("dev-", "dev--ops", "a" * 64):
-            with self.subTest(name=name), self.assertRaisesRegex(CredentialError, "invalid_policy"):
-                PublishedPolicy(self.root / "sources", name, 99,
-                                sources={"policy": self.remote})
 
     def test_each_explicit_acquisition_signs_for_the_selected_installation(self):
         one = client.request(self.socket, "Fixture-Owner/One.git")

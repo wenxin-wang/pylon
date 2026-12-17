@@ -142,7 +142,9 @@ def box_name(filename, source):
     if filename == f"{DEFAULT_POLICY_NAME}.toml":
         return DEFAULT_POLICY_NAME
     if not filename.endswith(".toml") or not valid_box_name(filename[:-5]):
-        fail(source, "boxes", "filename", "expected <lowercase-box-name>.toml or _default.toml")
+        fail(source, "boxes", "filename",
+             "expected <lowercase-box-name>.toml or _default.toml "
+             "with 1-63 letters/digits and single hyphens")
     return filename[:-5]
 
 

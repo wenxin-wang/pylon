@@ -294,7 +294,10 @@ class Layout:
 
 def validate_box_name(name):
     if not box_policy.valid_box_name(name):
-        raise BoxError(f"invalid box name {name!r}: use 1-63 lowercase letters, digits and single hyphens")
+        raise BoxError(
+            f"invalid box name {name!r}: use 1-63 lowercase letters or digits, "
+            "with single hyphens only between them"
+        )
     return name
 
 
