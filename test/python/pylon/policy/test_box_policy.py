@@ -139,6 +139,13 @@ class PolicyTest(unittest.TestCase):
             with self.subTest(text=text), self.assertRaises(box_policy.Error):
                 self.parse(text)
 
+    def test_shared_box_name_validation(self):
+        for name in ("a", "a0-b1", "system-dev", "a" * 63):
+            self.assertTrue(box_policy.valid_box_name(name))
+        for name in ("", "Upper", "-lead", "trail-", "a--b", "has space", "a/b", "a_b",
+                     "a" * 64, None, 1):
+            self.assertFalse(box_policy.valid_box_name(name))
+
     def test_duplicate_boxes_never_merge_even_equal_or_empty_grants(self):
         empty = {"task": box_policy.Policy()}
         self.assertEqual(box_policy.combine([("one", empty), ("two", {})]), empty)
@@ -304,7 +311,7 @@ class ReaderTest(unittest.TestCase):
 
     def test_bad_names_and_nested_directories(self):
         for name in ["Task.toml", "-task.toml", "task--one.toml", "task-.toml", ".toml",
-                     "task.txt", "task.TOML", "a_b.toml", "a\nb.toml"]:
+                     "task.txt", "task.TOML", "a_b.toml", "a\nb.toml", "a" * 64 + ".toml"]:
             path = self.boxes / name
             self.policy.rename(path)
             try:
@@ -342,6 +349,15 @@ class ReaderTest(unittest.TestCase):
                      lambda: box_policy.from_git(self.source, commit)]:
             with self.assertRaises(box_policy.Error):
                 read()
+
+    def test_maximum_length_box_name_is_accepted(self):
+        name = "a" * 63
+        path = self.boxes / f"{name}.toml"
+        self.policy.rename(path)
+        commit = self.commit()
+        expected = {name: box_policy.Policy(("owner/repo",))}
+        self.assertEqual(box_policy.from_directory(self.source), expected)
+        self.assertEqual(box_policy.from_git(self.source, commit), expected)
 
     def test_boxes_file_invalid_encoding_and_invalid_toml(self):
         for data in [b"\xff", b"version = 1\n[[", b""]:

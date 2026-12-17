@@ -16,11 +16,10 @@ import tempfile
 import tomllib
 from urllib.parse import urlsplit
 
-from pylon.policy import skills
+from pylon.policy import box_policy, skills
 
 TRASH_RETENTION_DAYS = 30
 SYSTEM_RUNTIME = Path("/run/pylon")
-BOX_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 REPO_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 REMOTE_URL_RE = re.compile(r"^(?:https?|ssh|git)://")
 SCP_REMOTE_RE = re.compile(r"^[^/:\s]+:[^:\s].*$")
@@ -294,8 +293,11 @@ class Layout:
 
 
 def validate_box_name(name):
-    if not isinstance(name, str) or not BOX_NAME_RE.fullmatch(name):
-        raise BoxError(f"invalid box name {name!r}: use lowercase letters, digits and hyphens")
+    if not box_policy.valid_box_name(name):
+        raise BoxError(
+            f"invalid box name {name!r}: use 1-63 lowercase letters or digits, "
+            "with single hyphens only between them"
+        )
     return name
 
 

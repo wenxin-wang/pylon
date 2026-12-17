@@ -635,9 +635,9 @@ class BoxManagerTest(unittest.TestCase):
         self.assertIsNone(status["selected_box_profile"])
 
     def test_validate_box_name(self):
-        self.assertEqual(config.validate_box_name("system-dev"), "system-dev")
-        self.assertEqual(config.validate_box_name("a0-b1"), "a0-b1")
-        for bad in ("", "Upper", "-lead", "has space", "a/b", "a_b"):
+        for good in ("system-dev", "a0-b1", "a", "a" * 63):
+            self.assertEqual(config.validate_box_name(good), good)
+        for bad in ("", "Upper", "-lead", "trail-", "a--b", "has space", "a/b", "a_b", "a" * 64):
             with self.assertRaises(config.BoxError):
                 config.validate_box_name(bad)
 
