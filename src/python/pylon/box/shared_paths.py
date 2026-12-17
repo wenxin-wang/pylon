@@ -1,19 +1,23 @@
 """Load per-box shared path grants from accepted policy checkouts and validate mounts."""
 
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 import errno
+import json
 import os
 from pathlib import Path
 import stat
+import subprocess
+import sys
 
-from pylon.box.config import BoxError, resolve_tool
+from pylon.box import snapshot
+from pylon.box.config import BoxError
 from pylon.policy import box_policy, skills
 
 
 @dataclass(frozen=True)
 class ResolvedSharedPath:
     policy_path: str
-    source: Path
     destination: str
     mode: str
     allow_git: bool
@@ -30,39 +34,18 @@ class ResolvedSharedPath:
 
 
 def load_box_policy(layout, name, *, sources=None, host_profile=None):
-    """Read this box's policy from locally accepted policy checkouts."""
-    source_map = skills.SOURCES if sources is None else dict(sources)
-    checkouts = [
-        (source_name, remote, layout.sources_root / source_name)
-        for source_name, remote in source_map.items()
-        if (layout.sources_root / source_name).exists()
-    ]
-    if not checkouts:
-        return box_policy.Policy()
-
-    if host_profile is None and layout.host_profile.exists():
-        host_profile = layout.host_profile
-    git = resolve_tool("git", host_profile, allow_path=host_profile is None)
-
-    found = []
-    try:
-        for source_name, remote, checkout in checkouts:
-            skills.require_clean_main(checkout, git_bin=git)
-            actual_remote = skills.git(checkout, "remote", "get-url", "--all", "origin", git_bin=git)
-            if actual_remote != remote:
-                raise BoxError(f"agent-policy source {source_name!r} origin does not match configured remote")
-            commit = skills.git(checkout, "rev-parse", "HEAD", git_bin=git)
-            found.append((
-                source_name,
-                box_policy.from_git(checkout, commit, source=source_name, only=name, git_bin=git),
-            ))
-            skills.require_clean_main(checkout, git_bin=git)
-            if skills.git(checkout, "rev-parse", "HEAD", git_bin=git) != commit:
-                raise BoxError(f"agent-policy source {source_name!r} changed while reading box policy")
-        policies = box_policy.combine(found)
-    except (skills.Error, box_policy.Error) as error:
-        raise BoxError(f"invalid box policy for {name!r}: {error}") from None
-    return policies.get(name, box_policy.Policy())
+    """Read only immutable objects from verified revisions; return both for startup."""
+    with skills.sources_lock(layout.sources_root):
+        git, revisions = snapshot.accepted_revisions(layout, host_profile=host_profile, sources=sources)
+        try:
+            policies = box_policy.combine(
+                (source, box_policy.from_git(layout.sources_root / source, commit,
+                                             source=source, only=name, git_bin=git))
+                for source, commit in revisions.items()
+            )
+        except box_policy.Error as error:
+            raise BoxError(f"invalid box policy for {name!r}: {error}") from None
+    return policies.get(name, box_policy.Policy()), revisions
 
 
 def _norm_str(path):
@@ -113,6 +96,8 @@ def _check_not_reserved(candidate_str, *, owner_home_variants, reserved, policy_
         raise BoxError(f"shared path {policy_path!r} expands to a path with unsupported characters")
     if candidate_str == "/" or candidate_str in box_policy.RESERVED_ABSOLUTE_EXACT:
         raise BoxError(f"shared path {policy_path!r} targets a reserved root directory")
+    if any(candidate_str == f"{home}/.cache" for home in owner_home_variants):
+        raise BoxError(f"shared path {policy_path!r} cannot mount the entire host cache")
     if candidate_str in owner_home_variants:
         raise BoxError(f"shared path {policy_path!r} cannot mount the entire owner HOME")
     parts = candidate_str.lstrip("/").split("/")
@@ -225,7 +210,6 @@ def resolve_shared_paths(layout, policy, *, host_cfg=None):
         seen_destinations.append(dest_str)
         resolved_items.append(ResolvedSharedPath(
             policy_path=entry.path,
-            source=target,
             destination=dest_str,
             mode=entry.mode,
             allow_git=entry.allow_git,
@@ -236,13 +220,51 @@ def resolve_shared_paths(layout, policy, *, host_cfg=None):
     return tuple(resolved_items)
 
 
-def verify_shared_paths_unchanged(shared_paths):
-    """Re-verify every shared path via O_NOFOLLOW right before launching the container."""
-    for item in shared_paths:
-        fd, current_id = _open_dir_nofollow(item.source, item.policy_path)
-        os.close(fd)
-        if current_id != (item.dev, item.ino):
-            raise BoxError(f"shared path {item.policy_path!r} changed before container start; retry")
+@contextmanager
+def pinned_mounts(shared_paths):
+    """Validate the directories in Podman's user namespace and keep them open through run."""
+    with ExitStack() as stack:
+        flags = []
+        for item in shared_paths:
+            fd, current_id = _open_dir_nofollow(item.destination, item.policy_path)
+            stack.callback(os.close, fd)
+            if current_id != (item.dev, item.ino):
+                raise BoxError(f"shared path {item.policy_path!r} changed before container start; retry")
+            if not item.allow_git:
+                _check_no_git(Path(item.destination), fd, item.policy_path)
+            # Use our PID, not /proc/self: the runtime opens the path in another process.
+            spec = (f"type=bind,source=/proc/{os.getpid()}/fd/{fd},"
+                    f"destination={item.destination},bind-nonrecursive=true")
+            if item.mode == "ro":
+                spec += ",readonly=true"
+            flags.extend(["--mount", spec])
+        yield flags
+
+
+def _run_pinned():
+    """Called by podman unshare, where rootless Podman can open our procfs descriptors."""
+    items, command, args = json.load(sys.stdin)
+    try:
+        with pinned_mounts(ResolvedSharedPath(**item) for item in items) as flags:
+            result = subprocess.run([*command, "run", *flags, *args], stdin=subprocess.DEVNULL)
+            sys.exit(result.returncode)
+    except BoxError as error:
+        sys.exit(str(error))
+
+
+def run_container(command, args, shared_paths, env):
+    """Use the normal Podman invocation unless there are host directories to pin."""
+    argv = [*command, "run", *args]
+    payload = None
+    if shared_paths:
+        argv = [
+            *command, "unshare", sys.executable, "-I", "-B", "-c",
+            "import sys; sys.path.insert(0, sys.argv[1]); "
+            "from pylon.box.shared_paths import _run_pinned; _run_pinned()",
+            str(Path(__file__).resolve().parents[2]),
+        ]
+        payload = json.dumps([[vars(item) for item in shared_paths], command, args])
+    return subprocess.run(argv, input=payload, env=env, capture_output=True, text=True)
 
 
 def check_repo_shared_path_conflicts(repo_targets, shared_destinations):

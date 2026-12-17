@@ -21,6 +21,7 @@ SHARED_PATH_MODES = frozenset(("ro", "rw"))
 # Home-relative subtrees that hold host secrets, agent auth/config, pylon state or box-reserved mounts.
 RESERVED_HOME_PATHS = (
     "~/.config/pylon",
+    "~/.config/agent-collaboration",
     "~/.config/opencode",
     "~/.config/gh",
     "~/.config/git",
@@ -36,6 +37,7 @@ RESERVED_HOME_PATHS = (
     "~/.local/state/agents",
     "~/.local/share/agent-policies",
     "~/.local/share/containers",
+    "~/.local/share/keyrings",
     "~/.local/share/opencode",
     "~/.paseo",
 )
@@ -108,6 +110,8 @@ def _validate_shared_path(raw, *, source, path, field):
         if any(part in ("", ".", "..") for part in parts):
             fail(source, path, field, "path must not contain empty, '.' or '..' segments")
         canonical = "~/" + "/".join(parts)
+        if canonical == "~/.cache":
+            fail(source, path, field, "cannot mount the entire host cache")
         for reserved in RESERVED_HOME_PATHS:
             if paths_overlap(canonical, reserved):
                 fail(source, path, field, "path overlaps a reserved or sensitive home directory")

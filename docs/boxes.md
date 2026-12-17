@@ -43,9 +43,16 @@
 启动时默认挂载每盒持久 HOME 与 Podman 存储、共享只读 `agent-policy` 快照、`/dev/fuse` 与
 `/dev/net/tun`（嵌套 Podman）及 `/dev/dri/renderD*`（GPU render nodes），并按已接受的
 `agent-policy` 中本盒 `boxes/<name>.toml` 的 `[[shared_paths]]` 条目（`path`、`mode = "ro" | "rw"`，
-可选 `allow_git = true`，默认禁止 `.git`）将获准宿主目录 bind-mount 到盒内同路径。共享路径拒绝
-敏感目录、系统与盒内保留路径（含整个 `/tmp` 与 `/tmp/pylon-gh`）、符号链接和重叠路径，策略变更后需重启或重建盒子生效；
-`pylon box status` 会列出当前生效的共享路径。随后在盒内拉起监听
+可选 `allow_git = true`，默认在挂载前检查并拒绝 `.git`）将获准宿主目录挂到盒内同路径。
+共享路径不能覆盖整个宿主 `~/.cache`、敏感目录、系统与盒内保留路径，也不能经过符号链接或相互重叠。
+每盒保留独立的 `/tmp`，本盒 Paseo daemon 和 agent 都能读写。需要跨盒传文件时，可以逐盒授权
+宿主上已有的专用子目录，如 `/tmp/pylon-shared`。不能共享 `/tmp` 本身、`/tmp/pylon-gh` 或运行时保留目录。
+
+共享路径变更在下次启动或重建时生效。仅更新策略不会撤销正在运行的挂载。
+`pylon box status` 列出当前生效的共享路径。启动时若策略版本变化，启动会中止，请在更新完成后重试。
+查询状态或删前检查遇到同一盒子正在起停时会报告忙，请稍后重试。
+
+启动后在盒内拉起监听
 `unix:///run/box/paseo.sock` 的 Paseo daemon。Paseo v0.21.3 使用这个 Unix socket 作主监听时，
 还会在本盒回环地址 `127.0.0.1:0` 自动分配一个端口，供 `/mcp/agents` 和
 `/api/terminal-activity` 使用。另有独立的 `OpenCodeBridge` 回环服务。
@@ -114,7 +121,8 @@ provider/模型快照：仅更新 Claude/Codex/Antigravity 时通过 Paseo WebSo
   stash、可能未推送的提交、非空 Podman 卷或正在启动和运行的 Paseo agent。
   Git 只比较本地已有的远端跟踪引用，不联网核实。扫描覆盖已登记仓库、盒内 HOME
   下带 `.git` 的目录及 Git 列出的关联 worktree，跳过符号链接、Git 内部目录、
-  共享笔记、Podman 存储目录及本盒挂载在 HOME 下的共享路径。卷单独检查。
+  共享笔记、Podman 存储目录及共享路径。主仓库在共享目录、关联 worktree 在盒内时，仍检查
+  盒内工作文件，跳过共享的分支和 stash。卷单独检查。
 - `incomplete` 表示有项目无法核实，例如盒子已停、疑似裸仓库、卷不可读或 Paseo
   无响应。可先取消，启动盒子或排查警告后重试。
 
@@ -222,6 +230,8 @@ autostart = ["system-dev", "web"]
   不再需要时须显式删除任务。
   重建与删除分别处理，清理不得删除共享路径原件、其他盒子或仍在使用的数据与 GC root。
   按 `boxes/<name>.toml` 授予的 `rw` 共享路径允许盒内直接修改宿主原目录，多盒同时挂载同一可读写路径时彼此可见并可互相改写，须逐盒显式授权并自行隔离写入冲突。
+  `allow_git` 只控制挂载前的检查。挂载固定目录本身，不冻结其内容，其他写入者在扫描期间或之后添加的文件可能对盒子可见。
+  只共享写入者可信的目录。允许读写 Git 仓库时，其他盒子也能更改其配置与钩子。
   应用数据与秘密不能写入公开 store。
 - **秘密。** App 私钥与公开贡献 PAT 留在宿主，SSH key 由每盒专用 agent 提供签名。
   四个 provider 默认按需复制宿主认证，本盒与宿主共用模型账号和额度。Claude Code 复制

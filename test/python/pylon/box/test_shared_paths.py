@@ -1,5 +1,6 @@
 """Unit tests for per-box shared path policy resolution, mounting and delete exclusion."""
 
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -8,9 +9,10 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 from pylon import box
-from pylon.box import config, shared_paths as box_shared_paths, trash
+from pylon.box import config, lifecycle, rootfs, shared_paths as box_shared_paths, snapshot, trash
 from pylon.policy import box_policy, skills
 
 from .test_box import _make_fake_guest_profile, _make_fake_podman, _make_git_repo, _run_git
@@ -41,6 +43,21 @@ class SharedPathsTest(unittest.TestCase):
         self.policy_repo = self.layout.sources_root / skills.POLICY
         _make_git_repo(self.policy_repo, remote=skills.SOURCES[skills.POLICY])
 
+    def _create(self, name="dev"):
+        return box.create_box(
+            self.layout, name,
+            box_profile=self.profile,
+            codex_auth_mode="login", claude_auth_mode="login",
+            opencode_auth_mode="login", antigravity_auth_mode="login",
+        )
+
+    def _start(self):
+        return box.start_box(
+            self.layout, "dev",
+            network=False, paseo=False, nested_podman=False, gpu=False, github_credentials=False,
+            podman_bin=self.podman,
+        )
+
     def _write_box_policy(self, box_name, content):
         boxes_dir = self.policy_repo / "boxes"
         boxes_dir.mkdir(exist_ok=True)
@@ -51,6 +68,106 @@ class SharedPathsTest(unittest.TestCase):
     def _read_podman_runs(self):
         lines = self.podman_log.read_text(encoding="utf-8").splitlines()
         return [json.loads(line) for line in lines if "run" in json.loads(line)]
+
+    def _grant_data(self):
+        directory = self.owner_home / "data"
+        directory.mkdir()
+        self._write_box_policy("dev", 'version = 1\n[[shared_paths]]\npath = "~/data"\nmode = "rw"\n')
+        self._create()
+        return directory
+
+    def test_invalid_origin_never_replaces_snapshot_on_create_start_or_restore(self):
+        self._create()
+        self._create("other")
+        deleted = box.delete_box(self.layout, "other", podman_bin=self.podman)
+        current = self.layout.policy_snapshot_dir / "current"
+        original = current.readlink()
+        (self.policy_repo / "preferences.md").write_text("not accepted")
+        self._write_box_policy("dev", "version = 1\n")
+        _run_git(self.policy_repo, "remote", "remove", "origin")
+        with self.assertRaisesRegex(config.BoxError, "invalid agent-policy source"):
+            self._create("empty")
+        with self.assertRaisesRegex(config.BoxError, "invalid agent-policy source"):
+            self._start()
+        with self.assertRaisesRegex(config.BoxError, "invalid agent-policy source"):
+            box.restore_box(self.layout, deleted["trash_id"], podman_bin=self.podman)
+        self.assertEqual(current.readlink(), original)
+        self.assertFalse((current / "preferences.md").exists())
+
+    def test_revocation_before_snapshot_or_run_aborts_start(self):
+        self._grant_data()
+        for module, method in ((snapshot, "sync_agent_policy_snapshot"), (rootfs, "build_rootfs")):
+            original = getattr(module, method)
+
+            def revoke(*args, **kwargs):
+                self._write_box_policy("dev", "version = 1\n")
+                return original(*args, **kwargs)
+
+            with self.subTest(method=method), mock.patch.object(module, method, revoke):
+                with self.assertRaisesRegex(config.BoxError, "agent-policy changed"):
+                    self._start()
+                self.assertEqual(self._read_podman_runs(), [])
+                self.assertFalse(config.load_meta(self.layout, "dev").get("shared_paths"))
+            self._write_box_policy("dev", 'version = 1\n[[shared_paths]]\npath = "~/data"\nmode = "rw"\n')
+
+    def test_mount_holds_update_lock_and_box_lock(self):
+        self._grant_data()
+        run = box_shared_paths.run_container
+
+        def check_locks(*args):
+            with (self.layout.sources_root / ".update.lock").open("a") as lock:
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            for query in (box.box_status, box.inspect_box_for_delete):
+                with self.assertRaisesRegex(config.BoxError, "busy"):
+                    query(self.layout, "dev", podman_bin=self.podman)
+            return run(*args)
+
+        with mock.patch.object(box_shared_paths, "run_container", check_locks):
+            self._start()
+
+    def test_git_added_during_start_is_rejected_before_run(self):
+        data = self._grant_data()
+        build = rootfs.build_rootfs
+
+        def add_git(*args, **kwargs):
+            (data / "repo/.git").mkdir(parents=True)
+            return build(*args, **kwargs)
+
+        with mock.patch.object(rootfs, "build_rootfs", add_git):
+            with self.assertRaisesRegex(config.BoxError, r"contains \.git"):
+                self._start()
+        self.assertEqual(self._read_podman_runs(), [])
+        self.assertFalse(config.load_meta(self.layout, "dev").get("shared_paths"))
+
+    def test_pinned_source_survives_rename_until_run_returns(self):
+        data = self._grant_data()
+        policy, _ = box_shared_paths.load_box_policy(self.layout, "dev")
+        resolved = box_shared_paths.resolve_shared_paths(self.layout, policy)
+        with box_shared_paths.pinned_mounts(resolved) as flags:
+            source = Path(flags[1].split(",")[1].removeprefix("source="))
+            original = data.rename(data.with_name("original"))
+            data.mkdir()
+            self.assertTrue(source.samefile(original))
+            self.assertFalse(source.samefile(data))
+        self.assertFalse(source.exists())
+
+    def test_add_repo_avoids_podman_unless_mounts_may_still_be_active(self):
+        self._grant_data()
+        local = self.owner_home / "local"
+        _make_git_repo(local)
+        with mock.patch.object(lifecycle, "container_state", side_effect=AssertionError):
+            box.add_repo(self.layout, "dev", str(local))
+            with self.assertRaisesRegex(config.BoxError, "overlaps shared path"):
+                box.add_repo(self.layout, "dev", str(local), target="~/data/repo")
+        self._start()
+        self._write_box_policy("dev", "version = 1\n")
+        with mock.patch.object(lifecycle, "container_state", return_value="running"):
+            with self.assertRaisesRegex(config.BoxError, "overlaps shared path"):
+                box.add_repo(self.layout, "dev", str(local), target="~/data/repo")
+        box.stop_box(self.layout, "dev", podman_bin=self.podman)
+        with mock.patch.object(lifecycle, "container_state", return_value="absent"):
+            box.add_repo(self.layout, "dev", str(local), target="~/data/repo")
 
     def test_start_mounts_ro_and_rw_shared_paths_and_status_tracks_running_state(self):
         public_dir = self.owner_home / "src" / "public"
@@ -71,17 +188,8 @@ class SharedPathsTest(unittest.TestCase):
             f'mode = "ro"\n',
         )
 
-        box.create_box(
-            self.layout, "dev",
-            box_profile=self.profile,
-            codex_auth_mode="login", claude_auth_mode="login",
-            opencode_auth_mode="login", antigravity_auth_mode="login",
-        )
-        result = box.start_box(
-            self.layout, "dev",
-            network=False, paseo=False, nested_podman=False, gpu=False, github_credentials=False,
-            podman_bin=self.podman,
-        )
+        self._create()
+        result = self._start()
 
         self.assertEqual(
             result["shared_paths"],
@@ -103,14 +211,11 @@ class SharedPathsTest(unittest.TestCase):
 
         run_argv = self._read_podman_runs()[-1]
         mounts = [run_argv[i + 1] for i, token in enumerate(run_argv) if token == "--mount"]
-        self.assertIn(
-            f"type=bind,source={public_dir},destination={public_dir},bind-nonrecursive=true",
-            mounts,
-        )
-        self.assertIn(
-            f"type=bind,source={external_dir},destination={external_dir},bind-nonrecursive=true,readonly=true",
-            mounts,
-        )
+        shared = [spec for spec in mounts if "bind-nonrecursive" in spec]
+        self.assertEqual(len(shared), 2)
+        for spec, path, suffix in zip(shared, (public_dir, external_dir), ("", ",readonly=true")):
+            self.assertRegex(spec, r"^type=bind,source=/proc/\d+/fd/\d+,")
+            self.assertTrue(spec.endswith(f",destination={path},bind-nonrecursive=true{suffix}"))
         self.assertTrue((self.layout.box_home("dev") / "src" / "public").is_dir())
         rootfs = self.layout.box_runtime("dev") / "rootfs"
         self.assertTrue((rootfs / str(external_dir).lstrip("/")).is_dir())
@@ -126,11 +231,7 @@ class SharedPathsTest(unittest.TestCase):
 
         # Removing shared_paths from policy and restarting clears active mounts.
         self._write_box_policy("dev", "version = 1\n")
-        restarted = box.start_box(
-            self.layout, "dev",
-            network=False, paseo=False, nested_podman=False, gpu=False, github_credentials=False,
-            podman_bin=self.podman,
-        )
+        restarted = self._start()
         self.assertEqual(restarted["shared_paths"], [])
         self.assertEqual(box.box_status(self.layout, "dev", podman_bin=self.podman)["shared_paths"], [])
 
@@ -144,7 +245,7 @@ class SharedPathsTest(unittest.TestCase):
             box_shared_paths.load_box_policy(self.layout, "dev")
 
         _run_git(self.policy_repo, "remote", "remove", "origin")
-        with self.assertRaisesRegex(config.BoxError, "invalid box policy"):
+        with self.assertRaisesRegex(config.BoxError, "invalid agent-policy source"):
             box_shared_paths.load_box_policy(self.layout, "dev")
 
     def test_allow_git_false_rejects_nested_and_direct_git_paths(self):
@@ -195,6 +296,13 @@ class SharedPathsTest(unittest.TestCase):
                 )
 
         # Agent auth directories and host_cfg secret/paseo directories are rejected.
+        cache_dir = self.owner_home / ".cache"
+        cache_dir.mkdir()
+        with self.assertRaisesRegex(config.BoxError, "entire host cache"):
+            box_shared_paths.resolve_shared_paths(
+                self.layout,
+                box_policy.Policy(shared_paths=(box_policy.SharedPath(str(cache_dir), "ro"),)),
+            )
         codex_dir = self.owner_home / ".codex"
         codex_dir.mkdir()
         with self.assertRaisesRegex(config.BoxError, "reserved or sensitive"):
@@ -246,7 +354,8 @@ class SharedPathsTest(unittest.TestCase):
         swap_dir.rename(self.owner_home / "swap-me-old")
         swap_dir.mkdir()
         with self.assertRaisesRegex(config.BoxError, "changed before container start"):
-            box_shared_paths.verify_shared_paths_unchanged(resolved)
+            with box_shared_paths.pinned_mounts(resolved):
+                self.fail("replacement accepted")
 
     def test_mount_point_conflicts_non_empty_dir_and_repo_overlap_rejected(self):
         pub = self.owner_home / "src" / "public"
@@ -292,12 +401,7 @@ class SharedPathsTest(unittest.TestCase):
                 opencode_auth_mode="login", antigravity_auth_mode="login",
             )
 
-        box.create_box(
-            self.layout, "dev",
-            box_profile=self.profile,
-            codex_auth_mode="login", claude_auth_mode="login",
-            opencode_auth_mode="login", antigravity_auth_mode="login",
-        )
+        self._create()
         with self.assertRaisesRegex(config.BoxError, "overlaps shared path"):
             box.add_repo(self.layout, "dev", str(source_repo), target="~/src/public/demo")
 
@@ -313,6 +417,9 @@ class SharedPathsTest(unittest.TestCase):
         shared_public = sim_home / "src" / "public"
         _make_git_repo(shared_public / "shared-repo")
         (shared_public / "shared-repo" / "dirty.txt").write_text("untracked\n", encoding="utf-8")
+        local_wt = sim_home / "local-wt"
+        _run_git(shared_public / "shared-repo", "worktree", "add", "-b", "local", str(local_wt))
+        (local_wt / "local-only.txt").write_text("box data\n", encoding="utf-8")
 
         # 2) Clean repo inside HOME with a linked worktree inside an outside-HOME shared path
         box_repo = sim_home / "src" / "box-repo"
@@ -346,6 +453,9 @@ class SharedPathsTest(unittest.TestCase):
             if item["kind"] == "untracked":
                 untracked_samples.extend(item["samples"])
         self.assertIn("data-local", untracked_samples)
+        self.assertIn("local-only.txt", untracked_samples)
+        self.assertFalse(any(row["kind"] == "no_upstream" and row["path"] == str(local_wt)
+                             for row in data["repo_findings"]))
         self.assertNotIn("data*/host-file.txt", untracked_samples)
 
     def test_delete_and_restore_preserve_host_shared_dir_and_reapply_policy(self):
@@ -358,17 +468,8 @@ class SharedPathsTest(unittest.TestCase):
             "dev",
             'version = 1\n[[shared_paths]]\npath = "~/src/public"\nmode = "rw"\n',
         )
-        box.create_box(
-            self.layout, "dev",
-            box_profile=self.profile,
-            codex_auth_mode="login", claude_auth_mode="login",
-            opencode_auth_mode="login", antigravity_auth_mode="login",
-        )
-        box.start_box(
-            self.layout, "dev",
-            network=False, paseo=False, nested_podman=False, gpu=False, github_credentials=False,
-            podman_bin=self.podman,
-        )
+        self._create()
+        self._start()
 
         deleted = box.delete_box(self.layout, "dev", podman_bin=self.podman)
         self.assertTrue(host_file.is_file())
@@ -383,10 +484,6 @@ class SharedPathsTest(unittest.TestCase):
             "dev",
             'version = 1\n[[shared_paths]]\npath = "~/src/public"\nmode = "ro"\n',
         )
-        started = box.start_box(
-            self.layout, "dev",
-            network=False, paseo=False, nested_podman=False, gpu=False, github_credentials=False,
-            podman_bin=self.podman,
-        )
+        started = self._start()
         self.assertEqual(started["shared_paths"][0]["mode"], "ro")
         self.assertTrue(host_file.is_file())

@@ -164,14 +164,17 @@ for target in targets:
     seen.add(path)
     git_entry = os.path.join(path, ".git")
     if is_in_shared(git_entry) or is_in_shared(os.path.realpath(git_entry)):
+        warnings.append(f"cannot inspect local worktree at {path} with shared .git")
         continue
     if not os.path.exists(git_entry):
         warnings.append(f"missing .git at {path}")
         continue
-    common = git(path, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    # A local worktree can keep its Git metadata in a shared main repository.
+    # Its files still disappear with the box, unlike the shared refs and stashes.
+    check_worktree(path)
+    common = (git(path, "rev-parse", "--path-format=absolute", "--git-common-dir") or "").removesuffix("\n")
     if common and (is_in_shared(common) or is_in_shared(os.path.realpath(common))):
         continue
-    check_worktree(path)
     if not common or common in common_dirs:
         continue
     common_dirs.add(common)
@@ -238,6 +241,12 @@ print(json.dumps(dict(repo_findings=findings, volumes=volumes, warnings=warnings
 def inspect_box_for_delete(layout, name, *, host_profile=None, podman_bin=None, paseo_bin=None):
     """Report possible data loss and explicitly identify gaps in the inspection."""
     validate_box_name(name)
+    with box_lock(layout, name):
+        return _inspect_locked(layout, name, host_profile=host_profile, podman_bin=podman_bin,
+                               paseo_bin=paseo_bin)
+
+
+def _inspect_locked(layout, name, *, host_profile, podman_bin, paseo_bin):
     metadata = load_meta(layout, name)
     state = container_state(layout, name, host_profile=host_profile, podman_bin=podman_bin)
     skip = (*_SKIP, *box_shared_paths.shared_home_skip_paths(layout, metadata))
@@ -314,7 +323,7 @@ def delete_box(layout, name, *, host_profile=None, podman_bin=None, paseo_bin=No
     with box_lock(layout, name):
         metadata = load_meta(layout, name)
         if preflight is None:
-            preflight = inspect_box_for_delete(
+            preflight = _inspect_locked(
                 layout, name, host_profile=host_profile, podman_bin=podman_bin, paseo_bin=paseo_bin
             )
         elif any(key in preflight and preflight[key] != metadata.get(key) for key in ("name", "created_at")):
