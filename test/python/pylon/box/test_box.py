@@ -147,13 +147,17 @@ def _make_fake_podman(path, state_file, log_file):
                 print(entry["status"])
             sys.exit(0)
         elif rest and rest[0] == "run":
+            for arg in rest:
+                if arg.startswith("type=bind,source=/proc/"):
+                    source = arg.split(",")[1].split("=", 1)[1]
+                    assert Path(source).is_dir()
             idx = rest.index("--name") + 1
             name = rest[idx]
             net = "pasta"
             for arg in rest:
                 if arg.startswith("--network="):
                     net = arg.split("=", 1)[1]
-            state[name] = {{"status": "running", "pid": os.getppid(), "network": net}}
+            state[name] = {{"status": "running", "pid": int(os.getenv("FAKE_PARENT", os.getppid())), "network": net}}
             state_path.write_text(json.dumps(state))
             print("fake-container-id")
             sys.exit(0)
@@ -167,6 +171,9 @@ def _make_fake_podman(path, state_file, log_file):
                 sys.exit(42)
             sys.exit(0)
         elif rest and rest[0] == "unshare":
+            if rest[2:4] == ["-I", "-B"]:
+                os.environ["FAKE_PARENT"] = str(os.getppid())
+                os.execv(rest[1], rest[1:])
             sys.exit(0)
         elif rest and rest[0] == "logs":
             sys.exit(0)

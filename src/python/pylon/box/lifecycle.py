@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -66,18 +67,22 @@ def _check_target_overlap(target, owner_home, existing_targets):
             raise BoxError(f"repository target {target} overlaps with {other}")
 
 
+def _remove_tree_fd(fd):
+    for name in os.listdir(fd):
+        info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        if stat.S_ISDIR(info.st_mode):
+            child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            try:
+                _remove_tree_fd(child)
+            finally:
+                os.close(child)
+            os.rmdir(name, dir_fd=fd)
+        else:
+            os.unlink(name, dir_fd=fd)
+
+
 def _clone_repository(git_bin, home, owner_home, source, is_remote, target):
-    destination = home / target.relative_to(owner_home)
-    current = home
-    for part in destination.relative_to(home).parts:
-        current = current / part
-        if not os.path.lexists(current):
-            break
-        if current.is_symlink():
-            raise BoxError(f"repository target traverses or is a symlink: {current}")
-    if os.path.lexists(destination):
-        raise BoxError(f"repository destination already exists: {target}")
-    destination.parent.mkdir(parents=True, exist_ok=True)
+    parts = target.relative_to(owner_home).parts
     env = {
         "PATH": str(git_bin.parent),
         "HOME": str(home),
@@ -85,17 +90,47 @@ def _clone_repository(git_bin, home, owner_home, source, is_remote, target):
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_CONFIG_GLOBAL": "/dev/null",
     }
-
-    def run_git(*args, check=True):
-        result = subprocess.run(
-            [str(git_bin), *map(str, args)],
-            env=env, capture_output=True, text=True, timeout=300,
-        )
-        if check and result.returncode != 0:
-            raise BoxError(f"git {' '.join(map(str, args[:3]))} failed: {result.stderr.strip()}")
-        return result
-
+    home_fd = parent_fd = dest_fd = None
+    created = False
+    name = parts[-1]
     try:
+        try:
+            home_fd = box_snapshot._open_box_home_fd(home)
+            parent_fd = box_snapshot._open_dir_chain(home_fd, parts[:-1], create=True)
+        except BoxError as error:
+            raise BoxError(
+                f"repository target traverses a symlink or non-directory: {target}: {error}"
+            ) from None
+        try:
+            os.mkdir(name, 0o700, dir_fd=parent_fd)
+            created = True
+        except FileExistsError:
+            try:
+                info = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                raise BoxError(f"repository destination changed during add: {target}") from None
+            if stat.S_ISLNK(info.st_mode):
+                raise BoxError(f"repository target is a symlink: {target}")
+            raise BoxError(f"repository destination already exists: {target}")
+        except OSError as error:
+            raise BoxError(f"cannot create repository destination {target}: {error.strerror}") from None
+        try:
+            dest_fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+        except OSError as error:
+            raise BoxError(
+                f"repository destination changed during add: {target}: {error.strerror}"
+            ) from None
+        destination = f"/proc/self/fd/{dest_fd}"
+
+        def run_git(*args, check=True):
+            result = subprocess.run(
+                [str(git_bin), *map(str, args)],
+                env=env, capture_output=True, text=True, timeout=300, pass_fds=(dest_fd,),
+            )
+            if check and result.returncode != 0:
+                raise BoxError(f"git {' '.join(map(str, args[:3]))} failed: {result.stderr.strip()}")
+            return result
+
         if is_remote:
             run_git("clone", "--", source, destination)
         else:
@@ -109,9 +144,32 @@ def _clone_repository(git_bin, home, owner_home, source, is_remote, target):
                 run_git("-C", destination, "remote", "set-url", "origin", url)
             else:
                 run_git("-C", destination, "remote", "remove", "origin", check=False)
+        try:
+            current = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            current = None
+        if current is None or not os.path.samestat(current, os.fstat(dest_fd)):
+            raise BoxError(f"repository target changed during clone: {target}")
     except BaseException:
-        shutil.rmtree(destination, ignore_errors=True)
+        if dest_fd is not None:
+            try:
+                _remove_tree_fd(dest_fd)
+                if os.path.samestat(
+                    os.stat(name, dir_fd=parent_fd, follow_symlinks=False), os.fstat(dest_fd)
+                ):
+                    os.rmdir(name, dir_fd=parent_fd)
+            except OSError:
+                pass
+        elif created:
+            try:
+                os.rmdir(name, dir_fd=parent_fd)
+            except OSError:
+                pass
         raise
+    finally:
+        for fd in (dest_fd, parent_fd, home_fd):
+            if fd is not None:
+                os.close(fd)
 
 
 def _resolve_pylon_cmd(layout, *, pylon_bin=None, host_profile=None):
@@ -861,7 +919,7 @@ def _start_box_locked(
 
         cmd = podman_base_cmd(layout, name, podman_bin=podman_bin, host_profile=host_profile)
         argv = [
-            *cmd, "run", "-d", "--init",
+            "-d", "--init",
             "--name", container_name(name),
             "--userns=keep-id",
             "--group-add=keep-groups",
@@ -904,18 +962,6 @@ def _start_box_locked(
             buf = io.StringIO()
             csv.writer(buf, lineterminator="").writerow(fields)
             argv += ["--mount", buf.getvalue()]
-        for item in resolved_shared:
-            fields = [
-                "type=bind",
-                f"source={item.destination}",
-                f"destination={item.destination}",
-                "bind-nonrecursive=true",
-            ]
-            if item.mode == "ro":
-                fields.append("readonly=true")
-            buf = io.StringIO()
-            csv.writer(buf, lineterminator="").writerow(fields)
-            argv += ["--mount", buf.getvalue()]
         for key, value in box_env.items():
             argv += ["--env", f"{key}={value}"]
         argv += [
@@ -927,12 +973,14 @@ def _start_box_locked(
         if metadata.get("shared_paths", []) != shared_meta:
             metadata["shared_paths"] = shared_meta
             atomic_write_json(layout.box_meta(name), metadata)
-        container_attempted = True
-        result = subprocess.run(
-            argv,
-            env=podman_env(layout, host_profile=host_profile),
-            capture_output=True, text=True,
-        )
+        with skills.source_lock(layout.sources_root, shared=True):
+            _, current = box_snapshot.accepted_revisions(layout, host_profile=host_profile)
+            if current != revisions:
+                raise BoxError("agent-policy changed before container start; retry")
+            container_attempted = True
+            result = box_shared_paths.run_container(
+                cmd, argv, resolved_shared, podman_env(layout, host_profile=host_profile)
+            )
         if result.returncode != 0:
             raise BoxError(f"podman run failed: {result.stderr.strip()}")
 

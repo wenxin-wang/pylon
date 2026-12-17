@@ -82,12 +82,15 @@ def git(path, *args):
     return run("git", *args, cwd=path)
 
 
-def check_worktree(path):
+def check_worktree(path, report_detached=True):
     norm_path = os.path.normpath(path)
+    shared_under = [
+        root for root in shared_roots
+        if root.startswith(norm_path + "/")
+    ]
     excludes = [
         f":(exclude,literal){os.path.relpath(root, norm_path)}"
-        for root in shared_roots
-        if root.startswith(norm_path + "/")
+        for root in shared_under
     ]
     status_args = ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none"]
     if excludes:
@@ -101,17 +104,27 @@ def check_worktree(path):
         if "R" in line[:2] or "C" in line[:2]:
             next(entries, None)  # -z emits the previous path as a separate field.
         changes["untracked" if line.startswith("??") else "uncommitted"].append(line[3:])
+    if shared_under:
+        # The excluded pathspec also hides staged entries the box's Git index and
+        # object database still own; collect those paths separately.
+        staged = git(path, "diff", "--cached", "--no-renames", "--name-only", "-z")
+        for item in (staged or "").split("\0"):
+            if not item:
+                continue
+            candidate = os.path.normpath(os.path.join(norm_path, item))
+            if any(candidate == root or candidate.startswith(root + "/") for root in shared_under):
+                changes["uncommitted"].append(item)
     for kind, files in changes.items():
         if files:
             findings.append(dict(path=path, kind=kind, count=len(files), samples=files[:5]))
 
-    if git(path, "branch", "--show-current") == "":
+    if report_detached and git(path, "branch", "--show-current") == "":
         count = git(path, "rev-list", "--count", "HEAD", "--not", "--remotes")
         if count and int(count):
             findings.append(dict(path=path, kind="detached", count=int(count)))
 
 
-def check_shared_worktree_indices(common, repo_path):
+def check_linked_worktree_indices(common, repo_path):
     meta_root = os.path.join(common, "worktrees")
     try:
         entries = list(os.scandir(meta_root))
@@ -138,13 +151,15 @@ def check_shared_worktree_indices(common, repo_path):
             os.path.join(entry.path, gitdir)
         )
         worktree_path = os.path.dirname(os.path.normpath(gitfile))
-        if not (is_in_shared(worktree_path) or is_in_shared(os.path.realpath(worktree_path))):
+        shared = is_in_shared(worktree_path) or is_in_shared(os.path.realpath(worktree_path))
+        if not shared and os.path.exists(os.path.join(worktree_path, ".git")):
             continue
-        # The worktree files live in a shared directory, but its index and staged
-        # objects stay in this box's Git directory and disappear with the box.
+        # The worktree files may live in a shared directory or be gone, but its
+        # index and staged objects stay in this box's Git directory and disappear
+        # with the box.
         staged = run(
-            "git", f"--git-dir={entry.path}", "diff-index", "--cached",
-            "--no-renames", "--name-only", "-z", "HEAD",
+            "git", f"--git-dir={entry.path}", "diff", "--cached",
+            "--no-renames", "--name-only", "-z",
         )
         if staged is not None:
             files = [item for item in staged.split("\0") if item]
@@ -215,9 +230,10 @@ for target in targets:
         continue
     # A local worktree can keep its Git metadata in a shared main repository.
     # Its files still disappear with the box, unlike the shared refs and stashes.
-    check_worktree(path)
     common = (git(path, "rev-parse", "--path-format=absolute", "--git-common-dir") or "").removesuffix("\n")
-    if common and (is_in_shared(common) or is_in_shared(os.path.realpath(common))):
+    common_shared = bool(common and (is_in_shared(common) or is_in_shared(os.path.realpath(common))))
+    check_worktree(path, report_detached=not common_shared)
+    if common_shared:
         continue
     if not common or common in common_dirs:
         continue
@@ -230,12 +246,13 @@ for target in targets:
         if not field:
             if wt_path:
                 wt_shared = is_in_shared(wt_path) or is_in_shared(os.path.realpath(wt_path))
-                if wt_shared:
+                wt_git = os.path.join(wt_path, ".git")
+                if wt_shared or not os.path.exists(wt_git):
                     if wt_detached and wt_head:
                         count = git(path, "rev-list", "--count", wt_head, "--not", "--remotes")
                         if count and int(count):
                             findings.append(dict(path=path, kind="detached", count=int(count)))
-                else:
+                if not wt_shared:
                     targets.append(wt_path)
             wt_path = wt_head = None
             wt_detached = False
@@ -245,7 +262,7 @@ for target in targets:
             wt_head = field[len("HEAD "):]
         elif field == "detached":
             wt_detached = True
-    check_shared_worktree_indices(common, path)
+    check_linked_worktree_indices(common, path)
     check_repo(path)
 
 

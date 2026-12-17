@@ -1,10 +1,16 @@
 """Load per-box shared path grants from accepted policy checkouts and validate mounts."""
 
+from contextlib import ExitStack, contextmanager
+import csv
 from dataclasses import dataclass
 import errno
+import io
+import json
 import os
 from pathlib import Path
 import stat
+import subprocess
+import sys
 
 from pylon.box import snapshot
 from pylon.box.config import BoxError
@@ -17,6 +23,8 @@ class ResolvedSharedPath:
     destination: str
     mode: str
     allow_git: bool
+    dev: int
+    ino: int
 
     def to_metadata(self):
         return {
@@ -68,6 +76,12 @@ def _reserved_subtrees(layout, host_cfg=None):
     codex_home = os.environ.get("CODEX_HOME")
     if codex_home:
         candidates.append(Path(codex_home).expanduser())
+    lark_config = os.environ.get("LARKSUITE_CLI_CONFIG_DIR")
+    if lark_config:
+        candidates.append(Path(lark_config).expanduser())
+    lark_data = os.environ.get("LARKSUITE_CLI_DATA_DIR")
+    if lark_data:
+        candidates.append(Path(lark_data).expanduser() / "lark-cli")
     if host_cfg is not None:
         if host_cfg.github_app is not None:
             candidates.append(host_cfg.github_app.private_key)
@@ -136,7 +150,7 @@ def _open_dir_nofollow(target, policy_path):
         st = os.fstat(fd)
         if not stat.S_ISDIR(st.st_mode):
             raise BoxError(f"shared path {policy_path!r} must be a directory: {norm}")
-        return fd
+        return fd, (st.st_dev, st.st_ino)
     except BaseException:
         os.close(fd)
         raise
@@ -188,7 +202,7 @@ def resolve_shared_paths(layout, policy, *, host_cfg=None):
                 raise BoxError(f"shared path {entry.path!r} duplicates or overlaps another shared path")
 
         target = Path(dest_str)
-        fd = _open_dir_nofollow(target, entry.path)
+        fd, (dev, ino) = _open_dir_nofollow(target, entry.path)
         try:
             if not entry.allow_git:
                 _check_no_git(target, fd, entry.path)
@@ -201,9 +215,69 @@ def resolve_shared_paths(layout, policy, *, host_cfg=None):
             destination=dest_str,
             mode=entry.mode,
             allow_git=entry.allow_git,
+            dev=dev,
+            ino=ino,
         ))
 
     return tuple(resolved_items)
+
+
+@contextmanager
+def pinned_mounts(shared_paths):
+    """Validate and pin each directory in Podman's user namespace through container start."""
+    with ExitStack() as stack:
+        flags = []
+        for item in shared_paths:
+            fd, current_id = _open_dir_nofollow(item.destination, item.policy_path)
+            stack.callback(os.close, fd)
+            if current_id != (item.dev, item.ino):
+                raise BoxError(f"shared path {item.policy_path!r} changed before container start; retry")
+            if not item.allow_git:
+                _check_no_git(Path(item.destination), fd, item.policy_path)
+            # Use our PID, not /proc/self: the runtime opens the path in another process.
+            fields = [
+                "type=bind",
+                f"source=/proc/{os.getpid()}/fd/{fd}",
+                f"destination={item.destination}",
+                "bind-nonrecursive=true",
+            ]
+            if item.mode == "ro":
+                fields.append("readonly=true")
+            flags.extend(["--mount", _csv_field(fields)])
+        yield flags
+
+
+def _csv_field(fields):
+    buf = io.StringIO()
+    csv.writer(buf, lineterminator="").writerow(fields)
+    return buf.getvalue()
+
+
+def _run_pinned():
+    """Called by podman unshare, where rootless Podman can open our procfs descriptors."""
+    items, command, args = json.load(sys.stdin)
+    try:
+        with pinned_mounts(ResolvedSharedPath(**item) for item in items) as flags:
+            result = subprocess.run([*command, "run", *flags, *args], stdin=subprocess.DEVNULL)
+            sys.exit(result.returncode)
+    except BoxError as error:
+        sys.exit(str(error))
+
+
+def run_container(command, args, shared_paths, env):
+    """Use the normal Podman invocation unless there are host directories to pin."""
+    argv = [*command, "run", *args]
+    if shared_paths:
+        argv = [
+            *command, "unshare", sys.executable, "-I", "-B", "-c",
+            "import sys; sys.path.insert(0, sys.argv[1]); "
+            "from pylon.box.shared_paths import _run_pinned; _run_pinned()",
+            str(Path(__file__).resolve().parents[2]),
+        ]
+        payload = json.dumps([[vars(item) for item in shared_paths], command, args])
+    else:
+        payload = None
+    return subprocess.run(argv, input=payload, env=env, capture_output=True, text=True)
 
 
 def check_repo_shared_path_conflicts(repo_targets, shared_destinations):

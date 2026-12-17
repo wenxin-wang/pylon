@@ -11,7 +11,7 @@ import unittest
 from unittest import mock
 
 from pylon import box
-from pylon.box import config, lifecycle, shared_paths as box_shared_paths, snapshot, trash
+from pylon.box import config, lifecycle, rootfs, shared_paths as box_shared_paths, snapshot, trash
 from pylon.policy import box_policy, skills
 
 from .test_box import _make_fake_guest_profile, _make_fake_podman, _make_git_repo, _run_git
@@ -93,19 +93,36 @@ class SharedPathsTest(unittest.TestCase):
         self.assertEqual(current.readlink(), original)
         self.assertFalse((current / "preferences.md").exists())
 
-    def test_revocation_before_snapshot_aborts_start(self):
+    def test_revocation_before_snapshot_or_run_aborts_start(self):
         self._grant_data()
-        original = snapshot.sync_agent_policy_snapshot
+        for module, method in ((snapshot, "sync_agent_policy_snapshot"), (rootfs, "build_rootfs")):
+            original = getattr(module, method)
 
-        def revoke(*args, **kwargs):
-            self._write_box_policy("dev", "version = 1\n")
-            return original(*args, **kwargs)
+            def revoke(*args, **kwargs):
+                self._write_box_policy("dev", "version = 1\n")
+                return original(*args, **kwargs)
 
-        with mock.patch.object(snapshot, "sync_agent_policy_snapshot", revoke):
-            with self.assertRaisesRegex(config.BoxError, "agent-policy changed"):
-                self._start()
-            self.assertEqual(self._read_podman_runs(), [])
-            self.assertFalse(config.load_meta(self.layout, "dev").get("shared_paths"))
+            with self.subTest(method=method), mock.patch.object(module, method, revoke):
+                with self.assertRaisesRegex(config.BoxError, "agent-policy changed"):
+                    self._start()
+                self.assertEqual(self._read_podman_runs(), [])
+                self.assertFalse(config.load_meta(self.layout, "dev").get("shared_paths"))
+            self._write_box_policy(
+                "dev", 'version = 1\n[[shared_paths]]\npath = "~/data"\nmode = "rw"\n'
+            )
+
+    def test_pinned_source_survives_rename_until_run_returns(self):
+        data = self._grant_data()
+        policy, _ = box_shared_paths.load_box_policy(self.layout, "dev")
+        resolved = box_shared_paths.resolve_shared_paths(self.layout, policy)
+        with box_shared_paths.pinned_mounts(resolved) as flags:
+            self.assertEqual(flags[0], "--mount")
+            source = Path(flags[1].split(",")[1].removeprefix("source="))
+            original = data.rename(data.with_name("original"))
+            data.mkdir()
+            self.assertTrue(source.samefile(original))
+            self.assertFalse(source.samefile(data))
+        self.assertFalse(source.exists())
 
     def test_list_boxes_and_status_succeed_while_another_box_is_locked(self):
         self._create("dev")
@@ -153,6 +170,34 @@ class SharedPathsTest(unittest.TestCase):
         self.assertEqual(list(outside.iterdir()), [])
         self.assertEqual(config.load_meta(self.layout, "dev").get("repositories"), [])
 
+    def test_add_repo_target_replaced_during_clone_is_cleaned_without_external_writes(self):
+        local = self.owner_home / "local"
+        _make_git_repo(local)
+        self._write_box_policy("dev", "version = 1\n")
+        self._create()
+        home = self.layout.box_home("dev")
+        outside = self.root / "outside"
+        outside.mkdir()
+        original_run = lifecycle.subprocess.run
+        raced = []
+
+        def racing_run(*args, **kwargs):
+            argv = args[0] if args else kwargs.get("args", ())
+            if "clone" in argv and not raced:
+                raced.append(True)
+                destination = home / "repo-dest"
+                destination.rename(home / "repo-moved")
+                destination.symlink_to(outside)
+            return original_run(*args, **kwargs)
+
+        with mock.patch.object(lifecycle.subprocess, "run", side_effect=racing_run):
+            with self.assertRaisesRegex(config.BoxError, "changed during clone"):
+                box.add_repo(self.layout, "dev", str(local), target="~/repo-dest")
+        self.assertEqual(list(outside.iterdir()), [])
+        self.assertTrue((home / "repo-dest").is_symlink())
+        self.assertFalse((home / "repo-moved" / "README.md").exists())
+        self.assertEqual(config.load_meta(self.layout, "dev").get("repositories"), [])
+
     def test_start_mounts_ro_and_rw_shared_paths_and_status_tracks_running_state(self):
         public_dir = self.owner_home / "src" / "public"
         _make_git_repo(public_dir / "demo-repo")
@@ -196,13 +241,10 @@ class SharedPathsTest(unittest.TestCase):
         run_argv = self._read_podman_runs()[-1]
         mounts = [run_argv[i + 1] for i, token in enumerate(run_argv) if token == "--mount"]
         shared = [spec for spec in mounts if "bind-nonrecursive" in spec]
-        self.assertEqual(
-            shared,
-            [
-                f"type=bind,source={public_dir},destination={public_dir},bind-nonrecursive=true",
-                f"type=bind,source={external_dir},destination={external_dir},bind-nonrecursive=true,readonly=true",
-            ],
-        )
+        self.assertEqual(len(shared), 2)
+        for spec, path, suffix in zip(shared, (public_dir, external_dir), ("", ",readonly=true")):
+            self.assertRegex(spec, r"^type=bind,source=/proc/\d+/fd/\d+,")
+            self.assertTrue(spec.endswith(f",destination={path},bind-nonrecursive=true{suffix}"))
         self.assertTrue((self.layout.box_home("dev") / "src" / "public").is_dir())
         rootfs = self.layout.box_runtime("dev") / "rootfs"
         self.assertTrue((rootfs / str(external_dir).lstrip("/")).is_dir())
@@ -318,6 +360,36 @@ class SharedPathsTest(unittest.TestCase):
                     host_cfg=host_cfg,
                 )
 
+        # Absolute paths to host HOME sensitive dirs are rejected at runtime too.
+        for home_rel in (".ssh", ".lark-cli", ".local/share/lark-cli"):
+            with self.subTest(home_rel=home_rel), self.assertRaisesRegex(
+                config.BoxError, "reserved or sensitive"
+            ):
+                box_shared_paths.resolve_shared_paths(
+                    self.layout,
+                    box_policy.Policy(shared_paths=(
+                        box_policy.SharedPath(str(self.owner_home / home_rel), "ro"),
+                    )),
+                )
+
+        # Lark CLI custom config and data directories are protected like the defaults.
+        lark_config = self.owner_home / "lark-config"
+        lark_data = self.owner_home / "lark-data"
+        lark_config.mkdir()
+        lark_data.mkdir()
+        with mock.patch.dict(os.environ, {
+            "LARKSUITE_CLI_CONFIG_DIR": str(lark_config),
+            "LARKSUITE_CLI_DATA_DIR": str(lark_data),
+        }):
+            for raw in ("~/lark-config", "~/lark-data", "~/lark-data/lark-cli"):
+                with self.subTest(raw=raw), self.assertRaisesRegex(
+                    config.BoxError, "reserved or sensitive"
+                ):
+                    box_shared_paths.resolve_shared_paths(
+                        self.layout,
+                        box_policy.Policy(shared_paths=(box_policy.SharedPath(raw, "ro"),)),
+                    )
+
         # Duplicate/overlapping after expanding ~/ vs absolute path
         pub = self.owner_home / "src" / "public"
         (pub / "sub").mkdir(parents=True)
@@ -329,6 +401,19 @@ class SharedPathsTest(unittest.TestCase):
                     box_policy.SharedPath(str(pub / "sub"), "ro"),
                 )),
             )
+
+        # A directory replaced between validation and container start is rejected.
+        swap_dir = self.owner_home / "swap-me"
+        swap_dir.mkdir()
+        resolved = box_shared_paths.resolve_shared_paths(
+            self.layout,
+            box_policy.Policy(shared_paths=(box_policy.SharedPath("~/swap-me", "ro"),)),
+        )
+        swap_dir.rename(self.owner_home / "swap-me-old")
+        swap_dir.mkdir()
+        with self.assertRaisesRegex(config.BoxError, "changed before container start"):
+            with box_shared_paths.pinned_mounts(resolved):
+                self.fail("replacement accepted")
 
     def test_mount_point_conflicts_non_empty_dir_and_repo_overlap_rejected(self):
         pub = self.owner_home / "src" / "public"
@@ -465,6 +550,92 @@ class SharedPathsTest(unittest.TestCase):
         self.assertTrue(any(
             row["kind"] == "uncommitted" and row["path"] == str(repo)
             and row["samples"] == ["staged.txt"]
+            for row in data["repo_findings"]
+        ), data)
+
+    def test_delete_inspection_reports_shared_subdir_and_unborn_and_moved_indexes(self):
+        isolated_bin = self.root / "isolated-bin"
+        isolated_bin.mkdir()
+        (isolated_bin / "git").symlink_to(shutil.which("git"))
+        clean_env = {"PATH": str(isolated_bin), "LC_ALL": "C"}
+
+        # A box-owned repo with a shared subdirectory still owns its Git index.
+        sim_home = self.root / "sim-home"
+        repo = sim_home / "repo"
+        _make_git_repo(repo)
+        shared = repo / "shared"
+        shared.mkdir()
+        (shared / "unique").write_text("staged in shared subdir\n", encoding="utf-8")
+        _run_git(repo, "add", "shared/unique")
+        (shared / "unique").unlink()
+        proc = subprocess.run(
+            [sys.executable, "-c", trash._INSPECT,
+             json.dumps([[str(repo)], list(trash._SKIP), [str(shared)]])],
+            env={**clean_env, "HOME": str(sim_home)},
+            capture_output=True, text=True, check=True,
+        )
+        data = json.loads(proc.stdout)
+        self.assertTrue(any(
+            row["kind"] == "uncommitted" and row["path"] == str(repo)
+            and row["samples"] == ["shared/unique"]
+            for row in data["repo_findings"]
+        ), data)
+
+        # An orphan linked worktree has no HEAD yet; its staged index is still box data.
+        repo2 = sim_home / "repo2"
+        _make_git_repo(repo2)
+        ext_shared = self.root / "ext-shared"
+        ext_shared.mkdir()
+        orphan = ext_shared / "wt-unborn"
+        _run_git(repo2, "worktree", "add", "--orphan", "-b", "orphan", str(orphan))
+        (orphan / "first.txt").write_text("unborn\n", encoding="utf-8")
+        _run_git(orphan, "add", "first.txt")
+        shutil.rmtree(orphan)
+
+        # A worktree moved into a shared directory without `git worktree repair`
+        # keeps a stale local gitdir; its index is still inside the box.
+        moved = sim_home / "moved"
+        _run_git(repo2, "worktree", "add", "--detach", str(moved))
+        (moved / "moved.txt").write_text("moved\n", encoding="utf-8")
+        _run_git(moved, "add", "moved.txt")
+        shutil.move(str(moved), str(ext_shared / "moved"))
+
+        proc = subprocess.run(
+            [sys.executable, "-c", trash._INSPECT,
+             json.dumps([[str(repo2)], list(trash._SKIP), [str(ext_shared)]])],
+            env={**clean_env, "HOME": str(sim_home)},
+            capture_output=True, text=True, check=True,
+        )
+        data = json.loads(proc.stdout)
+        samples = [tuple(row["samples"]) for row in data["repo_findings"]
+                   if row["kind"] == "uncommitted" and row["path"] == str(repo2)]
+        self.assertCountEqual(samples, [("first.txt",), ("moved.txt",)])
+
+    def test_delete_inspection_does_not_report_detached_shared_common_repo(self):
+        isolated_bin = self.root / "isolated-bin"
+        isolated_bin.mkdir()
+        (isolated_bin / "git").symlink_to(shutil.which("git"))
+        clean_env = {"PATH": str(isolated_bin), "LC_ALL": "C"}
+
+        sim_home = self.root / "sim-home"
+        sim_home.mkdir()
+        shared_main = self.root / "shared-main"
+        _make_git_repo(shared_main)
+        local_wt = sim_home / "local-wt"
+        _run_git(shared_main, "worktree", "add", "--detach", str(local_wt))
+        _run_git(local_wt, "commit", "--allow-empty", "-m", "shared detached commit")
+        (local_wt / "box-file.txt").write_text("box data\n", encoding="utf-8")
+        proc = subprocess.run(
+            [sys.executable, "-c", trash._INSPECT,
+             json.dumps([[str(local_wt)], list(trash._SKIP), [str(shared_main)]])],
+            env={**clean_env, "HOME": str(sim_home)},
+            capture_output=True, text=True, check=True,
+        )
+        data = json.loads(proc.stdout)
+        self.assertFalse(any(row["kind"] == "detached" for row in data["repo_findings"]), data)
+        self.assertTrue(any(
+            row["kind"] == "untracked" and row["path"] == str(local_wt)
+            and row["samples"] == ["box-file.txt"]
             for row in data["repo_findings"]
         ), data)
 
