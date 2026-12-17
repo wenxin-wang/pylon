@@ -179,9 +179,25 @@ for target in targets:
         continue
     common_dirs.add(common)
     linked = git(path, "worktree", "list", "--porcelain", "-z")
-    for field in (linked or "").split("\0"):
-        if field.startswith("worktree "):
-            targets.append(field[len("worktree "):])
+    wt_path = None
+    wt_head = None
+    wt_detached = False
+    for field in [*(linked or "").split("\0"), ""]:
+        if not field:
+            if wt_path:
+                targets.append(wt_path)
+                if wt_detached and wt_head and (is_in_shared(wt_path) or is_in_shared(os.path.realpath(wt_path))):
+                    count = git(path, "rev-list", "--count", wt_head, "--not", "--remotes")
+                    if count and int(count):
+                        findings.append(dict(path=path, kind="detached", count=int(count)))
+            wt_path = wt_head = None
+            wt_detached = False
+        elif field.startswith("worktree "):
+            wt_path = field[len("worktree "):]
+        elif field.startswith("HEAD "):
+            wt_head = field[len("HEAD "):]
+        elif field == "detached":
+            wt_detached = True
     check_repo(path)
 
 

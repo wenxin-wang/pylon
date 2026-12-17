@@ -1,14 +1,10 @@
 """Load per-box shared path grants from accepted policy checkouts and validate mounts."""
 
-from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 import errno
-import json
 import os
 from pathlib import Path
 import stat
-import subprocess
-import sys
 
 from pylon.box import snapshot
 from pylon.box.config import BoxError
@@ -21,8 +17,6 @@ class ResolvedSharedPath:
     destination: str
     mode: str
     allow_git: bool
-    dev: int
-    ino: int
 
     def to_metadata(self):
         return {
@@ -142,7 +136,7 @@ def _open_dir_nofollow(target, policy_path):
         st = os.fstat(fd)
         if not stat.S_ISDIR(st.st_mode):
             raise BoxError(f"shared path {policy_path!r} must be a directory: {norm}")
-        return fd, (st.st_dev, st.st_ino)
+        return fd
     except BaseException:
         os.close(fd)
         raise
@@ -194,18 +188,12 @@ def resolve_shared_paths(layout, policy, *, host_cfg=None):
                 raise BoxError(f"shared path {entry.path!r} duplicates or overlaps another shared path")
 
         target = Path(dest_str)
-        fd, (dev, ino) = _open_dir_nofollow(target, entry.path)
+        fd = _open_dir_nofollow(target, entry.path)
         try:
             if not entry.allow_git:
                 _check_no_git(target, fd, entry.path)
         finally:
             os.close(fd)
-
-        # Confirm path identity did not change during inspection.
-        check_fd, check_id = _open_dir_nofollow(target, entry.path)
-        os.close(check_fd)
-        if check_id != (dev, ino):
-            raise BoxError(f"shared path {entry.path!r} changed during validation; retry")
 
         seen_destinations.append(dest_str)
         resolved_items.append(ResolvedSharedPath(
@@ -213,58 +201,9 @@ def resolve_shared_paths(layout, policy, *, host_cfg=None):
             destination=dest_str,
             mode=entry.mode,
             allow_git=entry.allow_git,
-            dev=dev,
-            ino=ino,
         ))
 
     return tuple(resolved_items)
-
-
-@contextmanager
-def pinned_mounts(shared_paths):
-    """Validate the directories in Podman's user namespace and keep them open through run."""
-    with ExitStack() as stack:
-        flags = []
-        for item in shared_paths:
-            fd, current_id = _open_dir_nofollow(item.destination, item.policy_path)
-            stack.callback(os.close, fd)
-            if current_id != (item.dev, item.ino):
-                raise BoxError(f"shared path {item.policy_path!r} changed before container start; retry")
-            if not item.allow_git:
-                _check_no_git(Path(item.destination), fd, item.policy_path)
-            # Use our PID, not /proc/self: the runtime opens the path in another process.
-            spec = (f"type=bind,source=/proc/{os.getpid()}/fd/{fd},"
-                    f"destination={item.destination},bind-nonrecursive=true")
-            if item.mode == "ro":
-                spec += ",readonly=true"
-            flags.extend(["--mount", spec])
-        yield flags
-
-
-def _run_pinned():
-    """Called by podman unshare, where rootless Podman can open our procfs descriptors."""
-    items, command, args = json.load(sys.stdin)
-    try:
-        with pinned_mounts(ResolvedSharedPath(**item) for item in items) as flags:
-            result = subprocess.run([*command, "run", *flags, *args], stdin=subprocess.DEVNULL)
-            sys.exit(result.returncode)
-    except BoxError as error:
-        sys.exit(str(error))
-
-
-def run_container(command, args, shared_paths, env):
-    """Use the normal Podman invocation unless there are host directories to pin."""
-    argv = [*command, "run", *args]
-    payload = None
-    if shared_paths:
-        argv = [
-            *command, "unshare", sys.executable, "-I", "-B", "-c",
-            "import sys; sys.path.insert(0, sys.argv[1]); "
-            "from pylon.box.shared_paths import _run_pinned; _run_pinned()",
-            str(Path(__file__).resolve().parents[2]),
-        ]
-        payload = json.dumps([[vars(item) for item in shared_paths], command, args])
-    return subprocess.run(argv, input=payload, env=env, capture_output=True, text=True)
 
 
 def check_repo_shared_path_conflicts(repo_targets, shared_destinations):

@@ -56,7 +56,7 @@ from pylon.box.config import (
     validate_codex_seed,
 )
 from pylon.box.gc_roots import register_runtime_gc_root
-from pylon.policy import skills
+from pylon.policy import box_policy
 
 
 def _check_target_overlap(target, owner_home, existing_targets):
@@ -526,7 +526,11 @@ def add_repo(layout, name, source, *, target=None, host_profile=None, git_bin=No
         ]
         box_shared_paths.check_repo_shared_path_conflicts([parsed_target], declared_shared)
         previous = box_shared_paths.shared_destinations_from_metadata(metadata)
-        if previous and container_state(layout, name, host_profile=host_profile) == "running":
+        norm_target = os.path.normpath(str(parsed_target))
+        if (
+            any(box_policy.paths_overlap(norm_target, dest) for dest in previous)
+            and container_state(layout, name, host_profile=host_profile) == "running"
+        ):
             box_shared_paths.check_repo_shared_path_conflicts([parsed_target], previous)
 
         git = (Path(git_bin) if git_bin else resolve_tool(
@@ -837,7 +841,7 @@ def _start_box_locked(
 
         cmd = podman_base_cmd(layout, name, podman_bin=podman_bin, host_profile=host_profile)
         argv = [
-            "-d", "--init",
+            *cmd, "run", "-d", "--init",
             "--name", container_name(name),
             "--userns=keep-id",
             "--group-add=keep-groups",
@@ -880,6 +884,18 @@ def _start_box_locked(
             buf = io.StringIO()
             csv.writer(buf, lineterminator="").writerow(fields)
             argv += ["--mount", buf.getvalue()]
+        for item in resolved_shared:
+            fields = [
+                "type=bind",
+                f"source={item.destination}",
+                f"destination={item.destination}",
+                "bind-nonrecursive=true",
+            ]
+            if item.mode == "ro":
+                fields.append("readonly=true")
+            buf = io.StringIO()
+            csv.writer(buf, lineterminator="").writerow(fields)
+            argv += ["--mount", buf.getvalue()]
         for key, value in box_env.items():
             argv += ["--env", f"{key}={value}"]
         argv += [
@@ -891,14 +907,12 @@ def _start_box_locked(
         if metadata.get("shared_paths", []) != shared_meta:
             metadata["shared_paths"] = shared_meta
             atomic_write_json(layout.box_meta(name), metadata)
-        with skills.sources_lock(layout.sources_root):
-            _, current = box_snapshot.accepted_revisions(layout, host_profile=host_profile)
-            if current != revisions:
-                raise BoxError("agent-policy changed before container start; retry")
-            container_attempted = True
-            result = box_shared_paths.run_container(
-                cmd, argv, resolved_shared, podman_env(layout, host_profile=host_profile)
-            )
+        container_attempted = True
+        result = subprocess.run(
+            argv,
+            env=podman_env(layout, host_profile=host_profile),
+            capture_output=True, text=True,
+        )
         if result.returncode != 0:
             raise BoxError(f"podman run failed: {result.stderr.strip()}")
 
@@ -1020,6 +1034,11 @@ def _stop_box_locked(layout, name, *, host_profile=None, podman_bin=None):
     box_rootfs.remove_tree(
         layout.box_runtime(name) / "rootfs", layout, podman_bin=podman_bin, host_profile=host_profile
     )
+    if layout.box_meta(name).is_file():
+        metadata = load_meta(layout, name)
+        if metadata.get("shared_paths"):
+            metadata["shared_paths"] = []
+            atomic_write_json(layout.box_meta(name), metadata)
     return {"name": name, "stopped": state != "absent"}
 
 
@@ -1178,12 +1197,11 @@ def box_status(
     nsenter_bin=None,
 ):
     validate_box_name(name)
-    with box_lock(layout, name):
-        metadata = load_meta(layout, name)
-        try:
-            state = container_state(layout, name, podman_bin=podman_bin, host_profile=host_profile)
-        except BoxError:
-            state = "unknown"
+    metadata = load_meta(layout, name)
+    try:
+        state = container_state(layout, name, podman_bin=podman_bin, host_profile=host_profile)
+    except BoxError:
+        state = "unknown"
     runtime = layout.box_runtime(name)
     cred_running = _live_helper(runtime / "credentials.pid", cleanup=False) is not None
     pub_running = _live_helper(runtime / "publish.pid", cleanup=False) is not None
