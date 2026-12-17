@@ -14,6 +14,7 @@ import subprocess
 import tomllib
 
 BOX_NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+BOX_NAME_MAX_LENGTH = 63
 REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}")
 OID = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 SHARED_PATH_MODES = frozenset(("ro", "rw"))
@@ -140,9 +141,17 @@ def _validate_shared_path(raw, *, source, path, field):
 def box_name(filename, source):
     if filename == f"{DEFAULT_POLICY_NAME}.toml":
         return DEFAULT_POLICY_NAME
-    if not filename.endswith(".toml") or not BOX_NAME.fullmatch(filename[:-5]):
+    if not filename.endswith(".toml") or not valid_box_name(filename[:-5]):
         fail(source, "boxes", "filename", "expected <lowercase-box-name>.toml or _default.toml")
     return filename[:-5]
+
+
+def valid_box_name(name):
+    return (
+        isinstance(name, str)
+        and len(name) <= BOX_NAME_MAX_LENGTH
+        and BOX_NAME.fullmatch(name) is not None
+    )
 
 
 def parse(data, *, source, path):

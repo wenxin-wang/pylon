@@ -304,7 +304,7 @@ class ReaderTest(unittest.TestCase):
 
     def test_bad_names_and_nested_directories(self):
         for name in ["Task.toml", "-task.toml", "task--one.toml", "task-.toml", ".toml",
-                     "task.txt", "task.TOML", "a_b.toml", "a\nb.toml"]:
+                     "task.txt", "task.TOML", "a_b.toml", "a\nb.toml", "a" * 64 + ".toml"]:
             path = self.boxes / name
             self.policy.rename(path)
             try:

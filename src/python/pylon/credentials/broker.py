@@ -175,7 +175,7 @@ class PublishedPolicy:
     """
 
     def __init__(self, root, box, app_id, *, permission_issue=None, sources=None):
-        if not box_policy.BOX_NAME.fullmatch(box):
+        if not box_policy.valid_box_name(box):
             raise CredentialError("invalid_policy")
         self.root, self.box, self.app_id = Path(root), box, str(app_id)
         self.sources = skills.SOURCES if sources is None else sources

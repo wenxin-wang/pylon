@@ -278,6 +278,12 @@ class IntegrationTest(RSAFixture):
         skills.git(self.checkout, "add", "-A")
         skills.git(self.checkout, "commit", "-qm", "synthetic accepted policy")
 
+    def test_invalid_box_names_are_rejected_before_reading_policy(self):
+        for name in ("dev-", "dev--ops", "a" * 64):
+            with self.subTest(name=name), self.assertRaisesRegex(CredentialError, "invalid_policy"):
+                PublishedPolicy(self.root / "sources", name, 99,
+                                sources={"policy": self.remote})
+
     def test_each_explicit_acquisition_signs_for_the_selected_installation(self):
         one = client.request(self.socket, "Fixture-Owner/One.git")
         self.assertNotEqual(client.request(self.socket, ONE.repository).token, one.token)
