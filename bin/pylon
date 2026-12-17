@@ -40,11 +40,14 @@ def skills_command(args):
     try:
         if args.command == "update":
             skills.update_sources(skills.CHECKOUTS, skills.SOURCES)
-            problems += skills.link_skills(checkouts, skills.TOOL_DIRS)
-            problems += skills.link_preferences(policy, skills.GLOBAL_FILES)
-            wanted, found = skills.skill_hooks(checkouts, skill_dir)
-            problems += found
-            problems += skills.sync_hooks(wanted, *hook_args, skills.BACKUPS)
+            try:
+                problems += skills.link_skills(checkouts, skills.TOOL_DIRS)
+                problems += skills.link_preferences(policy, skills.GLOBAL_FILES)
+                wanted, found = skills.skill_hooks(checkouts, skill_dir)
+                problems += found
+                problems += skills.sync_hooks(wanted, *hook_args, skills.BACKUPS)
+            except (skills.Error, OSError, ValueError) as error:
+                problems.append(f"host skills installation failed: {error}")
             # A skills-only installation needs no box runtime directory.
             state = Layout.state_base(Path.home()) / "pylon"
             if (state / "boxes").is_dir():
@@ -63,9 +66,8 @@ def skills_command(args):
                      + skills.preferences_status(policy, skills.GLOBAL_FILES)
                      + skills.hooks_status(*hook_args)):
             print(line)
-    except (skills.Error, OSError) as e:
-        print(e, file=sys.stderr)
-        return 1
+    except (skills.Error, OSError) as error:
+        problems.append(str(error))
     for problem in problems:
         print(problem, file=sys.stderr)
     return 1 if problems else 0

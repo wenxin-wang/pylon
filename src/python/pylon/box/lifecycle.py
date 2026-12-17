@@ -710,19 +710,8 @@ def _start_box_locked(
     if paseo:
         box_paseo.ensure_paseo_config(home)
 
-    skill_names, has_preferences = box_snapshot.sync_agent_policy_snapshot(
-        layout, host_profile=host_profile
-    ) or (None, False)
-    previous = metadata.get("managed_policy_links", [])
-    previous_guest = metadata.get("managed_guest_skill_links", {})
-    managed, guest_links = box_snapshot.sync_box_policy_links(
-        home, previous, skill_names, has_preferences,
-        guest_profile=guest_profile, previous_guest_links=previous_guest,
-    )
-    if managed != previous or guest_links != previous_guest:
-        metadata["managed_policy_links"] = managed
-        metadata["managed_guest_skill_links"] = guest_links
-        atomic_write_json(layout.box_meta(name), metadata)
+    snapshot = box_snapshot.sync_agent_policy_snapshot(layout, host_profile=host_profile)
+    _sync_box_links(layout, name, metadata, snapshot, guest_profile=guest_profile)
 
     layout.session_notes_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     runtime = layout.box_runtime(name)
@@ -1398,6 +1387,22 @@ def list_boxes(layout, *, host_profile=None, podman_bin=None):
             for name in _box_names(layout)]
 
 
+def _sync_box_links(layout, name, metadata, snapshot, *, guest_profile=None):
+    previous = metadata.get("managed_policy_links", [])
+    previous_guest = metadata.get("managed_guest_skill_links", {})
+
+    def save(managed, guest_links):
+        if managed != previous or guest_links != previous_guest:
+            metadata["managed_policy_links"] = managed
+            metadata["managed_guest_skill_links"] = guest_links
+            atomic_write_json(layout.box_meta(name), metadata)
+
+    box_snapshot.sync_box_policy_links(
+        layout.box_home(name), previous, *(snapshot or (None, False)),
+        guest_profile=guest_profile, previous_guest_links=previous_guest, save=save,
+    )
+
+
 def sync_policy(layout, names=(), *, host_profile=None):
     """Publish one shared snapshot and reconcile selected HOME links without Podman."""
     targets = list(dict.fromkeys(names)) if names else _box_names(layout)
@@ -1417,14 +1422,7 @@ def sync_policy(layout, names=(), *, host_profile=None):
             try:
                 with box_lock(layout, name):
                     metadata = load_meta(layout, name)
-                    previous = metadata.get("managed_policy_links", [])
-                    managed, _ = box_snapshot.sync_box_policy_links(
-                        layout.box_home(name), previous, *snapshot,
-                        previous_guest_links=metadata.get("managed_guest_skill_links", {}),
-                    )
-                    if managed != previous:
-                        metadata["managed_policy_links"] = managed
-                        atomic_write_json(layout.box_meta(name), metadata)
+                    _sync_box_links(layout, name, metadata, snapshot)
                 results.append({"name": name, "status": "synced"})
             except (BoxError, OSError, ValueError) as error:
                 results.append({"name": name, "status": "failed", "error": str(error)})
