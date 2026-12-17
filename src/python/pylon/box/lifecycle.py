@@ -1273,7 +1273,6 @@ def sync_auth(
     with box_lock(layout, name):
         metadata = load_meta(layout, name)
         home = layout.box_home(name)
-        models_result = _sync_models(layout, name, host_home, force=force)
         results = {}
         for agent in selected:
             try:
@@ -1303,10 +1302,17 @@ def sync_auth(
 
         for agent, status in results.items():
             metadata[f"{agent}_auth_result"] = status
+        copied_agents = [agent for agent, status in results.items() if status == "copied"]
+        try:
+            models_result = _sync_models(layout, name, host_home, force=force)
+        except BoxError as error:
+            if copied_agents:
+                atomic_write_json(layout.box_meta(name), metadata)
+                error.add_note(f"Already copied auth for {', '.join(copied_agents)}. Paseo was not refreshed.")
+            raise
         metadata["models_result"] = models_result
         atomic_write_json(layout.box_meta(name), metadata)
 
-        copied_agents = [agent for agent, status in results.items() if status == "copied"]
         paseo_refreshed = False
         refresh_mode = "skipped"
         running_agents = []

@@ -243,6 +243,51 @@ class BoxManagerTest(unittest.TestCase):
         self.assertEqual(synced["models_result"], "copied")
         self.assertEqual(target.read_bytes(), source.read_bytes())
 
+    def test_failed_auth_does_not_overwrite_local_models(self):
+        box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
+        rel = Path(".config/agent-collaboration/models.toml")
+        target = self.layout.box_home("dev") / rel
+        source = self.owner_home / rel
+        target.parent.mkdir()
+        target.write_text("# box only")
+        source.parent.mkdir(parents=True)
+        source.write_text("# host")
+        with self.assertRaisesRegex(box.BoxError, "claude auth sync failed"):
+            box.sync_auth(self.layout, "dev", agents=("claude",), force=True, host_home=self.owner_home)
+        self.assertEqual(target.read_text(), "# box only")
+        self.assertEqual(config.load_meta(self.layout, "dev")["models_result"], "absent")
+
+    def test_models_failure_reports_already_copied_auth(self):
+        box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
+        source = self.owner_home / ".config/agent-collaboration/models.toml"
+        source.parent.mkdir(parents=True)
+        source.write_text("# host")
+        (self.layout.box_home("dev") / ".config/agent-collaboration").symlink_to(self.tmp)
+        auth = self.owner_home / ".claude/.credentials.json"
+        auth.parent.mkdir()
+        auth.touch(mode=0o600)
+        auth.write_text('{"synthetic": true}')
+        with self.assertRaisesRegex(box.BoxError, "models.toml sync failed") as caught:
+            box.sync_auth(self.layout, "dev", agents=("claude",), host_home=self.owner_home)
+        self.assertIn("Already copied auth for claude", caught.exception.__notes__[0])
+        self.assertEqual(config.load_meta(self.layout, "dev")["claude_auth_result"], "copied")
+        self.assertFalse((self.tmp / "models.toml").exists())
+
+    def test_sync_auth_rejects_linked_config_before_any_config_write(self):
+        box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
+        config_dir = self.layout.box_home("dev") / ".config"
+        config_dir.rename(config_dir.with_name("original"))
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        config_dir.symlink_to(outside)
+        for rel in ("opencode/opencode.json", "agent-collaboration/models.toml"):
+            source = self.owner_home / ".config" / rel
+            source.parent.mkdir(parents=True)
+            source.write_text('{"key": "example"}' if rel.endswith(".json") else "# host")
+        with self.assertRaises(box.BoxError):
+            box.sync_auth(self.layout, "dev", host_home=self.owner_home, force=True)
+        self.assertEqual(list(outside.iterdir()), [])
+
     def test_dead_pid_and_runroot_migration_discard_only_outer_db(self):
         for name in ("dead", "moved"):
             box.create_box(self.layout, name, codex_auth_mode="login", host_home=self.owner_home)

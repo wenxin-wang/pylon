@@ -4,6 +4,7 @@ Box HOME is persistent across rebuilds.  Ordinary box start never overwrites
 in-box credentials; updates happen only at box creation or via explicit sync.
 """
 
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -87,6 +88,29 @@ def _atomic_write_private(path, content, *, replace=False, dir_fd=None):
             pass
 
 
+@contextmanager
+def _config_directory(home, app):
+    """Pin each component under the untrusted box HOME, including the shared .config."""
+    with (
+        codex_auth.directory(home) as root,
+        codex_auth.directory(".config", parent=root, create=True) as config,
+        codex_auth.directory(app, parent=config, create=True) as target,
+    ):
+        yield target
+
+
+def _has_config(directory, name, *, accept_link=False):
+    try:
+        info = os.lstat(name, dir_fd=directory)
+    except FileNotFoundError:
+        return False
+    if accept_link and stat.S_ISLNK(info.st_mode):
+        return True
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError(f"box {name} must be a regular file")
+    return True
+
+
 def sync_models(home, *, host_home, force=False):
     """Copy the optional agent-collaboration config independently of harness auth."""
     source = Path(host_home) / ".config/agent-collaboration/models.toml"
@@ -96,20 +120,9 @@ def sync_models(home, *, host_home, force=False):
     if raw is None:
         return "absent"
 
-    with (
-        codex_auth.directory(home) as root,
-        codex_auth.directory(".config", parent=root, create=True) as config,
-        codex_auth.directory("agent-collaboration", parent=config, create=True) as target,
-    ):
-        try:
-            info = os.lstat(source.name, dir_fd=target)
-        except FileNotFoundError:
-            pass
-        else:
-            if not stat.S_ISREG(info.st_mode):
-                raise ValueError("box agent-collaboration models.toml must be a regular file")
-            if not force:
-                return "retained"
+    with _config_directory(home, "agent-collaboration") as target:
+        if _has_config(target, source.name) and not force:
+            return "retained"
         copied = _atomic_write_private(Path(source.name), raw, replace=force, dir_fd=target)
         return "copied" if copied else "retained"
 
@@ -206,25 +219,23 @@ def initialize_claude(home, mode, *, host_home=None, force=False, allow_missing=
     return "copied"
 
 
-def _opencode_box_has_auth(home):
-    return (
-        (home / ".local/share/opencode/auth.json").is_file()
-        or (home / ".config/opencode/opencode.json").is_file()
-    )
-
-
 def initialize_opencode(home, mode, *, host_home=None, force=False, allow_missing=False):
     """Initialize or sync OpenCode OAuth auth.json and provider opencode.json."""
     if mode not in MODES:
         raise ValueError("opencode.auth must be login or copy-host")
     home = Path(home)
     (home / ".local/share/opencode").mkdir(mode=0o700, parents=True, exist_ok=True)
-    (home / ".config/opencode").mkdir(mode=0o700, parents=True, exist_ok=True)
-    if mode == "login":
-        return "login"
-    if not force and _opencode_box_has_auth(home):
-        return "retained"
+    with _config_directory(home, "opencode") as config:
+        if mode == "login":
+            return "login"
+        # Retain a locally linked config, or replace the link itself on force.
+        has_config = _has_config(config, "opencode.json", accept_link=True)
+        if not force and (has_config or (home / ".local/share/opencode/auth.json").is_file()):
+            return "retained"
+        return _copy_opencode(home, config, host_home, force, allow_missing)
 
+
+def _copy_opencode(home, config, host_home, force, allow_missing):
     src_home = Path(host_home) if host_home is not None else _default_host_home()
     if not src_home.is_absolute():
         raise ValueError("host home must be an absolute directory")
@@ -250,7 +261,8 @@ def initialize_opencode(home, mode, *, host_home=None, force=False, allow_missin
     if auth_data:
         _atomic_write_private(home / ".local/share/opencode/auth.json", auth_raw, replace=force)
     if cfg_data:
-        _atomic_write_private(home / ".config/opencode/opencode.json", cfg_raw, replace=force)
+        os.fchmod(config, 0o700)
+        _atomic_write_private(Path("opencode.json"), cfg_raw, replace=force, dir_fd=config)
     return "copied"
 
 

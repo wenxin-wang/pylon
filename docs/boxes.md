@@ -106,6 +106,13 @@ provider/模型快照：仅更新 Claude/Codex/Antigravity 时通过 Paseo WebSo
 这样，委派 agent 时就能沿用宿主的模型路由和默认列表。每盒可以独立修改这份副本，
 启动和重建都保留本盒修改。宿主没有该文件时跳过同步，盒内已有文件也会保留。
 
+宿主的 `models.toml` 必须是当前用户拥有、大小不超过 1 MiB 的普通文件，文件本身不能是
+符号链接。即使盒内已有副本，宿主文件不符合要求也会导致建盒或同步失败。
+同步时，盒内的 `models.toml` 及其父目录都不能是符号链接。OpenCode 也会检查共用的
+`~/.config` 和它下面的 `opencode` 目录，遇到目录符号链接就停止。
+同步先处理认证。认证失败时不会覆盖本盒的模型配置。如果复制认证后模型配置同步失败，
+命令会提示已复制哪些认证。修复配置后可重试，并按需执行 `pylon box refresh-paseo <name>`。
+
 `sync-auth --agent` 只筛选认证，仍会同步 `models.toml`。加 `--force` 会一并覆盖盒内已有的
 `models.toml`。命令输出中的 `copied`、`retained`、`absent` 分别表示已复制、保留本盒副本、
 宿主没有该文件。只更新这份配置不会刷新或重启 Paseo。
