@@ -443,9 +443,7 @@ class HostBootTest(unittest.TestCase):
         binary.write_text("#!/bin/sh\necho running\n")
         binary.chmod(0o755)
         layout.guest_profile.mkdir()
-        config.atomic_write_json(layout.box_meta("live"), {
-            "format": 1, "name": "live", "box_profile": str(layout.guest_profile),
-        })
+        self.prepare_box("live")
         old = self.base / "old"
         old.mkdir()
         gc_roots.register_runtime_gc_root(layout.gcroots_dir / "box-live-guest", old)

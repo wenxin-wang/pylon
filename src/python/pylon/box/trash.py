@@ -7,7 +7,12 @@ import os
 from pathlib import Path
 import subprocess
 
-from pylon.box import paseo as box_paseo, rootfs as box_rootfs, snapshot as box_snapshot
+from pylon.box import (
+    paseo as box_paseo,
+    rootfs as box_rootfs,
+    shared_paths as box_shared_paths,
+    snapshot as box_snapshot,
+)
 from pylon.box.config import (
     BoxError,
     PASEO_SOCKET_NAME,
@@ -42,11 +47,21 @@ import sys
 
 os.environ.update(LC_ALL="C", GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0",
                   GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="")
-targets, skip = json.loads(sys.argv[1])
+payload = json.loads(sys.argv[1])
+targets, skip = payload[0], payload[1]
+shared_roots = [os.path.normpath(p) for p in (payload[2] if len(payload) > 2 else ())]
 home = os.environ["HOME"]
 warnings = []
 findings = []
 volumes = []
+
+
+def is_in_shared(candidate):
+    norm = os.path.normpath(candidate)
+    for root in shared_roots:
+        if norm == root or norm.startswith(root + "/"):
+            return True
+    return False
 
 
 def run(*args, cwd=None):
@@ -67,8 +82,20 @@ def git(path, *args):
     return run("git", *args, cwd=path)
 
 
-def check_worktree(path):
-    status = git(path, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none")
+def check_worktree(path, report_detached=True):
+    norm_path = os.path.normpath(path)
+    shared_under = [
+        root for root in shared_roots
+        if root.startswith(norm_path + "/")
+    ]
+    excludes = [
+        f":(exclude,literal){os.path.relpath(root, norm_path)}"
+        for root in shared_under
+    ]
+    status_args = ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none"]
+    if excludes:
+        status_args.extend(["--", ".", *excludes])
+    status = git(path, *status_args)
     changes = {"uncommitted": [], "untracked": []}
     entries = iter((status or "").split("\0"))
     for line in entries:
@@ -77,14 +104,103 @@ def check_worktree(path):
         if "R" in line[:2] or "C" in line[:2]:
             next(entries, None)  # -z emits the previous path as a separate field.
         changes["untracked" if line.startswith("??") else "uncommitted"].append(line[3:])
+    if shared_under:
+        # The excluded pathspec also hides staged entries the box's Git index and
+        # object database still own; collect those paths separately.
+        staged = git(path, "diff", "--cached", "--no-renames", "--name-only", "-z")
+        for item in (staged or "").split("\0"):
+            if not item:
+                continue
+            candidate = os.path.normpath(os.path.join(norm_path, item))
+            if any(candidate == root or candidate.startswith(root + "/") for root in shared_under):
+                changes["uncommitted"].append(item)
     for kind, files in changes.items():
         if files:
             findings.append(dict(path=path, kind=kind, count=len(files), samples=files[:5]))
 
-    if git(path, "branch", "--show-current") == "":
+    if report_detached and git(path, "branch", "--show-current") == "":
         count = git(path, "rev-list", "--count", "HEAD", "--not", "--remotes")
         if count and int(count):
             findings.append(dict(path=path, kind="detached", count=int(count)))
+
+
+def worktree_meta_path(common, worktree_path):
+    meta_root = os.path.join(common, "worktrees")
+    target = os.path.normpath(worktree_path)
+    try:
+        entries = list(os.scandir(meta_root))
+    except OSError:
+        return None
+    for entry in entries:
+        if not entry.is_dir(follow_symlinks=False):
+            continue
+        try:
+            with open(os.path.join(entry.path, "gitdir"), "rb") as stream:
+                gitdir = os.fsdecode(stream.read()).strip()
+        except OSError:
+            continue
+        if not gitdir:
+            continue
+        gitfile = gitdir if os.path.isabs(gitdir) else os.path.normpath(
+            os.path.join(entry.path, gitdir)
+        )
+        if os.path.normpath(os.path.dirname(gitfile)) == target:
+            return entry.path
+    return None
+
+
+def worktree_active_at_path(worktree_path, meta_path):
+    if not meta_path or not os.path.exists(os.path.join(worktree_path, ".git")):
+        return False
+    git_dir = git(worktree_path, "rev-parse", "--path-format=absolute", "--git-dir")
+    if git_dir is None:
+        return False
+    return os.path.realpath(git_dir.strip()) == os.path.realpath(meta_path)
+
+
+def check_linked_worktree_indices(common, repo_path):
+    meta_root = os.path.join(common, "worktrees")
+    try:
+        entries = list(os.scandir(meta_root))
+    except FileNotFoundError:
+        return
+    except OSError as error:
+        warnings.append(f"cannot scan linked worktree metadata at {meta_root}: {error.strerror}")
+        return
+    for entry in entries:
+        if not entry.is_dir(follow_symlinks=False):
+            continue
+        index_path = os.path.join(entry.path, "index")
+        if not os.path.isfile(index_path):
+            continue
+        try:
+            with open(os.path.join(entry.path, "gitdir"), "rb") as stream:
+                gitdir = os.fsdecode(stream.read()).strip()
+        except OSError as error:
+            warnings.append(f"cannot read linked worktree metadata at {entry.path}: {error.strerror}")
+            continue
+        if not gitdir:
+            continue
+        gitfile = gitdir if os.path.isabs(gitdir) else os.path.normpath(
+            os.path.join(entry.path, gitdir)
+        )
+        worktree_path = os.path.dirname(os.path.normpath(gitfile))
+        shared = is_in_shared(worktree_path) or is_in_shared(os.path.realpath(worktree_path))
+        if not shared and worktree_active_at_path(worktree_path, entry.path):
+            continue
+        # The worktree files may live in a shared directory, be gone, or have
+        # been replaced by another repository, but its index and staged objects
+        # stay in this box's Git directory and disappear with the box.
+        staged = run(
+            "git", f"--git-dir={entry.path}", "diff", "--cached",
+            "--no-renames", "--name-only", "-z",
+        )
+        if staged is not None:
+            files = [item for item in staged.split("\0") if item]
+            if files:
+                findings.append(dict(
+                    path=repo_path, kind="uncommitted", count=len(files), samples=files[:5]
+                ))
 
 
 def check_repo(path):
@@ -115,33 +231,80 @@ def walk_error(error):
 
 
 for root, dirs, files in os.walk(home, onerror=walk_error, followlinks=False):
+    if is_in_shared(root):
+        dirs[:] = []
+        continue
     if ".git" in dirs or ".git" in files:
         targets.append(root)
     elif "HEAD" in files and "objects" in dirs and "refs" in dirs:
         warnings.append(f"possible bare Git repository at {root}, check manually")
-    dirs[:] = [d for d in dirs if d != ".git" and
-               os.path.relpath(os.path.join(root, d), home) not in skip]
+    dirs[:] = [
+        d for d in dirs
+        if d != ".git"
+        and os.path.relpath(os.path.join(root, d), home) not in skip
+        and not is_in_shared(os.path.join(root, d))
+    ]
 
 seen = set()
 common_dirs = set()
 # The queue grows as worktree list finds paths outside the HOME scan.
 for target in targets:
+    if is_in_shared(target):
+        continue
     path = os.path.realpath(target)
-    if path in seen:
+    if path in seen or is_in_shared(path):
         continue
     seen.add(path)
-    if not os.path.exists(os.path.join(path, ".git")):
+    git_entry = os.path.join(path, ".git")
+    if is_in_shared(git_entry) or is_in_shared(os.path.realpath(git_entry)):
+        warnings.append(f"cannot inspect local worktree at {path} with shared .git")
+        continue
+    if not os.path.exists(git_entry):
         warnings.append(f"missing .git at {path}")
         continue
-    check_worktree(path)
-    common = git(path, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    # A local worktree can keep its Git metadata in a shared main repository.
+    # Its files still disappear with the box, unlike the shared refs and stashes.
+    common = (git(path, "rev-parse", "--path-format=absolute", "--git-common-dir") or "").removesuffix("\n")
+    common_shared = bool(common and (is_in_shared(common) or is_in_shared(os.path.realpath(common))))
+    check_worktree(path, report_detached=not common_shared)
+    if common_shared:
+        continue
     if not common or common in common_dirs:
         continue
     common_dirs.add(common)
     linked = git(path, "worktree", "list", "--porcelain", "-z")
-    for field in (linked or "").split("\0"):
-        if field.startswith("worktree "):
-            targets.append(field[len("worktree "):])
+    wt_path = None
+    wt_head = None
+    wt_detached = False
+    for field in [*(linked or "").split("\0"), ""]:
+        if not field:
+            if wt_path:
+                wt_shared = is_in_shared(wt_path) or is_in_shared(os.path.realpath(wt_path))
+                wt_active = False
+                if not wt_shared:
+                    wt_meta = worktree_meta_path(common, wt_path)
+                    if wt_meta is None:
+                        wt_active = (
+                            os.path.realpath(os.path.join(wt_path, ".git"))
+                            == os.path.realpath(common)
+                        )
+                    else:
+                        wt_active = worktree_active_at_path(wt_path, wt_meta)
+                if not wt_active and wt_detached and wt_head:
+                    count = git(path, "rev-list", "--count", wt_head, "--not", "--remotes")
+                    if count and int(count):
+                        findings.append(dict(path=path, kind="detached", count=int(count)))
+                if not wt_shared:
+                    targets.append(wt_path)
+            wt_path = wt_head = None
+            wt_detached = False
+        elif field.startswith("worktree "):
+            wt_path = field[len("worktree "):]
+        elif field.startswith("HEAD "):
+            wt_head = field[len("HEAD "):]
+        elif field == "detached":
+            wt_detached = True
+    check_linked_worktree_indices(common, path)
     check_repo(path)
 
 
@@ -201,15 +364,23 @@ print(json.dumps(dict(repo_findings=findings, volumes=volumes, warnings=warnings
 def inspect_box_for_delete(layout, name, *, host_profile=None, podman_bin=None, paseo_bin=None):
     """Report possible data loss and explicitly identify gaps in the inspection."""
     validate_box_name(name)
+    with box_lock(layout, name):
+        return _inspect_locked(layout, name, host_profile=host_profile, podman_bin=podman_bin,
+                               paseo_bin=paseo_bin)
+
+
+def _inspect_locked(layout, name, *, host_profile, podman_bin, paseo_bin):
     metadata = load_meta(layout, name)
     state = container_state(layout, name, host_profile=host_profile, podman_bin=podman_bin)
+    skip = (*_SKIP, *box_shared_paths.shared_home_skip_paths(layout, metadata))
+    shared_destinations = list(box_shared_paths.shared_destinations_from_metadata(metadata))
     report = {
         "name": name,
         "created_at": metadata.get("created_at"),
         "container_running": state == "running",
         "coverage": (
             "Registered repositories and $HOME Git scan including linked worktrees "
-            f"(skip symlinks and {', '.join(_SKIP)}); local remote-tracking refs only, no fetch; "
+            f"(skip symlinks and {', '.join(skip)}); local remote-tracking refs only, no fetch; "
             "nested Podman volumes; running and initializing in-box Paseo agents"
         ),
         "repo_findings": [],
@@ -231,7 +402,8 @@ def inspect_box_for_delete(layout, name, *, host_profile=None, podman_bin=None, 
         cmd = podman_base_cmd(layout, name, host_profile=host_profile, podman_bin=podman_bin)
         result = subprocess.run(
             [*cmd, "exec", f"--user={layout.uid}:{layout.gid}", container_name(name),
-             str(resolve_tool("python3", profile)), "-c", _INSPECT, json.dumps([targets, _SKIP])],
+             str(resolve_tool("python3", profile)), "-c", _INSPECT,
+             json.dumps([targets, skip, shared_destinations])],
             env=podman_env(layout, host_profile=host_profile), capture_output=True,
             check=True, timeout=300,
         )
@@ -274,7 +446,7 @@ def delete_box(layout, name, *, host_profile=None, podman_bin=None, paseo_bin=No
     with box_lock(layout, name):
         metadata = load_meta(layout, name)
         if preflight is None:
-            preflight = inspect_box_for_delete(
+            preflight = _inspect_locked(
                 layout, name, host_profile=host_profile, podman_bin=podman_bin, paseo_bin=paseo_bin
             )
         elif any(key in preflight and preflight[key] != metadata.get(key) for key in ("name", "created_at")):

@@ -59,7 +59,7 @@ def _make_git_repo(path, *, remote=None, branch="main"):
 def _assert_waits_for_policy_update(case, operation):
     """Hold the writer lock until the box operation actually contends for it."""
     repo = case.layout.sources_root / skills.POLICY
-    _make_git_repo(repo)
+    _make_git_repo(repo, remote=skills.SOURCES[skills.POLICY])
     published = case.layout.box_meta("dev").exists()
     waiting = threading.Event()
     flock = fcntl.flock
@@ -147,13 +147,17 @@ def _make_fake_podman(path, state_file, log_file):
                 print(entry["status"])
             sys.exit(0)
         elif rest and rest[0] == "run":
+            for arg in rest:
+                if arg.startswith("type=bind,source=/proc/"):
+                    source = arg.split(",")[1].split("=", 1)[1]
+                    assert Path(source).is_dir()
             idx = rest.index("--name") + 1
             name = rest[idx]
             net = "pasta"
             for arg in rest:
                 if arg.startswith("--network="):
                     net = arg.split("=", 1)[1]
-            state[name] = {{"status": "running", "pid": os.getppid(), "network": net}}
+            state[name] = {{"status": "running", "pid": int(os.getenv("FAKE_PARENT", os.getppid())), "network": net}}
             state_path.write_text(json.dumps(state))
             print("fake-container-id")
             sys.exit(0)
@@ -167,6 +171,9 @@ def _make_fake_podman(path, state_file, log_file):
                 sys.exit(42)
             sys.exit(0)
         elif rest and rest[0] == "unshare":
+            if rest[2:4] == ["-I", "-B"]:
+                os.environ["FAKE_PARENT"] = str(os.getppid())
+                os.execv(rest[1], rest[1:])
             sys.exit(0)
         elif rest and rest[0] == "logs":
             sys.exit(0)
@@ -746,7 +753,7 @@ class BoxManagerTest(unittest.TestCase):
         self.guest_profile.rename(self.tmp / "old-profile")
         _make_fake_guest_profile(self.guest_profile)
         repo = self.layout.sources_root / skills.POLICY
-        _make_git_repo(repo)
+        _make_git_repo(repo, remote=skills.SOURCES[skills.POLICY])
         (repo / "preferences.md").write_text("first")
         skill = repo / "skills/example"
         skill.mkdir(parents=True)
@@ -800,7 +807,7 @@ class BoxManagerTest(unittest.TestCase):
 
     def test_snapshot_reads_only_committed_files(self):
         repo = self.layout.sources_root / skills.POLICY
-        _make_git_repo(repo)
+        _make_git_repo(repo, remote=skills.SOURCES[skills.POLICY])
         (repo / ".gitignore").write_text("preferences.md\nskills/local/\n*.private\n")
         skill = repo / "skills/demo"
         skill.mkdir(parents=True)
@@ -906,7 +913,7 @@ class BoxManagerTest(unittest.TestCase):
     def test_sync_policy_failed_save_rolls_back_new_links(self):
         box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
         repo = self.layout.sources_root / skills.POLICY
-        _make_git_repo(repo)
+        _make_git_repo(repo, remote=skills.SOURCES[skills.POLICY])
         (repo / "preferences.md").touch()
         _run_git(repo, "add", ".")
         _run_git(repo, "commit", "-m", "preferences")
@@ -922,7 +929,7 @@ class BoxManagerTest(unittest.TestCase):
     def test_sync_policy_preserves_snapshot_without_a_safe_source(self):
         box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
         repo = self.layout.sources_root / skills.POLICY
-        _make_git_repo(repo)
+        _make_git_repo(repo, remote=skills.SOURCES[skills.POLICY])
         pref = repo / "preferences.md"
         pref.write_text("approved")
         _run_git(repo, "add", ".")
@@ -945,7 +952,7 @@ class BoxManagerTest(unittest.TestCase):
         for name in ("busy", "conflict", "ok"):
             box.create_box(self.layout, name, codex_auth_mode="login", host_home=self.owner_home)
         repo = self.layout.sources_root / skills.POLICY
-        _make_git_repo(repo)
+        _make_git_repo(repo, remote=skills.SOURCES[skills.POLICY])
         pref = repo / "preferences.md"
         pref.write_text("approved")
         _run_git(repo, "add", ".")
@@ -994,7 +1001,7 @@ class BoxManagerTest(unittest.TestCase):
         cli = runpy.run_path(str(Path(__file__).resolve().parents[4] / "bin/pylon"))
         home = self.owner_home
         repo = self.layout.sources_root / skills.POLICY
-        _make_git_repo(repo)
+        _make_git_repo(repo, remote=skills.SOURCES[skills.POLICY])
         (repo / "preferences.md").write_text("approved")
         _run_git(repo, "add", ".")
         _run_git(repo, "commit", "-m", "preferences")
@@ -1031,7 +1038,7 @@ class BoxManagerTest(unittest.TestCase):
 
     def test_policy_snapshot_and_box_links(self):
         policy_repo = self.layout.sources_root / "agent-policy"
-        _make_git_repo(policy_repo)
+        _make_git_repo(policy_repo, remote=skills.SOURCES[skills.POLICY])
         (policy_repo / "preferences.md").write_text("be concise\n", encoding="utf-8")
         skill_dir = policy_repo / "skills/workshop"
         skill_dir.mkdir(parents=True)

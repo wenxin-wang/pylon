@@ -359,6 +359,9 @@ def box_command(args):
             for fwd in item.get("published_ports", ()):
                 print(f"published: {fwd['guest_port']} ({fwd['scope']}) -> {fwd['url']}")
             print(f"github_credentials: {'running' if item['github_credentials_running'] else 'stopped'}")
+            for shared in item.get("shared_paths", ()):
+                flag = ", allow_git" if shared.get("allow_git") else ""
+                print(f"shared_path: {shared['destination']} ({shared['mode']}{flag})")
             for repo in item["repositories"]:
                 print(f"repo: {repo['target']} <- {repo['source']} ({repo['kind']})")
         elif args.action == "add-repo":

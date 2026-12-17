@@ -11,12 +11,12 @@
 格式错误或跨来源盒子重名时拒绝更新，不签发凭据或应用授权。正式能力见
 [skills](../../skills.md#用法)，进度只记在 [TODO](TODO.md)。
 
-## 首版支持什么
+## 当前支持什么
 
-首版支持 `version` 与 `github.repositories`，用于声明本盒可向宿主领取哪些开发仓库的
-installation access token（下文简称 App token）。先接来源批准后的格式检查，再接
-凭据服务的实际授权检查；SSH、网络例外、共享路径和额外设备的字段与执行逐项增加，
-未支持的字段一律报错。
+当前支持 `version`、`github.repositories` 与 `shared_paths`。`github.repositories` 用于声明本盒
+可向宿主领取哪些开发仓库的 installation access token（下文简称 App token）；`shared_paths`
+用于声明本盒启动时可将哪些宿主目录 bind-mount 到盒内同路径。SSH、网络例外和额外设备的字段与执行
+按需逐项增加，未支持的字段一律报错。
 
 这只是实现顺序。Podman、GPU render nodes、公网访问等已定基础边界仍按
 [box-design](box-design.md)接入，session 笔记按[初始化清单](home-init-design.md#首次提供什么)
@@ -37,6 +37,11 @@ version = 1
 
 [github]
 repositories = ["example-owner/example-repo"]
+
+[[shared_paths]]
+path = "~/src/public"
+mode = "rw"
+allow_git = true
 ```
 
 不需要领取用于开发仓库的 App token 时，可以只写版本，也可以明确写空清单：
@@ -55,6 +60,11 @@ repositories = []
 |---|---|---|
 | `version` | 必填整数 `1` | 拒绝布尔、浮点、字符串和其他版本；以后扩展时由代码明确处理兼容范围 |
 | `github.repositories` | 字符串数组，省略为 `[]` | 每项是 `owner/repo` 全名；不接受 URL、通配符、空段或 `.git` 后缀；转成小写后匹配，转换后重复报错 |
+| `shared_paths` | 表数组，省略为 `[]` | 每项支持 `path`（必填规范化 `~/...` 或 `/...` 路径）、`mode`（必填 `"ro"` 或 `"rw"`）和 `allow_git`（可选布尔，默认 `false`）。拒绝未知键、相对路径、`..`、`~` 形式的敏感目录、系统与盒内保留路径及重复或嵌套重叠路径；绝对路径的宿主 HOME 敏感目录在启动解析时按实际 HOME 拒绝 |
+
+不能共享整个 `~/.cache` 或 `/tmp`。可以单独授权已有的普通子目录，例如 `/tmp/pylon-shared`。
+`/tmp/pylon-gh` 和运行时保留目录的所有子目录也禁止共享。启动时检查目录内容，并在启动容器期间
+固定核对过的目录身份与实际挂载目标；更新授权后需要重启或重建盒子，见 [boxes](../../boxes.md#用法与接入)。
 
 例如 `Example-Owner/Example-Repo` 按 `example-owner/example-repo` 匹配；同一清单同时
 填写这两种写法时拒绝。策略文件只写仓库全名；Git 客户端请求中可能带有 `.git` 后缀，
@@ -119,7 +129,7 @@ Issues 写权限的 App token，开发仓库清单为空时也可领取；该用
 |---|---|
 | 无 `boxes`、无本盒文件、仅版本字段、空 `github` 表或空清单 | 均不签发用于开发仓库的 App token；盒子仍可创建授权申请 issue，共用全局 agent 策略分发仍可用 |
 | 示例策略、大小写不同的合法仓库名 | 格式检查通过，仓库名转为小写后匹配 |
-| 未知键（含 `agent_policy`）、错误版本或类型、转换后重复仓库、URL、宿主路径或通配符 | 明确拒绝，不忽略字段或部分采用授权 |
+| 未知键（含 `agent_policy`）、错误版本或类型、`github.repositories` 中的重复仓库/URL/宿主路径/通配符，以及 `shared_paths` 中的非法模式/保留路径/重叠路径 | 明确拒绝，不忽略字段或部分采用授权 |
 | `boxes` 为普通文件或链接，目录内含链接、子目录、其他文件、无效盒子名、无效编码或 TOML | 明确拒绝，不读取来源外的内容 |
 | 任一盒子配置错误或读取失败 | 不把候选提交应用到宿主，保留来源的上一版受管副本、链接和 hook；运行时复核按逐盒拒绝规则另验 |
 | 检查期间远端或工作目录发生变化 | 同步只使用检查过的提交，或在本地状态变化时停止 |

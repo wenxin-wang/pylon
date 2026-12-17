@@ -64,32 +64,49 @@ def _stage_policy(checkout, revision, git, staging):
             dst.chmod(0o755 if mode == "100755" and path != "preferences.md" else 0o644)
 
 
-def sync_agent_policy_snapshot(layout, *, sources=None, host_profile=None):
+def accepted_revisions(layout, *, host_profile=None, sources=None):
+    """Verify each installed source before using its files or granting access."""
+    sources = skills.SOURCES if sources is None else sources
+    if host_profile is None and layout.host_profile.exists():
+        host_profile = layout.host_profile
+    git = None
+    revisions = {}
+    for name, remote in sources.items():
+        checkout = layout.sources_root / name
+        if not checkout.exists():
+            continue
+        if git is None:
+            git = resolve_tool("git", host_profile, allow_path=host_profile is None)
+        try:
+            skills.require_clean_main(checkout, git_bin=git)
+            if skills.git(checkout, "remote", "get-url", "--all", "origin", git_bin=git) != remote:
+                raise BoxError(f"agent-policy source {name!r} origin does not match configured remote")
+            revisions[name] = skills.git(checkout, "rev-parse", "HEAD", git_bin=git)
+        except skills.Error as error:
+            raise BoxError(f"invalid agent-policy source {name!r}: {error}") from None
+    return git, revisions
+
+
+def sync_agent_policy_snapshot(layout, *, sources=None, host_profile=None, expected_revisions=None):
     """Build or reuse the shared read-only agent-policy snapshot from accepted checkouts.
 
     Returns (skill_names, has_preferences) or None if no accepted sources exist yet.
     """
-    source_names = tuple(sources) if sources is not None else tuple(skills.SOURCES)
-    checkouts = [layout.sources_root / name for name in source_names if (layout.sources_root / name).exists()]
-    if not checkouts:
-        return None
+    with skills.source_lock(layout.sources_root, shared=True):
+        git, revisions = accepted_revisions(layout, host_profile=host_profile, sources=sources)
+        if expected_revisions is not None and revisions != expected_revisions:
+            raise BoxError("agent-policy changed before snapshot; retry")
+        if not revisions:
+            return None
+        return _publish_snapshot(layout, revisions, git)
 
-    if host_profile is None and layout.host_profile.exists():
-        host_profile = layout.host_profile
-    git = resolve_tool("git", host_profile, allow_path=host_profile is None)
+
+def _publish_snapshot(layout, revisions, git):
     layout.state_root.mkdir(mode=0o700, parents=True, exist_ok=True)
     layout.policy_snapshot_lock.touch(mode=0o600, exist_ok=True)
     with layout.policy_snapshot_lock.open("r+") as lock_file:
         fcntl.flock(lock_file, fcntl.LOCK_EX)
         try:
-            revisions = {}
-            for checkout in checkouts:
-                try:
-                    skills.require_clean_main(checkout, git_bin=git)
-                    revisions[checkout.name] = skills.git(checkout, "rev-parse", "HEAD", git_bin=git)
-                except skills.Error as error:
-                    raise BoxError(f"unclean agent-policy source {checkout}: {error}") from None
-
             snapshot_dir = layout.policy_snapshot_dir
             versions_dir = snapshot_dir / "versions"
             versions_dir.mkdir(mode=0o755, parents=True, exist_ok=True)
@@ -99,9 +116,10 @@ def sync_agent_policy_snapshot(layout, *, sources=None, host_profile=None):
             staging.mkdir(mode=0o755)
             try:
                 (staging / "skills").mkdir(mode=0o755)
-                for checkout in checkouts:
+                for name in revisions:
+                    checkout = layout.sources_root / name
                     try:
-                        _stage_policy(checkout, revisions[checkout.name], git, staging)
+                        _stage_policy(checkout, revisions[name], git, staging)
                     except box_policy.Error as error:
                         raise BoxError(f"cannot read committed agent policy for {checkout.name}") from error
                 names = sorted(path.name for path in (staging / "skills").iterdir())

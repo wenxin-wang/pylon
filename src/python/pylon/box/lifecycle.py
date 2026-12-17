@@ -1,14 +1,19 @@
 """Box lifecycle operations: create, start, stop, rebuild, enter, status, list and add-repo."""
 
+import csv
+import ctypes
 from datetime import datetime, timezone
 import errno
+import io
 import json
 import os
 from pathlib import Path
 import shutil
 import signal
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 
 from pylon.box import (
@@ -18,6 +23,7 @@ from pylon.box import (
     paseo as box_paseo,
     publish as box_publish,
     rootfs as box_rootfs,
+    shared_paths as box_shared_paths,
     snapshot as box_snapshot,
 )
 from pylon.box.config import (
@@ -53,7 +59,7 @@ from pylon.box.config import (
     validate_codex_seed,
 )
 from pylon.box.gc_roots import register_runtime_gc_root
-from pylon.policy import skills
+from pylon.policy import box_policy, skills
 
 
 def _check_target_overlap(target, owner_home, existing_targets):
@@ -63,11 +69,38 @@ def _check_target_overlap(target, owner_home, existing_targets):
             raise BoxError(f"repository target {target} overlaps with {other}")
 
 
+def _remove_tree_fd(fd):
+    for name in os.listdir(fd):
+        info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        if stat.S_ISDIR(info.st_mode):
+            child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            try:
+                _remove_tree_fd(child)
+            finally:
+                os.close(child)
+            os.rmdir(name, dir_fd=fd)
+        else:
+            os.unlink(name, dir_fd=fd)
+
+
+def _rename_noreplace(src_dir_fd, src_name, dst_dir_fd, dst_name):
+    libc = ctypes.CDLL(None, use_errno=True)
+    renameat2 = getattr(libc, "renameat2", None)
+    if renameat2 is None:
+        raise OSError(errno.ENOSYS, os.strerror(errno.ENOSYS))
+    renameat2.argtypes = [
+        ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint,
+    ]
+    renameat2.restype = ctypes.c_int
+    if renameat2(
+        src_dir_fd, os.fsencode(src_name), dst_dir_fd, os.fsencode(dst_name), 1
+    ) != 0:
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code))
+
+
 def _clone_repository(git_bin, home, owner_home, source, is_remote, target):
-    destination = home / target.relative_to(owner_home)
-    if destination.exists():
-        raise BoxError(f"repository destination already exists: {target}")
-    destination.parent.mkdir(parents=True, exist_ok=True)
+    parts = target.relative_to(owner_home).parts
     env = {
         "PATH": str(git_bin.parent),
         "HOME": str(home),
@@ -75,17 +108,28 @@ def _clone_repository(git_bin, home, owner_home, source, is_remote, target):
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_CONFIG_GLOBAL": "/dev/null",
     }
-
-    def run_git(*args, check=True):
-        result = subprocess.run(
-            [str(git_bin), *map(str, args)],
-            env=env, capture_output=True, text=True, timeout=300,
-        )
-        if check and result.returncode != 0:
-            raise BoxError(f"git {' '.join(map(str, args[:3]))} failed: {result.stderr.strip()}")
-        return result
-
+    name = parts[-1]
+    home_fd = parent_fd = staging_fd = staging_parent_fd = None
+    staging_name = None
+    published = False
     try:
+        staging_parent_fd = os.open(home.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        staging_path = Path(tempfile.mkdtemp(prefix=".repo-staging-", dir=home.parent))
+        staging_name = staging_path.name
+        staging_fd = os.open(
+            staging_name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=staging_parent_fd
+        )
+        destination = f"/proc/self/fd/{staging_fd}"
+
+        def run_git(*args, check=True):
+            result = subprocess.run(
+                [str(git_bin), *map(str, args)],
+                env=env, capture_output=True, text=True, timeout=300, pass_fds=(staging_fd,),
+            )
+            if check and result.returncode != 0:
+                raise BoxError(f"git {' '.join(map(str, args[:3]))} failed: {result.stderr.strip()}")
+            return result
+
         if is_remote:
             run_git("clone", "--", source, destination)
         else:
@@ -99,9 +143,61 @@ def _clone_repository(git_bin, home, owner_home, source, is_remote, target):
                 run_git("-C", destination, "remote", "set-url", "origin", url)
             else:
                 run_git("-C", destination, "remote", "remove", "origin", check=False)
-    except BaseException:
-        shutil.rmtree(destination, ignore_errors=True)
+
+        try:
+            home_fd = box_snapshot._open_box_home_fd(home)
+            parent_fd = box_snapshot._open_dir_chain(home_fd, parts[:-1], create=True)
+        except BoxError as error:
+            raise BoxError(
+                f"repository target traverses a symlink or non-directory: {target}: {error}"
+            ) from None
+        try:
+            _rename_noreplace(staging_parent_fd, staging_name, parent_fd, name)
+        except OSError as error:
+            if error.errno == errno.EEXIST:
+                try:
+                    info = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    raise BoxError(f"repository destination changed during add: {target}") from None
+                if stat.S_ISLNK(info.st_mode):
+                    raise BoxError(f"repository target is a symlink: {target}")
+                raise BoxError(f"repository destination already exists: {target}")
+            raise BoxError(
+                f"cannot publish repository target {target}: {error.strerror}"
+            ) from None
+        published = True
+        try:
+            check_fd = box_snapshot._open_dir_chain(home_fd, parts, create=False)
+        except BoxError as error:
+            raise BoxError(f"repository target changed during clone: {target}: {error}") from None
+        if check_fd is None:
+            raise BoxError(f"repository target changed during clone: {target}")
+        try:
+            if not os.path.samestat(os.fstat(check_fd), os.fstat(staging_fd)):
+                raise BoxError(f"repository target changed during clone: {target}")
+        finally:
+            os.close(check_fd)
+    except BaseException as error:
+        if not published:
+            if staging_fd is not None:
+                try:
+                    _remove_tree_fd(staging_fd)
+                except OSError:
+                    pass
+            if staging_parent_fd is not None and staging_name is not None:
+                try:
+                    os.rmdir(staging_name, dir_fd=staging_parent_fd)
+                except OSError:
+                    pass
+        else:
+            error.add_note(
+                f"published repository target {target} was preserved; check before retrying"
+            )
         raise
+    finally:
+        for fd in (staging_fd, staging_parent_fd, parent_fd, home_fd):
+            if fd is not None:
+                os.close(fd)
 
 
 def _resolve_pylon_cmd(layout, *, pylon_bin=None, host_profile=None):
@@ -411,6 +507,12 @@ def create_box(
         _check_target_overlap(target, layout.owner_home, targets)
         parsed_repos.append((source, is_remote, target))
         targets.append(target)
+    if targets:
+        policy, _ = box_shared_paths.load_box_policy(layout, name, host_profile=host_profile)
+        box_shared_paths.check_repo_shared_path_conflicts(
+            targets,
+            [box_shared_paths.expand_policy_path(layout, item.path) for item in policy.shared_paths],
+        )
 
     profile_path = (
         expand_owner_path(box_profile, layout.owner_home)
@@ -532,6 +634,18 @@ def add_repo(layout, name, source, *, target=None, host_profile=None, git_bin=No
         )
         existing_targets = [Path(entry["target"]) for entry in metadata.get("repositories", [])]
         _check_target_overlap(parsed_target, layout.owner_home, existing_targets)
+        policy, _ = box_shared_paths.load_box_policy(layout, name, host_profile=host_profile)
+        declared_shared = [
+            box_shared_paths.expand_policy_path(layout, item.path) for item in policy.shared_paths
+        ]
+        box_shared_paths.check_repo_shared_path_conflicts([parsed_target], declared_shared)
+        previous = box_shared_paths.shared_destinations_from_metadata(metadata)
+        norm_target = os.path.normpath(str(parsed_target))
+        if (
+            any(box_policy.paths_overlap(norm_target, dest) for dest in previous)
+            and container_state(layout, name, host_profile=host_profile) == "running"
+        ):
+            box_shared_paths.check_repo_shared_path_conflicts([parsed_target], previous)
 
         git = (Path(git_bin) if git_bin else resolve_tool(
             "git", host_profile or (layout.host_profile if layout.host_profile.exists() else None),
@@ -721,7 +835,15 @@ def _start_box_locked(
         box_paseo.ensure_paseo_config(home)
 
     with skills.source_lock(layout.sources_root, shared=True):
-        snapshot = box_snapshot.sync_agent_policy_snapshot(layout, host_profile=host_profile)
+        host_cfg = read_host_config(layout.host_config, layout.owner_home)
+        policy, revisions = box_shared_paths.load_box_policy(layout, name, host_profile=host_profile)
+        resolved_shared = box_shared_paths.resolve_shared_paths(layout, policy, host_cfg=host_cfg)
+        extra_shared_dirs = box_shared_paths.prepare_box_mount_points(
+            layout, home, resolved_shared, repositories=metadata.get("repositories", ()),
+        )
+        snapshot = box_snapshot.sync_agent_policy_snapshot(
+            layout, host_profile=host_profile, expected_revisions=revisions
+        )
         _sync_box_links(layout, name, metadata, snapshot, guest_profile=guest_profile)
 
     layout.session_notes_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -759,11 +881,10 @@ def _start_box_locked(
         nested_podman=nested_podman,
         fuse_overlayfs_bin=fuse_overlayfs_bin,
         init_script=init_script,
-        extra_mount_dirs=[dst for _, dst, _ in gpu_sysfs_mounts],
+        extra_mount_dirs=[*[dst for _, dst, _ in gpu_sysfs_mounts], *extra_shared_dirs],
         chown_root_files=nested_podman,
     )
 
-    host_cfg = read_host_config(layout.host_config, layout.owner_home)
     cred_dir = None
     publish_dir = None
     cred_attempted = container_attempted = publish_attempted = False
@@ -826,7 +947,7 @@ def _start_box_locked(
 
         cmd = podman_base_cmd(layout, name, podman_bin=podman_bin, host_profile=host_profile)
         argv = [
-            *cmd, "run", "-d", "--init",
+            "-d", "--init",
             "--name", container_name(name),
             "--userns=keep-id",
             "--group-add=keep-groups",
@@ -863,10 +984,12 @@ def _start_box_locked(
         for device in gpu_devices:
             argv += [f"--device={device}"]
         for src, dst, readonly in mounts:
-            spec = f"type=bind,source={src},destination={dst}"
+            fields = ["type=bind", f"source={src}", f"destination={dst}"]
             if readonly:
-                spec += ",readonly=true"
-            argv += ["--mount", spec]
+                fields.append("readonly=true")
+            buf = io.StringIO()
+            csv.writer(buf, lineterminator="").writerow(fields)
+            argv += ["--mount", buf.getvalue()]
         for key, value in box_env.items():
             argv += ["--env", f"{key}={value}"]
         argv += [
@@ -874,12 +997,18 @@ def _start_box_locked(
             "--rootfs", str(rootfs),
             str(python_bin), "/etc/pylon-box-init.py",
         ]
-        container_attempted = True
-        result = subprocess.run(
-            argv,
-            env=podman_env(layout, host_profile=host_profile),
-            capture_output=True, text=True,
-        )
+        shared_meta = [item.to_metadata() for item in resolved_shared]
+        if metadata.get("shared_paths", []) != shared_meta:
+            metadata["shared_paths"] = shared_meta
+            atomic_write_json(layout.box_meta(name), metadata)
+        with skills.source_lock(layout.sources_root, shared=True):
+            _, current = box_snapshot.accepted_revisions(layout, host_profile=host_profile)
+            if current != revisions:
+                raise BoxError("agent-policy changed before container start; retry")
+            container_attempted = True
+            result = box_shared_paths.run_container(
+                cmd, argv, resolved_shared, podman_env(layout, host_profile=host_profile)
+            )
         if result.returncode != 0:
             raise BoxError(f"podman run failed: {result.stderr.strip()}")
 
@@ -934,6 +1063,7 @@ def _start_box_locked(
             "paseo_registered": paseo_registered,
             "nested_podman": nested_podman,
             "gpu_devices": [str(d) for d in gpu_devices],
+            "shared_paths": shared_meta,
             "box_profile": metadata["box_profile"],
         }
     except BaseException as start_error:
@@ -966,6 +1096,12 @@ def _start_box_locked(
             start_error.add_note(f"failed to clear network readiness: {error}")
         if processes_stopped:
             try:
+                if metadata.get("shared_paths"):
+                    metadata["shared_paths"] = []
+                    atomic_write_json(layout.box_meta(name), metadata)
+            except BaseException as error:
+                start_error.add_note(f"failed to clear shared_paths metadata: {error}")
+            try:
                 _release_box_roots(layout, name)
             except BaseException as error:
                 start_error.add_note(f"failed to release GC roots: {error}")
@@ -994,6 +1130,11 @@ def _stop_box_locked(layout, name, *, host_profile=None, podman_bin=None):
     box_rootfs.remove_tree(
         layout.box_runtime(name) / "rootfs", layout, podman_bin=podman_bin, host_profile=host_profile
     )
+    if layout.box_meta(name).is_file():
+        metadata = load_meta(layout, name)
+        if metadata.get("shared_paths"):
+            metadata["shared_paths"] = []
+            atomic_write_json(layout.box_meta(name), metadata)
     return {"name": name, "stopped": state != "absent"}
 
 
@@ -1198,6 +1339,7 @@ def box_status(
         "paseo_ready": state == "running" and paseo_sock.exists(),
         "paseo_socket": str(paseo_sock),
         "network_isolation": net_isolation,
+        "shared_paths": metadata.get("shared_paths", []) if state == "running" else [],
         "repositories": metadata.get("repositories", []),
     }
 

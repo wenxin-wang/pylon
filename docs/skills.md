@@ -53,8 +53,8 @@ Claude Code；来源更新经过批准与盒子策略格式检查，所有盒子
 所有命令共用 `bin/pylon` 入口，`bin/pylon --help` 列出子命令。
 
 当前正式命令提供来源批准、盒子策略格式检查、快进与宿主链接、hook 安装。来源可包含
-`boxes/<盒子名>.toml`，首版支持 `version = 1` 与 `github.repositories`，规则见
-[盒子策略首版格式](projects/261126-contained-agent-v2/box-policy-design.md)。批准与格式
+`boxes/<盒子名>.toml`，当前支持 `version = 1`、`github.repositories` 与 `shared_paths`，规则见
+[盒子策略格式](projects/261126-contained-agent-v2/box-policy-design.md)。批准与格式
 检查读取同一个固定提交，通过后才更新宿主受管副本。格式错误或与其他已安装来源的盒子
 重名时，拒绝本来源的候选提交，保留其上一版及现有链接、hook；不会部分采用该提交里的授权。
 多个来源依次更新，较早通过的来源不会因后一个来源失败而回滚；链接和 hook 安装只在所有

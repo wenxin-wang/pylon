@@ -18,6 +18,7 @@ from unittest import mock
 
 from pylon import box
 from pylon.box import config, paseo, trash
+from pylon.policy import skills
 from .test_box import (
     _assert_waits_for_policy_update, _make_fake_guest_profile, _make_fake_podman, _make_git_repo, _run_git,
 )
@@ -596,7 +597,7 @@ class LifecycleTest(TrashTest):
     def test_unique_name_current_policy_and_profile(self):
         key = self.delete()["trash_id"]
         policy = self.layout.sources_root / "agent-policy"
-        _make_git_repo(policy)
+        _make_git_repo(policy, remote=skills.SOURCES[skills.POLICY])
         (policy / "preferences.md").write_text("new policy")
         _run_git(policy, "add", ".")
         _run_git(policy, "commit", "-m", "update")
@@ -636,7 +637,7 @@ class LifecycleTest(TrashTest):
         key = self.delete()["trash_id"]
         (self.host / "git").symlink_to(shutil.which("git"))
         policy = self.layout.sources_root / "agent-policy"
-        _make_git_repo(policy)
+        _make_git_repo(policy, remote=skills.SOURCES[skills.POLICY])
         (policy / "preferences.md").touch()
         _run_git(policy, "add", ".")
         _run_git(policy, "commit", "-m", "preferences")

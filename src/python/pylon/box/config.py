@@ -690,6 +690,14 @@ def load_meta(layout, name):
         for repo in repos
     ):
         raise BoxError(f"invalid repositories for box {name!r}")
+    shared = data.get("shared_paths", [])
+    if not isinstance(shared, list) or not all(
+        isinstance(item, dict)
+        and all(isinstance(item.get(key), str) for key in ("path", "destination", "mode"))
+        and type(item.get("allow_git")) is bool
+        for item in shared
+    ):
+        raise BoxError(f"invalid shared_paths for box {name!r}")
     return data
 
 
