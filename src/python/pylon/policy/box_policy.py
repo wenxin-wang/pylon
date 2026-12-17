@@ -17,6 +17,7 @@ BOX_NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}")
 OID = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 SHARED_PATH_MODES = frozenset(("ro", "rw"))
+DEFAULT_POLICY_NAME = "_default"
 
 # Home-relative subtrees that hold host secrets, agent auth/config, pylon state or box-reserved mounts.
 RESERVED_HOME_PATHS = (
@@ -137,8 +138,10 @@ def _validate_shared_path(raw, *, source, path, field):
 
 
 def box_name(filename, source):
+    if filename == f"{DEFAULT_POLICY_NAME}.toml":
+        return DEFAULT_POLICY_NAME
     if not filename.endswith(".toml") or not BOX_NAME.fullmatch(filename[:-5]):
-        fail(source, "boxes", "filename", "expected <lowercase-box-name>.toml")
+        fail(source, "boxes", "filename", "expected <lowercase-box-name>.toml or _default.toml")
     return filename[:-5]
 
 
@@ -201,15 +204,42 @@ def parse(data, *, source, path):
     return Policy(tuple(canonical), tuple(shared_paths))
 
 
+def _merge_default(default, default_owner, name, policy, owner):
+    reference = f"boxes/{DEFAULT_POLICY_NAME}.toml"
+    if default_owner != owner:
+        reference += f" from {default_owner}"
+    if set(default.repositories) & set(policy.repositories):
+        fail(owner, f"boxes/{name}.toml", "github.repositories",
+             f"repository duplicates {reference}")
+    for entry in policy.shared_paths:
+        if any(paths_overlap(entry.path, other.path) for other in default.shared_paths):
+            fail(owner, f"boxes/{name}.toml", "shared_paths",
+                 f"shared path duplicates or overlaps {reference}")
+    return Policy(default.repositories + policy.repositories,
+                  default.shared_paths + policy.shared_paths)
+
+
 def combine(sources):
-    """Reject duplicate box declarations, including equal or empty grants."""
+    """Merge the optional default policy into every box and reject duplicate declarations."""
     policies, owners = {}, {}
+    default_policy = default_owner = None
     for source, found in sources:
+        if DEFAULT_POLICY_NAME in found:
+            if default_policy is not None:
+                fail(source, f"boxes/{DEFAULT_POLICY_NAME}.toml", "source",
+                     f"default policy also declared by {default_owner}")
+            default_policy, default_owner = found[DEFAULT_POLICY_NAME], source
         for name, policy in found.items():
+            if name == DEFAULT_POLICY_NAME:
+                continue
             if name in policies:
                 fail(source, f"boxes/{name}.toml", "source",
                      f"box also declared by {owners[name]}")
             policies[name], owners[name] = policy, source
+    if default_policy is not None:
+        for name, policy in list(policies.items()):
+            policies[name] = _merge_default(default_policy, default_owner, name,
+                                             policy, owners[name])
     return policies
 
 
@@ -239,7 +269,7 @@ def entries(data, source):
 
 
 def from_git(checkout, commit, *, source=None, only=None, git_bin="git"):
-    """Read immutable objects; runtime callers may validate only their box's file."""
+    """Read immutable declarations; combine applies any _default policy."""
     source = str(checkout) if source is None else source
     if not isinstance(commit, str) or not OID.fullmatch(commit):
         fail(source, "boxes", "commit", "expected a full commit ID")
@@ -249,15 +279,19 @@ def from_git(checkout, commit, *, source=None, only=None, git_bin="git"):
     if len(root) != 1 or root[0][0:2] != ("040000", "tree"):
         fail(source, "boxes", "type", "expected a directory")
     policies = {}
+    default_filename = f"{DEFAULT_POLICY_NAME}.toml"
     for mode, kind, oid, filename in entries(
             git(checkout, source, "ls-tree", "-z", root[0][2], git_bin=git_bin), source):
-        if only is not None and filename != f"{only}.toml":
+        if only is not None and filename not in (f"{only}.toml", default_filename):
             continue
         name = box_name(filename, source)
         if kind != "blob" or mode not in ("100644", "100755"):
             fail(source, f"boxes/{filename}", "type", "expected a regular file")
         policies[name] = parse(git(checkout, source, "cat-file", "blob", oid, git_bin=git_bin),
                                source=source, path=f"boxes/{filename}")
+    if only is not None and DEFAULT_POLICY_NAME in policies and only not in policies:
+        if BOX_NAME.fullmatch(only):
+            policies[only] = Policy()
     return policies
 
 
@@ -267,7 +301,7 @@ def fingerprint(info):
 
 
 def from_directory(root, *, source=None):
-    """Check a local source, refusing links, special files and observed changes."""
+    """Check declarations locally; combine applies any _default policy."""
     root = Path(root)
     source = str(root) if source is None else source
     root_fd = boxes_fd = None

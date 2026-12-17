@@ -42,8 +42,9 @@
 `sync-policy`、`refresh-paseo`、`apply-network`、`publish`、`unpublish`、`ports`。
 启动时默认挂载每盒持久 HOME 与 Podman 存储、共享只读 `agent-policy` 快照、`/dev/fuse` 与
 `/dev/net/tun`（嵌套 Podman）及 `/dev/dri/renderD*`（GPU render nodes），并按已接受的
-`agent-policy` 中本盒 `boxes/<name>.toml` 的 `[[shared_paths]]` 条目（`path`、`mode = "ro" | "rw"`，
-可选 `allow_git = true`，默认在挂载前检查并拒绝 `.git`）将获准宿主目录挂到盒内同路径。
+`agent-policy` 中本盒 `boxes/<name>.toml` 及可选的共用 `boxes/_default.toml` 的 `[[shared_paths]]`
+条目（`path`、`mode = "ro" | "rw"`，可选 `allow_git = true`，默认在挂载前检查并拒绝 `.git`）
+将获准宿主目录挂到盒内同路径。默认策略对每个盒子生效，逐盒文件在其基础上追加。
 共享路径不能覆盖整个宿主 `~/.cache`、敏感目录、系统与盒内保留路径，也不能经过符号链接或相互重叠。
 每盒保留独立的 `/tmp`，本盒 Paseo daemon 和 agent 都能读写。需要跨盒传文件时，可以逐盒授权
 宿主上已有的专用子目录，如 `/tmp/pylon-shared`。不能共享 `/tmp` 本身、`/tmp/pylon-gh` 或运行时保留目录。

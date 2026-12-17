@@ -331,6 +331,28 @@ class SharedPathsTest(unittest.TestCase):
         self.assertEqual(restarted["shared_paths"], [])
         self.assertEqual(box.box_status(self.layout, "dev", podman_bin=self.podman)["shared_paths"], [])
 
+    def test_default_policy_shared_path_applies_to_box_without_own_file(self):
+        data = self.owner_home / "data"
+        data.mkdir()
+        self._write_box_policy(
+            "_default",
+            'version = 1\n[[shared_paths]]\npath = "~/data"\nmode = "ro"\n',
+        )
+        self._create()
+        result = self._start()
+        self.assertEqual(result["shared_paths"], [{
+            "path": "~/data",
+            "destination": str(data),
+            "mode": "ro",
+            "allow_git": False,
+        }])
+        with self.assertRaisesRegex(config.BoxError, "duplicates or overlaps .*_default"):
+            self._write_box_policy(
+                "dev",
+                'version = 1\n[[shared_paths]]\npath = "~/data/sub"\nmode = "rw"\n',
+            )
+            box_shared_paths.load_box_policy(self.layout, "dev")
+
     def test_origin_mismatch_or_missing_origin_is_rejected(self):
         self._write_box_policy(
             "dev",
