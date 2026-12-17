@@ -110,6 +110,49 @@ def check_worktree(path):
             findings.append(dict(path=path, kind="detached", count=int(count)))
 
 
+def check_shared_worktree_indices(common, repo_path):
+    meta_root = os.path.join(common, "worktrees")
+    try:
+        entries = list(os.scandir(meta_root))
+    except FileNotFoundError:
+        return
+    except OSError as error:
+        warnings.append(f"cannot scan linked worktree metadata at {meta_root}: {error.strerror}")
+        return
+    for entry in entries:
+        if not entry.is_dir(follow_symlinks=False):
+            continue
+        index_path = os.path.join(entry.path, "index")
+        if not os.path.isfile(index_path):
+            continue
+        try:
+            with open(os.path.join(entry.path, "gitdir"), encoding="utf-8") as stream:
+                gitdir = stream.read().strip()
+        except OSError as error:
+            warnings.append(f"cannot read linked worktree metadata at {entry.path}: {error.strerror}")
+            continue
+        if not gitdir:
+            continue
+        gitfile = gitdir if os.path.isabs(gitdir) else os.path.normpath(
+            os.path.join(entry.path, gitdir)
+        )
+        worktree_path = os.path.dirname(os.path.normpath(gitfile))
+        if not (is_in_shared(worktree_path) or is_in_shared(os.path.realpath(worktree_path))):
+            continue
+        # The worktree files live in a shared directory, but its index and staged
+        # objects stay in this box's Git directory and disappear with the box.
+        staged = run(
+            "git", f"--git-dir={entry.path}", "diff-index", "--cached",
+            "--no-renames", "--name-only", "-z", "HEAD",
+        )
+        if staged is not None:
+            files = [item for item in staged.split("\0") if item]
+            if files:
+                findings.append(dict(
+                    path=repo_path, kind="uncommitted", count=len(files), samples=files[:5]
+                ))
+
+
 def check_repo(path):
     stashes = (git(path, "stash", "list") or "").splitlines()
     if stashes:
@@ -185,11 +228,14 @@ for target in targets:
     for field in [*(linked or "").split("\0"), ""]:
         if not field:
             if wt_path:
-                targets.append(wt_path)
-                if wt_detached and wt_head and (is_in_shared(wt_path) or is_in_shared(os.path.realpath(wt_path))):
-                    count = git(path, "rev-list", "--count", wt_head, "--not", "--remotes")
-                    if count and int(count):
-                        findings.append(dict(path=path, kind="detached", count=int(count)))
+                wt_shared = is_in_shared(wt_path) or is_in_shared(os.path.realpath(wt_path))
+                if wt_shared:
+                    if wt_detached and wt_head:
+                        count = git(path, "rev-list", "--count", wt_head, "--not", "--remotes")
+                        if count and int(count):
+                            findings.append(dict(path=path, kind="detached", count=int(count)))
+                else:
+                    targets.append(wt_path)
             wt_path = wt_head = None
             wt_detached = False
         elif field.startswith("worktree "):
@@ -198,6 +244,7 @@ for target in targets:
             wt_head = field[len("HEAD "):]
         elif field == "detached":
             wt_detached = True
+    check_shared_worktree_indices(common, path)
     check_repo(path)
 
 

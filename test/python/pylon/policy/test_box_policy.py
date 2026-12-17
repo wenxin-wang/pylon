@@ -111,6 +111,8 @@ class PolicyTest(unittest.TestCase):
             'version = 1\n[[shared_paths]]\npath = "~/.gemini"\nmode = "ro"',
             'version = 1\n[[shared_paths]]\npath = "~/.qoder"\nmode = "ro"',
             'version = 1\n[[shared_paths]]\npath = "~/.agents"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/.lark-cli"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/.local/share/lark-cli"\nmode = "ro"',
             'version = 1\n[[shared_paths]]\npath = "~/.local/bin"\nmode = "ro"',
             'version = 1\n[[shared_paths]]\npath = "~/src/a,b"\nmode = "ro"',
             'version = 1\n[[shared_paths]]\npath = \'~/src/a"b\'\nmode = "ro"',

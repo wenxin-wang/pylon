@@ -68,7 +68,14 @@ def _check_target_overlap(target, owner_home, existing_targets):
 
 def _clone_repository(git_bin, home, owner_home, source, is_remote, target):
     destination = home / target.relative_to(owner_home)
-    if destination.exists():
+    current = home
+    for part in destination.relative_to(home).parts:
+        current = current / part
+        if not os.path.lexists(current):
+            break
+        if current.is_symlink():
+            raise BoxError(f"repository target traverses or is a symlink: {current}")
+    if os.path.lexists(destination):
         raise BoxError(f"repository destination already exists: {target}")
     destination.parent.mkdir(parents=True, exist_ok=True)
     env = {

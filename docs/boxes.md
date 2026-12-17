@@ -121,7 +121,8 @@ provider/模型快照：仅更新 Claude/Codex/Antigravity 时通过 Paseo WebSo
   Git 只比较本地已有的远端跟踪引用，不联网核实。扫描覆盖已登记仓库、盒内 HOME
   下带 `.git` 的目录及 Git 列出的关联 worktree，跳过符号链接、Git 内部目录、
   共享笔记、Podman 存储目录及共享路径。主仓库在共享目录、关联 worktree 在盒内时，仍检查
-  盒内工作文件，跳过共享的分支和 stash。卷单独检查。
+  盒内工作文件，跳过共享的分支和 stash；主仓库在盒内、关联 worktree 在共享目录时，仍检查
+  盒内 Git 元数据中的未推送提交和暂存区改动。卷单独检查。
 - `incomplete` 表示有项目无法核实，例如盒子已停、疑似裸仓库、卷不可读或 Paseo
   无响应。可先取消，启动盒子或排查警告后重试。
 

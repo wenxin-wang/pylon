@@ -136,6 +136,23 @@ class SharedPathsTest(unittest.TestCase):
         with mock.patch.object(lifecycle, "container_state", side_effect=AssertionError):
             box.add_repo(self.layout, "dev", str(local), target="~/data/repo")
 
+    def test_add_repo_rejects_symlink_target_components(self):
+        local = self.owner_home / "local"
+        _make_git_repo(local)
+        self._write_box_policy("dev", "version = 1\n")
+        self._create()
+        home = self.layout.box_home("dev")
+        outside = self.root / "outside"
+        outside.mkdir()
+        (home / "linked").symlink_to(outside)
+        with self.assertRaisesRegex(config.BoxError, "symlink"):
+            box.add_repo(self.layout, "dev", str(local), target="~/linked/repo")
+        (home / "target-link").symlink_to(outside)
+        with self.assertRaisesRegex(config.BoxError, "symlink"):
+            box.add_repo(self.layout, "dev", str(local), target="~/target-link")
+        self.assertEqual(list(outside.iterdir()), [])
+        self.assertEqual(config.load_meta(self.layout, "dev").get("repositories"), [])
+
     def test_start_mounts_ro_and_rw_shared_paths_and_status_tracks_running_state(self):
         public_dir = self.owner_home / "src" / "public"
         _make_git_repo(public_dir / "demo-repo")
@@ -420,6 +437,36 @@ class SharedPathsTest(unittest.TestCase):
         self.assertTrue(any(row["kind"] == "detached" and row["path"] == str(box_repo)
                             for row in data["repo_findings"]))
         self.assertNotIn("data*/host-file.txt", untracked_samples)
+
+    def test_delete_inspection_reports_shared_worktree_staged_index_without_worktree_files(self):
+        isolated_bin = self.root / "isolated-bin"
+        isolated_bin.mkdir()
+        (isolated_bin / "git").symlink_to(shutil.which("git"))
+        clean_env = {"PATH": str(isolated_bin), "LC_ALL": "C"}
+
+        sim_home = self.root / "sim-home"
+        repo = sim_home / "repo"
+        _make_git_repo(repo)
+        ext_shared = self.root / "ext-shared"
+        ext_shared.mkdir()
+        wt = ext_shared / "wt-staged"
+        _run_git(repo, "worktree", "add", "--detach", str(wt))
+        (wt / "staged.txt").write_text("box staged\n", encoding="utf-8")
+        _run_git(wt, "add", "staged.txt")
+        shutil.rmtree(wt)
+
+        proc = subprocess.run(
+            [sys.executable, "-c", trash._INSPECT,
+             json.dumps([[str(repo)], list(trash._SKIP), [str(ext_shared)]])],
+            env={**clean_env, "HOME": str(sim_home)},
+            capture_output=True, text=True, check=True,
+        )
+        data = json.loads(proc.stdout)
+        self.assertTrue(any(
+            row["kind"] == "uncommitted" and row["path"] == str(repo)
+            and row["samples"] == ["staged.txt"]
+            for row in data["repo_findings"]
+        ), data)
 
     def test_delete_and_restore_preserve_host_shared_dir_and_reapply_policy(self):
         public_dir = self.owner_home / "src" / "public"
