@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import sqlite3
 import stat
 import struct
 import sys
@@ -52,7 +53,7 @@ if action != "import":
     assert os.fstat(0).st_rdev == os.stat("/dev/null").st_rdev
 with (data / "calls").open("a") as trace:
     trace.write(action + "\n")
-if not db.exists():
+if not db.exists() or not db.stat().st_size:
     legacy = data / "auth.json"
     old = json.loads(legacy.read_text()) if legacy.exists() else {}
     db.write_text(json.dumps([
@@ -61,12 +62,18 @@ if not db.exists():
     ]))
 if action == "export":
     sys.stdout.write(db.read_text())
-    sys.exit(1 if (data / "fail-export").exists() else 0)
+    sys.exit(1 if db.read_text() == "fail-export" else 0)
 rows = json.loads(db.read_text())
 if action == "logout":
     if ids[0] == "unknown":
         sys.exit(1)
+    active = any(r["active"] and [r["integrationID"], r["id"]] == ids for r in rows)
     rows = [r for r in rows if [r["integrationID"], r["id"]] != ids]
+    if active:
+        for row in rows:
+            if row["integrationID"] == ids[0]:
+                row["active"] = True
+                break
 elif action == "import":
     for row in json.load(sys.stdin):
         if any(r["id"] == row["id"] for r in rows):
@@ -101,9 +108,10 @@ class OpenCodeAuthTest(unittest.TestCase):
         self.box_db = self.box / ".local/share/opencode/opencode.db"
         _write_file(self.host_db, json.dumps([_credential()]))
 
-    def sync(self, *, force=False):
+    def sync(self, *, force=False, allow_missing=False):
         return agent_auth.initialize_opencode(
-            self.box, "copy-host", host_home=self.host, force=force, opencode_bin=self.opencode,
+            self.box, "copy-host", host_home=self.host, force=force,
+            allow_missing=allow_missing, opencode_bin=self.opencode,
         )
 
     def calls(self):
@@ -132,7 +140,7 @@ class OpenCodeAuthTest(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(self.box_db.parent.stat().st_mode), 0o700)
         self.host_db.unlink()
         self.assertEqual(self.sync(), "retained")
-        self.assertEqual(self.calls(), ["import", "export"])
+        self.assertEqual(self.calls(), ["export", "import", "export", "export"])
 
     def test_empty_database_is_not_auth_and_config_is_copied(self):
         _write_file(self.box_db, "[]", mode=0o644)
@@ -142,7 +150,7 @@ class OpenCodeAuthTest(unittest.TestCase):
         self.assertEqual(json.loads(self.box_db.read_text()), [_credential()])
         self.assertEqual(stat.S_IMODE(self.box_db.stat().st_mode), 0o600)
         self.assertEqual((self.box / config).read_bytes(), (self.host / config).read_bytes())
-        self.assertEqual(self.calls(), ["export", "import"])
+        self.assertEqual(self.calls(), ["export", "export", "import", "export"])
 
     def test_force_replaces_matching_and_new_ids_and_removes_stale_legacy(self):
         legacy = self.box_db.with_name("auth.json")
@@ -154,7 +162,7 @@ class OpenCodeAuthTest(unittest.TestCase):
                 _write_file(self.host_db, json.dumps([expected]))
                 _write_file(self.box_db.with_name("calls"), "")
                 self.assertEqual(self.sync(force=True), "copied")
-                self.assertEqual(self.calls(), ["export", "logout", "logout", "import"])
+                self.assertEqual(self.calls(), ["export", "logout", "logout", "import", "export"])
                 self.assertEqual(json.loads(self.box_db.read_text()), [expected])
                 self.assertFalse(legacy.exists())
 
@@ -181,15 +189,77 @@ class OpenCodeAuthTest(unittest.TestCase):
         self.assertNotIn("synthetic-failure-output", str(caught.exception))
         self.assertEqual(json.loads(self.box_db.read_text()), previous)
         self.assertTrue(legacy.exists())
-        self.assertEqual(self.calls(), ["export", "logout", "import", "export", "logout", "import"])
+        self.assertEqual(self.calls(), ["export", "logout", "import", "export", "logout", "import", "export"])
+
+    def test_first_partial_import_is_cleared_for_ordinary_retry(self):
+        expected = [_credential(), _credential("second", active=False)]
+        _write_file(self.host_db, json.dumps(expected))
+        _write_file(self.box_db.with_name("fail-import"), "")
+        with self.assertRaisesRegex(ValueError, "auth import failed"):
+            self.sync()
+        self.assertEqual(json.loads(self.box_db.read_text()), [])
+        self.assertEqual(self.sync(), "copied")
+        self.assertEqual(json.loads(self.box_db.read_text()), expected)
 
     def test_partial_logout_restores_only_removed_records(self):
-        previous = [_credential("old"), _credential("unsupported", integration="unknown")]
+        previous = [_credential("old"), _credential("unsupported", integration="unknown"),
+                    _credential("other", active=False)]
         _write_file(self.box_db, json.dumps(previous))
         with self.assertRaisesRegex(ValueError, "auth logout failed"):
             self.sync(force=True)
         self.assertCountEqual(json.loads(self.box_db.read_text()), previous)
-        self.assertEqual(self.calls(), ["export", "logout", "logout", "import"])
+        self.assertEqual(self.calls(), ["export", "logout", "logout", "logout", "import", "export"])
+
+    def test_recovery_must_verify_active_state_and_export_success(self):
+        previous = [_credential()]
+        for result in ([_credential(active=False)], ValueError("export failed")):
+            run = mock.Mock(side_effect=[ValueError("logout failed"), result])
+            with self.assertRaisesRegex(ValueError, "OpenCode replacement failed and recovery failed"):
+                agent_auth._replace_opencode(run, previous, [])
+
+    def test_login_during_host_export_is_retained_without_copying_config(self):
+        _write_file(self.box_db, "[]", mode=0o644)
+        self.box_db.parent.chmod(0o755)
+        config = Path(".config/opencode/opencode.json")
+        _write_file(self.host / config, '{"model":"example"}')
+        local = [_credential("local")]
+        export = agent_auth._host_opencode
+
+        def login(*args):
+            self.box_db.write_text(json.dumps(local))
+            return export(*args)
+
+        with mock.patch.object(agent_auth, "_host_opencode", login):
+            self.assertEqual(self.sync(), "retained")
+        self.assertEqual(self.calls(), ["export", "export"])
+        self.assertEqual(json.loads(self.box_db.read_text()), local)
+        self.assertFalse((self.box / config).exists())
+        self.assertEqual(stat.S_IMODE(self.box_db.stat().st_mode), 0o644)
+        self.assertEqual(stat.S_IMODE(self.box_db.parent.stat().st_mode), 0o755)
+
+    def test_login_during_import_is_reported_as_a_conflict(self):
+        auth = agent_auth._opencode_auth
+
+        def login(args, env, fds, action, *ids, **kwargs):
+            result = auth(args, env, fds, action, *ids, **kwargs)
+            if action == "import":
+                local = _credential("local")
+                if replace:
+                    new_db = self.box_db.with_name("new.db")
+                    _write_file(new_db, json.dumps([local]))
+                    new_db.replace(self.box_db)
+                else:
+                    rows = json.loads(self.box_db.read_text())
+                    self.box_db.write_text(json.dumps([*rows, local]))
+            return result
+
+        with mock.patch.object(agent_auth, "_opencode_auth", login):
+            for replace in (False, True):
+                with self.subTest(replace=replace):
+                    _write_file(self.box_db, "[]")
+                    with self.assertRaisesRegex(ValueError, "credentials changed during sync"):
+                        self.sync()
+                    self.assertIn(_credential("local"), json.loads(self.box_db.read_text()))
 
     def test_export_errors_do_not_leak_or_change_box(self):
         for value in ("synthetic-failure-output", "{}", "[null]", '[{"id":"synthetic-failure-output"}]',
@@ -199,11 +269,10 @@ class OpenCodeAuthTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "invalid OpenCode") as caught:
                     self.sync(force=True)
                 self.assertNotIn("synthetic-failure-output", str(caught.exception))
-        self.host_db.with_name("fail-export").touch()
-        _write_file(self.host_db, "synthetic-failure-output")
+        _write_file(self.host_db, "fail-export")
         with self.assertRaisesRegex(ValueError, "auth export failed") as caught:
             self.sync(force=True)
-        self.assertNotIn("synthetic-failure-output", str(caught.exception))
+        self.assertNotIn("fail-export", str(caught.exception))
         self.assertFalse(self.box_db.exists())
 
     def test_rejects_symlinks_in_data_paths(self):
@@ -253,8 +322,73 @@ class OpenCodeAuthTest(unittest.TestCase):
             link.unlink()
         self.assertFalse(self.box_db.with_name("calls").exists())
 
-    def test_empty_host_export_falls_back_only_before_box_db_exists(self):
-        _write_file(self.host_db, "[]")
+    def test_rejects_linked_or_non_regular_host_sidecars(self):
+        for suffix in ("-wal", "-shm", "-journal"):
+            path = self.host_db.with_name("opencode.db" + suffix)
+            path.symlink_to(self.host_db)
+            with self.subTest(suffix=suffix), self.assertRaises(OSError):
+                self.sync()
+            path.unlink()
+            os.mkfifo(path)
+            with self.subTest(suffix=suffix), self.assertRaisesRegex(ValueError, "regular file"):
+                self.sync()
+            path.unlink()
+
+    def test_host_snapshot_reads_committed_wal_without_touching_source(self):
+        self.host_db.write_bytes(b"")
+        _write_file(self.host_db.with_name("auth.json"), '{"legacy":true}')
+        writer = sqlite3.connect(self.host_db)
+        self.addCleanup(writer.close)
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("CREATE TABLE example (n INTEGER)")
+        writer.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        writer.execute("INSERT INTO example VALUES (42)")
+        writer.commit()
+
+        def host_files():
+            return {p.name: (p.stat().st_mtime_ns, p.read_bytes()) for p in self.host_db.parent.iterdir()}
+
+        before = host_files()
+        self.assertTrue(before["opencode.db-wal"][1])
+        with agent_auth._opencode_data(self.host) as source, agent_auth._opencode_snapshot(source) as data:
+            snapshot = Path(os.readlink(f"/proc/self/fd/{data}"))
+            self.assertEqual(stat.S_IMODE(snapshot.stat().st_mode), 0o700)
+            self.assertFalse((snapshot / "auth.json").exists())
+            reader = sqlite3.connect(snapshot / "opencode.db")
+            try:
+                self.assertEqual(reader.execute("SELECT n FROM example").fetchall(), [(42,)])
+            finally:
+                reader.close()
+        self.assertFalse(snapshot.exists())
+        self.assertEqual(before, host_files())
+
+    def test_host_snapshot_discards_copy_if_journal_appears(self):
+        copy = agent_auth.shutil.copyfileobj
+
+        def write_during_copy(source, dest):
+            copy(source, dest)
+            self.host_db.with_name("opencode.db-wal").touch()
+
+        with mock.patch.object(agent_auth.shutil, "copyfileobj", write_during_copy):
+            with self.assertRaisesRegex(ValueError, "changed while copying"):
+                self.sync()
+        self.assertFalse(self.box_db.exists())
+
+    def test_empty_host_db_never_revives_legacy_or_migrates_host(self):
+        _write_file(self.host_db.with_name("auth.json"), '{"legacy":true}')
+        for contents in ("[]", ""):
+            with self.subTest(contents=contents):
+                _write_file(self.host_db, contents)
+                before = self.host_db.stat()
+                self.assertEqual(self.sync(allow_missing=True), "absent")
+                self.assertEqual(self.host_db.stat().st_mtime_ns, before.st_mtime_ns)
+                self.assertEqual(self.host_db.read_text(), contents)
+                self.assertFalse(self.host_db.with_name("calls").exists())
+                self.assertFalse(self.box_db.with_name("auth.json").exists())
+                self.assertFalse(self.box_db.exists())
+
+    def test_legacy_copy_requires_missing_host_and_box_databases(self):
+        self.host_db.unlink()
         legacy = self.host_db.with_name("auth.json")
         _write_file(legacy, '{"legacy":true}')
         self.assertEqual(self.sync(), "copied")

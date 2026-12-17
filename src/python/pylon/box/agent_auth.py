@@ -11,8 +11,10 @@ import os
 from pathlib import Path
 import pwd
 import secrets
+import shutil
 import stat
 import subprocess
+import tempfile
 
 from pylon.box import codex_auth, secret_service
 from pylon.box.config import resolve_tool
@@ -23,6 +25,7 @@ MAX_FILE_SIZE = 1024 * 1024
 CLAUDE_SETTINGS_KEYS = ("env", "model", "skipDangerousModePermissionPrompt")
 CLAUDE_AUTH_ENV_KEYS = ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY")
 OPENCODE_DATA = Path(".local/share/opencode")
+OPENCODE_SIDECARS = ("opencode.db-wal", "opencode.db-shm", "opencode.db-journal")
 ANTIGRAVITY_REL_DIR = Path(".gemini/antigravity-cli")
 ANTIGRAVITY_TOKEN_NAME = "antigravity-oauth-token"
 ANTIGRAVITY_UNIFIED_TOKEN_NAME = "antigravity-oauth-token-unified"
@@ -239,19 +242,49 @@ def _opencode_data(home, *, create=False):
 
 @contextmanager
 def _opencode_file(data, name, *, host=False):
-    fd = os.open(name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=data)
+    flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
+    if host:
+        flags |= os.O_NOATIME
+    fd = os.open(name, flags, dir_fd=data)
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
             raise ValueError(f"OpenCode {name} must be a regular file owned by this user")
-        if name == "opencode.db":
-            if host and stat.S_IMODE(info.st_mode) != 0o600:
-                raise ValueError("host OpenCode opencode.db must be private (mode 0600)")
-            if not host and stat.S_IMODE(info.st_mode) != 0o600:
-                os.fchmod(fd, 0o600)
+        if host and name == "opencode.db" and stat.S_IMODE(info.st_mode) != 0o600:
+            raise ValueError("host OpenCode opencode.db must be private (mode 0600)")
         yield fd
     finally:
         os.close(fd)
+
+
+@contextmanager
+def _opencode_snapshot(source):
+    # Even read-only SQLite connections can write shared memory. Copy the
+    # database and journals together and let SQLite rebuild its own WAL index.
+    def version(info):
+        return info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns, info.st_mtime_ns
+
+    with tempfile.TemporaryDirectory(prefix="pylon-opencode-") as tmp, codex_auth.directory(tmp) as data:
+        with ExitStack() as stack:
+            files = {"opencode.db": stack.enter_context(_opencode_file(source, "opencode.db", host=True))}
+            for name in OPENCODE_SIDECARS:
+                with suppress(FileNotFoundError):
+                    files[name] = stack.enter_context(_opencode_file(source, name, host=True))
+            before = {name: version(os.fstat(fd)) for name, fd in files.items()}
+            for name, fd in files.items():
+                if name == "opencode.db-shm":
+                    continue
+                dest = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=data)
+                with os.fdopen(dest, "wb") as output, os.fdopen(fd, "rb", closefd=False) as stream:
+                    shutil.copyfileobj(stream, output)
+            # Reject checkpoints, journal rotation or writes during the copy.
+            after = {}
+            for name in ("opencode.db", *OPENCODE_SIDECARS):
+                with suppress(FileNotFoundError):
+                    after[name] = version(os.lstat(name, dir_fd=source))
+            if before != after:
+                raise ValueError("host OpenCode database changed while copying")
+        yield data
 
 
 @contextmanager
@@ -267,8 +300,7 @@ def _opencode_cli(home, data, opencode_bin, host_profile, *, host=False):
         "XDG_STATE_HOME": str(home / ".local/state"),
         "PATH": str(opencode_bin.parent),
     }
-    # SQLite needs its real directory (including its WAL). Keep the same files
-    # pinned across logout and import, and isolate other config, cache and state.
+    # Pin box files across logout and import. Host export sees only a snapshot.
     args = [
         resolve_tool("bwrap", host_profile, allow_path=True),
         "--unshare-all", "--die-with-parent", "--chdir", "/",
@@ -278,20 +310,19 @@ def _opencode_cli(home, data, opencode_bin, host_profile, *, host=False):
     if not opencode_bin.is_relative_to("/gnu/store"):
         args.extend(["--ro-bind", opencode_bin, opencode_bin])
     target = home / OPENCODE_DATA
-    args.extend(["--bind-fd", str(data), target])
-    for suffix in ("-wal", "-shm", "-journal"):
-        _has_config(data, "opencode.db" + suffix, owner="host" if host else "box")
     with ExitStack() as stack:
+        if host:
+            data = stack.enter_context(_opencode_snapshot(data))
+        args.extend(["--bind-fd", str(data), target])
         fds = [data]
-        for name in ("opencode.db", "auth.json"):
-            try:
-                fd = stack.enter_context(_opencode_file(data, name, host=host))
-            except FileNotFoundError:
-                if host and name == "opencode.db":
-                    raise
-                continue
-            fds.append(fd)
-            args.extend(["--bind-fd", str(fd), target / name])
+        if not host:
+            for name in OPENCODE_SIDECARS:
+                _has_config(data, name)
+            for name in ("opencode.db", "auth.json"):
+                with suppress(FileNotFoundError):
+                    fd = stack.enter_context(_opencode_file(data, name))
+                    fds.append(fd)
+                    args.extend(["--bind-fd", str(fd), target / name])
         args.extend(["--", opencode_bin, "auth"])
         yield partial(_opencode_auth, args, env, fds)
 
@@ -331,28 +362,36 @@ def _parse_opencode_export(raw):
     return sorted(entries, key=lambda entry: not entry.get("active"))
 
 
+def _opencode_state(entries):
+    return sorted((e["id"], e["integrationID"], bool(e.get("active"))) for e in entries)
+
+
 def _replace_opencode(run, previous, credentials):
     # OpenCode skips duplicate IDs and keeps an existing integration's active
     # credential even when a replacement has a different ID.
     removed = []
+    import_attempted = False
     try:
-        for entry in previous:
+        # Logging out an active credential promotes a remaining sibling.
+        for entry in sorted(previous, key=lambda e: bool(e.get("active"))):
             run("logout", entry["integrationID"], entry["id"])
             removed.append(entry)
+        import_attempted = True
         run("import", records=credentials)
     except (OSError, ValueError):
-        if removed and len(removed) == len(previous):
-            # A failed import may have installed only some of the new IDs.
-            attempted = {entry["id"] for entry in credentials}
-            with suppress(OSError, ValueError):
+        try:
+            if import_attempted:
+                # Even a first import into an empty box can fail partway.
+                attempted = {entry["id"] for entry in credentials}
                 for entry in run("export"):
                     if entry["id"] in attempted:
                         run("logout", entry["integrationID"], entry["id"])
-        if removed:
-            try:
-                run("import", records=removed)
-            except (OSError, ValueError):
-                raise ValueError("OpenCode replacement failed and recovery failed") from None
+            if removed:
+                run("import", records=sorted(removed, key=lambda e: not e.get("active")))
+            if _opencode_state(run("export")) != _opencode_state(previous):
+                raise ValueError("unexpected OpenCode state")
+        except (OSError, ValueError):
+            raise ValueError("OpenCode replacement failed and recovery failed") from None
         raise
 
 
@@ -362,9 +401,7 @@ def _host_opencode(home, opencode_bin, host_profile):
             return [], None
         if _has_config(source, "opencode.db", owner="host"):
             with _opencode_cli(home, source, opencode_bin, host_profile, host=True) as run:
-                credentials = run("export")
-            if credentials:
-                return credentials, None
+                return run("export"), None
         raw, legacy = _read_json_file(
             "auth.json", dir_fd=source, require_private=True, label="host OpenCode auth.json",
         )
@@ -405,19 +442,29 @@ def initialize_opencode(
                 return "absent"
             raise ValueError("host OpenCode has no credentials or opencode.json to copy")
 
-        os.fchmod(data, 0o700)
         if credentials:
             with _opencode_cli(home, data, opencode_bin, host_profile) as run:
-                # On first open even export can migrate an existing legacy file.
-                previous = run("export") if force and (has_db or has_auth) else []
+                # A login may have arrived while we exported the host snapshot.
+                previous = run("export")
+                if previous and not force:
+                    return "retained"
+                os.fchmod(data, 0o700)
+                with _opencode_file(data, "opencode.db") as db:
+                    os.fchmod(db, 0o600)
                 _replace_opencode(run, previous, credentials)
-            # Check the published file and enforce 0600 even for a new database.
-            with _opencode_file(data, "opencode.db"):
+            # Reopen the published file in case a concurrent login replaced
+            # the pinned database. Report conflicts without rolling them back.
+            with _opencode_cli(home, data, opencode_bin, host_profile) as run:
+                if _opencode_state(run("export")) != _opencode_state(credentials):
+                    raise ValueError("OpenCode credentials changed during sync")
+            with _opencode_file(data, "opencode.db") as db:
+                os.fchmod(db, 0o600)
                 if force and has_auth:
                     os.unlink("auth.json", dir_fd=data)
         elif auth_raw:
             if has_db:
                 raise ValueError("existing box opencode.db will not migrate auth.json; log in inside the box")
+            os.fchmod(data, 0o700)
             _atomic_write_private(Path("auth.json"), auth_raw, replace=force, dir_fd=data)
         if cfg_data:
             os.fchmod(config, 0o700)
