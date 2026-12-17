@@ -6,11 +6,13 @@ from pathlib import Path
 import socket
 import stat
 import struct
+import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 
-from pylon.box import BoxError, Layout, agent_auth, create_box, refresh_paseo, secret_service, sync_auth
+from pylon.box import BoxError, Layout, agent_auth, create_box, lifecycle, refresh_paseo, secret_service, sync_auth
 from pylon.box.config import PASEO_SOCKET_NAME
 
 
@@ -18,6 +20,250 @@ def _write_file(path, text, mode=0o600):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
     os.chmod(path, mode)
+
+
+def _credential(credential_id="first", revision=1, *, integration="example", active=True):
+    return {
+        "id": credential_id, "integrationID": integration, "active": active,
+        "label": "test", "value": {"revision": revision},
+    }
+
+
+def _fake_opencode(profile):
+    executable = profile / "bin/opencode"
+    _write_file(executable, f"#!{Path(sys.executable).resolve()}\n" + r'''
+import json
+import os
+from pathlib import Path
+import sys
+
+home = Path(os.environ["HOME"])
+for key, relative in (("DATA", ".local/share"), ("CONFIG", ".config"),
+                      ("CACHE", ".cache"), ("STATE", ".local/state")):
+    assert Path(os.environ["XDG_" + key + "_HOME"]) == home / relative
+assert str(Path(__file__).parent) in os.environ["PATH"].split(":")
+assert not any(k.startswith(("GEMINI_", "OPENAI_", "ANTHROPIC_", "PASEO_")) for k in os.environ)
+data = home / ".local/share/opencode"
+db = data / "opencode.db"
+_, auth, action, standalone, *ids = sys.argv
+assert auth == "auth" and standalone == "--standalone"
+assert len(ids) == (2 if action == "logout" else 0)
+if action != "import":
+    assert os.fstat(0).st_rdev == os.stat("/dev/null").st_rdev
+with (data / "calls").open("a") as trace:
+    trace.write(action + "\n")
+if not db.exists():
+    legacy = data / "auth.json"
+    old = json.loads(legacy.read_text()) if legacy.exists() else {}
+    db.write_text(json.dumps([
+        {"id": "legacy", "integrationID": key, "active": True, "value": value}
+        for key, value in old.items()
+    ]))
+if action == "export":
+    sys.stdout.write(db.read_text())
+    sys.exit(1 if (data / "fail-export").exists() else 0)
+rows = json.loads(db.read_text())
+if action == "logout":
+    if ids[0] == "unknown":
+        sys.exit(1)
+    rows = [r for r in rows if [r["integrationID"], r["id"]] != ids]
+elif action == "import":
+    for row in json.load(sys.stdin):
+        if any(r["id"] == row["id"] for r in rows):
+            continue
+        if any(r["integrationID"] == row["integrationID"] for r in rows):
+            row["active"] = False
+        rows.append(row)
+        marker = data / "fail-import"
+        if marker.exists():
+            marker.unlink()
+            db.write_text(json.dumps(rows))
+            print("synthetic-failure-output", file=sys.stderr)
+            print("synthetic-failure-output")
+            sys.exit(1)
+else:
+    sys.exit(1)
+db.write_text(json.dumps(rows))
+''', mode=0o755)
+    return executable
+
+
+class OpenCodeAuthTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="pylon-opencode-")
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.host = self.root / "host"
+        self.box = self.root / "box"
+        self.box.mkdir()
+        self.opencode = _fake_opencode(self.root / "guest")
+        self.host_db = self.host / ".local/share/opencode/opencode.db"
+        self.box_db = self.box / ".local/share/opencode/opencode.db"
+        _write_file(self.host_db, json.dumps([_credential()]))
+
+    def sync(self, *, force=False):
+        return agent_auth.initialize_opencode(
+            self.box, "copy-host", host_home=self.host, force=force, opencode_bin=self.opencode,
+        )
+
+    def calls(self):
+        return self.box_db.with_name("calls").read_text().splitlines()
+
+    def test_lifecycle_prefers_guest_then_host_then_path(self):
+        guest, host = self.root / "guest", self.root / "host-profile"
+        host_binary = _fake_opencode(host)
+        path_binary = _fake_opencode(self.root / "path")
+        with mock.patch.dict(os.environ, PATH=str(path_binary.parent)):
+            for binary in (self.opencode, host_binary, path_binary):
+                self.assertEqual(lifecycle._opencode_bin(guest, host), binary.resolve())
+                binary.unlink()
+            self.assertIsNone(lifecycle._opencode_bin(guest, host))
+
+    def test_copy_database_with_clean_environment_and_retain_without_host(self):
+        _write_file(self.host_db.with_name("auth.json"), '{"obsolete":true}')
+        with mock.patch.dict(os.environ, {
+            "GEMINI_API_KEY": "unused", "OPENAI_BASE_URL": "unused",
+            "ANTHROPIC_BASE_URL": "unused", "PASEO_HOME": "unused",
+        }):
+            self.assertEqual(self.sync(), "copied")
+        self.assertEqual(json.loads(self.box_db.read_text()), [_credential()])
+        self.assertFalse(self.box_db.with_name("auth.json").exists())
+        self.assertEqual(stat.S_IMODE(self.box_db.stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(self.box_db.parent.stat().st_mode), 0o700)
+        self.host_db.unlink()
+        self.assertEqual(self.sync(), "retained")
+        self.assertEqual(self.calls(), ["import", "export"])
+
+    def test_empty_database_is_not_auth_and_config_is_copied(self):
+        _write_file(self.box_db, "[]", mode=0o644)
+        config = Path(".config/opencode/opencode.json")
+        _write_file(self.host / config, '{"model":"example"}')
+        self.assertEqual(self.sync(), "copied")
+        self.assertEqual(json.loads(self.box_db.read_text()), [_credential()])
+        self.assertEqual(stat.S_IMODE(self.box_db.stat().st_mode), 0o600)
+        self.assertEqual((self.box / config).read_bytes(), (self.host / config).read_bytes())
+        self.assertEqual(self.calls(), ["export", "import"])
+
+    def test_force_replaces_matching_and_new_ids_and_removes_stale_legacy(self):
+        legacy = self.box_db.with_name("auth.json")
+        for new_id in ("first", "another"):
+            with self.subTest(new_id=new_id):
+                _write_file(legacy, '{"obsolete":true}')
+                _write_file(self.box_db, json.dumps([_credential(), _credential("extra", integration="other")]))
+                expected = _credential(new_id, revision=2)
+                _write_file(self.host_db, json.dumps([expected]))
+                _write_file(self.box_db.with_name("calls"), "")
+                self.assertEqual(self.sync(force=True), "copied")
+                self.assertEqual(self.calls(), ["export", "logout", "logout", "import"])
+                self.assertEqual(json.loads(self.box_db.read_text()), [expected])
+                self.assertFalse(legacy.exists())
+
+    def test_force_handles_first_open_migration_and_imports_active_first(self):
+        legacy = self.box_db.with_name("auth.json")
+        _write_file(legacy, '{"example":{"revision":0}}')
+        active = _credential("second")
+        inactive = _credential(active=False)
+        _write_file(self.host_db, json.dumps([inactive, active]))
+        self.assertEqual(self.sync(), "retained")
+        self.assertFalse(self.box_db.exists())
+        self.assertEqual(self.sync(force=True), "copied")
+        self.assertEqual(json.loads(self.box_db.read_text()), [active, inactive])
+        self.assertFalse(legacy.exists())
+
+    def test_restore_after_partial_import_does_not_expose_output(self):
+        previous = [_credential(revision=0)]
+        _write_file(self.box_db, json.dumps(previous))
+        legacy = self.box_db.with_name("auth.json")
+        _write_file(legacy, "{}")
+        self.box_db.with_name("fail-import").touch()
+        with self.assertRaisesRegex(ValueError, "auth import failed") as caught:
+            self.sync(force=True)
+        self.assertNotIn("synthetic-failure-output", str(caught.exception))
+        self.assertEqual(json.loads(self.box_db.read_text()), previous)
+        self.assertTrue(legacy.exists())
+        self.assertEqual(self.calls(), ["export", "logout", "import", "export", "logout", "import"])
+
+    def test_partial_logout_restores_only_removed_records(self):
+        previous = [_credential("old"), _credential("unsupported", integration="unknown")]
+        _write_file(self.box_db, json.dumps(previous))
+        with self.assertRaisesRegex(ValueError, "auth logout failed"):
+            self.sync(force=True)
+        self.assertCountEqual(json.loads(self.box_db.read_text()), previous)
+        self.assertEqual(self.calls(), ["export", "logout", "logout", "import"])
+
+    def test_export_errors_do_not_leak_or_change_box(self):
+        for value in ("synthetic-failure-output", "{}", "[null]", '[{"id":"synthetic-failure-output"}]',
+                      '[{"id":"","integrationID":"example"}]', '[{"id":1,"integrationID":"example"}]'):
+            with self.subTest(value=value):
+                _write_file(self.host_db, value)
+                with self.assertRaisesRegex(ValueError, "invalid OpenCode") as caught:
+                    self.sync(force=True)
+                self.assertNotIn("synthetic-failure-output", str(caught.exception))
+        self.host_db.with_name("fail-export").touch()
+        _write_file(self.host_db, "synthetic-failure-output")
+        with self.assertRaisesRegex(ValueError, "auth export failed") as caught:
+            self.sync(force=True)
+        self.assertNotIn("synthetic-failure-output", str(caught.exception))
+        self.assertFalse(self.box_db.exists())
+
+    def test_rejects_symlinks_in_data_paths(self):
+        outside = self.root / "outside"
+        _write_file(outside, "[]", mode=0o644)
+        for home in (self.box, self.host):
+            for rel in (".local", ".local/share", ".local/share/opencode"):
+                path = home / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                original = path.with_name("original")
+                if path.exists():
+                    path.rename(original)
+                path.symlink_to(original)
+                with self.subTest(home=home, rel=rel), self.assertRaises((OSError, ValueError)):
+                    self.sync(force=True)
+                path.unlink()
+                if original.exists():
+                    original.rename(path)
+        for target in (self.box_db, self.box_db.with_name("auth.json"), self.host_db):
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.unlink(missing_ok=True)
+            target.symlink_to(outside)
+            for force in (False, True):
+                with self.subTest(target=target, force=force), self.assertRaises((OSError, ValueError)):
+                    self.sync(force=force)
+                self.assertTrue(target.is_symlink())
+            target.unlink()
+        self.assertEqual(outside.read_text(), "[]")
+        self.assertEqual(stat.S_IMODE(outside.stat().st_mode), 0o644)
+
+    def test_host_db_requires_opencode_and_private_mode_even_with_legacy(self):
+        _write_file(self.host_db.with_name("auth.json"), '{"legacy":true}')
+        with self.assertRaisesRegex(ValueError, "opencode executable"):
+            agent_auth.initialize_opencode(self.box, "copy-host", host_home=self.host, allow_missing=True)
+        self.host_db.chmod(0o640)
+        with self.assertRaisesRegex(ValueError, "private"):
+            self.sync()
+        self.assertFalse(self.host_db.with_name("calls").exists())
+
+    def test_rejects_linked_sqlite_sidecars_before_logout(self):
+        _write_file(self.box_db, json.dumps([_credential("old")]))
+        for suffix in ("-wal", "-shm", "-journal"):
+            link = self.box_db.with_name("opencode.db" + suffix)
+            link.symlink_to(self.host_db)
+            with self.subTest(suffix=suffix), self.assertRaisesRegex(ValueError, "regular file"):
+                self.sync(force=True)
+            link.unlink()
+        self.assertFalse(self.box_db.with_name("calls").exists())
+
+    def test_empty_host_export_falls_back_only_before_box_db_exists(self):
+        _write_file(self.host_db, "[]")
+        legacy = self.host_db.with_name("auth.json")
+        _write_file(legacy, '{"legacy":true}')
+        self.assertEqual(self.sync(), "copied")
+        self.assertEqual(self.box_db.with_name("auth.json").read_bytes(), legacy.read_bytes())
+        self.assertFalse(self.box_db.exists())
+        _write_file(self.box_db, json.dumps([_credential()]))
+        with self.assertRaisesRegex(ValueError, "will not migrate"):
+            self.sync(force=True)
+        self.assertEqual(json.loads(self.box_db.read_text()), [_credential()])
 
 
 class AgentAuthTest(unittest.TestCase):
@@ -496,11 +742,9 @@ class AgentAuthTest(unittest.TestCase):
         guest_profile = self.root / "guest-profile"
         (guest_profile / "bin").mkdir(parents=True)
 
-        _write_file(
-            self.host_home / ".local/share/opencode/auth.json",
-            json.dumps({"github-copilot": {"type": "oauth", "access": "v1"}}),
-            mode=0o600,
-        )
+        _fake_opencode(guest_profile)
+        db = Path(".local/share/opencode/opencode.db")
+        _write_file(self.host_home / db, json.dumps([_credential()]))
         meta = create_box(
             layout,
             "dev-multi",
@@ -511,6 +755,8 @@ class AgentAuthTest(unittest.TestCase):
             host_home=self.host_home,
         )
         self.assertEqual(meta["opencode_auth_result"], "copied")
+        box_db = layout.box_home("dev-multi") / db
+        self.assertEqual(json.loads(box_db.read_text()), [_credential()])
         self.assertEqual(meta["claude_auth_result"], "login")
 
         # Prepare a fake running podman + unix socket + fake paseo CLI.
@@ -643,11 +889,7 @@ elif sys.argv[1] == "provider":
 
         try:
             # 1) Updating opencode when idle automatically restarts Paseo.
-            _write_file(
-                self.host_home / ".local/share/opencode/auth.json",
-                json.dumps({"github-copilot": {"type": "oauth", "access": "v2"}}),
-                mode=0o600,
-            )
+            _write_file(self.host_home / db, json.dumps([_credential(revision=2)]))
             synced = sync_auth(
                 layout,
                 "dev-multi",
@@ -662,10 +904,7 @@ elif sys.argv[1] == "provider":
             self.assertEqual(synced["paseo_refresh_mode"], "restart")
             self.assertEqual(len(synced["providers"]), 2)
 
-            updated = json.loads(
-                (layout.box_home("dev-multi") / ".local/share/opencode/auth.json").read_text(encoding="utf-8")
-            )
-            self.assertEqual(updated["github-copilot"]["access"], "v2")
+            self.assertEqual(json.loads(box_db.read_text()), [_credential(revision=2)])
 
             # 2) Updating claude only uses non-disruptive WS refresh without restart.
             _write_file(

@@ -362,6 +362,13 @@ def _sync_models(layout, name, host_home, *, force=False):
         raise BoxError(f"agent-collaboration models.toml sync failed: {error}") from None
 
 
+def _opencode_bin(guest_profile, host_profile):
+    try:
+        return resolve_tool("opencode", guest_profile, host_profile, allow_path=True)
+    except BoxError:
+        return None
+
+
 def create_box(
     layout,
     name,
@@ -455,7 +462,9 @@ def create_box(
 
         try:
             opencode_result = agent_auth.initialize_opencode(
-                home, opencode_mode, host_home=host_home, allow_missing=(opencode_auth_mode is None)
+                home, opencode_mode, host_home=host_home, allow_missing=(opencode_auth_mode is None),
+                opencode_bin=_opencode_bin(profile_path, host_profile or layout.host_profile),
+                host_profile=host_profile or layout.host_profile,
             )
         except (OSError, ValueError) as error:
             raise BoxError(f"OpenCode auth initialization failed: {error}") from None
@@ -1285,6 +1294,8 @@ def sync_auth(
                 elif agent == "opencode":
                     results["opencode"] = agent_auth.initialize_opencode(
                         home, "copy-host", host_home=host_home, force=force, allow_missing=allow_missing,
+                        opencode_bin=_opencode_bin(metadata["box_profile"], host_profile or layout.host_profile),
+                        host_profile=host_profile or layout.host_profile,
                     )
                 elif agent == "antigravity":
                     results["antigravity"] = agent_auth.initialize_antigravity(
