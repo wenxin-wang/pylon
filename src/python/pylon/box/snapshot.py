@@ -273,6 +273,8 @@ def _remove_managed_link(home, home_fd, parts, target):
             os.rename(name, held, src_dir_fd=parent_fd)
         except FileNotFoundError:
             return
+        except OSError as error:
+            raise BoxError(f"{rel}: cannot isolate managed link ({error.strerror or error})") from None
 
         try:
             moved = held.lstat()

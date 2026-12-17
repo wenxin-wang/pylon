@@ -471,12 +471,6 @@ def create_box(
             raise BoxError(f"Antigravity auth initialization failed: {error}") from None
 
         models_result = _sync_models(layout, name, host_home)
-        skill_names, has_preferences = box_snapshot.sync_agent_policy_snapshot(
-            layout, host_profile=host_profile
-        ) or (None, False)
-        managed_links, guest_links = box_snapshot.sync_box_policy_links(
-            home, (), skill_names, has_preferences, guest_profile=profile_path
-        )
 
         repo_records = []
         for source, is_remote, target in parsed_repos:
@@ -503,10 +497,17 @@ def create_box(
             "antigravity_auth_result": antigravity_result,
             "models_result": models_result,
             "repositories": repo_records,
-            "managed_policy_links": managed_links,
-            "managed_guest_skill_links": guest_links,
         }
-        atomic_write_json(layout.box_meta(name), metadata)
+        with skills.source_lock(layout.sources_root, shared=True):
+            skill_names, has_preferences = box_snapshot.sync_agent_policy_snapshot(
+                layout, host_profile=host_profile
+            ) or (None, False)
+            managed_links, guest_links = box_snapshot.sync_box_policy_links(
+                home, (), skill_names, has_preferences, guest_profile=profile_path
+            )
+            metadata["managed_policy_links"] = managed_links
+            metadata["managed_guest_skill_links"] = guest_links
+            atomic_write_json(layout.box_meta(name), metadata)
         return metadata
     except BaseException:
         shutil.rmtree(box_dir, ignore_errors=True)
@@ -710,8 +711,9 @@ def _start_box_locked(
     if paseo:
         box_paseo.ensure_paseo_config(home)
 
-    snapshot = box_snapshot.sync_agent_policy_snapshot(layout, host_profile=host_profile)
-    _sync_box_links(layout, name, metadata, snapshot, guest_profile=guest_profile)
+    with skills.source_lock(layout.sources_root, shared=True):
+        snapshot = box_snapshot.sync_agent_policy_snapshot(layout, host_profile=host_profile)
+        _sync_box_links(layout, name, metadata, snapshot, guest_profile=guest_profile)
 
     layout.session_notes_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     runtime = layout.box_runtime(name)

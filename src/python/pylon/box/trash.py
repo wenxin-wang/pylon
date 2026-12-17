@@ -27,6 +27,7 @@ from pylon.box.config import (
     validate_trash_id,
 )
 from pylon.box.lifecycle import _stop_box_locked, start_box
+from pylon.policy import skills
 
 
 _SKIP = (".local/share/containers/storage", ".local/state/agents", ".git")
@@ -464,8 +465,9 @@ def restore_box(
             raise BoxError(f"box {name!r} already exists")
         layout.boxes_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         # Finish preparing the box before it becomes visible to concurrent starts.
-        profile = _prepare_restore(layout, directory, metadata, box_profile, host_profile)
-        directory.rename(layout.box_dir(name))
+        with skills.source_lock(layout.sources_root, shared=True):
+            profile = _prepare_restore(layout, directory, metadata, box_profile, host_profile)
+            directory.rename(layout.box_dir(name))
         restored_at = datetime.now(timezone.utc).isoformat()
         layout.trash_meta(trash_id).unlink()
         entry.rmdir()

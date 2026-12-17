@@ -1,5 +1,7 @@
 """Unit tests for pylon.box."""
 
+from concurrent.futures import ThreadPoolExecutor
+import fcntl
 import http.server
 import json
 import os
@@ -669,6 +671,33 @@ class BoxManagerTest(unittest.TestCase):
         with self.assertRaisesRegex(box.BoxError, "required tool 'git'"):
             snapshot.sync_agent_policy_snapshot(self.layout)
 
+    def test_start_waits_for_source_update_before_reading_policy(self):
+        box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
+        repo = self.layout.sources_root / skills.POLICY
+        _make_git_repo(repo)
+        waiting = threading.Event()
+        flock = fcntl.flock
+
+        def observe_lock(stream, mode):
+            if mode == fcntl.LOCK_SH:
+                try:
+                    return flock(stream, mode | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    waiting.set()
+            return flock(stream, mode)
+
+        with ThreadPoolExecutor(max_workers=1) as pool, mock.patch.object(fcntl, "flock", observe_lock):
+            with skills.source_lock(self.layout.sources_root):
+                (repo / "preferences.md").write_text("updated")
+                start = pool.submit(self._minimal_start, "dev")
+                self.assertTrue(waiting.wait(5))
+                self.assertFalse(start.done())
+                _run_git(repo, "add", ".")
+                _run_git(repo, "commit", "-m", "preferences")
+            start.result(timeout=10)
+        self.assertEqual((self.layout.policy_snapshot_dir / "current/preferences.md").read_text(), "updated")
+        self.assertTrue((self.layout.box_home("dev") / ".codex/AGENTS.md").is_symlink())
+
     def test_sync_policy_live_and_stopped_boxes(self):
         bundled = self.guest_profile / "share/lark-cli/skills/lark-doc"
         bundled.mkdir(parents=True)
@@ -801,6 +830,14 @@ class BoxManagerTest(unittest.TestCase):
             else:
                 self.assertEqual(local.read_text(), "replacement")
                 self.assertEqual(held, [])
+
+    def test_cleanup_error_identifies_relative_path(self):
+        home = self.tmp / "home"
+        managed, _ = snapshot.sync_box_policy_links(home, [], ["demo"], False)
+        with mock.patch.object(os, "readlink", side_effect=OSError(22, "Invalid argument")), \
+                self.assertRaisesRegex(box.BoxError, ".agents/skills/demo: .*Invalid argument"):
+            snapshot.sync_box_policy_links(home, managed, [], False)
+        self.assertTrue((home / managed[0]).is_symlink())
 
     def test_policy_rollback_reports_all_uncleared_links(self):
         home = self.tmp / "home"
