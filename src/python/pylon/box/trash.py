@@ -135,8 +135,8 @@ def worktree_meta_path(common, worktree_path):
         if not entry.is_dir(follow_symlinks=False):
             continue
         try:
-            with open(os.path.join(entry.path, "gitdir"), encoding="utf-8") as stream:
-                gitdir = stream.read().strip()
+            with open(os.path.join(entry.path, "gitdir"), "rb") as stream:
+                gitdir = os.fsdecode(stream.read()).strip()
         except OSError:
             continue
         if not gitdir:
@@ -174,8 +174,8 @@ def check_linked_worktree_indices(common, repo_path):
         if not os.path.isfile(index_path):
             continue
         try:
-            with open(os.path.join(entry.path, "gitdir"), encoding="utf-8") as stream:
-                gitdir = stream.read().strip()
+            with open(os.path.join(entry.path, "gitdir"), "rb") as stream:
+                gitdir = os.fsdecode(stream.read()).strip()
         except OSError as error:
             warnings.append(f"cannot read linked worktree metadata at {entry.path}: {error.strerror}")
             continue
@@ -283,7 +283,13 @@ for target in targets:
                 wt_active = False
                 if not wt_shared:
                     wt_meta = worktree_meta_path(common, wt_path)
-                    wt_active = worktree_active_at_path(wt_path, wt_meta)
+                    if wt_meta is None:
+                        wt_active = (
+                            os.path.realpath(os.path.join(wt_path, ".git"))
+                            == os.path.realpath(common)
+                        )
+                    else:
+                        wt_active = worktree_active_at_path(wt_path, wt_meta)
                 if not wt_active and wt_detached and wt_head:
                     count = git(path, "rev-list", "--count", wt_head, "--not", "--remotes")
                     if count and int(count):

@@ -1,6 +1,7 @@
 """Box lifecycle operations: create, start, stop, rebuild, enter, status, list and add-repo."""
 
 import csv
+import ctypes
 from datetime import datetime, timezone
 import errno
 import io
@@ -82,6 +83,22 @@ def _remove_tree_fd(fd):
             os.unlink(name, dir_fd=fd)
 
 
+def _rename_noreplace(src_dir_fd, src_name, dst_dir_fd, dst_name):
+    libc = ctypes.CDLL(None, use_errno=True)
+    renameat2 = getattr(libc, "renameat2", None)
+    if renameat2 is None:
+        raise OSError(errno.ENOSYS, os.strerror(errno.ENOSYS))
+    renameat2.argtypes = [
+        ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint,
+    ]
+    renameat2.restype = ctypes.c_int
+    if renameat2(
+        src_dir_fd, os.fsencode(src_name), dst_dir_fd, os.fsencode(dst_name), 1
+    ) != 0:
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code))
+
+
 def _clone_repository(git_bin, home, owner_home, source, is_remote, target):
     parts = target.relative_to(owner_home).parts
     env = {
@@ -94,7 +111,7 @@ def _clone_repository(git_bin, home, owner_home, source, is_remote, target):
     name = parts[-1]
     home_fd = parent_fd = staging_fd = staging_parent_fd = None
     staging_name = None
-    placeholder = None
+    published = False
     try:
         staging_parent_fd = os.open(home.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         staging_path = Path(tempfile.mkdtemp(prefix=".repo-staging-", dir=home.parent))
@@ -135,24 +152,20 @@ def _clone_repository(git_bin, home, owner_home, source, is_remote, target):
                 f"repository target traverses a symlink or non-directory: {target}: {error}"
             ) from None
         try:
-            os.mkdir(name, 0o700, dir_fd=parent_fd)
-        except FileExistsError:
-            try:
-                info = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
-            except FileNotFoundError:
-                raise BoxError(f"repository destination changed during add: {target}") from None
-            if stat.S_ISLNK(info.st_mode):
-                raise BoxError(f"repository target is a symlink: {target}")
-            raise BoxError(f"repository destination already exists: {target}")
+            _rename_noreplace(staging_parent_fd, staging_name, parent_fd, name)
         except OSError as error:
-            raise BoxError(f"cannot create repository destination {target}: {error.strerror}") from None
-        placeholder = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
-        try:
-            os.rename(staging_name, name, src_dir_fd=staging_parent_fd, dst_dir_fd=parent_fd)
-        except OSError as error:
+            if error.errno == errno.EEXIST:
+                try:
+                    info = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    raise BoxError(f"repository destination changed during add: {target}") from None
+                if stat.S_ISLNK(info.st_mode):
+                    raise BoxError(f"repository target is a symlink: {target}")
+                raise BoxError(f"repository destination already exists: {target}")
             raise BoxError(
-                f"repository target changed during clone: {target}: {error.strerror}"
+                f"cannot publish repository target {target}: {error.strerror}"
             ) from None
+        published = True
         try:
             check_fd = box_snapshot._open_dir_chain(home_fd, parts, create=False)
         except BoxError as error:
@@ -164,33 +177,22 @@ def _clone_repository(git_bin, home, owner_home, source, is_remote, target):
                 raise BoxError(f"repository target changed during clone: {target}")
         finally:
             os.close(check_fd)
-    except BaseException:
-        if staging_fd is not None:
-            try:
-                _remove_tree_fd(staging_fd)
-            except OSError:
-                pass
-        if staging_parent_fd is not None:
-            try:
-                os.rmdir(staging_name, dir_fd=staging_parent_fd)
-            except OSError:
-                pass
-        if parent_fd is not None:
-            try:
-                info = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
-            except OSError:
-                info = None
-            if info is not None and staging_fd is not None:
+    except BaseException as error:
+        if not published:
+            if staging_fd is not None:
                 try:
-                    if os.path.samestat(info, os.fstat(staging_fd)):
-                        os.rmdir(name, dir_fd=parent_fd)
+                    _remove_tree_fd(staging_fd)
                 except OSError:
                     pass
-            if placeholder is not None and info is not None and os.path.samestat(info, placeholder):
+            if staging_parent_fd is not None and staging_name is not None:
                 try:
-                    os.rmdir(name, dir_fd=parent_fd)
+                    os.rmdir(staging_name, dir_fd=staging_parent_fd)
                 except OSError:
                     pass
+        else:
+            error.add_note(
+                f"published repository target {target} was preserved; check before retrying"
+            )
         raise
     finally:
         for fd in (staging_fd, staging_parent_fd, parent_fd, home_fd):

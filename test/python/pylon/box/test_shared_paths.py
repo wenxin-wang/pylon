@@ -1,5 +1,6 @@
 """Unit tests for per-box shared path policy resolution, mounting and delete exclusion."""
 
+import errno
 import json
 import os
 from pathlib import Path
@@ -223,6 +224,46 @@ class SharedPathsTest(unittest.TestCase):
         self.assertTrue(parent.is_symlink())
         self.assertEqual(list(home.parent.glob(".repo-staging-*")), [])
         self.assertEqual(config.load_meta(self.layout, "dev").get("repositories"), [])
+
+    def test_add_repo_preserves_data_written_after_publish_on_verification_failure(self):
+        local = self.owner_home / "local"
+        _make_git_repo(local)
+        self._write_box_policy("dev", "version = 1\n")
+        self._create()
+        home = self.layout.box_home("dev")
+        parent = home / "parent"
+        parent.mkdir()
+        original_chain = lifecycle.box_snapshot._open_dir_chain
+        raced = []
+
+        def racing_chain(home_fd, dir_parts, *, create):
+            if dir_parts == ("parent", "repo") and not create and not raced:
+                raced.append(True)
+                (home / "parent/repo/user.txt").write_text("user data\n", encoding="utf-8")
+                parent.rename(home / "moved-parent")
+                parent.mkdir()
+            return original_chain(home_fd, dir_parts, create=create)
+
+        with mock.patch.object(lifecycle.box_snapshot, "_open_dir_chain",
+                               side_effect=racing_chain):
+            with self.assertRaisesRegex(config.BoxError, "changed during clone") as caught:
+                box.add_repo(self.layout, "dev", str(local), target="~/parent/repo")
+        self.assertTrue(any("preserved" in note for note in caught.exception.__notes__))
+        self.assertEqual((home / "moved-parent/repo/user.txt").read_text(encoding="utf-8"),
+                         "user data\n")
+        self.assertTrue((home / "moved-parent/repo/README.md").is_file())
+        self.assertEqual(list(home.parent.glob(".repo-staging-*")), [])
+        self.assertEqual(config.load_meta(self.layout, "dev").get("repositories"), [])
+
+    def test_add_repo_staging_failure_reports_original_error(self):
+        local = self.owner_home / "local"
+        _make_git_repo(local)
+        self._write_box_policy("dev", "version = 1\n")
+        self._create()
+        with mock.patch.object(lifecycle.tempfile, "mkdtemp",
+                               side_effect=OSError(errno.ENOSPC, "no space")):
+            with self.assertRaisesRegex(OSError, "no space"):
+                box.add_repo(self.layout, "dev", str(local), target="~/repo-dest")
 
     def test_start_mounts_ro_and_rw_shared_paths_and_status_tracks_running_state(self):
         public_dir = self.owner_home / "src" / "public"
@@ -674,6 +715,55 @@ class SharedPathsTest(unittest.TestCase):
             row["kind"] == "detached" and row["path"] == str(repo) and row["count"] > 0
             for row in data["repo_findings"]
         ), data)
+
+    def test_delete_inspection_handles_non_utf8_worktree_path(self):
+        isolated_bin = self.root / "isolated-bin"
+        isolated_bin.mkdir()
+        (isolated_bin / "git").symlink_to(shutil.which("git"))
+        clean_env = {"PATH": str(isolated_bin), "LC_ALL": "C"}
+
+        sim_home = self.root / "sim-home"
+        repo = sim_home / "repo"
+        _make_git_repo(repo)
+        ext_shared = self.root / "ext-shared"
+        ext_shared.mkdir()
+        wt = ext_shared / os.fsdecode(b"wt-\xff")
+        _run_git(repo, "worktree", "add", "-b", "nonutf8", str(wt))
+        (wt / "staged.txt").write_text("staged\n", encoding="utf-8")
+        _run_git(wt, "add", "staged.txt")
+        proc = subprocess.run(
+            [sys.executable, "-c", trash._INSPECT,
+             json.dumps([[str(repo)], list(trash._SKIP), [str(ext_shared)]])],
+            env={**clean_env, "HOME": str(sim_home)},
+            capture_output=True, text=True, check=True,
+        )
+        data = json.loads(proc.stdout)
+        self.assertTrue(any(
+            row["kind"] == "uncommitted" and row["path"] == str(repo)
+            and row["samples"] == ["staged.txt"]
+            for row in data["repo_findings"]
+        ), data)
+
+    def test_delete_inspection_reports_detached_main_worktree_once(self):
+        isolated_bin = self.root / "isolated-bin"
+        isolated_bin.mkdir()
+        (isolated_bin / "git").symlink_to(shutil.which("git"))
+        clean_env = {"PATH": str(isolated_bin), "LC_ALL": "C"}
+        sim_home = self.root / "sim-home"
+        repo = sim_home / "repo"
+        _make_git_repo(repo)
+        _run_git(repo, "checkout", "--detach")
+        _run_git(repo, "commit", "--allow-empty", "-m", "detached")
+        proc = subprocess.run(
+            [sys.executable, "-c", trash._INSPECT,
+             json.dumps([[str(repo)], list(trash._SKIP), []])],
+            env={**clean_env, "HOME": str(sim_home)},
+            capture_output=True, text=True, check=True,
+        )
+        data = json.loads(proc.stdout)
+        rows = [row for row in data["repo_findings"]
+                if row["kind"] == "detached" and row["path"] == str(repo)]
+        self.assertEqual(len(rows), 1, data)
 
     def test_delete_inspection_does_not_report_detached_shared_common_repo(self):
         isolated_bin = self.root / "isolated-bin"
