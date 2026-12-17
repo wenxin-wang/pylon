@@ -170,12 +170,39 @@ class SharedPathsTest(unittest.TestCase):
         self.assertEqual(list(outside.iterdir()), [])
         self.assertEqual(config.load_meta(self.layout, "dev").get("repositories"), [])
 
-    def test_add_repo_target_replaced_during_clone_is_cleaned_without_external_writes(self):
+    def test_add_repo_does_not_delete_target_created_during_clone(self):
         local = self.owner_home / "local"
         _make_git_repo(local)
         self._write_box_policy("dev", "version = 1\n")
         self._create()
         home = self.layout.box_home("dev")
+        original_run = lifecycle.subprocess.run
+        raced = []
+
+        def racing_run(*args, **kwargs):
+            argv = args[0] if args else kwargs.get("args", ())
+            if "clone" in argv and not raced:
+                raced.append(True)
+                destination = home / "repo-dest"
+                destination.mkdir()
+                (destination / "keep").write_text("keep\n", encoding="utf-8")
+            return original_run(*args, **kwargs)
+
+        with mock.patch.object(lifecycle.subprocess, "run", side_effect=racing_run):
+            with self.assertRaisesRegex(config.BoxError, "already exists"):
+                box.add_repo(self.layout, "dev", str(local), target="~/repo-dest")
+        self.assertEqual((home / "repo-dest/keep").read_text(encoding="utf-8"), "keep\n")
+        self.assertEqual(list(home.parent.glob(".repo-staging-*")), [])
+        self.assertEqual(config.load_meta(self.layout, "dev").get("repositories"), [])
+
+    def test_add_repo_rejects_parent_replaced_by_symlink_during_clone(self):
+        local = self.owner_home / "local"
+        _make_git_repo(local)
+        self._write_box_policy("dev", "version = 1\n")
+        self._create()
+        home = self.layout.box_home("dev")
+        parent = home / "parent"
+        parent.mkdir()
         outside = self.root / "outside"
         outside.mkdir()
         original_run = lifecycle.subprocess.run
@@ -185,17 +212,16 @@ class SharedPathsTest(unittest.TestCase):
             argv = args[0] if args else kwargs.get("args", ())
             if "clone" in argv and not raced:
                 raced.append(True)
-                destination = home / "repo-dest"
-                destination.rename(home / "repo-moved")
-                destination.symlink_to(outside)
+                parent.rename(home / "old-parent")
+                parent.symlink_to(outside)
             return original_run(*args, **kwargs)
 
         with mock.patch.object(lifecycle.subprocess, "run", side_effect=racing_run):
-            with self.assertRaisesRegex(config.BoxError, "changed during clone"):
-                box.add_repo(self.layout, "dev", str(local), target="~/repo-dest")
+            with self.assertRaisesRegex(config.BoxError, "symlink"):
+                box.add_repo(self.layout, "dev", str(local), target="~/parent/repo")
         self.assertEqual(list(outside.iterdir()), [])
-        self.assertTrue((home / "repo-dest").is_symlink())
-        self.assertFalse((home / "repo-moved" / "README.md").exists())
+        self.assertTrue(parent.is_symlink())
+        self.assertEqual(list(home.parent.glob(".repo-staging-*")), [])
         self.assertEqual(config.load_meta(self.layout, "dev").get("repositories"), [])
 
     def test_start_mounts_ro_and_rw_shared_paths_and_status_tracks_running_state(self):
@@ -610,6 +636,44 @@ class SharedPathsTest(unittest.TestCase):
         samples = [tuple(row["samples"]) for row in data["repo_findings"]
                    if row["kind"] == "uncommitted" and row["path"] == str(repo2)]
         self.assertCountEqual(samples, [("first.txt",), ("moved.txt",)])
+
+    def test_delete_inspection_reports_moved_worktree_when_old_path_is_reused(self):
+        isolated_bin = self.root / "isolated-bin"
+        isolated_bin.mkdir()
+        (isolated_bin / "git").symlink_to(shutil.which("git"))
+        clean_env = {"PATH": str(isolated_bin), "LC_ALL": "C"}
+
+        sim_home = self.root / "sim-home"
+        repo = sim_home / "main"
+        _make_git_repo(repo)
+        old = sim_home / "old-wt"
+        _run_git(repo, "worktree", "add", "--detach", str(old))
+        (old / "commit.txt").write_text("detached\n", encoding="utf-8")
+        _run_git(old, "add", "commit.txt")
+        _run_git(old, "commit", "-m", "detached commit")
+        (old / "staged.txt").write_text("staged\n", encoding="utf-8")
+        _run_git(old, "add", "staged.txt")
+        ext_shared = self.root / "ext-shared"
+        ext_shared.mkdir()
+        shutil.move(str(old), str(ext_shared / "moved"))
+        _make_git_repo(old)  # Another clean repository now occupies the old path.
+
+        proc = subprocess.run(
+            [sys.executable, "-c", trash._INSPECT,
+             json.dumps([[str(old), str(repo)], list(trash._SKIP), [str(ext_shared)]])],
+            env={**clean_env, "HOME": str(sim_home)},
+            capture_output=True, text=True, check=True,
+        )
+        data = json.loads(proc.stdout)
+        self.assertTrue(any(
+            row["kind"] == "uncommitted" and row["path"] == str(repo)
+            and row["samples"] == ["staged.txt"]
+            for row in data["repo_findings"]
+        ), data)
+        self.assertTrue(any(
+            row["kind"] == "detached" and row["path"] == str(repo) and row["count"] > 0
+            for row in data["repo_findings"]
+        ), data)
 
     def test_delete_inspection_does_not_report_detached_shared_common_repo(self):
         isolated_bin = self.root / "isolated-bin"

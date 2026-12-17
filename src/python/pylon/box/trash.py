@@ -124,6 +124,40 @@ def check_worktree(path, report_detached=True):
             findings.append(dict(path=path, kind="detached", count=int(count)))
 
 
+def worktree_meta_path(common, worktree_path):
+    meta_root = os.path.join(common, "worktrees")
+    target = os.path.normpath(worktree_path)
+    try:
+        entries = list(os.scandir(meta_root))
+    except OSError:
+        return None
+    for entry in entries:
+        if not entry.is_dir(follow_symlinks=False):
+            continue
+        try:
+            with open(os.path.join(entry.path, "gitdir"), encoding="utf-8") as stream:
+                gitdir = stream.read().strip()
+        except OSError:
+            continue
+        if not gitdir:
+            continue
+        gitfile = gitdir if os.path.isabs(gitdir) else os.path.normpath(
+            os.path.join(entry.path, gitdir)
+        )
+        if os.path.normpath(os.path.dirname(gitfile)) == target:
+            return entry.path
+    return None
+
+
+def worktree_active_at_path(worktree_path, meta_path):
+    if not meta_path or not os.path.exists(os.path.join(worktree_path, ".git")):
+        return False
+    git_dir = git(worktree_path, "rev-parse", "--path-format=absolute", "--git-dir")
+    if git_dir is None:
+        return False
+    return os.path.realpath(git_dir.strip()) == os.path.realpath(meta_path)
+
+
 def check_linked_worktree_indices(common, repo_path):
     meta_root = os.path.join(common, "worktrees")
     try:
@@ -152,11 +186,11 @@ def check_linked_worktree_indices(common, repo_path):
         )
         worktree_path = os.path.dirname(os.path.normpath(gitfile))
         shared = is_in_shared(worktree_path) or is_in_shared(os.path.realpath(worktree_path))
-        if not shared and os.path.exists(os.path.join(worktree_path, ".git")):
+        if not shared and worktree_active_at_path(worktree_path, entry.path):
             continue
-        # The worktree files may live in a shared directory or be gone, but its
-        # index and staged objects stay in this box's Git directory and disappear
-        # with the box.
+        # The worktree files may live in a shared directory, be gone, or have
+        # been replaced by another repository, but its index and staged objects
+        # stay in this box's Git directory and disappear with the box.
         staged = run(
             "git", f"--git-dir={entry.path}", "diff", "--cached",
             "--no-renames", "--name-only", "-z",
@@ -246,12 +280,14 @@ for target in targets:
         if not field:
             if wt_path:
                 wt_shared = is_in_shared(wt_path) or is_in_shared(os.path.realpath(wt_path))
-                wt_git = os.path.join(wt_path, ".git")
-                if wt_shared or not os.path.exists(wt_git):
-                    if wt_detached and wt_head:
-                        count = git(path, "rev-list", "--count", wt_head, "--not", "--remotes")
-                        if count and int(count):
-                            findings.append(dict(path=path, kind="detached", count=int(count)))
+                wt_active = False
+                if not wt_shared:
+                    wt_meta = worktree_meta_path(common, wt_path)
+                    wt_active = worktree_active_at_path(wt_path, wt_meta)
+                if not wt_active and wt_detached and wt_head:
+                    count = git(path, "rev-list", "--count", wt_head, "--not", "--remotes")
+                    if count and int(count):
+                        findings.append(dict(path=path, kind="detached", count=int(count)))
                 if not wt_shared:
                     targets.append(wt_path)
             wt_path = wt_head = None
