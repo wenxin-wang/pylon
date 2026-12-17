@@ -99,7 +99,8 @@ hosts）。配置 `[paseo]` 时，`host`（宿主 daemon 地址）与 `home`（�
 
 app 只需与宿主 daemon 配对一次，就能发现它已登记且已识别身份的盒子。多台宿主上有同名盒子时，
 可在各自的 `[paseo]` 下设置 `label_suffix = "-lab"`，让 `dev` 在首次发现时显示为
-`dev-lab`。分隔符写在后缀里。盒子名、登记用的 `sourceKey` 和 `server-id` 不变。
+`dev-lab`。分隔符写在后缀里。pylon 仍按 `metadata.sourceKey` 中的盒子名匹配已有登记，
+盒子的 `server-id` 不变。
 
 启动盒子或用 `pylon box autostart dev` 核对登记时应用后缀。后者会启动停着的盒子。
 只更新显示名不会断开连接。省略该项时，新登记用盒子名，地址未变的已有登记保留原显示名。
