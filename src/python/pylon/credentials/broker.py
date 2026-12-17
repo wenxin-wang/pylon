@@ -194,7 +194,7 @@ class PublishedPolicy:
                 skills.require_clean_main(checkout)
                 if skills.git(checkout, "rev-parse", "HEAD") != commit:
                     raise CredentialError("policy_changed")
-            policies = box_policy.combine(found)
+            policies = box_policy.combine(found, box=self.box)
         except (skills.Error, box_policy.Error, OSError):
             raise CredentialError("invalid_policy") from None
         allowed = frozenset(policies.get(self.box, box_policy.Policy()).repositories)

@@ -289,14 +289,26 @@ class IntegrationTest(RSAFixture):
 
     def test_default_policy_repositories_apply_to_box_without_own_file(self):
         self.policy_file.unlink()
-        (self.checkout / "boxes/_default.toml").write_text(
-            'version = 1\n[github]\nrepositories = ["fixture-owner/one"]\n'
-        )
+        default = self.checkout / "boxes/_default.toml"
+        default.write_text('version = 1\n[github]\nrepositories = ["fixture-owner/one"]\n')
         self.commit()
         client.request(self.socket, ONE.repository)
         with self.assertRaisesRegex(CredentialError, "denied"):
             client.request(self.socket, TWO.repository)
         self.assertEqual(len(self.calls), 2)
+        default.unlink()
+        self.commit()
+        with self.assertRaisesRegex(CredentialError, "denied"):
+            client.request(self.socket, ONE.repository)
+
+    def test_duplicate_default_and_box_repository_fails_closed(self):
+        (self.checkout / "boxes/_default.toml").write_text(
+            'version = 1\n[github]\nrepositories = ["fixture-owner/one"]\n'
+        )
+        self.commit()
+        with self.assertRaisesRegex(CredentialError, "invalid_policy"):
+            client.request(self.socket, ONE.repository)
+        self.assertFalse(self.calls)
 
     def test_new_acquisition_rechecks_revocation_and_empty_policy_allows_only_issue_purpose(self):
         client.request(self.socket, ONE.repository)

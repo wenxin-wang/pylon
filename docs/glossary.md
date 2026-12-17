@@ -95,7 +95,8 @@ GitHub 的 installation access token 首次写英文全名，后文简称 App to
 | 操作授权（operation grant） | 人批准可核实的身份在指定机器、权限范围和有效期内执行操作的许可；可覆盖多次 sudo，固定能力的授权也可按资源和参数限定 |
 | 盒子回收站（box trash） | 删除盒子后保留其专属状态和数据一个月、供恢复的存放处；不包含从主机挂入的共享路径 |
 | 仓库来源（repository source） | clone 到盒子里的仓库从哪里取得：代码托管平台的 Git 远端 URL，或主机上的本地仓库路径 |
-| 盒子策略（box policy） | 以声明式配置写明一个盒子有哪些资源授权（挂载、共享路径、网络、设备、凭据），放在 agent-policy 的 `boxes/<盒子名>.toml`；不选择本盒的全局偏好和 skills |
+| 盒子策略（box policy） | 以声明式配置写明一个盒子有哪些资源授权（挂载、共享路径、网络、设备、凭据），逐盒部分放在 agent-policy 的 `boxes/<盒子名>.toml`，所有盒子共用的部分可放在 `boxes/_default.toml`；不选择本盒的全局偏好和 skills |
+| 默认策略（default policy） | 放在 agent-policy 的可选 `boxes/_default.toml`，格式与逐盒盒子策略相同，对每个盒子生效并追加到逐盒授权；不能逐盒排除，与逐盒文件重复或重叠的授权报冲突 |
 | agent 策略快照（agent policy snapshot） | 从已批准的 agent 策略准备的一版完整偏好和全局 skills 文件，向所有盒子提供相同内容；不包含盒子策略、登录凭据或本盒自行安装的 skills |
 | 生效前检查（pre-apply check） | 来源仓库的新提交在宿主上生效前的两道检查：来源更新由获准账号操作，盒子策略格式有效；实际操作者检查不等同于核验 PR 审阅 |
 | 共享路径（shared path） | 不进盒子的仓库副本、直接从主机挂进盒子同一路径的目录，是盒子策略里的一类授权 |

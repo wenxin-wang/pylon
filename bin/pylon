@@ -75,12 +75,14 @@ def skills_command(args):
 
 def box_policy_command(args):
     try:
-        policies = box_policy.combine((str(path), box_policy.from_directory(path))
-                                      for path in args.sources)
+        found = [(str(path), box_policy.from_directory(path)) for path in args.sources]
+        policies = box_policy.combine(found)
     except box_policy.Error as error:
         print(error, file=sys.stderr)
         return 1
-    print(f"box policy format valid: {len(policies)} box(es)")
+    default = any(box_policy.DEFAULT_POLICY_NAME in entries for _, entries in found)
+    suffix = ", default policy present" if default else ""
+    print(f"box policy format valid: {len(policies)} box(es){suffix}")
     return 0
 
 

@@ -219,8 +219,8 @@ def _merge_default(default, default_owner, name, policy, owner):
                   default.shared_paths + policy.shared_paths)
 
 
-def combine(sources):
-    """Merge the optional default policy into every box and reject duplicate declarations."""
+def combine(sources, *, box=None):
+    """Merge the optional default policy into each box, including the requested box if given."""
     policies, owners = {}, {}
     default_policy = default_owner = None
     for source, found in sources:
@@ -240,6 +240,8 @@ def combine(sources):
         for name, policy in list(policies.items()):
             policies[name] = _merge_default(default_policy, default_owner, name,
                                              policy, owners[name])
+        if box is not None and box not in policies:
+            policies[box] = Policy(default_policy.repositories, default_policy.shared_paths)
     return policies
 
 
@@ -289,9 +291,6 @@ def from_git(checkout, commit, *, source=None, only=None, git_bin="git"):
             fail(source, f"boxes/{filename}", "type", "expected a regular file")
         policies[name] = parse(git(checkout, source, "cat-file", "blob", oid, git_bin=git_bin),
                                source=source, path=f"boxes/{filename}")
-    if only is not None and DEFAULT_POLICY_NAME in policies and only not in policies:
-        if BOX_NAME.fullmatch(only):
-            policies[only] = Policy()
     return policies
 
 
