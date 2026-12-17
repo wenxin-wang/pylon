@@ -32,6 +32,41 @@ class AgentAuthTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_models_rejects_non_regular_files(self):
+        rel = Path(".config/agent-collaboration/models.toml")
+        source = self.host_home / rel
+        target = self.box_home / rel
+        source.parent.mkdir(parents=True)
+        os.mkfifo(source)
+        with self.assertRaisesRegex(ValueError, "regular file"):
+            agent_auth.sync_models(self.box_home, host_home=self.host_home)
+        self.assertFalse(target.parent.exists())
+        source.unlink()
+        source.write_text("# host")
+        target.parent.mkdir(parents=True)
+        os.mkfifo(target)
+        with self.assertRaisesRegex(ValueError, "regular file"):
+            agent_auth.sync_models(self.box_home, host_home=self.host_home, force=True)
+        self.assertTrue(target.is_fifo())
+
+    def test_models_never_follows_box_symlinks(self):
+        rel = Path(".config/agent-collaboration/models.toml")
+        _write_file(self.host_home / rel, "# host")
+        outside = self.root / "outside"
+        _write_file(outside / rel, "# unchanged", mode=0o644)
+        for i in range(len(rel.parts) + 1):
+            part = Path(*rel.parts[:i])
+            home = self.box_home / f"box-{i}"
+            link = home / part
+            link.parent.mkdir(parents=True, exist_ok=True)
+            link.symlink_to(outside / part)
+            for force in (False, True):
+                with self.subTest(part=part, force=force), self.assertRaises((OSError, ValueError)):
+                    agent_auth.sync_models(home, host_home=self.host_home, force=force)
+                self.assertTrue(link.is_symlink())
+                self.assertEqual((outside / rel).read_text(), "# unchanged")
+                self.assertEqual(stat.S_IMODE((outside / rel).stat().st_mode), 0o644)
+
     def test_claude_copies_settings_symlink_without_host_hooks(self):
         target = self.host_home / ".claude/settings.json.new-api"
         _write_file(

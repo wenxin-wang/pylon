@@ -101,6 +101,15 @@ provider/模型快照：仅更新 Claude/Codex/Antigravity 时通过 Paseo WebSo
 以重载 `opencode.json`，若检测到运行中 agent 则降级为无损刷新并提示空闲后执行
 `pylon box refresh-paseo <name>`（盒内直接登录后也可手动执行，`--soft` 仅无损刷新，`--force` 强制重启）。
 
+建盒和执行 `pylon box sync-auth <name>` 时，若宿主有
+`~/.config/agent-collaboration/models.toml`，管理程序会把整份文件复制到盒内同一路径。
+这样，委派 agent 时就能沿用宿主的模型路由和默认列表。每盒可以独立修改这份副本，
+启动和重建都保留本盒修改。宿主没有该文件时跳过同步，盒内已有文件也会保留。
+
+`sync-auth --agent` 只筛选认证，仍会同步 `models.toml`。加 `--force` 会一并覆盖盒内已有的
+`models.toml`。命令输出中的 `copied`、`retained`、`absent` 分别表示已复制、保留本盒副本、
+宿主没有该文件。只更新这份配置不会刷新或重启 Paseo。
+
 ### 删除和恢复
 
 在宿主运行 `pylon box delete <name>`。建议在盒子运行时检查，阅读摘要后输入 `y` 确认，
@@ -213,6 +222,8 @@ autostart = ["system-dev", "web"]
   和盒子 Paseo socket 目录，可写自己的持久数据目录。配对的 app 仍可在该容器里开终端。
   系统部署、服务重启及新增目标机权限须另有人的明确授权。
 - **数据。** 本盒 HOME、仓库与 worktree、Paseo 身份、Podman 数据和回收站是持久状态。
+  `agent-collaboration/models.toml` 的副本保存在本盒 HOME，权限为 `0600`，不进入共享的
+  `agent-policy` 快照。盒内程序能读取全部内容，请勿在其中存放秘密。
   `~/.paseo/schedules` 随 HOME 保留。盒内创建的定时任务与 heartbeat 在重启或重建后
   仍存在，daemon 启动后会恢复调度已启用的任务，可能持续消耗模型额度或执行本盒已获授权的操作。
   不再需要时须显式删除任务。

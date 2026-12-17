@@ -1,4 +1,4 @@
-"""Initialize and synchronize Claude Code, OpenCode, Antigravity and Codex credentials for boxes.
+"""Initialize and synchronize agent credentials and model routing for boxes.
 
 Box HOME is persistent across rebuilds.  Ordinary box start never overwrites
 in-box credentials; updates happen only at box creation or via explicit sync.
@@ -31,14 +31,14 @@ def _default_host_home():
     return Path(pwd.getpwuid(os.getuid()).pw_dir)
 
 
-def _read_json_file(path, *, allow_symlink=False, require_private=False, label="file"):
+def _read_file(path, *, allow_symlink=False, require_private=False, label="file"):
     flags = os.O_RDONLY | os.O_NONBLOCK
     if not allow_symlink:
         flags |= os.O_NOFOLLOW
     try:
         fd = os.open(path, flags)
     except FileNotFoundError:
-        return None, None
+        return None
     with os.fdopen(fd, "rb") as stream:
         before = os.fstat(stream.fileno())
         if not stat.S_ISREG(before.st_mode) or before.st_uid != os.getuid():
@@ -50,36 +50,68 @@ def _read_json_file(path, *, allow_symlink=False, require_private=False, label="
     if (len(raw) > MAX_FILE_SIZE or before.st_size != len(raw)
             or (before.st_mtime_ns, before.st_ctime_ns) != (after.st_mtime_ns, after.st_ctime_ns)):
         raise ValueError(f"{label} is too large or changed while reading")
-    try:
-        data = json.loads(raw.decode("utf-8"))
-    except (UnicodeError, ValueError):
-        raise ValueError(f"invalid JSON in {label}") from None
-    if not isinstance(data, dict):
-        raise ValueError(f"{label} must contain a JSON object")
-    return raw, data
+    return raw
 
 
-def _atomic_write_private(path, content, *, replace=False):
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    os.chmod(path.parent, 0o700)
+def _read_json_file(path, *, label="file", **kwargs):
+    raw = _read_file(path, label=label, **kwargs)
+    if raw is None:
+        return None, None
+    return raw, _parse_json_bytes(raw, label=label)
+
+
+def _atomic_write_private(path, content, *, replace=False, dir_fd=None):
+    if dir_fd is None:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(path.parent, 0o700)
     tmp_name = f".{path.name}.tmp-{secrets.token_hex(8)}"
     tmp_path = path.parent / tmp_name
-    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=dir_fd)
     try:
         with os.fdopen(fd, "wb") as stream:
             stream.write(content)
             stream.flush()
             os.fsync(stream.fileno())
         if replace:
-            os.replace(tmp_path, path)
+            os.replace(tmp_path, path, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
             return True
         try:
-            os.link(tmp_path, path)
+            os.link(tmp_path, path, src_dir_fd=dir_fd, dst_dir_fd=dir_fd, follow_symlinks=False)
             return True
         except FileExistsError:
             return False
     finally:
-        tmp_path.unlink(missing_ok=True)
+        try:
+            os.unlink(tmp_path, dir_fd=dir_fd)
+        except FileNotFoundError:
+            pass
+
+
+def sync_models(home, *, host_home, force=False):
+    """Copy the optional agent-collaboration config independently of harness auth."""
+    source = Path(host_home) / ".config/agent-collaboration/models.toml"
+    if not source.is_absolute():
+        raise ValueError("host home must be an absolute directory")
+    raw = _read_file(source, label="host agent-collaboration models.toml")
+    if raw is None:
+        return "absent"
+
+    with (
+        codex_auth.directory(home) as root,
+        codex_auth.directory(".config", parent=root, create=True) as config,
+        codex_auth.directory("agent-collaboration", parent=config, create=True) as target,
+    ):
+        try:
+            info = os.lstat(source.name, dir_fd=target)
+        except FileNotFoundError:
+            pass
+        else:
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError("box agent-collaboration models.toml must be a regular file")
+            if not force:
+                return "retained"
+        copied = _atomic_write_private(Path(source.name), raw, replace=force, dir_fd=target)
+        return "copied" if copied else "retained"
 
 
 def _ensure_claude_onboarding(home):

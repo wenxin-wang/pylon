@@ -352,6 +352,15 @@ def _stop_publish_server(layout, name):
     _stop_helper(runtime / "publish.pid", runtime / "publish" / PUBLISH_SOCKET_NAME)
 
 
+def _sync_models(layout, name, host_home, *, force=False):
+    try:
+        return agent_auth.sync_models(
+            layout.box_home(name), host_home=layout.owner_home if host_home is None else host_home, force=force,
+        )
+    except (OSError, ValueError) as error:
+        raise BoxError(f"agent-collaboration models.toml sync failed: {error}") from None
+
+
 def create_box(
     layout,
     name,
@@ -460,6 +469,7 @@ def create_box(
         except (OSError, ValueError) as error:
             raise BoxError(f"Antigravity auth initialization failed: {error}") from None
 
+        models_result = _sync_models(layout, name, host_home)
         skill_names, has_preferences = box_snapshot.sync_agent_policy_snapshot(
             layout, host_profile=host_profile
         ) or (None, False)
@@ -490,6 +500,7 @@ def create_box(
             "opencode_auth_result": opencode_result,
             "antigravity_auth": antigravity_mode,
             "antigravity_auth_result": antigravity_result,
+            "models_result": models_result,
             "repositories": repo_records,
             "managed_policy_links": managed_links,
             "managed_guest_skill_links": guest_links,
@@ -1247,7 +1258,7 @@ def sync_auth(
     podman_bin=None,
     paseo_bin=None,
 ):
-    """Copy updated host credentials into an existing box and safely refresh Paseo."""
+    """Sync model routing and credentials, refreshing Paseo for copied credentials."""
     validate_box_name(name)
     if agents is None:
         selected = agent_auth.AGENTS
@@ -1262,6 +1273,7 @@ def sync_auth(
     with box_lock(layout, name):
         metadata = load_meta(layout, name)
         home = layout.box_home(name)
+        models_result = _sync_models(layout, name, host_home, force=force)
         results = {}
         for agent in selected:
             try:
@@ -1291,6 +1303,7 @@ def sync_auth(
 
         for agent, status in results.items():
             metadata[f"{agent}_auth_result"] = status
+        metadata["models_result"] = models_result
         atomic_write_json(layout.box_meta(name), metadata)
 
         copied_agents = [agent for agent, status in results.items() if status == "copied"]
@@ -1357,6 +1370,7 @@ def sync_auth(
         return {
             "name": name,
             "agents": results,
+            "models_result": models_result,
             "paseo_refreshed": paseo_refreshed,
             "paseo_refresh_mode": refresh_mode,
             "running_agents": running_agents,
