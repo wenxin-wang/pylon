@@ -56,6 +56,36 @@ def _make_git_repo(path, *, remote=None, branch="main"):
         _run_git(path, "remote", "add", "origin", remote)
 
 
+def _assert_waits_for_policy_update(case, operation):
+    """Hold the writer lock until the box operation actually contends for it."""
+    repo = case.layout.sources_root / skills.POLICY
+    _make_git_repo(repo)
+    published = case.layout.box_meta("dev").exists()
+    waiting = threading.Event()
+    flock = fcntl.flock
+
+    def observe_lock(stream, mode):
+        if mode == fcntl.LOCK_SH and Path(stream.name) == case.layout.sources_root / ".update.lock":
+            try:
+                return flock(stream, mode | fcntl.LOCK_NB)
+            except BlockingIOError:
+                waiting.set()
+        return flock(stream, mode)
+
+    with ThreadPoolExecutor(max_workers=1) as pool, mock.patch.object(fcntl, "flock", observe_lock):
+        with skills.source_lock(case.layout.sources_root):
+            (repo / "preferences.md").write_text("updated")
+            future = pool.submit(operation)
+            case.assertTrue(waiting.wait(5))
+            case.assertFalse(future.done())
+            case.assertEqual(case.layout.box_meta("dev").exists(), published)
+            _run_git(repo, "add", ".")
+            _run_git(repo, "commit", "-m", "preferences")
+        future.result(timeout=10)
+    case.assertEqual((case.layout.policy_snapshot_dir / "current/preferences.md").read_text(), "updated")
+    case.assertTrue((case.layout.box_home("dev") / ".codex/AGENTS.md").is_symlink())
+
+
 def _make_fake_guest_profile(path):
     bin_dir = path / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
@@ -673,30 +703,12 @@ class BoxManagerTest(unittest.TestCase):
 
     def test_start_waits_for_source_update_before_reading_policy(self):
         box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
-        repo = self.layout.sources_root / skills.POLICY
-        _make_git_repo(repo)
-        waiting = threading.Event()
-        flock = fcntl.flock
+        _assert_waits_for_policy_update(self, lambda: self._minimal_start("dev"))
 
-        def observe_lock(stream, mode):
-            if mode == fcntl.LOCK_SH:
-                try:
-                    return flock(stream, mode | fcntl.LOCK_NB)
-                except BlockingIOError:
-                    waiting.set()
-            return flock(stream, mode)
-
-        with ThreadPoolExecutor(max_workers=1) as pool, mock.patch.object(fcntl, "flock", observe_lock):
-            with skills.source_lock(self.layout.sources_root):
-                (repo / "preferences.md").write_text("updated")
-                start = pool.submit(self._minimal_start, "dev")
-                self.assertTrue(waiting.wait(5))
-                self.assertFalse(start.done())
-                _run_git(repo, "add", ".")
-                _run_git(repo, "commit", "-m", "preferences")
-            start.result(timeout=10)
-        self.assertEqual((self.layout.policy_snapshot_dir / "current/preferences.md").read_text(), "updated")
-        self.assertTrue((self.layout.box_home("dev") / ".codex/AGENTS.md").is_symlink())
+    def test_create_waits_for_source_update_before_reading_policy(self):
+        _assert_waits_for_policy_update(self, lambda: box.create_box(
+            self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home,
+        ))
 
     def test_sync_policy_live_and_stopped_boxes(self):
         bundled = self.guest_profile / "share/lark-cli/skills/lark-doc"
@@ -847,9 +859,27 @@ class BoxManagerTest(unittest.TestCase):
             snapshot.sync_box_policy_links(home, [], ["demo"], False, save=save)
         for root in (".agents", ".claude", ".qoder"):
             rel = f"{root}/skills/demo"
-            self.assertIn(rel, str(error.exception))
+            self.assertEqual(str(error.exception).count(rel), 1)
             self.assertTrue((home / rel).is_symlink())
         self.assertNotIn(str(config.POLICY_MOUNT), str(error.exception))
+
+    def test_rollback_reports_link_when_parent_is_replaced(self):
+        home = self.tmp / "home"
+        parent = home / ".claude/skills"
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        local = outside / "demo"
+        local.symlink_to(config.POLICY_MOUNT / "current/skills/demo")
+
+        def save(*_):
+            parent.rename(home / ".claude/saved")
+            parent.symlink_to(outside)
+            raise OSError("disk full")
+
+        with self.assertRaisesRegex(box.BoxError, "disk full.*rollback incomplete") as error:
+            snapshot.sync_box_policy_links(home, [], ["demo"], False, save=save)
+        self.assertEqual(str(error.exception).count(".claude/skills/demo"), 1)
+        self.assertTrue(local.is_symlink())
 
     def test_sync_policy_failed_save_rolls_back_new_links(self):
         box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)

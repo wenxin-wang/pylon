@@ -259,11 +259,14 @@ def _guest_skill_links(guest_profile, policy_paths):
 
 def _remove_managed_link(home, home_fd, parts, target):
     """Only unlink in the host-only box directory, never under a racing guest."""
-    parent_fd = _open_dir_chain(home_fd, parts[:-1], create=False)
+    rel = "/".join(parts)
+    try:
+        parent_fd = _open_dir_chain(home_fd, parts[:-1], create=False)
+    except (BoxError, OSError) as error:
+        raise BoxError(f"{rel}: {error}") from None
     if parent_fd is None:
         return
     name = parts[-1]
-    rel = "/".join(parts)
     try:
         held = home.parent / f".policy-link-{uuid.uuid4().hex}"
         try:
@@ -398,7 +401,9 @@ def sync_box_policy_links(home, previous_managed, skill_names, has_preferences, 
             for parts, target in reversed(created):
                 try:
                     _remove_managed_link(home, home_fd, parts, target)
-                except (BoxError, OSError) as failure:
+                except BoxError as failure:
+                    failures.append(str(failure))
+                except OSError as failure:
                     failures.append(f"{'/'.join(parts)} ({failure})")
             if failures:
                 raise BoxError(f"{error}; rollback incomplete; check before retrying: "

@@ -18,7 +18,9 @@ from unittest import mock
 
 from pylon import box
 from pylon.box import config, paseo, trash
-from .test_box import _make_fake_guest_profile, _make_fake_podman, _make_git_repo, _run_git
+from .test_box import (
+    _assert_waits_for_policy_update, _make_fake_guest_profile, _make_fake_podman, _make_git_repo, _run_git,
+)
 
 
 def _script(path, body):
@@ -624,6 +626,12 @@ class LifecycleTest(TrashTest):
         self.assertTrue(self.home.exists())
         self.assertFalse(self.layout.trash_meta(key).exists())
 
+    def test_restore_waits_for_source_update_before_reading_policy(self):
+        key = self.delete()["trash_id"]
+        (self.host / "git").symlink_to(shutil.which("git"))
+        _assert_waits_for_policy_update(self, lambda: box.restore_box(self.layout, key))
+        self.assertFalse(self.layout.trash_meta(key).exists())
+
     def test_restore_failed_metadata_write_rolls_back_policy_links(self):
         key = self.delete()["trash_id"]
         (self.host / "git").symlink_to(shutil.which("git"))
@@ -636,6 +644,8 @@ class LifecycleTest(TrashTest):
                 self.assertRaisesRegex(OSError, "disk full"):
             box.restore_box(self.layout, key)
         entry_home = self.layout.trash_entry_dir(key) / "box/home"
+        self.assertTrue(self.layout.trash_meta(key).exists())
+        self.assertFalse(self.layout.box_dir("dev").exists())
         self.assertFalse((entry_home / ".codex/AGENTS.md").is_symlink())
         box.restore_box(self.layout, key)
         self.assertTrue((self.home / ".codex/AGENTS.md").is_symlink())
