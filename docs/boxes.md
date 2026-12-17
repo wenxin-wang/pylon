@@ -103,13 +103,16 @@ hosts）。配置 `[paseo]` 时，`host`（宿主 daemon 地址）与 `home`（�
 凭据实现位于 `src/python/pylon/credentials/`，从 skills 维护的已接受来源读取授权，并复用盒子策略
 字段检查；不自行批准或推进来源。
 
+### 认证与模型路由
+
 Codex 认证初始化使用 `pylon.box.codex_auth`；Claude Code、OpenCode 与 Google Antigravity CLI 认证初始化和显式同步使用
 `pylon.box.agent_auth`。建盒时默认按需从宿主复制认证。
 
 - Codex 复制 `auth.json`。
 - Claude Code 复制已有的 `.credentials.json`，从 `settings.json` 复制整段 `env`、
   `model` 和 `skipDangerousModePermissionPrompt`，不复制宿主顶层 `hooks`。
-- OpenCode 复制 `auth.json` 与整份 `opencode.json`。
+- OpenCode 2.5.1 从宿主的 `~/.local/share/opencode/opencode.db` 导出凭据，
+  导入本盒的数据库，并复制宿主整份 `~/.config/opencode/opencode.json`（如有）。
 - Google Antigravity CLI 从宿主私有 OAuth 文件或已解锁的桌面 Secret Service keyring
   导出凭据，写入盒内 `~/.gemini/antigravity-cli/` 文件存储。
 
@@ -119,6 +122,39 @@ provider/模型快照：仅更新 Claude/Codex/Antigravity 时通过 Paseo WebSo
 （不重启 daemon，不中断运行中的会话）；更新 OpenCode 时仅在盒内无运行中 agent 时自动执行 `paseo restart`
 以重载 `opencode.json`，若检测到运行中 agent 则降级为无损刷新并提示空闲后执行
 `pylon box refresh-paseo <name>`（盒内直接登录后也可手动执行，`--soft` 仅无损刷新，`--force` 强制重启）。
+
+#### OpenCode 凭据
+
+建盒和同步时，管理程序依次从盒内 profile、宿主 profile 和 `PATH` 查找 `opencode`。
+运行中的盒子使用启动时登记的 guest generation。更新选中的 profile 后，盒子切换版本前仍用原来的命令。
+宿主与盒内的 `opencode.db` 及已有的 `-wal`、`-shm`、`-journal` 文件必须是当前用户拥有的普通文件，
+不能有其他硬链接。宿主数据库权限必须为 `0600`。管理程序只读打开宿主文件，把数据库和日志复制到
+权限为 `0700` 的临时目录，让 SQLite 在副本上重建共享内存索引。管理程序只在这份快照上运行
+`opencode auth export --standalone`，不会写入或迁移宿主数据库。导出结束后清理快照。
+需要导出时，如果找不到命令、复制期间检测到数据库或日志变化，或导出失败，同步就会报错。
+
+- 不加 `--force` 时，只要盒内已有 `opencode.json`（包括符号链接）、`auth.json`
+  或数据库中已有凭据，就保留本盒认证和配置。空数据库本身不阻止同步。导入前或单独复制配置前
+  会再检查盒内登录状态，如果这时已经有人登录，就保留本盒登录，也不写入宿主配置。
+- 执行 `pylon box sync-auth <name> --agent opencode --force` 从宿主数据库更新凭据时，
+  管理程序先导出盒内凭据，再用 `opencode auth logout --standalone` 逐条移除。
+  先移除未激活的凭据，最后移除已激活的凭据，避免 OpenCode 自动切换到同一服务的其他账号。
+  强制替换成功后会删除盒内旧的 `auth.json`。
+- 管理程序通过标准输入把宿主凭据交给 `opencode auth import --standalone`，导入后重新导出，
+  在内存中逐条核对凭据 ID、所属服务、激活状态和凭据内容。如果并发登录等操作导致结果不符，同步会报错，
+  不会自动撤销并发登录。请在盒内核对账号后再决定是否重试。
+- 注销或导入命令失败时，管理程序只清除与本次导入的 ID、服务和内容都匹配的凭据。
+  即使某条清除失败，也会继续恢复不冲突的旧凭据，优先恢复原先激活的账号。
+  恢复后按相同标准与替换前的记录核对。清除、恢复或核对出错时会报告恢复失败。
+  操作中断或恢复失败可能让本盒只剩部分凭据，请在盒内核对登录状态，必要时重新登录或重试同步。
+- 只要宿主有数据库，就以它为准。即使导出为空，也不会读取或复制遗留的 `auth.json`，
+  以免重新启用已经注销的账号。空结果不会清除盒内凭据，宿主的 `opencode.json` 仍可单独同步，
+  内容为 `{}` 时也会复制。
+  只有宿主没有数据库时，管理程序才尝试复制旧版 `auth.json`。
+  OpenCode 只在首次建库时迁移该文件。如果盒内已有数据库，管理程序会拒绝用旧文件更新凭据，
+  即使加了 `--force` 也一样。请在盒内登录，或在宿主用新版 OpenCode 登录后再同步。
+
+#### 模型路由
 
 建盒和执行 `pylon box sync-auth <name>` 时，若宿主有
 `~/.config/agent-collaboration/models.toml`，管理程序会把整份文件复制到盒内同一路径。
@@ -258,13 +294,18 @@ autostart = ["system-dev", "web"]
   应用数据与秘密不能写入公开 store。
 - **秘密。** App 私钥与公开贡献 PAT 留在宿主，SSH key 由每盒专用 agent 提供签名。
   四个 provider 默认按需复制宿主认证，本盒与宿主共用模型账号和额度。Claude Code 复制
-  整段 `env`，可能带入宿主自定义环境变量和其他秘密。OpenCode 复制整份 `opencode.json`，
-  可能一并带入宿主配置的 MCP 服务、插件或权限设置。Google Antigravity CLI 因盒内无 D-Bus
+  整段 `env`，可能带入宿主自定义环境变量和其他秘密。Google Antigravity CLI 因盒内无 D-Bus
   桌面会话，会将 Google OAuth 凭据以 mode `0600` 写入盒内 `~/.gemini/antigravity-cli/`。
   选择 `login` 时在盒内单独提供认证。
   已有盒内认证与后续刷新均保留，不回写宿主；仅在显式执行 `pylon box sync-auth --force` 时覆盖。
   盒内取得的 token 和文件登录仍可被同盒程序读取；provider key 与脚本额度 key 的隔离
   尚待项目验证。日志不记录 token、私钥或完整环境，真实凭据目标与获准范围按任务选择。
+- **OpenCode。** 本盒获得宿主导出的全部凭据，包括未激活的凭据。强制替换会移除本盒独有的
+  登录。宿主临时快照包含数据库中的会话，导入盒内的只有凭据。整份 `opencode.json` 可能
+  带入密钥、MCP 服务、插件或权限设置。管理程序用宿主的 `bwrap` 分别隔离两端的认证命令，
+  宿主导出只挂入临时快照，盒内操作挂入本盒数据目录。两端都挂入运行程序所需的文件，
+  不传入宿主的 provider 环境变量。数据路径不允许符号链接。写入凭据时，管理程序将盒内数据目录
+  权限设为 `0700`，导入数据库时将其权限设为 `0600`。提前返回 `retained` 时不会调整这些权限。
 - **网络。** 限制盒子可以主动连接哪些地址，管理 Paseo socket 与已批准的服务发布；
   `~/.config/pylon/host.toml` 中的 `[network].allow_egress` 当前为宿主级白名单，对该宿主上
   所有联网盒子统一生效；执行 `pylon box apply-network <name>` 撤销端点后，已建立的出站连接
