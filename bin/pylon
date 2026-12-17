@@ -223,7 +223,8 @@ def box_command(args):
                 f"codex={meta['codex_auth']}:{meta['codex_auth_result']}, "
                 f"claude={meta['claude_auth']}:{meta['claude_auth_result']}, "
                 f"opencode={meta['opencode_auth']}:{meta['opencode_auth_result']}, "
-                f"antigravity={meta['antigravity_auth']}:{meta['antigravity_auth_result']})"
+                f"antigravity={meta['antigravity_auth']}:{meta['antigravity_auth_result']}, "
+                f"models.toml={meta['models_result']})"
             )
             if args.start:
                 started = box.start_box(layout, args.name, host_profile=host_profile)
@@ -355,7 +356,10 @@ def box_command(args):
             )
             summary = ", ".join(f"{k}={v}" for k, v in synced["agents"].items())
             mode = synced["paseo_refresh_mode"]
-            print(f"synced auth for {synced['name']} ({summary}; paseo_refresh={mode})")
+            print(
+                f"synced auth for {synced['name']} ({summary}; "
+                f"models.toml={synced['models_result']}; paseo_refresh={mode})"
+            )
             if mode == "soft_deferred":
                 count = len(synced["running_agents"])
                 print(
@@ -545,15 +549,16 @@ def main():
 
     b_sync_auth = box_actions.add_parser(
         "sync-auth",
-        help="copy updated host agent credentials into a box and safely refresh running Paseo",
+        help="copy host agent credentials and agent-collaboration models.toml into a box",
     )
     b_sync_auth.add_argument("name")
     b_sync_auth.add_argument(
         "--agent",
         choices=("all", "codex", "claude", "opencode", "antigravity"),
         default="all",
+        help="select credentials to sync (models.toml is always included when present)",
     )
-    b_sync_auth.add_argument("--force", action="store_true", help="overwrite existing in-box credentials")
+    b_sync_auth.add_argument("--force", action="store_true", help="overwrite in-box credentials and models.toml")
     b_sync_auth.add_argument("--no-refresh-paseo", action="store_true",
                              help="do not refresh the in-box Paseo daemon after syncing")
     b_sync_auth.add_argument("--force-restart", action="store_true",

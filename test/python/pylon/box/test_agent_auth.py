@@ -32,6 +32,56 @@ class AgentAuthTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_models_rejects_non_regular_files(self):
+        rel = Path(".config/agent-collaboration/models.toml")
+        source = self.host_home / rel
+        target = self.box_home / rel
+        source.parent.mkdir(parents=True)
+        os.mkfifo(source)
+        with self.assertRaisesRegex(ValueError, "regular file"):
+            agent_auth.sync_models(self.box_home, host_home=self.host_home)
+        self.assertFalse(target.parent.exists())
+        source.unlink()
+        source.write_text("# host")
+        target.parent.mkdir(parents=True)
+        os.mkfifo(target)
+        with self.assertRaisesRegex(ValueError, "regular file"):
+            agent_auth.sync_models(self.box_home, host_home=self.host_home, force=True)
+        self.assertTrue(target.is_fifo())
+
+    def test_models_rejects_host_symlink_and_oversized_file(self):
+        rel = Path(".config/agent-collaboration/models.toml")
+        source = self.host_home / rel
+        source.parent.mkdir(parents=True)
+        other = self.host_home / "other"
+        other.write_text("# other")
+        source.symlink_to(other)
+        with self.assertRaises(OSError):
+            agent_auth.sync_models(self.box_home, host_home=self.host_home)
+        source.unlink()
+        source.write_bytes(b"x" * (agent_auth.MAX_FILE_SIZE + 1))
+        with self.assertRaisesRegex(ValueError, "too large"):
+            agent_auth.sync_models(self.box_home, host_home=self.host_home)
+        self.assertFalse((self.box_home / rel).exists())
+
+    def test_models_never_follows_box_symlinks(self):
+        rel = Path(".config/agent-collaboration/models.toml")
+        _write_file(self.host_home / rel, "# host")
+        outside = self.root / "outside"
+        _write_file(outside / rel, "# unchanged", mode=0o644)
+        for i in range(len(rel.parts) + 1):
+            part = Path(*rel.parts[:i])
+            home = self.box_home / f"box-{i}"
+            link = home / part
+            link.parent.mkdir(parents=True, exist_ok=True)
+            link.symlink_to(outside / part)
+            for force in (False, True):
+                with self.subTest(part=part, force=force), self.assertRaises((OSError, ValueError)):
+                    agent_auth.sync_models(home, host_home=self.host_home, force=force)
+                self.assertTrue(link.is_symlink())
+                self.assertEqual((outside / rel).read_text(), "# unchanged")
+                self.assertEqual(stat.S_IMODE((outside / rel).stat().st_mode), 0o644)
+
     def test_claude_copies_settings_symlink_without_host_hooks(self):
         target = self.host_home / ".claude/settings.json.new-api"
         _write_file(
@@ -158,6 +208,21 @@ class AgentAuthTest(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, "private"):
             agent_auth.initialize_opencode(self.box_home, "copy-host", host_home=self.host_home)
+
+    def test_opencode_retains_or_replaces_config_link_without_following_it(self):
+        rel = Path(".config/opencode/opencode.json")
+        _write_file(self.host_home / rel, '{"model": "example"}')
+        local = self.root / "local.json"
+        local.write_text("{}")
+        link = self.box_home / rel
+        link.parent.mkdir(parents=True)
+        link.symlink_to(local)
+        for force, result in ((False, "retained"), (True, "copied")):
+            self.assertEqual(agent_auth.initialize_opencode(
+                self.box_home, "copy-host", host_home=self.host_home, force=force,
+            ), result)
+            self.assertEqual(link.is_symlink(), not force)
+            self.assertEqual(local.read_text(), "{}")
 
     def test_antigravity_copies_unified_and_legacy_files_and_force_switches(self):
         unified_src = self.host_home / ".gemini/antigravity-cli/antigravity-oauth-token-unified"

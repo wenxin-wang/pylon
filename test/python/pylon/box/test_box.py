@@ -197,6 +197,97 @@ class BoxManagerTest(unittest.TestCase):
             nested_podman=False, gpu=False, podman_bin=self.fake_podman,
         )
 
+    def test_models_config_is_per_box_and_only_replaced_on_explicit_force(self):
+        rel = Path(".config/agent-collaboration/models.toml")
+        source = self.owner_home / rel
+        target = self.layout.box_home("dev") / rel
+        source.parent.mkdir(parents=True)
+        source.write_bytes(b'# local defaults\n[defaults]\nreview = ["example"]\n')
+        source.chmod(0o644)
+        meta = box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
+        self.assertEqual(meta["models_result"], "copied")
+        self.assertEqual(target.read_bytes(), source.read_bytes())
+        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+        self.assertFalse(target.samefile(source))
+
+        target.write_text("# box only")
+        source.write_text("# updated")
+        synced = box.sync_auth(self.layout, "dev", host_home=self.owner_home)
+        self.assertEqual(synced["models_result"], "retained")
+        self.assertEqual(target.read_text(), "# box only")
+        with mock.patch.object(box_lifecycle, "container_state") as state:
+            synced = box.sync_auth(self.layout, "dev", host_home=self.owner_home, force=True)
+            state.assert_not_called()
+        self.assertEqual(synced["models_result"], "copied")
+        self.assertEqual(synced["paseo_refresh_mode"], "skipped")
+        self.assertEqual(target.read_text(), "# updated")
+        source.unlink()
+        synced = box.sync_auth(self.layout, "dev", host_home=self.owner_home, force=True)
+        self.assertEqual(synced["models_result"], "absent")
+        self.assertEqual(target.read_text(), "# updated")
+
+    def test_sync_auth_adds_models_to_an_existing_box_even_with_agent_filter(self):
+        rel = Path(".config/agent-collaboration/models.toml")
+        source = self.owner_home / rel
+        target = self.layout.box_home("dev") / rel
+        meta = box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
+        self.assertEqual(meta["models_result"], "absent")
+        self.assertFalse(target.parent.exists())
+
+        source.parent.mkdir(parents=True)
+        source.write_text("# new")
+        auth = self.layout.box_home("dev") / ".codex/auth.json"
+        auth.touch(mode=0o600)
+        synced = box.sync_auth(self.layout, "dev", agents=("codex",), host_home=self.owner_home)
+        self.assertEqual(synced["agents"], {"codex": "retained"})
+        self.assertEqual(synced["models_result"], "copied")
+        self.assertEqual(target.read_bytes(), source.read_bytes())
+
+    def test_failed_auth_does_not_overwrite_local_models(self):
+        box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
+        rel = Path(".config/agent-collaboration/models.toml")
+        target = self.layout.box_home("dev") / rel
+        source = self.owner_home / rel
+        target.parent.mkdir()
+        target.write_text("# box only")
+        source.parent.mkdir(parents=True)
+        source.write_text("# host")
+        with self.assertRaisesRegex(box.BoxError, "claude auth sync failed"):
+            box.sync_auth(self.layout, "dev", agents=("claude",), force=True, host_home=self.owner_home)
+        self.assertEqual(target.read_text(), "# box only")
+        self.assertEqual(config.load_meta(self.layout, "dev")["models_result"], "absent")
+
+    def test_models_failure_reports_already_copied_auth(self):
+        box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
+        source = self.owner_home / ".config/agent-collaboration/models.toml"
+        source.parent.mkdir(parents=True)
+        source.write_text("# host")
+        (self.layout.box_home("dev") / ".config/agent-collaboration").symlink_to(self.tmp)
+        auth = self.owner_home / ".claude/.credentials.json"
+        auth.parent.mkdir()
+        auth.touch(mode=0o600)
+        auth.write_text('{"synthetic": true}')
+        with self.assertRaisesRegex(box.BoxError, "models.toml sync failed") as caught:
+            box.sync_auth(self.layout, "dev", agents=("claude",), host_home=self.owner_home)
+        self.assertIn("Already copied auth for claude", caught.exception.__notes__[0])
+        self.assertEqual(config.load_meta(self.layout, "dev")["claude_auth_result"], "copied")
+        self.assertFalse((self.tmp / "models.toml").exists())
+
+    def test_sync_auth_rejects_linked_config_before_any_config_write(self):
+        box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
+        config_dir = self.layout.box_home("dev") / ".config"
+        config_dir.rename(config_dir.with_name("original"))
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        config_dir.symlink_to(outside)
+        for rel in ("opencode/opencode.json", "agent-collaboration/models.toml"):
+            source = self.owner_home / ".config" / rel
+            source.parent.mkdir(parents=True)
+            source.write_text('{"key": "example"}' if rel.endswith(".json") else "# host")
+        with self.assertRaises(box.BoxError):
+            box.sync_auth(self.layout, "dev", host_home=self.owner_home, force=True)
+        self.assertEqual(list(outside.iterdir()), [])
+
     def test_dead_pid_and_runroot_migration_discard_only_outer_db(self):
         for name in ("dead", "moved"):
             box.create_box(self.layout, name, codex_auth_mode="login", host_home=self.owner_home)
