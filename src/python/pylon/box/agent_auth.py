@@ -240,6 +240,11 @@ def _opencode_data(home, *, create=False):
         yield directory
 
 
+def _check_opencode_file(info, name):
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
+        raise ValueError(f"OpenCode {name} must be a regular file owned by this user with a single link")
+
+
 @contextmanager
 def _opencode_file(data, name, *, host=False):
     flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
@@ -248,8 +253,7 @@ def _opencode_file(data, name, *, host=False):
     fd = os.open(name, flags, dir_fd=data)
     try:
         info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
-            raise ValueError(f"OpenCode {name} must be a regular file owned by this user")
+        _check_opencode_file(info, name)
         if host and name == "opencode.db" and stat.S_IMODE(info.st_mode) != 0o600:
             raise ValueError("host OpenCode opencode.db must be private (mode 0600)")
         yield fd
@@ -317,7 +321,8 @@ def _opencode_cli(home, data, opencode_bin, host_profile, *, host=False):
         fds = [data]
         if not host:
             for name in OPENCODE_SIDECARS:
-                _has_config(data, name)
+                with suppress(FileNotFoundError):
+                    _check_opencode_file(os.lstat(name, dir_fd=data), name)
             for name in ("opencode.db", "auth.json"):
                 with suppress(FileNotFoundError):
                     fd = stack.enter_context(_opencode_file(data, name))
@@ -362,8 +367,14 @@ def _parse_opencode_export(raw):
     return sorted(entries, key=lambda entry: not entry.get("active"))
 
 
+def _opencode_payload(entry):
+    # Includes both IDs. Only activation can drift as siblings are removed.
+    payload = {k: v for k, v in entry.items() if k != "active"}
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"))
+
+
 def _opencode_state(entries):
-    return sorted((e["id"], e["integrationID"], bool(e.get("active"))) for e in entries)
+    return sorted((_opencode_payload(e), bool(e.get("active"))) for e in entries)
 
 
 def _replace_opencode(run, previous, credentials):
@@ -379,18 +390,32 @@ def _replace_opencode(run, previous, credentials):
         import_attempted = True
         run("import", records=credentials)
     except (OSError, ValueError):
+        failed = False
         try:
             if import_attempted:
                 # Even a first import into an empty box can fail partway.
-                attempted = {entry["id"] for entry in credentials}
+                attempted = {_opencode_payload(entry) for entry in credentials}
+                occupied = set()
                 for entry in run("export"):
-                    if entry["id"] in attempted:
+                    if _opencode_payload(entry) not in attempted:
+                        occupied.add(entry["id"])
+                        continue
+                    try:
                         run("logout", entry["integrationID"], entry["id"])
+                    except (OSError, ValueError):
+                        failed = True
+                        occupied.add(entry["id"])
+                removed = [entry for entry in removed if entry["id"] not in occupied]
             if removed:
                 run("import", records=sorted(removed, key=lambda e: not e.get("active")))
-            if _opencode_state(run("export")) != _opencode_state(previous):
-                raise ValueError("unexpected OpenCode state")
         except (OSError, ValueError):
+            failed = True
+        try:
+            if _opencode_state(run("export")) != _opencode_state(previous):
+                failed = True
+        except (OSError, ValueError):
+            failed = True
+        if failed:
             raise ValueError("OpenCode replacement failed and recovery failed") from None
         raise
 
@@ -437,7 +462,8 @@ def initialize_opencode(
         cfg_raw, cfg_data = _read_json_file(
             src_home / ".config/opencode/opencode.json", allow_symlink=True, label="host OpenCode opencode.json",
         )
-        if not credentials and not auth_raw and not cfg_data:
+        config_only = not credentials and not auth_raw
+        if config_only and cfg_data is None:
             if allow_missing:
                 return "absent"
             raise ValueError("host OpenCode has no credentials or opencode.json to copy")
@@ -462,13 +488,23 @@ def initialize_opencode(
                 if force and has_auth:
                     os.unlink("auth.json", dir_fd=data)
         elif auth_raw:
-            if has_db:
+            if has_db or _has_config(data, "opencode.db"):
                 raise ValueError("existing box opencode.db will not migrate auth.json; log in inside the box")
             os.fchmod(data, 0o700)
-            _atomic_write_private(Path("auth.json"), auth_raw, replace=force, dir_fd=data)
-        if cfg_data:
+            if not _atomic_write_private(Path("auth.json"), auth_raw, replace=force, dir_fd=data):
+                return "retained"
+        elif not force:
+            if _has_config(data, "auth.json"):
+                return "retained"
+            if _has_config(data, "opencode.db"):
+                with _opencode_cli(home, data, opencode_bin, host_profile) as run:
+                    if run("export"):
+                        return "retained"
+        if cfg_data is not None:
             os.fchmod(config, 0o700)
-            _atomic_write_private(Path("opencode.json"), cfg_raw, replace=force, dir_fd=config)
+            copied = _atomic_write_private(Path("opencode.json"), cfg_raw, replace=force, dir_fd=config)
+            if not copied and config_only:
+                return "retained"
         return "copied"
 
 

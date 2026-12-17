@@ -600,6 +600,17 @@ class BoxManagerTest(unittest.TestCase):
         self.assertEqual(status["selected_box_profile"], str(new))
         self.assertEqual(status["running_box_profile"], str(self.guest_profile))
         self.assertEqual(status["paseo_socket"], str(self.layout.box_run_dir(name) / "paseo.sock"))
+        for profile in (self.guest_profile, new):
+            shutil.copy(profile / "bin/sh", profile / "bin/opencode")
+        with mock.patch.object(box_lifecycle.agent_auth, "initialize_opencode", return_value="absent") as sync:
+            box.sync_auth(self.layout, name, agents=("opencode",), host_home=self.owner_home,
+                          podman_bin=self.fake_podman, refresh_paseo_daemon=False)
+            self.assertEqual(sync.call_args.kwargs["opencode_bin"], self.guest_profile / "bin/opencode")
+        guest_root.unlink()
+        with self.assertRaisesRegex(box.BoxError, "running guest profile"):
+            box.sync_auth(self.layout, name, agents=("opencode",), host_home=self.owner_home,
+                          podman_bin=self.fake_podman, refresh_paseo_daemon=False)
+        guest_root.symlink_to(self.guest_profile)
         failure = self.layout.box_podman_root(name) / "rm-error"
         failure.touch()
         with self.assertRaisesRegex(box.BoxError, "podman rm failed"):

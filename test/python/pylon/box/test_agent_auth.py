@@ -210,9 +210,27 @@ class OpenCodeAuthTest(unittest.TestCase):
         self.assertCountEqual(json.loads(self.box_db.read_text()), previous)
         self.assertEqual(self.calls(), ["export", "logout", "logout", "logout", "import", "export"])
 
-    def test_recovery_must_verify_active_state_and_export_success(self):
+    def test_failed_cleanup_still_cleans_and_restores_other_integrations(self):
+        previous = _credential("old")
+        stuck = _credential("stuck", integration="unknown")
+        _write_file(self.box_db, json.dumps([previous]))
+        _write_file(self.host_db, json.dumps([stuck, _credential()]))
+        auth = agent_auth._opencode_auth
+
+        def fail_after_import(*args, **kwargs):
+            result = auth(*args, **kwargs)
+            if stuck in kwargs.get("records", []):
+                raise ValueError("import failed")
+            return result
+
+        with mock.patch.object(agent_auth, "_opencode_auth", fail_after_import):
+            with self.assertRaisesRegex(ValueError, "OpenCode replacement failed and recovery failed"):
+                self.sync(force=True)
+        self.assertCountEqual(json.loads(self.box_db.read_text()), [stuck, previous])
+
+    def test_recovery_must_verify_content_active_state_and_export_success(self):
         previous = [_credential()]
-        for result in ([_credential(active=False)], ValueError("export failed")):
+        for result in ([_credential(revision=2)], [_credential(active=False)], ValueError("export failed")):
             run = mock.Mock(side_effect=[ValueError("logout failed"), result])
             with self.assertRaisesRegex(ValueError, "OpenCode replacement failed and recovery failed"):
                 agent_auth._replace_opencode(run, previous, [])
@@ -260,6 +278,28 @@ class OpenCodeAuthTest(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "credentials changed during sync"):
                         self.sync()
                     self.assertIn(_credential("local"), json.loads(self.box_db.read_text()))
+
+    def test_same_id_login_survives_verification_and_failed_import_cleanup(self):
+        local = _credential(revision=2)
+        auth = agent_auth._opencode_auth
+
+        def login(args, env, fds, action, *ids, **kwargs):
+            result = auth(args, env, fds, action, *ids, **kwargs)
+            if action == "import" and kwargs["records"] == [_credential()]:
+                self.box_db.write_text(json.dumps([local]))
+                if fail:
+                    raise ValueError("import failed")
+            return result
+
+        with mock.patch.object(agent_auth, "_opencode_auth", login):
+            for force in (False, True):
+                for fail in (False, True):
+                    with self.subTest(force=force, fail=fail):
+                        _write_file(self.box_db, json.dumps([_credential(revision=0)] if force else []))
+                        error = "recovery failed" if fail else "credentials changed during sync"
+                        with self.assertRaisesRegex(ValueError, error):
+                            self.sync(force=force)
+                        self.assertEqual(json.loads(self.box_db.read_text()), [local])
 
     def test_export_errors_do_not_leak_or_change_box(self):
         for value in ("synthetic-failure-output", "{}", "[null]", '[{"id":"synthetic-failure-output"}]',
@@ -320,6 +360,11 @@ class OpenCodeAuthTest(unittest.TestCase):
             with self.subTest(suffix=suffix), self.assertRaisesRegex(ValueError, "regular file"):
                 self.sync(force=True)
             link.unlink()
+        outside = self.root / "outside"
+        outside.touch()
+        self.box_db.with_name("opencode.db-wal").hardlink_to(outside)
+        with self.assertRaisesRegex(ValueError, "regular file"):
+            self.sync(force=True)
         self.assertFalse(self.box_db.with_name("calls").exists())
 
     def test_rejects_linked_or_non_regular_host_sidecars(self):
@@ -398,6 +443,69 @@ class OpenCodeAuthTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "will not migrate"):
             self.sync(force=True)
         self.assertEqual(json.loads(self.box_db.read_text()), [_credential()])
+
+    def test_legacy_copy_rejects_database_created_during_sync(self):
+        self.host_db.unlink()
+        _write_file(self.host_db.with_name("auth.json"), '{"legacy":true}')
+        export = agent_auth._host_opencode
+
+        def create_database(*args):
+            _write_file(self.box_db, "[]")
+            return export(*args)
+
+        with mock.patch.object(agent_auth, "_host_opencode", create_database):
+            for force in (False, True):
+                with self.subTest(force=force), self.assertRaisesRegex(ValueError, "will not migrate"):
+                    self.sync(force=force)
+                self.assertFalse(self.box_db.with_name("auth.json").exists())
+                self.box_db.unlink()
+
+    def test_config_only_retains_concurrent_login(self):
+        self.host_db.unlink()
+        config = Path(".config/opencode/opencode.json")
+        _write_file(self.host / config, '{"model":"example"}')
+
+        def login(*args):
+            _write_file(target, contents)
+            return [], None
+
+        with mock.patch.object(agent_auth, "_host_opencode", login):
+            for target, contents in ((self.box_db, json.dumps([_credential()])),
+                                     (self.box_db.with_name("auth.json"), '{"local":true}')):
+                with self.subTest(target=target.name):
+                    self.assertEqual(self.sync(), "retained")
+                    self.assertFalse((self.box / config).exists())
+                    self.assertEqual(target.read_text(), contents)
+                    target.unlink()
+
+    def test_concurrent_file_creation_does_not_count_as_copy(self):
+        self.host_db.unlink()
+        config = Path(".config/opencode/opencode.json")
+        _write_file(self.host / config, '{"model":"example"}')
+        write = agent_auth._atomic_write_private
+
+        def create_first(path, content, **kwargs):
+            write(path, b'{"local":true}', **kwargs)
+            return write(path, content, **kwargs)
+
+        with mock.patch.object(agent_auth, "_atomic_write_private", create_first):
+            self.assertEqual(self.sync(), "retained")
+            self.assertEqual((self.box / config).read_text(), '{"local":true}')
+            (self.box / config).unlink()
+            _write_file(self.host_db.with_name("auth.json"), '{"legacy":true}')
+            self.assertEqual(self.sync(), "retained")
+            self.assertEqual(self.box_db.with_name("auth.json").read_text(), '{"local":true}')
+            self.assertFalse((self.box / config).exists())
+
+    def test_empty_config_is_copied_and_can_reset_existing_config(self):
+        self.host_db.unlink()
+        config = Path(".config/opencode/opencode.json")
+        _write_file(self.host / config, "{}")
+        self.assertEqual(self.sync(), "copied")
+        self.assertEqual((self.box / config).read_text(), "{}")
+        _write_file(self.box / config, '{"model":"example"}')
+        self.assertEqual(self.sync(force=True), "copied")
+        self.assertEqual((self.box / config).read_text(), "{}")
 
 
 class AgentAuthTest(unittest.TestCase):
