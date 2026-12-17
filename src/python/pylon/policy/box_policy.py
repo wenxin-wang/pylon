@@ -16,6 +16,51 @@ import tomllib
 BOX_NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}")
 OID = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
+SHARED_PATH_MODES = frozenset(("ro", "rw"))
+
+# Home-relative subtrees that hold host secrets, agent auth/config, pylon state or box-reserved mounts.
+RESERVED_HOME_PATHS = (
+    "~/.config/pylon",
+    "~/.config/opencode",
+    "~/.config/gh",
+    "~/.config/git",
+    "~/.ssh",
+    "~/.gnupg",
+    "~/.codex",
+    "~/.claude",
+    "~/.gemini",
+    "~/.qoder",
+    "~/.agents",
+    "~/.local/bin",
+    "~/.local/state/pylon",
+    "~/.local/state/agents",
+    "~/.local/share/agent-policies",
+    "~/.local/share/containers",
+    "~/.local/share/opencode",
+    "~/.paseo",
+)
+
+# Absolute subtrees reserved for the host OS or box container runtime.
+RESERVED_ABSOLUTE_SUBTREES = (
+    "/gnu/store",
+    "/run",
+    "/dev",
+    "/proc",
+    "/sys",
+    "/etc",
+    "/var/tmp",
+    "/root",
+    "/boot",
+    "/usr",
+    "/bin",
+    "/sbin",
+    "/lib",
+    "/lib64",
+    "/tmp/pylon-gh",
+)
+
+# Absolute directories forbidden as direct mounts while allowing non-sensitive subdirectories.
+RESERVED_ABSOLUTE_EXACT = frozenset(("/tmp", "/home"))
 
 
 class Error(Exception):
@@ -23,13 +68,66 @@ class Error(Exception):
 
 
 @dataclass(frozen=True)
+class SharedPath:
+    path: str
+    mode: str
+    allow_git: bool = False
+
+
+@dataclass(frozen=True)
 class Policy:
     repositories: tuple[str, ...] = ()
+    shared_paths: tuple[SharedPath, ...] = ()
 
 
 def fail(source, path, field, reason):
     # Do not include source file contents or TOML parser error messages.
     raise Error(f"{source}: {path}: {field}: {reason}")
+
+
+def paths_overlap(left, right):
+    return (
+        left == right
+        or left.startswith(right + "/")
+        or right.startswith(left + "/")
+    )
+
+
+def _validate_shared_path(raw, *, source, path, field):
+    if not isinstance(raw, str) or not raw:
+        fail(source, path, field, "expected a non-empty path string")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+        fail(source, path, field, "path contains control characters")
+    if "," in raw or '"' in raw:
+        fail(source, path, field, "path must not contain commas or quotes")
+    if raw.startswith("~/"):
+        rest = raw[2:]
+        if not rest or rest.startswith("/") or rest.endswith("/") or "//" in rest:
+            fail(source, path, field, "expected canonical ~/... path without trailing or duplicate slashes")
+        parts = rest.split("/")
+        if any(part in ("", ".", "..") for part in parts):
+            fail(source, path, field, "path must not contain empty, '.' or '..' segments")
+        canonical = "~/" + "/".join(parts)
+        for reserved in RESERVED_HOME_PATHS:
+            if paths_overlap(canonical, reserved):
+                fail(source, path, field, "path overlaps a reserved or sensitive home directory")
+        return canonical
+    if raw.startswith("/"):
+        if raw == "/" or raw.endswith("/") or "//" in raw:
+            fail(source, path, field, "expected canonical absolute path without trailing or duplicate slashes")
+        parts = raw[1:].split("/")
+        if any(part in ("", ".", "..") for part in parts):
+            fail(source, path, field, "path must not contain empty, '.' or '..' segments")
+        canonical = "/" + "/".join(parts)
+        if canonical in RESERVED_ABSOLUTE_EXACT:
+            fail(source, path, field, "path is a reserved root directory")
+        if len(parts) >= 2 and parts[0] == "tmp" and parts[1].startswith("pylon-runtime-"):
+            fail(source, path, field, "path overlaps a reserved pylon runtime directory")
+        for reserved in RESERVED_ABSOLUTE_SUBTREES:
+            if paths_overlap(canonical, reserved):
+                fail(source, path, field, "path overlaps a reserved system or box directory")
+        return canonical
+    fail(source, path, field, "expected a path starting with '~/' or '/'")
 
 
 def box_name(filename, source):
@@ -45,7 +143,7 @@ def parse(data, *, source, path):
         fail(source, path, "document", "expected UTF-8")
     except tomllib.TOMLDecodeError:
         fail(source, path, "document", "invalid TOML")
-    if document.keys() - {"version", "github"}:
+    if document.keys() - {"version", "github", "shared_paths"}:
         fail(source, path, "document", "unknown field")
     if type(document.get("version")) is not int or document["version"] != 1:
         fail(source, path, "version", "expected integer 1")
@@ -69,7 +167,32 @@ def parse(data, *, source, path):
         if repository in canonical:
             fail(source, path, field, "duplicate repository after lowercase conversion")
         canonical.append(repository)
-    return Policy(tuple(canonical))
+    raw_shared = document.get("shared_paths", [])
+    if not isinstance(raw_shared, list):
+        fail(source, path, "shared_paths", "expected an array of tables")
+    shared_paths = []
+    seen_paths = []
+    for index, entry in enumerate(raw_shared):
+        prefix = f"shared_paths[{index}]"
+        if not isinstance(entry, dict):
+            fail(source, path, prefix, "expected a table")
+        if entry.keys() - {"path", "mode", "allow_git"}:
+            fail(source, path, prefix, "unknown field")
+        canonical_path = _validate_shared_path(
+            entry.get("path"), source=source, path=path, field=f"{prefix}.path"
+        )
+        mode = entry.get("mode")
+        if not isinstance(mode, str) or mode not in SHARED_PATH_MODES:
+            fail(source, path, f"{prefix}.mode", "expected 'ro' or 'rw'")
+        allow_git = entry.get("allow_git", False)
+        if type(allow_git) is not bool:
+            fail(source, path, f"{prefix}.allow_git", "expected a boolean")
+        for existing in seen_paths:
+            if paths_overlap(canonical_path, existing):
+                fail(source, path, f"{prefix}.path", "duplicate or overlapping shared path")
+        seen_paths.append(canonical_path)
+        shared_paths.append(SharedPath(path=canonical_path, mode=mode, allow_git=allow_git))
+    return Policy(tuple(canonical), tuple(shared_paths))
 
 
 def combine(sources):
@@ -84,9 +207,9 @@ def combine(sources):
     return policies
 
 
-def git(checkout, source, *args):
+def git(checkout, source, *args, git_bin="git"):
     try:
-        result = subprocess.run(["git", "-C", str(checkout), *args], capture_output=True)
+        result = subprocess.run([str(git_bin), "-C", str(checkout), *args], capture_output=True)
     except OSError:
         fail(source, "boxes", "git", "cannot read committed policy")
     if result.returncode:
@@ -109,25 +232,25 @@ def entries(data, source):
     return found
 
 
-def from_git(checkout, commit, *, source=None, only=None):
+def from_git(checkout, commit, *, source=None, only=None, git_bin="git"):
     """Read immutable objects; runtime callers may validate only their box's file."""
     source = str(checkout) if source is None else source
     if not isinstance(commit, str) or not OID.fullmatch(commit):
         fail(source, "boxes", "commit", "expected a full commit ID")
-    root = entries(git(checkout, source, "ls-tree", "-z", commit, "--", "boxes"), source)
+    root = entries(git(checkout, source, "ls-tree", "-z", commit, "--", "boxes", git_bin=git_bin), source)
     if not root:
         return {}
     if len(root) != 1 or root[0][0:2] != ("040000", "tree"):
         fail(source, "boxes", "type", "expected a directory")
     policies = {}
     for mode, kind, oid, filename in entries(
-            git(checkout, source, "ls-tree", "-z", root[0][2]), source):
+            git(checkout, source, "ls-tree", "-z", root[0][2], git_bin=git_bin), source):
         if only is not None and filename != f"{only}.toml":
             continue
         name = box_name(filename, source)
         if kind != "blob" or mode not in ("100644", "100755"):
             fail(source, f"boxes/{filename}", "type", "expected a regular file")
-        policies[name] = parse(git(checkout, source, "cat-file", "blob", oid),
+        policies[name] = parse(git(checkout, source, "cat-file", "blob", oid, git_bin=git_bin),
                                source=source, path=f"boxes/{filename}")
     return policies
 

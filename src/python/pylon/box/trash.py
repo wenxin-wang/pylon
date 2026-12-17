@@ -7,7 +7,12 @@ import os
 from pathlib import Path
 import subprocess
 
-from pylon.box import paseo as box_paseo, rootfs as box_rootfs, snapshot as box_snapshot
+from pylon.box import (
+    paseo as box_paseo,
+    rootfs as box_rootfs,
+    shared_paths as box_shared_paths,
+    snapshot as box_snapshot,
+)
 from pylon.box.config import (
     BoxError,
     PASEO_SOCKET_NAME,
@@ -41,11 +46,21 @@ import sys
 
 os.environ.update(LC_ALL="C", GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0",
                   GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="")
-targets, skip = json.loads(sys.argv[1])
+payload = json.loads(sys.argv[1])
+targets, skip = payload[0], payload[1]
+shared_roots = [os.path.normpath(p) for p in (payload[2] if len(payload) > 2 else ())]
 home = os.environ["HOME"]
 warnings = []
 findings = []
 volumes = []
+
+
+def is_in_shared(candidate):
+    norm = os.path.normpath(candidate)
+    for root in shared_roots:
+        if norm == root or norm.startswith(root + "/"):
+            return True
+    return False
 
 
 def run(*args, cwd=None):
@@ -67,7 +82,16 @@ def git(path, *args):
 
 
 def check_worktree(path):
-    status = git(path, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none")
+    norm_path = os.path.normpath(path)
+    excludes = [
+        f":(exclude,literal){os.path.relpath(root, norm_path)}"
+        for root in shared_roots
+        if root.startswith(norm_path + "/")
+    ]
+    status_args = ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none"]
+    if excludes:
+        status_args.extend(["--", ".", *excludes])
+    status = git(path, *status_args)
     changes = {"uncommitted": [], "untracked": []}
     entries = iter((status or "").split("\0"))
     for line in entries:
@@ -114,26 +138,40 @@ def walk_error(error):
 
 
 for root, dirs, files in os.walk(home, onerror=walk_error, followlinks=False):
+    if is_in_shared(root):
+        dirs[:] = []
+        continue
     if ".git" in dirs or ".git" in files:
         targets.append(root)
     elif "HEAD" in files and "objects" in dirs and "refs" in dirs:
         warnings.append(f"possible bare Git repository at {root}, check manually")
-    dirs[:] = [d for d in dirs if d != ".git" and
-               os.path.relpath(os.path.join(root, d), home) not in skip]
+    dirs[:] = [
+        d for d in dirs
+        if d != ".git"
+        and os.path.relpath(os.path.join(root, d), home) not in skip
+        and not is_in_shared(os.path.join(root, d))
+    ]
 
 seen = set()
 common_dirs = set()
 # The queue grows as worktree list finds paths outside the HOME scan.
 for target in targets:
+    if is_in_shared(target):
+        continue
     path = os.path.realpath(target)
-    if path in seen:
+    if path in seen or is_in_shared(path):
         continue
     seen.add(path)
-    if not os.path.exists(os.path.join(path, ".git")):
+    git_entry = os.path.join(path, ".git")
+    if is_in_shared(git_entry) or is_in_shared(os.path.realpath(git_entry)):
+        continue
+    if not os.path.exists(git_entry):
         warnings.append(f"missing .git at {path}")
         continue
-    check_worktree(path)
     common = git(path, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if common and (is_in_shared(common) or is_in_shared(os.path.realpath(common))):
+        continue
+    check_worktree(path)
     if not common or common in common_dirs:
         continue
     common_dirs.add(common)
@@ -202,13 +240,15 @@ def inspect_box_for_delete(layout, name, *, host_profile=None, podman_bin=None, 
     validate_box_name(name)
     metadata = load_meta(layout, name)
     state = container_state(layout, name, host_profile=host_profile, podman_bin=podman_bin)
+    skip = (*_SKIP, *box_shared_paths.shared_home_skip_paths(layout, metadata))
+    shared_destinations = list(box_shared_paths.shared_destinations_from_metadata(metadata))
     report = {
         "name": name,
         "created_at": metadata.get("created_at"),
         "container_running": state == "running",
         "coverage": (
             "Registered repositories and $HOME Git scan including linked worktrees "
-            f"(skip symlinks and {', '.join(_SKIP)}); local remote-tracking refs only, no fetch; "
+            f"(skip symlinks and {', '.join(skip)}); local remote-tracking refs only, no fetch; "
             "nested Podman volumes; running and initializing in-box Paseo agents"
         ),
         "repo_findings": [],
@@ -230,7 +270,8 @@ def inspect_box_for_delete(layout, name, *, host_profile=None, podman_bin=None, 
         cmd = podman_base_cmd(layout, name, host_profile=host_profile, podman_bin=podman_bin)
         result = subprocess.run(
             [*cmd, "exec", f"--user={layout.uid}:{layout.gid}", container_name(name),
-             str(resolve_tool("python3", profile)), "-c", _INSPECT, json.dumps([targets, _SKIP])],
+             str(resolve_tool("python3", profile)), "-c", _INSPECT,
+             json.dumps([targets, skip, shared_destinations])],
             env=podman_env(layout, host_profile=host_profile), capture_output=True,
             check=True, timeout=300,
         )

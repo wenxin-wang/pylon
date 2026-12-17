@@ -1,0 +1,318 @@
+"""Load per-box shared path grants from accepted policy checkouts and validate mounts."""
+
+from dataclasses import dataclass
+import errno
+import os
+from pathlib import Path
+import stat
+
+from pylon.box.config import BoxError, resolve_tool
+from pylon.policy import box_policy, skills
+
+
+@dataclass(frozen=True)
+class ResolvedSharedPath:
+    policy_path: str
+    source: Path
+    destination: str
+    mode: str
+    allow_git: bool
+    dev: int
+    ino: int
+
+    def to_metadata(self):
+        return {
+            "path": self.policy_path,
+            "destination": self.destination,
+            "mode": self.mode,
+            "allow_git": self.allow_git,
+        }
+
+
+def load_box_policy(layout, name, *, sources=None, host_profile=None):
+    """Read this box's policy from locally accepted policy checkouts."""
+    source_map = skills.SOURCES if sources is None else dict(sources)
+    checkouts = [
+        (source_name, remote, layout.sources_root / source_name)
+        for source_name, remote in source_map.items()
+        if (layout.sources_root / source_name).exists()
+    ]
+    if not checkouts:
+        return box_policy.Policy()
+
+    if host_profile is None and layout.host_profile.exists():
+        host_profile = layout.host_profile
+    git = resolve_tool("git", host_profile, allow_path=host_profile is None)
+
+    found = []
+    try:
+        for source_name, remote, checkout in checkouts:
+            skills.require_clean_main(checkout, git_bin=git)
+            actual_remote = skills.git(checkout, "remote", "get-url", "--all", "origin", git_bin=git)
+            if actual_remote != remote:
+                raise BoxError(f"agent-policy source {source_name!r} origin does not match configured remote")
+            commit = skills.git(checkout, "rev-parse", "HEAD", git_bin=git)
+            found.append((
+                source_name,
+                box_policy.from_git(checkout, commit, source=source_name, only=name, git_bin=git),
+            ))
+            skills.require_clean_main(checkout, git_bin=git)
+            if skills.git(checkout, "rev-parse", "HEAD", git_bin=git) != commit:
+                raise BoxError(f"agent-policy source {source_name!r} changed while reading box policy")
+        policies = box_policy.combine(found)
+    except (skills.Error, box_policy.Error) as error:
+        raise BoxError(f"invalid box policy for {name!r}: {error}") from None
+    return policies.get(name, box_policy.Policy())
+
+
+def _norm_str(path):
+    return os.path.normpath(str(path))
+
+
+def expand_policy_path(layout, policy_path):
+    if policy_path.startswith("~/"):
+        return _norm_str(layout.owner_home / policy_path[2:])
+    return _norm_str(policy_path)
+
+
+def _reserved_subtrees(layout, host_cfg=None):
+    candidates = [Path(p) for p in box_policy.RESERVED_ABSOLUTE_SUBTREES]
+    for home_rel in box_policy.RESERVED_HOME_PATHS:
+        candidates.append(layout.owner_home / home_rel[2:])
+    for layout_dir in (
+        layout.state_root,
+        layout.host_config.parent,
+        layout.sources_root,
+        layout.runtime_root,
+        layout.runtime_base,
+        layout.session_notes_dir,
+    ):
+        candidates.append(layout_dir)
+    codex_home = os.environ.get("CODEX_HOME")
+    if codex_home:
+        candidates.append(Path(codex_home).expanduser())
+    if host_cfg is not None:
+        if host_cfg.github_app is not None:
+            candidates.append(host_cfg.github_app.private_key)
+            candidates.append(host_cfg.github_app.private_key.parent)
+        if host_cfg.paseo is not None and host_cfg.paseo.home is not None:
+            candidates.append(host_cfg.paseo.home)
+
+    reserved = set()
+    for path in candidates:
+        reserved.add(_norm_str(path))
+        try:
+            reserved.add(_norm_str(path.resolve()))
+        except OSError:
+            pass
+    return reserved
+
+
+def _check_not_reserved(candidate_str, *, owner_home_variants, reserved, policy_path):
+    if "," in candidate_str or '"' in candidate_str:
+        raise BoxError(f"shared path {policy_path!r} expands to a path with unsupported characters")
+    if candidate_str == "/" or candidate_str in box_policy.RESERVED_ABSOLUTE_EXACT:
+        raise BoxError(f"shared path {policy_path!r} targets a reserved root directory")
+    if candidate_str in owner_home_variants:
+        raise BoxError(f"shared path {policy_path!r} cannot mount the entire owner HOME")
+    parts = candidate_str.lstrip("/").split("/")
+    if len(parts) >= 2 and parts[0] == "tmp" and parts[1].startswith("pylon-runtime-"):
+        raise BoxError(f"shared path {policy_path!r} overlaps a reserved pylon runtime directory")
+    for blocked in reserved:
+        if box_policy.paths_overlap(candidate_str, blocked):
+            raise BoxError(f"shared path {policy_path!r} overlaps a reserved or sensitive directory")
+
+
+def _open_dir_nofollow(target, policy_path):
+    """Open target directory component-by-component with O_NOFOLLOW, rejecting any symlink."""
+    norm = Path(_norm_str(target))
+    if not norm.is_absolute() or norm == Path("/"):
+        raise BoxError(f"shared path {policy_path!r} must resolve to a non-root absolute directory")
+    fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for part in norm.parts[1:]:
+            try:
+                next_fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            except FileNotFoundError:
+                raise BoxError(f"shared path {policy_path!r} does not exist on host: {norm}") from None
+            except NotADirectoryError:
+                try:
+                    if stat.S_ISLNK(os.lstat(part, dir_fd=fd).st_mode):
+                        raise BoxError(
+                            f"shared path {policy_path!r} traverses or targets a symlink: {norm}"
+                        ) from None
+                except OSError:
+                    pass
+                raise BoxError(f"shared path {policy_path!r} must be a directory: {norm}") from None
+            except OSError as error:
+                if error.errno == errno.ELOOP:
+                    raise BoxError(
+                        f"shared path {policy_path!r} traverses or targets a symlink: {norm}"
+                    ) from None
+                raise BoxError(
+                    f"cannot access shared path {policy_path!r} ({norm}): {error.strerror}"
+                ) from None
+            os.close(fd)
+            fd = next_fd
+        st = os.fstat(fd)
+        if not stat.S_ISDIR(st.st_mode):
+            raise BoxError(f"shared path {policy_path!r} must be a directory: {norm}")
+        return fd, (st.st_dev, st.st_ino)
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _check_no_git(source, dir_fd, policy_path):
+    if ".git" in source.parts:
+        raise BoxError(
+            f"shared path {policy_path!r} targets a .git directory; set allow_git = true in box policy to allow"
+        )
+
+    def onerror(error):
+        raise BoxError(
+            f"cannot inspect shared path {policy_path!r} for .git: {error.filename}: {error.strerror}"
+        ) from None
+
+    for _, dirs, files, _ in os.fwalk(dir_fd=dir_fd, onerror=onerror, follow_symlinks=False):
+        if ".git" in dirs or ".git" in files:
+            raise BoxError(
+                f"shared path {policy_path!r} contains .git; set allow_git = true in box policy to allow"
+            )
+
+
+def resolve_shared_paths(layout, policy, *, host_cfg=None):
+    """Expand and validate a box's declared shared paths on the host."""
+    if not policy.shared_paths:
+        return ()
+
+    reserved = _reserved_subtrees(layout, host_cfg=host_cfg)
+    owner_home_variants = {_norm_str(layout.owner_home)}
+    try:
+        owner_home_variants.add(_norm_str(layout.owner_home.resolve()))
+    except OSError:
+        pass
+
+    resolved_items = []
+    seen_destinations = []
+
+    for entry in policy.shared_paths:
+        dest_str = expand_policy_path(layout, entry.path)
+        _check_not_reserved(
+            dest_str,
+            owner_home_variants=owner_home_variants,
+            reserved=reserved,
+            policy_path=entry.path,
+        )
+        for existing in seen_destinations:
+            if box_policy.paths_overlap(dest_str, existing):
+                raise BoxError(f"shared path {entry.path!r} duplicates or overlaps another shared path")
+
+        target = Path(dest_str)
+        fd, (dev, ino) = _open_dir_nofollow(target, entry.path)
+        try:
+            if not entry.allow_git:
+                _check_no_git(target, fd, entry.path)
+        finally:
+            os.close(fd)
+
+        # Confirm path identity did not change during inspection.
+        check_fd, check_id = _open_dir_nofollow(target, entry.path)
+        os.close(check_fd)
+        if check_id != (dev, ino):
+            raise BoxError(f"shared path {entry.path!r} changed during validation; retry")
+
+        seen_destinations.append(dest_str)
+        resolved_items.append(ResolvedSharedPath(
+            policy_path=entry.path,
+            source=target,
+            destination=dest_str,
+            mode=entry.mode,
+            allow_git=entry.allow_git,
+            dev=dev,
+            ino=ino,
+        ))
+
+    return tuple(resolved_items)
+
+
+def verify_shared_paths_unchanged(shared_paths):
+    """Re-verify every shared path via O_NOFOLLOW right before launching the container."""
+    for item in shared_paths:
+        fd, current_id = _open_dir_nofollow(item.source, item.policy_path)
+        os.close(fd)
+        if current_id != (item.dev, item.ino):
+            raise BoxError(f"shared path {item.policy_path!r} changed before container start; retry")
+
+
+def check_repo_shared_path_conflicts(repo_targets, shared_destinations):
+    """Reject any overlap between box repository targets and shared path destinations."""
+    norm_repos = [_norm_str(target) for target in repo_targets]
+    norm_shared = [_norm_str(dest) for dest in shared_destinations]
+    for repo in norm_repos:
+        for shared in norm_shared:
+            if box_policy.paths_overlap(repo, shared):
+                raise BoxError(
+                    f"repository target {repo!r} overlaps shared path {shared!r}"
+                )
+
+
+def prepare_box_mount_points(layout, box_home, shared_paths, *, repositories=()):
+    """Ensure empty in-HOME mount point directories exist safely; return outside-HOME mount dirs."""
+    check_repo_shared_path_conflicts(
+        [repo["target"] for repo in repositories],
+        [item.destination for item in shared_paths],
+    )
+    extra_mount_dirs = []
+    owner_home = Path(_norm_str(layout.owner_home))
+    for item in shared_paths:
+        dest = Path(item.destination)
+        if dest.is_relative_to(owner_home):
+            rel = dest.relative_to(owner_home)
+            current = box_home
+            for idx, part in enumerate(rel.parts):
+                current = current / part
+                if os.path.lexists(current):
+                    st = os.lstat(current)
+                    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+                        raise BoxError(
+                            f"box HOME mount point for shared path {item.policy_path!r} "
+                            f"is occupied by a non-directory or symlink: {current}"
+                        )
+                    if idx == len(rel.parts) - 1:
+                        with os.scandir(current) as entries:
+                            if next(entries, None) is not None:
+                                raise BoxError(
+                                    f"box HOME mount point for shared path {item.policy_path!r} "
+                                    f"is non-empty and would hide existing box data: {current}"
+                                )
+                else:
+                    current.mkdir(mode=0o755)
+        else:
+            extra_mount_dirs.append(item.destination)
+    return extra_mount_dirs
+
+
+def shared_destinations_from_metadata(metadata):
+    """Return normalized absolute destinations of shared mounts recorded in box metadata."""
+    destinations = []
+    for item in metadata.get("shared_paths", ()):
+        dest_raw = item.get("destination")
+        if isinstance(dest_raw, str):
+            norm = _norm_str(dest_raw)
+            if norm not in destinations:
+                destinations.append(norm)
+    return tuple(destinations)
+
+
+def shared_home_skip_paths(layout, metadata):
+    """Return HOME-relative paths of shared mounts to skip during delete inspection."""
+    owner_home = Path(_norm_str(layout.owner_home))
+    skips = []
+    for dest_raw in shared_destinations_from_metadata(metadata):
+        dest = Path(dest_raw)
+        if dest.is_relative_to(owner_home) and dest != owner_home:
+            rel = str(dest.relative_to(owner_home))
+            if rel not in skips:
+                skips.append(rel)
+    return tuple(skips)

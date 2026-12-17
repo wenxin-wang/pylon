@@ -1,7 +1,9 @@
 """Box lifecycle operations: create, start, stop, rebuild, enter, status, list and add-repo."""
 
+import csv
 from datetime import datetime, timezone
 import errno
+import io
 import json
 import os
 from pathlib import Path
@@ -18,6 +20,7 @@ from pylon.box import (
     paseo as box_paseo,
     publish as box_publish,
     rootfs as box_rootfs,
+    shared_paths as box_shared_paths,
     snapshot as box_snapshot,
 )
 from pylon.box.config import (
@@ -394,6 +397,12 @@ def create_box(
         _check_target_overlap(target, layout.owner_home, targets)
         parsed_repos.append((source, is_remote, target))
         targets.append(target)
+    if targets:
+        policy = box_shared_paths.load_box_policy(layout, name, host_profile=host_profile)
+        box_shared_paths.check_repo_shared_path_conflicts(
+            targets,
+            [box_shared_paths.expand_policy_path(layout, item.path) for item in policy.shared_paths],
+        )
 
     profile_path = (
         expand_owner_path(box_profile, layout.owner_home)
@@ -510,6 +519,14 @@ def add_repo(layout, name, source, *, target=None, host_profile=None, git_bin=No
         )
         existing_targets = [Path(entry["target"]) for entry in metadata.get("repositories", [])]
         _check_target_overlap(parsed_target, layout.owner_home, existing_targets)
+        policy = box_shared_paths.load_box_policy(layout, name, host_profile=host_profile)
+        declared_shared = [
+            box_shared_paths.expand_policy_path(layout, item.path) for item in policy.shared_paths
+        ]
+        active_shared = []
+        if container_state(layout, name, host_profile=host_profile) == "running":
+            active_shared = list(box_shared_paths.shared_destinations_from_metadata(metadata))
+        box_shared_paths.check_repo_shared_path_conflicts([parsed_target], [*declared_shared, *active_shared])
 
         git = (Path(git_bin) if git_bin else resolve_tool(
             "git", host_profile or (layout.host_profile if layout.host_profile.exists() else None),
@@ -698,6 +715,13 @@ def _start_box_locked(
     if paseo:
         box_paseo.ensure_paseo_config(home)
 
+    host_cfg = read_host_config(layout.host_config, layout.owner_home)
+    policy = box_shared_paths.load_box_policy(layout, name, host_profile=host_profile)
+    resolved_shared = box_shared_paths.resolve_shared_paths(layout, policy, host_cfg=host_cfg)
+    extra_shared_dirs = box_shared_paths.prepare_box_mount_points(
+        layout, home, resolved_shared, repositories=metadata.get("repositories", ()),
+    )
+
     skill_names, has_preferences = box_snapshot.sync_agent_policy_snapshot(
         layout, host_profile=host_profile
     ) or (None, False)
@@ -747,11 +771,10 @@ def _start_box_locked(
         nested_podman=nested_podman,
         fuse_overlayfs_bin=fuse_overlayfs_bin,
         init_script=init_script,
-        extra_mount_dirs=[dst for _, dst, _ in gpu_sysfs_mounts],
+        extra_mount_dirs=[*[dst for _, dst, _ in gpu_sysfs_mounts], *extra_shared_dirs],
         chown_root_files=nested_podman,
     )
 
-    host_cfg = read_host_config(layout.host_config, layout.owner_home)
     cred_dir = None
     publish_dir = None
     cred_attempted = container_attempted = publish_attempted = False
@@ -850,10 +873,24 @@ def _start_box_locked(
         for device in gpu_devices:
             argv += [f"--device={device}"]
         for src, dst, readonly in mounts:
-            spec = f"type=bind,source={src},destination={dst}"
+            fields = ["type=bind", f"source={src}", f"destination={dst}"]
             if readonly:
-                spec += ",readonly=true"
-            argv += ["--mount", spec]
+                fields.append("readonly=true")
+            buf = io.StringIO()
+            csv.writer(buf, lineterminator="").writerow(fields)
+            argv += ["--mount", buf.getvalue()]
+        for item in resolved_shared:
+            fields = [
+                "type=bind",
+                f"source={item.source}",
+                f"destination={item.destination}",
+                "bind-nonrecursive=true",
+            ]
+            if item.mode == "ro":
+                fields.append("readonly=true")
+            buf = io.StringIO()
+            csv.writer(buf, lineterminator="").writerow(fields)
+            argv += ["--mount", buf.getvalue()]
         for key, value in box_env.items():
             argv += ["--env", f"{key}={value}"]
         argv += [
@@ -861,6 +898,11 @@ def _start_box_locked(
             "--rootfs", str(rootfs),
             str(python_bin), "/etc/pylon-box-init.py",
         ]
+        box_shared_paths.verify_shared_paths_unchanged(resolved_shared)
+        shared_meta = [item.to_metadata() for item in resolved_shared]
+        if metadata.get("shared_paths", []) != shared_meta:
+            metadata["shared_paths"] = shared_meta
+            atomic_write_json(layout.box_meta(name), metadata)
         container_attempted = True
         result = subprocess.run(
             argv,
@@ -921,6 +963,7 @@ def _start_box_locked(
             "paseo_registered": paseo_registered,
             "nested_podman": nested_podman,
             "gpu_devices": [str(d) for d in gpu_devices],
+            "shared_paths": shared_meta,
             "box_profile": metadata["box_profile"],
         }
     except BaseException as start_error:
@@ -952,6 +995,12 @@ def _start_box_locked(
         except BaseException as error:
             start_error.add_note(f"failed to clear network readiness: {error}")
         if processes_stopped:
+            try:
+                if metadata.get("shared_paths"):
+                    metadata["shared_paths"] = []
+                    atomic_write_json(layout.box_meta(name), metadata)
+            except BaseException as error:
+                start_error.add_note(f"failed to clear shared_paths metadata: {error}")
             try:
                 _release_box_roots(layout, name)
             except BaseException as error:
@@ -1185,6 +1234,7 @@ def box_status(
         "paseo_ready": state == "running" and paseo_sock.exists(),
         "paseo_socket": str(paseo_sock),
         "network_isolation": net_isolation,
+        "shared_paths": metadata.get("shared_paths", []) if state == "running" else [],
         "repositories": metadata.get("repositories", []),
     }
 

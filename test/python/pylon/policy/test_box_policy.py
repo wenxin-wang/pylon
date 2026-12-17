@@ -43,11 +43,96 @@ class PolicyTest(unittest.TestCase):
     def test_no_raw_input_values_in_errors(self):
         for data in [b'version = "private-value"', b'version = \xff',
                      b'password = "private-value', b'version = 1\n[github]\n'
-                     b'repositories = ["private-value"]']:
+                     b'repositories = ["private-value"]',
+                     b'version = 1\n[[shared_paths]]\npath = "private-value"\nmode = "rw"']:
             with self.assertRaises(box_policy.Error) as error:
                 box_policy.parse(data, source="example", path="boxes/task.toml")
             self.assertIn("example: boxes/task.toml:", str(error.exception))
             self.assertNotIn("private-value", str(error.exception))
+
+    def test_valid_shared_paths_and_defaults(self):
+        parsed = self.parse(
+            'version = 1\n'
+            '[[shared_paths]]\n'
+            'path = "~/src/public"\n'
+            'mode = "rw"\n'
+            'allow_git = true\n'
+            '[[shared_paths]]\n'
+            'path = "/tmp/pylon-shared"\n'
+            'mode = "ro"\n'
+        )
+        self.assertEqual(
+            parsed,
+            box_policy.Policy(
+                repositories=(),
+                shared_paths=(
+                    box_policy.SharedPath(path="~/src/public", mode="rw", allow_git=True),
+                    box_policy.SharedPath(path="/tmp/pylon-shared", mode="ro", allow_git=False),
+                ),
+            ),
+        )
+        self.assertEqual(self.parse("version = 1\nshared_paths = []\n"), box_policy.Policy())
+
+    def test_shared_paths_reject_invalid_types_modes_and_reserved_paths(self):
+        bad_docs = [
+            'version = 1\nshared_paths = "nope"',
+            'version = 1\nshared_paths = ["~/src/public"]',
+            'version = 1\n[[shared_paths]]\npath = "~/src/public"\nmode = "rw"\nextra = 1',
+            'version = 1\n[[shared_paths]]\npath = "~/src/public"',
+            'version = 1\n[[shared_paths]]\npath = "~/src/public"\nmode = "read"',
+            'version = 1\n[[shared_paths]]\npath = "~/src/public"\nmode = "rw"\nallow_git = "yes"',
+            'version = 1\n[[shared_paths]]\npath = "~/src/public"\nmode = "rw"\nallow_git = 1',
+            'version = 1\n[[shared_paths]]\npath = ""\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "relative/dir"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~other/dir"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "/"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/src/public/"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/src//public"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/src/../public"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/src/./public"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "/tmp"\nmode = "rw"',
+            'version = 1\n[[shared_paths]]\npath = "/tmp/pylon-gh"\nmode = "rw"',
+            'version = 1\n[[shared_paths]]\npath = "/tmp/pylon-gh/sub"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "/tmp/pylon-runtime-1000"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "/home"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "/run/box"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "/gnu/store"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "/etc/passwd"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/.ssh"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/.ssh/keys"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/.codex"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/.claude"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/.config/opencode"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/.local/share/opencode"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/.gemini"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/.qoder"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/.agents"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/.local/bin"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/src/a,b"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = \'~/src/a"b\'\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/.config"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/.config/pylon"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/.local"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/.local/state/pylon"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/.local/share/agent-policies"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/.local/share/containers/storage"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/.local/state/agents"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/.paseo"\nmode = "ro"',
+            (
+                'version = 1\n'
+                '[[shared_paths]]\npath = "~/src/public"\nmode = "ro"\n'
+                '[[shared_paths]]\npath = "~/src/public"\nmode = "rw"\n'
+            ),
+            (
+                'version = 1\n'
+                '[[shared_paths]]\npath = "~/src/public"\nmode = "ro"\n'
+                '[[shared_paths]]\npath = "~/src/public/sub"\nmode = "rw"\n'
+            ),
+        ]
+        for text in bad_docs:
+            with self.subTest(text=text), self.assertRaises(box_policy.Error):
+                self.parse(text)
 
     def test_duplicate_boxes_never_merge_even_equal_or_empty_grants(self):
         empty = {"task": box_policy.Policy()}
