@@ -84,6 +84,7 @@ class HostGitHubApp:
 class HostPaseo:
     host: str | None = None
     home: Path | None = None
+    label_suffix: str | None = None
 
 
 @dataclass(frozen=True)
@@ -557,7 +558,7 @@ def read_host_config(path, owner_home):
     if raw_paseo is not None:
         if not isinstance(raw_paseo, dict):
             raise BoxError(f"[paseo] in {path} must be a table")
-        unknown_paseo = set(raw_paseo) - {"host", "home"}
+        unknown_paseo = set(raw_paseo) - {"host", "home", "label_suffix"}
         if unknown_paseo:
             raise BoxError(f"unknown keys in [paseo]: {', '.join(sorted(unknown_paseo))}")
         paseo_host = raw_paseo.get("host")
@@ -571,7 +572,16 @@ def read_host_config(path, owner_home):
             paseo_home = expand_owner_path(raw_paseo_home, owner_home)
         if (paseo_host is None) == (paseo_home is None):
             raise BoxError("[paseo] must specify exactly one of host or home")
-        paseo_cfg = HostPaseo(host=paseo_host.strip() if paseo_host else None, home=paseo_home)
+        suffix = raw_paseo.get("label_suffix")
+        if suffix is not None:
+            if not isinstance(suffix, str) or not suffix.isprintable() or suffix != suffix.strip():
+                raise BoxError("[paseo].label_suffix must be a printable string without surrounding whitespace")
+            # Paseo allows 256 UTF-16 code units, including up to 63 for the box name.
+            if len(suffix.encode("utf-16-le")) > 2 * (256 - 63):
+                raise BoxError("[paseo].label_suffix exceeds 193 UTF-16 code units")
+        paseo_cfg = HostPaseo(
+            host=paseo_host.strip() if paseo_host else None, home=paseo_home, label_suffix=suffix,
+        )
 
     network_cfg = None
     raw_network = data.get("network")

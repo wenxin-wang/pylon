@@ -484,9 +484,11 @@ app 只和主机 daemon 配对（11/15）。盒子里的 daemon 直接起 agent�
   自己的。
 - 盒子 daemon 关 relay、不设密码。unix socket 连接不支持密码，访问控制靠 socket 和
   所在目录的权限。
-- 盒子管理服务调 `paseo host add` 在主机 daemon 登记盒子，`sourceKey` 用盒子名来保证
-  重复登记不多建一份；删盒子时 `host rm` 注销。盒子在 app 里是单独的 host，名字用盒子名，
-  新建 workspace 时选这个 host（11/15 接受）。
+- 盒子管理服务按 `metadata.sourceKey` 中的盒子名查找已有登记，找不到才调用
+  `paseo host add` 在主机 daemon 登记盒子。删盒子时用 `host rm` 注销。
+  盒子在 app 里是单独的 host，新建 workspace
+  时选这个 host（11/15 接受）。显示名默认用盒子名，可在[宿主配置](../../boxes.md#用法与接入)
+  中为同一宿主的盒子统一加后缀。
 - 重建盒子保留 `$PASEO_HOME`，包括 `server-id`、会话状态和 worktree；启动新 daemon 前
   删旧的 `paseo.pid`。主机 daemon 按 `server-id` 认出同一个盒子，PID 锁不删会把新进程
   当成旧 daemon，直接退出。
