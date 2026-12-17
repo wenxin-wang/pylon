@@ -690,11 +690,22 @@ class BoxManagerTest(unittest.TestCase):
         self.assertEqual(cfg.github_app.permission_issue, "owner/policy")
         self.assertEqual(cfg.paseo.host, "unix:///tmp/host-paseo.sock")
         self.assertIsNone(cfg.paseo.home)
+        self.assertIsNone(cfg.paseo.label_suffix)
 
-        self.layout.host_config.write_text('[paseo]\nhome = "~/.paseo"\n', encoding="utf-8")
+        self.layout.host_config.write_text('[paseo]\nhome = "~/.paseo"\nlabel_suffix = "-lab"\n', encoding="utf-8")
         cfg = config.read_host_config(self.layout.host_config, self.owner_home)
         self.assertIsNone(cfg.paseo.host)
         self.assertEqual(cfg.paseo.home, self.owner_home / ".paseo")
+        self.assertEqual(cfg.paseo.label_suffix, "-lab")
+
+        for value in (42, " -lab", "bad\nname", "😀" * 97):
+            with self.subTest(value=value):
+                self.layout.host_config.write_text(
+                    f'[paseo]\nhost = "localhost:6768"\nlabel_suffix = {json.dumps(value, ensure_ascii=False)}\n',
+                    encoding="utf-8",
+                )
+                with self.assertRaisesRegex(config.BoxError, "label_suffix"):
+                    config.read_host_config(self.layout.host_config, self.owner_home)
 
         for fields in ("", 'host = "unix:///tmp/host-paseo.sock"\nhome = "~/.paseo"\n'):
             with self.subTest(fields=fields):
@@ -1661,6 +1672,7 @@ class BoxManagerTest(unittest.TestCase):
             )
         self.assertEqual(res, "added")
         self.assertIn("add", mrun.call_args_list[1].args[0])
+        self.assertIn("--label", mrun.call_args_list[1].args[0])
 
         # Case 2: existing with matching targetDescription -> unchanged
         existing = [{
@@ -1698,6 +1710,39 @@ class BoxManagerTest(unittest.TestCase):
             )
         self.assertEqual(res, "updated")
         self.assertIn("update", mrun.call_args_list[1].args[0])
+
+    def test_paseo_label_suffix_keeps_box_identity_and_live_connection(self):
+        sock = self.layout.box_run_dir("dev") / "paseo.sock"
+        target = f"unix://{sock}"
+        existing = {
+            "registrationId": "hst_1", "metadata": {"sourceKey": "dev"},
+            "targetDescription": target, "label": "dev-old",
+        }
+
+        def register(suffix, rows):
+            cfg = config.HostPaseo(host="localhost:6768", label_suffix=suffix)
+            with mock.patch.object(paseo.subprocess, "run", return_value=subprocess.CompletedProcess(
+                [], 0, json.dumps(rows), "",
+            )) as run:
+                result = paseo.register_paseo_host(self.layout, "dev", cfg, sock, paseo_bin="paseo")
+            return result, [call.args[0][2:] for call in run.call_args_list[1:]]
+
+        base = ["--json", "--host", "localhost:6768"]
+        self.assertEqual(register("-lab", []), ("added", [
+            ["add", target, "--label", "dev-lab", "--meta", "sourceKey=dev", *base],
+        ]))
+        self.assertEqual(register("-lab", [existing]), ("updated", [
+            ["update", "hst_1", "--label", "dev-lab", *base],
+        ]))
+        self.assertEqual(register("-old", [existing]), ("unchanged", []))
+        self.assertEqual(register(None, [existing]), ("unchanged", []))
+        self.assertEqual(register("", [existing]), ("updated", [
+            ["update", "hst_1", "--label", "dev", *base],
+        ]))
+        stale = dict(existing, targetDescription="unix:///old.sock")
+        self.assertEqual(register("-lab", [stale]), ("updated", [
+            ["update", "hst_1", "--connection", target, "--meta", "sourceKey=dev", "--label", "dev-lab", *base],
+        ]))
 
     def test_publish_true_lifecycle_isolation_rollback_and_stale_recovery(self):
         class Handler(http.server.BaseHTTPRequestHandler):

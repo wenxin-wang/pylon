@@ -97,6 +97,16 @@
 hosts）。配置 `[paseo]` 时，`host`（宿主 daemon 地址）与 `home`（宿主 Paseo 数据目录）
 必须二选一，分别对应 CLI 的 `--host` 和 `--home`。
 
+app 只需与宿主 daemon 配对一次，就能发现它已登记且已识别身份的盒子。多台宿主上有同名盒子时，
+可在各自的 `[paseo]` 下设置 `label_suffix = "-lab"`，让 `dev` 在首次发现时显示为
+`dev-lab`。分隔符写在后缀里。盒子名、登记用的 `sourceKey` 和 `server-id` 不变。
+
+启动盒子或用 `pylon box autostart dev` 核对登记时应用后缀。后者会启动停着的盒子。
+只更新显示名不会断开连接。省略该项时，新登记用盒子名，地址未变的已有登记保留原显示名。
+要恢复为盒子名，显式设为 `label_suffix = ""` 后重新核对登记。
+Paseo v0.21.3 的 [app 会保留已保存的名字](https://github.com/getpaseo/paseo/blob/v0.21.3/packages/app/src/types/host-connection.ts#L374)
+（原名等于 `server-id` 时除外），已有客户端需要在本地改名。
+
 `pylon github-credentials` 提供前台凭据服务和显式领取入口；领取后原生 gh 复用本次盒子
 运行期间的临时登录，Git 使用 gh 自带 helper。用法、OpenSSL 依赖、宿主输入与停止恢复
 见 [GitHub 凭据入口](boxes/github-credentials-guide.md)。

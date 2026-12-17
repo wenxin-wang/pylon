@@ -211,12 +211,13 @@ def register_paseo_host(layout, name, paseo_cfg, sock_path, *, paseo_bin=None, h
         layout, name, paseo_cfg, paseo_bin=paseo_bin, host_profile=host_profile
     )
     target = f"unix://{sock_path}"
+    label = name + (paseo_cfg.label_suffix or "")
     existing = matches[0] if matches else None
     if existing is None:
         result = subprocess.run(
             [
                 str(binary), "host", "add", target,
-                "--label", name,
+                "--label", label,
                 "--meta", f"sourceKey={name}",
                 "--json",
                 *base_args,
@@ -234,13 +235,19 @@ def register_paseo_host(layout, name, paseo_cfg, sock_path, *, paseo_bin=None, h
         or existing.get("connection")
         or existing.get("target")
     )
-    if reg_id and current_conn != target:
+    rename = paseo_cfg.label_suffix is not None and existing.get("label") != label
+    if current_conn != target or rename:
+        if not reg_id:
+            raise BoxError(f"missing Paseo registration ID for box {name!r}")
+        # Sending --connection restarts the link even when the target is unchanged.
+        changes = []
+        if current_conn != target:
+            changes = ["--connection", target, "--meta", f"sourceKey={name}"]
         result = subprocess.run(
             [
                 str(binary), "host", "update", str(reg_id),
-                "--connection", target,
-                "--label", name,
-                "--meta", f"sourceKey={name}",
+                *changes,
+                "--label", label,
                 "--json",
                 *base_args,
             ],
