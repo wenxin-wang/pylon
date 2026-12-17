@@ -601,7 +601,7 @@ App token；公开上游贡献用独立机器账号和公开仓库范围的 PAT�
   含义见 [GitHub 权限文档][github-app-permissions]。
 - 每盒列出能领取 App token 的仓库，运行中新增私有仓库或写权限走盒子策略 PR（11/30），和其他
   授权用同一个流程。清单写在盒子策略的 `github.repositories`，每项是 `owner/repo` 全名；
-  没有这一项或清单为空，就不签发用于开发仓库的 App token。公开仓库的只读 clone 不需要 GitHub 凭据，盒子
+  合并默认策略与逐盒文件后清单为空，才不签发用于开发仓库的 App token。公开仓库的只读 clone 不需要 GitHub 凭据，盒子
   已放行公网，不用为此申请授权。
 - 每个盒子都要能向 agent-policy 提授权申请 issue，无须先取得该仓库的代码读取或写入
   权限。主机为这个用途单独签发限定该仓库、只含 Issues 权限的 App token，不混进用于开发
@@ -635,7 +635,7 @@ App token；公开上游贡献用独立机器账号和公开仓库范围的 PAT�
 经每盒独立的凭据 socket 交给盒子。私钥由宿主的 SOPS 秘密管理提供，不挂进盒子。请求来源由
 挂给哪个盒子的 socket 决定，不信请求里自报的盒子名。
 
-用于开发仓库的 App token 每次签发都读当前生效的盒子策略，显式指定仓库和权限；没有授权或清单为空
+用于开发仓库的 App token 每次签发都读当前生效的盒子策略，合并默认策略与逐盒文件，显式指定仓库和权限；合并后没有授权或清单为空
 就拒绝。申请权限的 issue 用途按上面的独立范围签发；两种用途都不省略参数来退回整个
 安装的范围。GitHub 允许签发时缩小 App token 的仓库和权限，不能扩大到
 App 没有的范围，App token 一小时后过期，见 [GitHub 的签发说明][github-installation-token]。
@@ -791,7 +791,7 @@ hooks，发布进程就可能执行盒子写入的命令。接收进程与持有
   盒子策略已授权仓库的 App token。新 session 沿用盒子授权，不能要求人逐 session 配置。
 - 连续工作超过一小时，Git 和 gh 能续取 App token；同盒不同 session 都可用，其他盒子的 socket
   和获准仓库的 App token 拿不到。
-- 开发仓库未授权或清单为空时拒绝签发用于开发仓库的 App token；缩小策略后新 App token 的范围正确，旧 App token 过期后不能再用，
+- 合并默认策略与逐盒文件后开发仓库未授权或清单为空时拒绝签发用于开发仓库的 App token；缩小策略后新 App token 的范围正确，旧 App token 过期后不能再用，
   也不能按旧范围续签。
 - App 改 `main` 的 activity 操作者和“生效前检查”的拒绝；有 ruleset 的仓库另测推分支、
   提 PR 可用，以及直推 `main`、缺少规则要求的批准时合并被拒绝。普通批准数不代表人的
