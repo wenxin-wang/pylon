@@ -110,7 +110,8 @@ provider/模型快照：仅更新 Claude/Codex/Antigravity 时通过 Paseo WebSo
 符号链接。即使盒内已有副本，宿主文件不符合要求也会导致建盒或同步失败。
 同步时，盒内的 `models.toml` 及其父目录都不能是符号链接。OpenCode 也会检查共用的
 `~/.config` 和它下面的 `opencode` 目录，遇到目录符号链接就停止。
-同步先处理认证。认证失败时不会覆盖本盒的模型配置。如果复制认证后模型配置同步失败，
+同步先处理认证。认证同步报错退出时不会覆盖本盒的模型配置。默认全量同步可能将无效的
+Codex 认证记为 `absent` 后继续同步模型配置。如果复制认证后模型配置同步失败，
 命令会提示已复制哪些认证。修复配置后可重试，并按需执行 `pylon box refresh-paseo <name>`。
 
 `sync-auth --agent` 只筛选认证，仍会同步 `models.toml`。加 `--force` 会一并覆盖盒内已有的
