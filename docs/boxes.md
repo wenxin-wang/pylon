@@ -42,8 +42,9 @@
 `sync-policy`、`refresh-paseo`、`apply-network`、`publish`、`unpublish`、`ports`。
 启动时默认挂载每盒持久 HOME 与 Podman 存储、共享只读 `agent-policy` 快照、`/dev/fuse` 与
 `/dev/net/tun`（嵌套 Podman）及 `/dev/dri/renderD*`（GPU render nodes），并按已接受的
-`agent-policy` 中本盒 `boxes/<name>.toml` 的 `[[shared_paths]]` 条目（`path`、`mode = "ro" | "rw"`，
-可选 `allow_git = true`，默认在挂载前检查并拒绝 `.git`）将获准宿主目录挂到盒内同路径。
+`agent-policy` 中本盒 `boxes/<name>.toml` 及可选的共用 `boxes/_default.toml` 的 `[[shared_paths]]`
+条目（`path`、`mode = "ro" | "rw"`，可选 `allow_git = true`，默认在挂载前检查并拒绝 `.git`）
+将获准宿主目录挂到盒内同路径。默认策略对每个盒子生效，逐盒文件在其基础上追加。
 共享路径不能覆盖整个宿主 `~/.cache`、敏感目录、系统与盒内保留路径，也不能经过符号链接或相互重叠。
 每盒保留独立的 `/tmp`，本盒 Paseo daemon 和 agent 都能读写。需要跨盒传文件时，可以逐盒授权
 宿主上已有的专用子目录，如 `/tmp/pylon-shared`。不能共享 `/tmp` 本身、`/tmp/pylon-gh` 或运行时保留目录。
@@ -314,11 +315,13 @@ autostart = ["system-dev", "web"]
   仍存在，daemon 启动后会恢复调度已启用的任务，可能持续消耗模型额度或执行本盒已获授权的操作。
   不再需要时须显式删除任务。
   重建与删除分别处理，清理不得删除共享路径原件、其他盒子或仍在使用的数据与 GC root。
-  按 `boxes/<name>.toml` 授予的 `rw` 共享路径允许盒内直接修改宿主原目录，多盒同时挂载同一可读写路径时彼此可见并可互相改写，须逐盒显式授权并自行隔离写入冲突。
+  按 `boxes/<name>.toml` 或 `boxes/_default.toml` 授予的 `rw` 共享路径允许盒内直接修改宿主原目录，多盒同时挂载同一可读写路径时彼此可见并可互相改写；默认策略会同时授权所有盒子和以后新建的盒子，须确认范围并自行隔离写入冲突。
   `allow_git` 只控制启动前的检查；挂载固定检查过的目录身份，不冻结其内容，其他写入者之后添加的文件会对盒子可见。
   只共享写入者可信的目录。允许读写 Git 仓库时，其他盒子也能更改其配置与钩子。
   应用数据与秘密不能写入公开 store。
 - **秘密。** App 私钥与公开贡献 PAT 留在宿主，SSH key 由每盒专用 agent 提供签名。
+  `github.repositories` 同样合并 `boxes/_default.toml`：默认策略里的开发仓库授权自动覆盖
+  所有现有和以后新建的盒子，删除或清空逐盒文件不会撤销默认授权。
   四个 provider 默认按需复制宿主认证，本盒与宿主共用模型账号和额度。Claude Code 复制
   整段 `env`，可能带入宿主自定义环境变量和其他秘密。Google Antigravity CLI 因盒内无 D-Bus
   桌面会话，会将 Google OAuth 凭据以 mode `0600` 写入盒内 `~/.gemini/antigravity-cli/`。

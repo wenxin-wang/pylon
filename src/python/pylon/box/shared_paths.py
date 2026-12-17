@@ -41,9 +41,12 @@ def load_box_policy(layout, name, *, sources=None, host_profile=None):
         git, revisions = snapshot.accepted_revisions(layout, host_profile=host_profile, sources=sources)
         try:
             policies = box_policy.combine(
-                (source, box_policy.from_git(layout.sources_root / source, commit,
-                                             source=source, only=name, git_bin=git))
-                for source, commit in revisions.items()
+                (
+                    (source, box_policy.from_git(layout.sources_root / source, commit,
+                                                 source=source, only=name, git_bin=git))
+                    for source, commit in revisions.items()
+                ),
+                box=name,
             )
         except box_policy.Error as error:
             raise BoxError(f"invalid box policy for {name!r}: {error}") from None

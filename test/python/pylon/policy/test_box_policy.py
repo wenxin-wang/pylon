@@ -145,6 +145,50 @@ class PolicyTest(unittest.TestCase):
         with self.assertRaisesRegex(box_policy.Error, "also declared by one"):
             box_policy.combine([("one", empty), ("two", empty)])
 
+    def test_default_policy_is_merged_into_every_box(self):
+        default = box_policy.Policy(
+            repositories=("owner/shared",),
+            shared_paths=(box_policy.SharedPath("~/src/public", "rw", True),),
+        )
+        task = box_policy.Policy(
+            repositories=("owner/task",),
+            shared_paths=(box_policy.SharedPath("~/data", "ro"),),
+        )
+        combined = box_policy.combine([
+            ("one", {"_default": default}),
+            ("two", {"task": task, "empty": box_policy.Policy()}),
+        ])
+        self.assertEqual(combined, {
+            "task": box_policy.Policy(
+                repositories=("owner/shared", "owner/task"),
+                shared_paths=(
+                    box_policy.SharedPath("~/src/public", "rw", True),
+                    box_policy.SharedPath("~/data", "ro"),
+                ),
+            ),
+            "empty": default,
+        })
+
+    def test_default_policy_conflicts_and_duplicates_are_rejected(self):
+        default = box_policy.Policy(("owner/shared",), (
+            box_policy.SharedPath("~/src/public", "rw"),
+        ))
+        conflicts = [
+            box_policy.Policy(("owner/shared",)),
+            box_policy.Policy(shared_paths=(box_policy.SharedPath("~/src/public", "ro"),)),
+            box_policy.Policy(shared_paths=(box_policy.SharedPath("~/src/public/sub", "ro"),)),
+            box_policy.Policy(shared_paths=(box_policy.SharedPath("~/src", "ro"),)),
+        ]
+        for policy in conflicts:
+            with self.subTest(policy=policy), self.assertRaisesRegex(
+                    box_policy.Error, "boxes/task.toml: (github.repositories|shared_paths): .*_default"):
+                box_policy.combine([("one", {"_default": default, "task": policy})])
+        with self.assertRaisesRegex(box_policy.Error, "also declared by one"):
+            box_policy.combine([
+                ("one", {"_default": default}),
+                ("two", {"_default": box_policy.Policy()}),
+            ])
+
 
 class ReaderTest(unittest.TestCase):
     def setUp(self):
@@ -172,6 +216,83 @@ class ReaderTest(unittest.TestCase):
 
     def test_local_and_committed_readers_return_the_same_canonical_policy(self):
         self.assertEqual(self.read_both(), ({"task": box_policy.Policy(("owner/repo",))},) * 2)
+
+    def test_default_policy_is_read_and_applied_to_each_box(self):
+        default_text = (
+            'version = 1\n'
+            '[[shared_paths]]\npath = "~/src/public"\nmode = "rw"\nallow_git = true\n'
+        )
+        default = box_policy.Policy(shared_paths=(
+            box_policy.SharedPath("~/src/public", "rw", True),
+        ))
+        (self.boxes / "_default.toml").write_text(default_text, encoding="utf-8")
+        commit = self.commit()
+        expected = {"_default": default, "task": box_policy.Policy(("owner/repo",))}
+        self.assertEqual(box_policy.from_directory(self.source), expected)
+        self.assertEqual(box_policy.from_git(self.source, commit), expected)
+        combined = box_policy.combine([
+            ("source", box_policy.from_git(self.source, commit, only="task")),
+        ], box="task")
+        self.assertEqual(combined, {
+            "task": box_policy.Policy(("owner/repo",), default.shared_paths),
+        })
+
+    def test_default_policy_applies_to_box_without_its_own_file(self):
+        self.policy.unlink()
+        (self.boxes / "_default.toml").write_text(
+            'version = 1\n[github]\nrepositories = ["Owner/Shared"]\n', encoding="utf-8"
+        )
+        commit = self.commit()
+        default = box_policy.Policy(("owner/shared",))
+        self.assertEqual(box_policy.from_directory(self.source), {"_default": default})
+        self.assertEqual(box_policy.from_git(self.source, commit), {"_default": default})
+        self.assertEqual(
+            box_policy.from_git(self.source, commit, only="task"), {"_default": default}
+        )
+        combined = box_policy.combine([
+            ("source", box_policy.from_git(self.source, commit, only="task")),
+        ], box="task")
+        self.assertEqual(combined, {"task": default})
+
+    def test_runtime_single_box_read_merges_default_from_another_source(self):
+        default_text = (
+            'version = 1\n'
+            '[[shared_paths]]\npath = "~/src/public"\nmode = "rw"\nallow_git = true\n'
+        )
+        other = self.root / "other"
+        (other / "boxes").mkdir(parents=True)
+        (other / "boxes/_default.toml").write_text(default_text, encoding="utf-8")
+        skills.git(other, "init", "-q", "-b", "main")
+        skills.git(other, "config", "user.name", "synthetic human")
+        skills.git(other, "config", "user.email", "human@example.invalid")
+        skills.git(other, "add", "-A")
+        skills.git(other, "commit", "-qm", "synthetic default policy")
+        other_commit = skills.git(other, "rev-parse", "HEAD")
+        task_commit = self.commit()
+        default = box_policy.Policy(shared_paths=(
+            box_policy.SharedPath("~/src/public", "rw", True),
+        ))
+        expected = {"task": box_policy.Policy(("owner/repo",), default.shared_paths)}
+        for found in [
+            [
+                ("common", box_policy.from_git(other, other_commit, source="common", only="task")),
+                ("source", box_policy.from_git(self.source, task_commit, source="source", only="task")),
+            ],
+            [
+                ("source", box_policy.from_git(self.source, task_commit, source="source", only="task")),
+                ("common", box_policy.from_git(other, other_commit, source="common", only="task")),
+            ],
+        ]:
+            self.assertEqual(found[0 if found[0][0] == "common" else 1][1], {"_default": default})
+            self.assertEqual(box_policy.combine(found, box="task"), expected)
+
+    def test_invalid_default_policy_is_rejected(self):
+        (self.boxes / "_default.toml").write_text("version = 2\n", encoding="utf-8")
+        commit = self.commit()
+        for read in [lambda: box_policy.from_directory(self.source),
+                     lambda: box_policy.from_git(self.source, commit)]:
+            with self.assertRaises(box_policy.Error):
+                read()
 
     def test_missing_or_empty_boxes_directory(self):
         self.policy.unlink()
@@ -324,6 +445,12 @@ class ReaderTest(unittest.TestCase):
         result = run(self.source, self.source)
         self.assertEqual(result.returncode, 1)
         self.assertIn("also declared", result.stderr)
+        self.policy.unlink()
+        (self.boxes / "_default.toml").write_text("version = 1\n", encoding="utf-8")
+        result = run(self.source)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "box policy format valid: 0 box(es), default policy present")
+        (self.boxes / "_default.toml").unlink()
         self.policy.write_text('version = "private-value"')
         result = run(self.source)
         self.assertEqual(result.returncode, 1)
