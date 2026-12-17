@@ -393,7 +393,7 @@ def _resolve_record(layout, target):
     return matches[0]
 
 
-def _prepare_restore(layout, directory, metadata, box_profile):
+def _prepare_restore(layout, directory, metadata, box_profile, host_profile):
     # These paths are under guest control. Never follow a guest symlink to a
     # host directory when removing the old PID or updating policy links.
     home = directory / "home"
@@ -415,7 +415,7 @@ def _prepare_restore(layout, directory, metadata, box_profile):
         if not pid.is_symlink() and pid.is_dir():
             raise BoxError("unsafe paseo.pid directory")
         pid.unlink()
-    snapshot = box_snapshot.sync_agent_policy_snapshot(layout)
+    snapshot = box_snapshot.sync_agent_policy_snapshot(layout, host_profile=host_profile)
     if snapshot is not None:
         managed, _ = box_snapshot.sync_box_policy_links(
             home, metadata.get("managed_policy_links", []), *snapshot
@@ -460,7 +460,7 @@ def restore_box(
             raise BoxError(f"box {name!r} already exists")
         layout.boxes_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         # Finish preparing the box before it becomes visible to concurrent starts.
-        profile = _prepare_restore(layout, directory, metadata, box_profile)
+        profile = _prepare_restore(layout, directory, metadata, box_profile, host_profile)
         directory.rename(layout.box_dir(name))
         restored_at = datetime.now(timezone.utc).isoformat()
         layout.trash_meta(trash_id).unlink()

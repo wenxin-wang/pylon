@@ -61,8 +61,8 @@ class Error(Exception):
     pass
 
 
-def git(checkout, *args):
-    result = subprocess.run(["git", "-C", str(checkout), *args],
+def git(checkout, *args, git_bin="git"):
+    result = subprocess.run([git_bin, "-C", str(checkout), *args],
                             capture_output=True, text=True)
     if result.returncode != 0:
         raise Error(f"git {' '.join(args)}: {result.stderr.strip()}")
@@ -86,10 +86,10 @@ def check_candidate(checkout, remote, before, after, approve, other_checkouts, s
         raise Error(f"box policy format check failed: {error}") from None
 
 
-def require_clean_main(checkout):
-    if git(checkout, "branch", "--show-current") != "main":
+def require_clean_main(checkout, *, git_bin="git"):
+    if git(checkout, "branch", "--show-current", git_bin=git_bin) != "main":
         raise Error(f"{checkout} is not on main; fix it by hand")
-    if git(checkout, "status", "--porcelain", "--untracked-files=all"):
+    if git(checkout, "status", "--porcelain", "--untracked-files=all", git_bin=git_bin):
         raise Error(f"{checkout} has local changes; fix it by hand")
 
 

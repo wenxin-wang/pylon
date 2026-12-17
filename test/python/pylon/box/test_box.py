@@ -19,6 +19,9 @@ from unittest import mock
 
 from pylon import box
 from pylon.box import config, lifecycle as box_lifecycle, paseo, rootfs as box_rootfs, snapshot
+from pylon.credentials import client
+from pylon.credentials.broker import CredentialError
+from pylon.policy import skills
 
 
 def _run_git(cwd, *args):
@@ -159,33 +162,6 @@ def _make_fake_network_tools(base_dir):
     )
     nsenter.chmod(0o755)
     return nft, nsenter
-
-
-def _make_fake_pylon_creds(path):
-    script = textwrap.dedent("""\
-        #!/usr/bin/env python3
-        import signal, socket, sys, time
-        from pathlib import Path
-
-        argv = sys.argv[1:]
-        sock_idx = argv.index("--socket") + 1
-        sock_path = Path(argv[sock_idx])
-        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        s.bind(str(sock_path))
-        s.listen(1)
-
-        def stop(signum, frame):
-            s.close()
-            sock_path.unlink(missing_ok=True)
-            sys.exit(0)
-
-        signal.signal(signal.SIGTERM, stop)
-        while True:
-            time.sleep(0.1)
-    """)
-    path.write_text(script, encoding="utf-8")
-    path.chmod(0o755)
-    return path
 
 
 class BoxManagerTest(unittest.TestCase):
@@ -595,6 +571,12 @@ class BoxManagerTest(unittest.TestCase):
         with self.assertRaises(config.BoxError):
             config.read_host_config(self.layout.host_config, self.owner_home)
 
+    def test_policy_snapshot_does_not_fall_back_to_login_git(self):
+        _make_git_repo(self.layout.sources_root / skills.POLICY)
+        self.layout.host_profile.mkdir()
+        with self.assertRaisesRegex(box.BoxError, "required tool 'git'"):
+            snapshot.sync_agent_policy_snapshot(self.layout)
+
     def test_policy_snapshot_and_box_links(self):
         policy_repo = self.layout.sources_root / "agent-policy"
         _make_git_repo(policy_repo)
@@ -964,45 +946,51 @@ class BoxManagerTest(unittest.TestCase):
             "absent",
         )
 
-    def test_auto_github_credentials_lifecycle(self):
-        fake_pylon = _make_fake_pylon_creds(self.tmp / "fake-pylon")
-        fake_openssl = self.tmp / "host-profile/bin/openssl"
-        fake_openssl.parent.mkdir(parents=True)
-        fake_openssl.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-        fake_openssl.chmod(0o755)
-        fake_nsenter = self.tmp / "host-profile/bin/nsenter"
-        fake_nsenter.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-        fake_nsenter.chmod(0o755)
-        fake_nft = self.tmp / "host-profile/sbin/nft"
-        fake_nft.parent.mkdir(parents=True)
-        fake_nft.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-        fake_nft.chmod(0o755)
+    def test_autostart_policy_and_credentials_use_host_git(self):
+        box.create_box(self.layout, "cred-box", codex_auth_mode="login", host_home=self.owner_home)
+        repo = self.layout.sources_root / skills.POLICY
+        _make_git_repo(repo, remote=skills.SOURCES[skills.POLICY])
+        (repo / "boxes").mkdir()
+        (repo / "boxes/cred-box.toml").write_text("version = 1\n")
+        _run_git(repo, "add", "boxes")
+        _run_git(repo, "commit", "-m", "add box")
 
+        # Run the real credential service and policy reader without signing or contacting GitHub.
+        key = self.tmp / "fake.pem"
+        key.touch(mode=0o600)
         self.layout.host_config.parent.mkdir(parents=True)
         self.layout.host_config.write_text(
-            '[github_app]\napp_id = 99\nprivate_key = "/tmp/fake.pem"\n',
-            encoding="utf-8",
+            f'[boxes]\nautostart = ["cred-box"]\n[github_app]\napp_id = 99\nprivate_key = "{key}"\n'
         )
-        box.create_box(self.layout, "cred-box", codex_auth_mode="login")
+        profile = self.tmp / "host-generation"
+        self.layout.host_profile.symlink_to(profile)
+        tools = profile / "bin"
+        tools.mkdir(parents=True)
+        (self.tmp / "python3").symlink_to(sys.executable)  # Interpreter for the fake tools.
+        (tools / "git").symlink_to(shutil.which("git"))
+        (tools / "openssl").write_text("#!/bin/sh\necho fake-signature\n")
+        (tools / "openssl").chmod(0o755)
 
-        started = box.start_box(
-            self.layout,
-            "cred-box",
-            publish=False,
-            paseo=False,
-            nested_podman=False,
-            gpu=False,
-            podman_bin=self.fake_podman,
-            pylon_bin=fake_pylon,
-            host_profile=self.tmp / "host-profile",
-        )
-        self.assertTrue(started["github_credentials"])
+        with mock.patch.dict(os.environ, PATH=str(self.tmp)), \
+                mock.patch.object(box_lifecycle, "_start_publish_server"), \
+                mock.patch.object(paseo, "wait_for_paseo_socket"):
+            results = box.autostart_boxes(
+                self.layout, podman_bin=self.fake_podman,
+                nft_bin=self.fake_nft, nsenter_bin=self.fake_nsenter,
+            )
+        self.assertEqual(results, [{"name": "cred-box", "status": "started"}])
         sock = self.layout.box_runtime("cred-box") / "credentials/credentials.sock"
-        self.assertTrue(sock.exists())
-        st = box.box_status(self.layout, "cred-box", podman_bin=self.fake_podman)
-        self.assertTrue(st["github_credentials_running"])
-
-        box.stop_box(self.layout, "cred-box", podman_bin=self.fake_podman)
+        try:
+            self.assertTrue((self.layout.policy_snapshot_dir / "current").is_symlink())
+            self.assertTrue(sock.exists())
+            st = box.box_status(self.layout, "cred-box", podman_bin=self.fake_podman)
+            self.assertTrue(st["github_credentials_running"])
+            # A profile switch must not break policy checks in the running service.
+            self.layout.host_profile.unlink()
+            with self.assertRaisesRegex(CredentialError, "^denied$"):
+                client.request(sock, "owner/unlisted")
+        finally:
+            box.stop_box(self.layout, "cred-box", podman_bin=self.fake_podman)
         self.assertFalse(sock.exists())
         self.assertFalse((self.layout.box_runtime("cred-box") / "credentials.pid").exists())
 

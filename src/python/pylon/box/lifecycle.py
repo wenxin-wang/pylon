@@ -228,6 +228,8 @@ def _start_credentials_server(layout, name, app_cfg, *, pylon_bin=None, host_pro
     try:
         process = subprocess.Popen(
             cmd,
+            # Policy checks invoke Git both at startup and for every request.
+            env=dict(os.environ, PATH=str(profile / "bin")) if profile else None,
             stdin=subprocess.DEVNULL,
             stdout=log_file,
             stderr=log_file,
@@ -458,7 +460,9 @@ def create_box(
         except (OSError, ValueError) as error:
             raise BoxError(f"Antigravity auth initialization failed: {error}") from None
 
-        skill_names, has_preferences = box_snapshot.sync_agent_policy_snapshot(layout) or (None, False)
+        skill_names, has_preferences = box_snapshot.sync_agent_policy_snapshot(
+            layout, host_profile=host_profile
+        ) or (None, False)
         managed_links, guest_links = box_snapshot.sync_box_policy_links(
             home, (), skill_names, has_preferences, guest_profile=profile_path
         )
@@ -694,7 +698,9 @@ def _start_box_locked(
     if paseo:
         box_paseo.ensure_paseo_config(home)
 
-    skill_names, has_preferences = box_snapshot.sync_agent_policy_snapshot(layout) or (None, False)
+    skill_names, has_preferences = box_snapshot.sync_agent_policy_snapshot(
+        layout, host_profile=host_profile
+    ) or (None, False)
     previous = metadata.get("managed_policy_links", [])
     previous_guest = metadata.get("managed_guest_skill_links", {})
     managed, guest_links = box_snapshot.sync_box_policy_links(
