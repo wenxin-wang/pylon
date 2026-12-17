@@ -27,6 +27,7 @@ from pylon.box.config import (
     validate_trash_id,
 )
 from pylon.box.lifecycle import _stop_box_locked, start_box
+from pylon.policy import skills
 
 
 _SKIP = (".local/share/containers/storage", ".local/state/agents", ".git")
@@ -415,14 +416,18 @@ def _prepare_restore(layout, directory, metadata, box_profile, host_profile):
         if not pid.is_symlink() and pid.is_dir():
             raise BoxError("unsafe paseo.pid directory")
         pid.unlink()
+
+    def save(managed, guest_links):
+        if managed != metadata.get("managed_policy_links", []):
+            updated["managed_policy_links"] = managed
+        if updated != metadata:
+            atomic_write_json(directory / "box.json", updated)
+
     snapshot = box_snapshot.sync_agent_policy_snapshot(layout, host_profile=host_profile)
-    if snapshot is not None:
-        managed, _ = box_snapshot.sync_box_policy_links(
-            home, metadata.get("managed_policy_links", []), *snapshot
-        )
-        updated["managed_policy_links"] = managed
-    if updated != metadata:
-        atomic_write_json(directory / "box.json", updated)
+    box_snapshot.sync_box_policy_links(
+        home, metadata.get("managed_policy_links", []), *(snapshot or (None, False)),
+        previous_guest_links=metadata.get("managed_guest_skill_links", {}), save=save,
+    )
     return updated["box_profile"]
 
 
@@ -460,8 +465,9 @@ def restore_box(
             raise BoxError(f"box {name!r} already exists")
         layout.boxes_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         # Finish preparing the box before it becomes visible to concurrent starts.
-        profile = _prepare_restore(layout, directory, metadata, box_profile, host_profile)
-        directory.rename(layout.box_dir(name))
+        with skills.source_lock(layout.sources_root, shared=True):
+            profile = _prepare_restore(layout, directory, metadata, box_profile, host_profile)
+            directory.rename(layout.box_dir(name))
         restored_at = datetime.now(timezone.utc).isoformat()
         layout.trash_meta(trash_id).unlink()
         entry.rmdir()

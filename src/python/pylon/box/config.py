@@ -177,13 +177,17 @@ class Layout:
     uid: int
     gid: int
 
+    @staticmethod
+    def state_base(home):
+        xdg_state = os.environ.get("XDG_STATE_HOME")
+        return Path(xdg_state) if xdg_state else home / ".local/state"
+
     @classmethod
     def default(cls):
         uid = os.getuid()
         pw = pwd.getpwuid(uid)
         owner_home = Path(pw.pw_dir)
-        xdg_state = os.environ.get("XDG_STATE_HOME")
-        state_base = Path(xdg_state) if xdg_state else owner_home / ".local/state"
+        state_base = cls.state_base(owner_home)
         xdg_config = os.environ.get("XDG_CONFIG_HOME")
         config_base = Path(xdg_config) if xdg_config else owner_home / ".config"
         return cls(

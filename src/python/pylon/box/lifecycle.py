@@ -53,6 +53,7 @@ from pylon.box.config import (
     validate_codex_seed,
 )
 from pylon.box.gc_roots import register_runtime_gc_root
+from pylon.policy import skills
 
 
 def _check_target_overlap(target, owner_home, existing_targets):
@@ -470,12 +471,6 @@ def create_box(
             raise BoxError(f"Antigravity auth initialization failed: {error}") from None
 
         models_result = _sync_models(layout, name, host_home)
-        skill_names, has_preferences = box_snapshot.sync_agent_policy_snapshot(
-            layout, host_profile=host_profile
-        ) or (None, False)
-        managed_links, guest_links = box_snapshot.sync_box_policy_links(
-            home, (), skill_names, has_preferences, guest_profile=profile_path
-        )
 
         repo_records = []
         for source, is_remote, target in parsed_repos:
@@ -502,10 +497,17 @@ def create_box(
             "antigravity_auth_result": antigravity_result,
             "models_result": models_result,
             "repositories": repo_records,
-            "managed_policy_links": managed_links,
-            "managed_guest_skill_links": guest_links,
         }
-        atomic_write_json(layout.box_meta(name), metadata)
+        with skills.source_lock(layout.sources_root, shared=True):
+            skill_names, has_preferences = box_snapshot.sync_agent_policy_snapshot(
+                layout, host_profile=host_profile
+            ) or (None, False)
+            managed_links, guest_links = box_snapshot.sync_box_policy_links(
+                home, (), skill_names, has_preferences, guest_profile=profile_path
+            )
+            metadata["managed_policy_links"] = managed_links
+            metadata["managed_guest_skill_links"] = guest_links
+            atomic_write_json(layout.box_meta(name), metadata)
         return metadata
     except BaseException:
         shutil.rmtree(box_dir, ignore_errors=True)
@@ -709,19 +711,9 @@ def _start_box_locked(
     if paseo:
         box_paseo.ensure_paseo_config(home)
 
-    skill_names, has_preferences = box_snapshot.sync_agent_policy_snapshot(
-        layout, host_profile=host_profile
-    ) or (None, False)
-    previous = metadata.get("managed_policy_links", [])
-    previous_guest = metadata.get("managed_guest_skill_links", {})
-    managed, guest_links = box_snapshot.sync_box_policy_links(
-        home, previous, skill_names, has_preferences,
-        guest_profile=guest_profile, previous_guest_links=previous_guest,
-    )
-    if managed != previous or guest_links != previous_guest:
-        metadata["managed_policy_links"] = managed
-        metadata["managed_guest_skill_links"] = guest_links
-        atomic_write_json(layout.box_meta(name), metadata)
+    with skills.source_lock(layout.sources_root, shared=True):
+        snapshot = box_snapshot.sync_agent_policy_snapshot(layout, host_profile=host_profile)
+        _sync_box_links(layout, name, metadata, snapshot, guest_profile=guest_profile)
 
     layout.session_notes_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     runtime = layout.box_runtime(name)
@@ -793,8 +785,9 @@ def _start_box_locked(
             (layout.session_notes_dir.resolve(), str(layout.owner_home / ".local/state/agents"), False),
             (run_dir.resolve(), str(BOX_RUN_MOUNT), False),
         ]
-        if layout.policy_snapshot_dir.is_dir() and (layout.policy_snapshot_dir / "current").is_symlink():
-            mounts.append((layout.policy_snapshot_dir.resolve(), str(POLICY_MOUNT), True))
+        # Even the first policy update must be visible without restarting the box.
+        layout.policy_snapshot_dir.mkdir(mode=0o755, exist_ok=True)
+        mounts.append((layout.policy_snapshot_dir.resolve(), str(POLICY_MOUNT), True))
         if cred_dir is not None:
             mounts.append((cred_dir.resolve(), str(CREDENTIALS_MOUNT), True))
         if publish_dir is not None:
@@ -1384,11 +1377,55 @@ def sync_auth(
         }
 
 
-def list_boxes(layout, *, host_profile=None, podman_bin=None):
+def _box_names(layout):
     if not layout.boxes_dir.is_dir():
         return []
-    result = []
-    for entry in sorted(layout.boxes_dir.iterdir()):
-        if entry.is_dir() and (entry / "box.json").is_file():
-            result.append(box_status(layout, entry.name, host_profile=host_profile, podman_bin=podman_bin))
-    return result
+    return sorted(entry.name for entry in layout.boxes_dir.iterdir()
+                  if entry.is_dir() and (entry / "box.json").is_file())
+
+
+def list_boxes(layout, *, host_profile=None, podman_bin=None):
+    return [box_status(layout, name, host_profile=host_profile, podman_bin=podman_bin)
+            for name in _box_names(layout)]
+
+
+def _sync_box_links(layout, name, metadata, snapshot, *, guest_profile=None):
+    previous = metadata.get("managed_policy_links", [])
+    previous_guest = metadata.get("managed_guest_skill_links", {})
+
+    def save(managed, guest_links):
+        if managed != previous or guest_links != previous_guest:
+            metadata["managed_policy_links"] = managed
+            metadata["managed_guest_skill_links"] = guest_links
+            atomic_write_json(layout.box_meta(name), metadata)
+
+    box_snapshot.sync_box_policy_links(
+        layout.box_home(name), previous, *(snapshot or (None, False)),
+        guest_profile=guest_profile, previous_guest_links=previous_guest, save=save,
+    )
+
+
+def sync_policy(layout, names=(), *, host_profile=None):
+    """Publish one shared snapshot and reconcile selected HOME links without Podman."""
+    targets = list(dict.fromkeys(names)) if names else _box_names(layout)
+    if not targets:
+        return []
+    for name in targets:
+        validate_box_name(name)
+    if not any(layout.box_meta(name).is_file() for name in targets):
+        raise BoxError("no such box: " + ", ".join(targets))
+
+    results = []
+    with skills.source_lock(layout.sources_root, shared=True):
+        snapshot = box_snapshot.sync_agent_policy_snapshot(layout, host_profile=host_profile)
+        if snapshot is None:
+            raise BoxError("no accepted agent-policy source; run 'pylon skills update' first")
+        for name in targets:
+            try:
+                with box_lock(layout, name):
+                    metadata = load_meta(layout, name)
+                    _sync_box_links(layout, name, metadata, snapshot)
+                results.append({"name": name, "status": "synced"})
+            except (BoxError, OSError, ValueError) as error:
+                results.append({"name": name, "status": "failed", "error": str(error)})
+    return results

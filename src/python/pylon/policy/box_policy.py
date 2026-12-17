@@ -84,9 +84,9 @@ def combine(sources):
     return policies
 
 
-def git(checkout, source, *args):
+def git(checkout, source, *args, git_bin="git"):
     try:
-        result = subprocess.run(["git", "-C", str(checkout), *args], capture_output=True)
+        result = subprocess.run([git_bin, "-C", str(checkout), *args], capture_output=True)
     except OSError:
         fail(source, "boxes", "git", "cannot read committed policy")
     if result.returncode:

@@ -1,9 +1,12 @@
 """Unit tests for pylon.box."""
 
+from concurrent.futures import ThreadPoolExecutor
+import fcntl
 import http.server
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import socket
 import socketserver
@@ -51,6 +54,36 @@ def _make_git_repo(path, *, remote=None, branch="main"):
     _run_git(path, "commit", "-m", "init")
     if remote:
         _run_git(path, "remote", "add", "origin", remote)
+
+
+def _assert_waits_for_policy_update(case, operation):
+    """Hold the writer lock until the box operation actually contends for it."""
+    repo = case.layout.sources_root / skills.POLICY
+    _make_git_repo(repo)
+    published = case.layout.box_meta("dev").exists()
+    waiting = threading.Event()
+    flock = fcntl.flock
+
+    def observe_lock(stream, mode):
+        if mode == fcntl.LOCK_SH and Path(stream.name) == case.layout.sources_root / ".update.lock":
+            try:
+                return flock(stream, mode | fcntl.LOCK_NB)
+            except BlockingIOError:
+                waiting.set()
+        return flock(stream, mode)
+
+    with ThreadPoolExecutor(max_workers=1) as pool, mock.patch.object(fcntl, "flock", observe_lock):
+        with skills.source_lock(case.layout.sources_root):
+            (repo / "preferences.md").write_text("updated")
+            future = pool.submit(operation)
+            case.assertTrue(waiting.wait(5))
+            case.assertFalse(future.done())
+            case.assertEqual(case.layout.box_meta("dev").exists(), published)
+            _run_git(repo, "add", ".")
+            _run_git(repo, "commit", "-m", "preferences")
+        future.result(timeout=10)
+    case.assertEqual((case.layout.policy_snapshot_dir / "current/preferences.md").read_text(), "updated")
+    case.assertTrue((case.layout.box_home("dev") / ".codex/AGENTS.md").is_symlink())
 
 
 def _make_fake_guest_profile(path):
@@ -667,6 +700,312 @@ class BoxManagerTest(unittest.TestCase):
         self.layout.host_profile.mkdir()
         with self.assertRaisesRegex(box.BoxError, "required tool 'git'"):
             snapshot.sync_agent_policy_snapshot(self.layout)
+
+    def test_start_waits_for_source_update_before_reading_policy(self):
+        box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
+        _assert_waits_for_policy_update(self, lambda: self._minimal_start("dev"))
+
+    def test_create_waits_for_source_update_before_reading_policy(self):
+        _assert_waits_for_policy_update(self, lambda: box.create_box(
+            self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home,
+        ))
+
+    def test_sync_policy_live_and_stopped_boxes(self):
+        bundled = self.guest_profile / "share/lark-cli/skills/lark-doc"
+        bundled.mkdir(parents=True)
+        (bundled / "SKILL.md").touch()
+        for name in ("live", "idle"):
+            box.create_box(self.layout, name, codex_auth_mode="login", host_home=self.owner_home)
+        self._minimal_start("live")
+        calls = self.podman_log.read_text()
+        self.assertIn(f"source={self.layout.policy_snapshot_dir},destination={config.POLICY_MOUNT},readonly=true",
+                      calls)
+        # Simulate switching the profile symlink while the running box stays pinned.
+        self.guest_profile.rename(self.tmp / "old-profile")
+        _make_fake_guest_profile(self.guest_profile)
+        repo = self.layout.sources_root / skills.POLICY
+        _make_git_repo(repo)
+        (repo / "preferences.md").write_text("first")
+        skill = repo / "skills/example"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text("example")
+        _run_git(repo, "add", ".")
+        _run_git(repo, "commit", "-m", "add policy")
+
+        with mock.patch.object(snapshot, "sync_agent_policy_snapshot",
+                               wraps=snapshot.sync_agent_policy_snapshot) as build:
+            self.assertEqual(box.sync_policy(self.layout), [
+                {"name": "idle", "status": "synced"}, {"name": "live", "status": "synced"},
+            ])
+            build.assert_called_once()
+        current = self.layout.policy_snapshot_dir / "current"
+        first = current.readlink()
+        self.assertEqual((current / "preferences.md").read_text(), "first")
+        live = self.layout.box_home("live")
+        idle = self.layout.box_home("idle")
+        for home in (live, idle):
+            self.assertTrue((home / ".codex/AGENTS.md").is_symlink())
+            self.assertEqual((home / ".agents/skills/lark-doc").readlink(), bundled)
+            for root in (".agents", ".claude", ".qoder"):
+                self.assertEqual((home / root / "skills/example").readlink(),
+                                 config.POLICY_MOUNT / "current/skills/example")
+        (repo / "preferences.md").write_text("second")
+        shutil.rmtree(skill)
+        _run_git(repo, "commit", "-am", "remove skill")
+        box.sync_policy(self.layout, ["live"])
+        self.assertNotEqual(current.readlink(), first)
+        self.assertEqual((current / "preferences.md").read_text(), "second")
+        self.assertFalse((live / ".agents/skills/example").is_symlink())
+        self.assertTrue((idle / ".agents/skills/example").is_symlink())
+        meta = config.load_meta(self.layout, "live")
+        self.assertEqual(meta["managed_policy_links"], sorted(snapshot.PREFERENCE_LINKS))
+        self.assertEqual(meta["managed_guest_skill_links"][".agents/skills/lark-doc"], str(bundled))
+        with mock.patch.object(box_lifecycle, "atomic_write_json") as write:
+            box.sync_policy(self.layout, ["live"])
+            write.assert_not_called()
+        self.assertEqual(self.podman_log.read_text(), calls)
+
+        # Reserve the bundled name even if its links are missing from HOME.
+        for root in (".agents", ".claude", ".qoder"):
+            (live / root / "skills/lark-doc").unlink()
+        duplicate = repo / "skills/lark-doc"
+        duplicate.mkdir()
+        (duplicate / "SKILL.md").touch()
+        _run_git(repo, "add", ".")
+        _run_git(repo, "commit", "-m", "duplicate skill")
+        self.assertIn("duplicate skill", box.sync_policy(self.layout, ["live"])[0]["error"])
+        self.assertEqual(config.load_meta(self.layout, "live"), meta)
+
+    def test_snapshot_reads_only_committed_files(self):
+        repo = self.layout.sources_root / skills.POLICY
+        _make_git_repo(repo)
+        (repo / ".gitignore").write_text("preferences.md\nskills/local/\n*.private\n")
+        skill = repo / "skills/demo"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text("approved")
+        script = skill / "run"
+        script.write_bytes(b"\x00\xff")
+        script.chmod(0o755)
+        (skill / "alias").symlink_to("run")
+        _run_git(repo, "add", ".")
+        _run_git(repo, "commit", "-m", "tracked files")
+        (repo / "preferences.md").touch()
+        (skill / "ignored.private").touch()
+        (repo / "skills/local").mkdir()
+        (repo / "skills/local/SKILL.md").touch()
+        self.assertEqual(snapshot.sync_agent_policy_snapshot(self.layout), (["demo"], False))
+        current = self.layout.policy_snapshot_dir / "current"
+        self.assertFalse((current / "preferences.md").exists())
+        self.assertFalse((current / "skills/local").exists())
+        self.assertFalse((current / "skills/demo/ignored.private").exists())
+        self.assertEqual((current / "skills/demo/alias").read_bytes(), script.read_bytes())
+        self.assertTrue(os.access(current / "skills/demo/run", os.X_OK))
+
+    def test_policy_does_not_adopt_matching_local_links(self):
+        home = self.tmp / "home"
+        for rel, target in ((".codex/AGENTS.md", "preferences.md"),
+                            (".agents/skills/demo", "skills/demo")):
+            local = home / rel
+            local.parent.mkdir(parents=True, exist_ok=True)
+            local.symlink_to(config.POLICY_MOUNT / "current" / target)
+            with self.assertRaisesRegex(box.BoxError, "unregistered policy"):
+                snapshot.sync_box_policy_links(home, [], ["demo"], True)
+            self.assertFalse((home / ".claude/CLAUDE.md").is_symlink())
+            snapshot.sync_box_policy_links(home, [], [], False)
+            self.assertTrue(local.is_symlink())
+            local.unlink()
+
+    def test_policy_link_replaced_during_removal_preserves_both_saves(self):
+        rename = os.rename
+        for save_again in (False, True):
+            home = self.tmp / str(save_again) / "home"
+            home.mkdir(parents=True)
+            managed, _ = snapshot.sync_box_policy_links(home, [], [], True)
+            local = home / managed[0]
+
+            def race(src, dst, **kwargs):
+                local.unlink()
+                local.write_text("replacement")
+                rename(src, dst, **kwargs)
+                if save_again:
+                    local.write_text("later save")
+
+            with mock.patch.object(os, "rename", side_effect=race), self.assertRaises(box.BoxError) as error:
+                snapshot.sync_box_policy_links(home, managed, [], False)
+            self.assertIn(managed[0], str(error.exception))
+            held = list(home.parent.glob(".policy-link-*"))
+            if save_again:
+                self.assertEqual(local.read_text(), "later save")
+                self.assertEqual(len(held), 1)
+                self.assertEqual(held[0].read_text(), "replacement")
+                self.assertIn(held[0].name, str(error.exception))
+            else:
+                self.assertEqual(local.read_text(), "replacement")
+                self.assertEqual(held, [])
+
+    def test_cleanup_error_identifies_relative_path(self):
+        home = self.tmp / "home"
+        managed, _ = snapshot.sync_box_policy_links(home, [], ["demo"], False)
+        with mock.patch.object(os, "readlink", side_effect=OSError(22, "Invalid argument")), \
+                self.assertRaisesRegex(box.BoxError, ".agents/skills/demo: .*Invalid argument"):
+            snapshot.sync_box_policy_links(home, managed, [], False)
+        self.assertTrue((home / managed[0]).is_symlink())
+
+    def test_policy_rollback_reports_all_uncleared_links(self):
+        home = self.tmp / "home"
+        save = mock.Mock(side_effect=OSError("disk full"))
+        with mock.patch.object(os, "rename", side_effect=PermissionError("denied")), \
+                self.assertRaisesRegex(box.BoxError, "disk full.*rollback incomplete") as error:
+            snapshot.sync_box_policy_links(home, [], ["demo"], False, save=save)
+        for root in (".agents", ".claude", ".qoder"):
+            rel = f"{root}/skills/demo"
+            self.assertEqual(str(error.exception).count(rel), 1)
+            self.assertTrue((home / rel).is_symlink())
+        self.assertNotIn(str(config.POLICY_MOUNT), str(error.exception))
+
+    def test_rollback_reports_link_when_parent_is_replaced(self):
+        home = self.tmp / "home"
+        parent = home / ".claude/skills"
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        local = outside / "demo"
+        local.symlink_to(config.POLICY_MOUNT / "current/skills/demo")
+
+        def save(*_):
+            parent.rename(home / ".claude/saved")
+            parent.symlink_to(outside)
+            raise OSError("disk full")
+
+        with self.assertRaisesRegex(box.BoxError, "disk full.*rollback incomplete") as error:
+            snapshot.sync_box_policy_links(home, [], ["demo"], False, save=save)
+        self.assertEqual(str(error.exception).count(".claude/skills/demo"), 1)
+        self.assertTrue(local.is_symlink())
+
+    def test_sync_policy_failed_save_rolls_back_new_links(self):
+        box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
+        repo = self.layout.sources_root / skills.POLICY
+        _make_git_repo(repo)
+        (repo / "preferences.md").touch()
+        _run_git(repo, "add", ".")
+        _run_git(repo, "commit", "-m", "preferences")
+        home = self.layout.box_home("dev")
+        with mock.patch.object(box_lifecycle, "atomic_write_json", side_effect=OSError("disk full")):
+            self.assertIn("disk full", box.sync_policy(self.layout)[0]["error"])
+        (repo / "preferences.md").unlink()
+        _run_git(repo, "commit", "-am", "remove preferences")
+        self.assertEqual(box.sync_policy(self.layout)[0]["status"], "synced")
+        for rel in snapshot.PREFERENCE_LINKS:
+            self.assertFalse((home / rel).is_symlink())
+
+    def test_sync_policy_preserves_snapshot_without_a_safe_source(self):
+        box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
+        repo = self.layout.sources_root / skills.POLICY
+        _make_git_repo(repo)
+        pref = repo / "preferences.md"
+        pref.write_text("approved")
+        _run_git(repo, "add", ".")
+        _run_git(repo, "commit", "-m", "preferences")
+        box.sync_policy(self.layout)
+        current = self.layout.policy_snapshot_dir / "current"
+        first = current.readlink()
+        pref.unlink()
+        pref.symlink_to(self.tmp / "outside")
+        _run_git(repo, "commit", "-am", "symlink")
+        with self.assertRaisesRegex(box.BoxError, "symlink"):
+            box.sync_policy(self.layout)
+        repo.rename(self.tmp / "removed")
+        with self.assertRaisesRegex(box.BoxError, "no accepted"):
+            box.sync_policy(self.layout)
+        self.assertEqual(current.readlink(), first)
+        self.assertTrue((self.layout.box_home("dev") / ".codex/AGENTS.md").is_symlink())
+
+    def test_sync_policy_cli_partial_failure_and_retry(self):
+        for name in ("busy", "conflict", "ok"):
+            box.create_box(self.layout, name, codex_auth_mode="login", host_home=self.owner_home)
+        repo = self.layout.sources_root / skills.POLICY
+        _make_git_repo(repo)
+        pref = repo / "preferences.md"
+        pref.write_text("approved")
+        _run_git(repo, "add", ".")
+        _run_git(repo, "commit", "-m", "preferences")
+        local = self.layout.box_home("conflict") / ".codex/AGENTS.md"
+        local.write_text("keep")
+
+        def sync(*names):
+            cli = Path(__file__).resolve().parents[4] / "bin/pylon"
+            return subprocess.run(
+                [sys.executable, cli, "box", "sync-policy", *names], capture_output=True, text=True,
+                env={**os.environ, "HOME": str(self.tmp / "host"),
+                     "XDG_STATE_HOME": str(self.layout.state_root.parent),
+                     "PYLON_RUNTIME_DIR": str(self.tmp / "run")},
+            )
+
+        (self.tmp / "host/.local").mkdir(parents=True)
+        (self.tmp / "host/.local/share").symlink_to(self.tmp / "share")
+        with config.box_lock(self.layout, "busy"):
+            result = sync()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("busy with another operation", result.stderr)
+        self.assertIn("conflict: policy link sync failed", result.stderr)
+        self.assertIn("ok: policy links synced", result.stdout)
+        self.assertEqual(local.read_text(), "keep")
+        self.assertFalse((self.layout.box_home("conflict") / ".claude/CLAUDE.md").is_symlink())
+        local.unlink()
+        local.symlink_to("private-target")
+        result = sync("conflict")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("symlink points elsewhere", result.stderr)
+        self.assertNotIn("private-target", result.stderr)
+        local.unlink()
+        result = sync("busy", "conflict")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(local.is_symlink())
+        self.assertNotIn("ok:", result.stdout)
+        self.assertEqual(sync("../bad").returncode, 1)
+        self.assertEqual(sync("missing").returncode, 1)
+        current = self.layout.policy_snapshot_dir / "current"
+        pref.write_text("dirty")
+        self.assertEqual(sync().returncode, 1)
+        self.assertEqual((current / "preferences.md").read_text(), "approved")
+
+    def test_skills_update_syncs_boxes_after_source_approval(self):
+        cli = runpy.run_path(str(Path(__file__).resolve().parents[4] / "bin/pylon"))
+        home = self.owner_home
+        repo = self.layout.sources_root / skills.POLICY
+        _make_git_repo(repo)
+        (repo / "preferences.md").write_text("approved")
+        _run_git(repo, "add", ".")
+        _run_git(repo, "commit", "-m", "preferences")
+        self.enterContext(mock.patch.dict(os.environ, {
+            "XDG_STATE_HOME": str(self.layout.state_root.parent),
+            "PYLON_RUNTIME_DIR": str(self.tmp / "run"),
+        }))
+        self.enterContext(mock.patch.multiple(
+            skills, CHECKOUTS=self.layout.sources_root, TOOL_DIRS=[home / ".agents/skills"],
+            GLOBAL_FILES=[home / ".codex/AGENTS.md"], HOOK_DIR=home / ".agents/skills",
+            CLAUDE_SETTINGS=home / ".claude/settings.json", BACKUPS=self.tmp / "backups",
+        ))
+        self.enterContext(mock.patch("sys.stdout"))
+        self.enterContext(mock.patch("sys.stderr"))
+        self.enterContext(mock.patch.object(skills, "update_sources"))
+        self.enterContext(mock.patch.object(sys, "argv", ["pylon", "skills", "update"]))
+        self.assertEqual(cli["main"](), 0)
+        self.assertFalse((self.tmp / "run").exists())
+        box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=home)
+        link = self.layout.box_home("dev") / ".codex/AGENTS.md"
+        link.unlink()
+        link.write_text("local")
+        self.assertEqual(cli["main"](), 1)
+        self.assertEqual(link.read_text(), "local")
+        link.unlink()
+        self.assertEqual(cli["main"](), 0)
+        self.assertTrue(link.is_symlink())
+        self.assertEqual((home / ".codex/AGENTS.md").read_text(), "approved")
+        link.unlink()
+        (home / ".agents/skills").rmdir()
+        (home / ".agents/skills").touch()
+        self.assertEqual(cli["main"](), 1)
+        self.assertTrue(link.is_symlink())
 
     def test_policy_snapshot_and_box_links(self):
         policy_repo = self.layout.sources_root / "agent-policy"

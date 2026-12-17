@@ -39,7 +39,7 @@
 `pylon box`（实现位于 `src/python/pylon/box/`，宿/盒双 profile 见
 `env/guix/manifests/box-host.scm` 与 `env/guix/manifests/box-guest.scm`）提供盒子管理命令：
 `create`、`start`、`autostart`、`enter`、`rebuild`、`stop`、`delete`、`trash`、`restore`、`list`、`status`、`add-repo`、`sync-auth`、
-`refresh-paseo`、`apply-network`、`publish`、`unpublish`、`ports`。
+`sync-policy`、`refresh-paseo`、`apply-network`、`publish`、`unpublish`、`ports`。
 启动时默认挂载每盒持久 HOME 与 Podman 存储、共享只读 `agent-policy` 快照、`/dev/fuse` 与
 `/dev/net/tun`（嵌套 Podman）及 `/dev/dri/renderD*`（GPU render nodes），并在盒内拉起监听
 `unix:///run/box/paseo.sock` 的 Paseo daemon。Paseo v0.21.3 使用这个 Unix socket 作主监听时，
@@ -52,6 +52,25 @@
 和 `~/.qoder/skills/`。
 切换 profile 后只更新或清理仍指向上次记录目标的链接。与全局 skill 同名或路径被本盒文件、
 其他链接占用时，先解决冲突再重试。盒内不会自动取得宿主的 lark-cli 登录状态。
+
+在宿主运行 [`bin/pylon skills update`](skills.md#用法) 即可把获准的全局偏好和 skills
+同步到所有盒子，包括已停止的盒子。运行中的盒子和 Paseo 都不会重启。新会话可以
+读取新版，已有会话加载到上下文里的指令不会自动替换。
+
+- `bin/pylon box sync-policy` 只从宿主已接受的干净 `main` 重新分发，不联网。
+  可以在命令后列出一个或多个盒名，只维护这些盒子 HOME 中的链接。快照始终共享，
+  其他盒子的已有链接也会看到新版内容，已删除的目标可能暂时留下断链。
+- 命令逐盒加锁，遇到盒子忙或本地文件冲突会报告盒名和原因，继续处理其他盒子，
+  最后返回非零。共享快照和成功的盒子保留更新。例如只有 `dev` 盒子忙，等它空闲后
+  运行 `bin/pylon box sync-policy dev` 就能补齐它的链接。也可以直接重跑
+  `bin/pylon skills update`。同步不切换 guest profile，也不更新认证或网络规则。
+- 未登记的本地链接即使指向同一目标，也会报告冲突。若报 `rollback incomplete`，
+  先逐项核对列出的盒内相对路径，移走确认要让给程序管理的入口，再重试。
+- 删除旧链接前，程序会把待删对象移到宿主上 `box.json` 旁边核对。若盒内同时保存了
+  本地文件，程序会尝试放回原处，不覆盖后续保存。放回或清理失败时，请核对报错中
+  的 `.policy-link-*` 和盒内原路径，保留所需内容再重试。核对时不要跟随盒内链接。
+- 启动时即使还没有已接受的来源，也会只读挂载快照目录。若旧版启动的盒子缺少
+  `/run/box-agent-policy` 挂载，链接要等它下次启动才能使用。
 
 启用网络（默认 `pasta`）的盒子在启动后由宿主通过
 `nsenter` 与 `nft` 在盒内 netns 写入 `table inet pylon_box_egress` 规则（失败则回滚停盒），
