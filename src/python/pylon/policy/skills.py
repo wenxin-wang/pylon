@@ -103,21 +103,34 @@ def check_candidate(checkout, remote, before, after, approve, other_checkouts, s
         raise Error(f"{checkout}: source approval failed: {error}") from None
     try:
         found = [(source_name, box_policy.from_git(
-            checkout, after, source=source_name, git_bin=git_bin))]
+            checkout, after, source=source_name, git_bin=git_bin,
+            timeout=timeout, env=env))]
         for other in other_checkouts:
             if other.exists():
                 require_clean_main(other, git_bin=git_bin, timeout=timeout, env=env)
                 head = git(other, "rev-parse", "HEAD",
                            git_bin=git_bin, timeout=timeout, env=env)
                 found.append((other.name, box_policy.from_git(
-                    other, head, source=other.name, git_bin=git_bin)))
+                    other, head, source=other.name, git_bin=git_bin,
+                    timeout=timeout, env=env)))
         box_policy.combine(found)
     except box_policy.Error as error:
         raise Error(f"box policy format check failed: {error}") from None
 
 
+def _git_path(checkout, name, *, git_bin, timeout, env):
+    return Path(git(checkout, "rev-parse", "--path-format=absolute", "--git-path", name,
+                    git_bin=git_bin, timeout=timeout, env=env))
+
+
 def require_clean_main(checkout, *, git_bin="git", timeout=None, env=None,
                        include_ignored=False):
+    for state in ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG",
+                  "rebase-merge", "rebase-apply", "sequencer"):
+        path = _git_path(checkout, state, git_bin=git_bin, timeout=timeout, env=env)
+        if os.path.lexists(path):
+            raise Error(f"{checkout} has an in-progress Git operation ({state}); "
+                        "finish or abort it first")
     if git(checkout, "branch", "--show-current", git_bin=git_bin,
            timeout=timeout, env=env) != "main":
         raise Error(f"{checkout} is not on main; fix it by hand")
@@ -130,19 +143,39 @@ def require_clean_main(checkout, *, git_bin="git", timeout=None, env=None,
 
 def require_full_checkout(checkout, *, git_bin="git", timeout=None, env=None):
     """Reject sparse or skip-worktree checkouts that hide missing files."""
-    try:
-        sparse = git(checkout, "config", "--bool", "--get", "core.sparseCheckout",
-                     git_bin=git_bin, timeout=timeout, env=env)
-    except Error:
-        sparse = "false"
+    sparse = git(checkout, "config", "--bool", "--default=false", "--get",
+                 "core.sparseCheckout", git_bin=git_bin, timeout=timeout, env=env)
     if sparse == "true":
         raise Error(f"{checkout} is a sparse checkout; sparse checkout is not supported")
+    if sparse != "false":
+        raise Error(f"{checkout}: invalid core.sparseCheckout value")
     data = git_bytes(checkout, "ls-files", "-v", "-z",
                      git_bin=git_bin, timeout=timeout, env=env)
     for entry in data.split(b"\0"):
         if entry and not entry.startswith(b"H "):
             raise Error(f"{checkout} has skip-worktree or assume-unchanged entries; "
                         "sparse checkout is not supported")
+
+
+def verify_checkout_identity(checkout, expected_head, remote, *,
+                             git_bin="git", timeout=None, env=None):
+    checkout = Path(checkout)
+    if not checkout.is_dir():
+        raise Error(f"{checkout}: missing checkout")
+    top = Path(git(checkout, "rev-parse", "--show-toplevel",
+                   git_bin=git_bin, timeout=timeout, env=env)).resolve()
+    if top != checkout.resolve():
+        raise Error(f"{checkout}: not the Git checkout root ({top})")
+    origins = git(checkout, "remote", "get-url", "--all", "origin",
+                  git_bin=git_bin, timeout=timeout, env=env).splitlines()
+    if origins != [remote]:
+        raise Error(f"{checkout}: origin differs from the configured source; fix it by hand")
+    if git(checkout, "branch", "--show-current",
+           git_bin=git_bin, timeout=timeout, env=env) != "main":
+        raise Error(f"{checkout} is not on main; fix it by hand")
+    head = git(checkout, "rev-parse", "HEAD", git_bin=git_bin, timeout=timeout, env=env)
+    if head != expected_head:
+        raise Error(f"{checkout}: HEAD changed before installation; retry")
 
 
 def _git_succeeds(checkout, *args, git_bin="git", timeout=None, env=None):
@@ -168,9 +201,10 @@ def _worktree_paths(checkout, *, ignored, git_bin, timeout, env):
     args = ["ls-files", "--others", "-z", "--exclude-standard"]
     if ignored:
         args.append("--ignored")
-    return _nul_paths(git_bytes(
+    paths = _nul_paths(git_bytes(
         checkout, *args, git_bin=git_bin, timeout=timeout, env=env,
     ))
+    return {path.rstrip("/") for path in paths if path.rstrip("/")}
 
 
 def _local_conflict(checkout, paths, *, git_bin, timeout, env):
@@ -214,6 +248,9 @@ def _fast_forward_complete(checkout, before, after, *, git_bin, timeout, env):
         if any(not os.path.lexists(checkout / rel) for rel in after_paths):
             return False
         for rel in before_paths - after_paths:
+            parts = Path(rel).parts[:-1]
+            if any("/".join(parts[:i]) in after_paths for i in range(1, len(parts) + 1)):
+                continue
             target = checkout / rel
             try:
                 info = target.lstat()
@@ -228,23 +265,53 @@ def _fast_forward_complete(checkout, before, after, *, git_bin, timeout, env):
         return False
 
 
+def _create_lock_file(path):
+    try:
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        raise Error(f"{path} exists; another Git operation is running; retry later") from None
+    os.close(fd)
+
+
+def _apply_patch(checkout, patch, temp_index, *, git_bin, timeout, env):
+    run_env = {**os.environ, **(env or {}), "GIT_INDEX_FILE": str(temp_index)}
+    try:
+        result = subprocess.run(
+            [git_bin, "-C", str(checkout), "apply", "--index", "--binary", "-"],
+            input=patch, capture_output=True, timeout=timeout, env=run_env,
+        )
+    except subprocess.TimeoutExpired:
+        raise Error("git apply: timed out") from None
+    except OSError as error:
+        raise Error(f"git apply: {error}") from None
+    if result.returncode != 0:
+        stderr = result.stderr.decode("utf-8", "replace").strip()
+        raise Error(f"git apply: {stderr}")
+
+
 def fast_forward(checkout, before, after, *, git_bin="git", timeout=None, env=None):
     """Apply an already checked fast-forward without risking local data.
 
-    The branch ref is updated with a compare-and-swap and the worktree/index
-    with an explicit read-tree, so another branch is never moved. Local files
-    that would be overwritten refuse the update before the ref changes. Failed
+    The patch is applied with ``git apply --index`` using a temporary index
+    while Git's HEAD/index locks block concurrent branch switches. Local files
+    that would be overwritten make the apply refuse before they change. Failed
     or incomplete fast-forwards are left for manual recovery instead of being
     rolled back over concurrent changes.
     """
     checkout = Path(checkout)
 
-    def run(*args):
-        return git(checkout, *args, git_bin=git_bin, timeout=timeout, env=env)
+    def run(*args, use_env=None):
+        return git(checkout, *args, git_bin=git_bin, timeout=timeout,
+                   env=env if use_env is None else use_env)
 
     if before == after:
-        if _fast_forward_complete(checkout, before, after, git_bin=git_bin,
-                                  timeout=timeout, env=env):
+        try:
+            complete = _fast_forward_complete(
+                checkout, before, after, git_bin=git_bin, timeout=timeout, env=env,
+            )
+        except Error as error:
+            raise Error(f"{error}; checkout verification failed; repair by hand") from None
+        if complete:
             return
         raise Error(f"{checkout}: checkout does not match {after}; repair by hand")
     if not _main_ref(checkout, git_bin=git_bin, timeout=timeout, env=env):
@@ -259,21 +326,73 @@ def fast_forward(checkout, before, after, *, git_bin="git", timeout=None, env=No
     if conflict is not None:
         raise Error(f"{checkout}: local path {conflict!r} would be overwritten; "
                     "kept the current checkout")
+    patch = git_bytes(checkout, "diff", "--binary", "--full-index", before, after,
+                      git_bin=git_bin, timeout=timeout, env=env)
+    index_path = _git_path(checkout, "index", git_bin=git_bin, timeout=timeout, env=env)
+    head_path = _git_path(checkout, "HEAD", git_bin=git_bin, timeout=timeout, env=env)
+    index_lock = index_path.with_name(index_path.name + ".lock")
+    head_lock = head_path.with_name(head_path.name + ".lock")
+    locks = []
+    temp_index = None
     try:
-        run("update-ref", "refs/heads/main", after, before)
-    except Error as error:
-        raise Error(f"{error}; kept the current checkout") from None
-    conflict = _local_conflict(checkout, after_paths, git_bin=git_bin,
-                               timeout=timeout, env=env)
-    if conflict is not None:
-        raise Error(f"{checkout}: local path {conflict!r} appeared during update; "
-                    f"main is at {after} but the worktree was not updated; repair by hand")
+        _create_lock_file(index_lock)
+        locks.append(index_lock)
+        try:
+            run("update-ref", "refs/heads/main", after, before)
+        except Error as error:
+            try:
+                current_ref = run("rev-parse", "refs/heads/main")
+            except Error:
+                current_ref = None
+            if current_ref != after:
+                raise Error(f"{error}; kept the current checkout") from None
+        try:
+            _create_lock_file(head_lock)
+            locks.append(head_lock)
+        except Error as error:
+            raise Error(f"{error}; main is at {after} but worktree was not updated; "
+                        "repair by hand") from None
+        if not _main_ref(checkout, git_bin=git_bin, timeout=timeout, env=env) \
+                or run("rev-parse", "HEAD") != after:
+            raise Error(f"{checkout}: main is at {after} but HEAD moved to another branch; "
+                        "worktree was not updated; repair by hand")
+        if patch:
+            try:
+                fd, name = tempfile.mkstemp(prefix=".pylon-index-", dir=index_path.parent)
+                os.close(fd)
+                temp_index = Path(name)
+                shutil.copy2(index_path, temp_index)
+                _apply_patch(checkout, patch, temp_index,
+                             git_bin=git_bin, timeout=timeout, env=env)
+                temp_env = {**(env or {}), "GIT_INDEX_FILE": str(temp_index)}
+                index_tree = run("write-tree", use_env=temp_env)
+                if index_tree != run("rev-parse", f"{after}^{{tree}}"):
+                    raise Error("index tree does not match the target commit")
+                os.replace(temp_index, index_path)
+                temp_index = None
+            except (Error, OSError) as error:
+                raise Error(f"{error}; main is at {after} but worktree/index was not "
+                            "updated completely; repair by hand") from None
+    finally:
+        if temp_index is not None:
+            for path in (temp_index, temp_index.with_name(temp_index.name + ".lock")):
+                try:
+                    path.unlink()
+                except FileNotFoundError:
+                    pass
+        for lock in reversed(locks):
+            try:
+                lock.unlink()
+            except FileNotFoundError:
+                pass
     try:
-        run("read-tree", "-m", "-u", before, after)
+        complete = _fast_forward_complete(
+            checkout, before, after, git_bin=git_bin, timeout=timeout, env=env,
+        )
     except Error as error:
-        raise Error(f"{error}; checkout is in an incomplete state; repair by hand") from None
-    if not _fast_forward_complete(checkout, before, after, git_bin=git_bin,
-                                  timeout=timeout, env=env):
+        raise Error(f"{error}; verification failed after main reached {after}; "
+                    "repair by hand") from None
+    if not complete:
         raise Error(f"{checkout}: fast-forward left an incomplete checkout at "
                     f"{after}; repair by hand")
 
@@ -322,7 +441,8 @@ def update_checkout(checkout, remote, *, approve=source_approval.check, other_ch
             raise Error(f"{checkout}: origin differs from the configured source; fix it by hand")
         before = git(checkout, "rev-parse", "HEAD", git_bin=git_bin,
                      timeout=timeout, env=env)
-        git(checkout, "fetch", "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main",
+        git(checkout, "fetch", "--refmap=", "--no-tags", "origin",
+            "+refs/heads/main:refs/remotes/origin/main",
             git_bin=git_bin, timeout=timeout, env=env)
         after = git(checkout, "rev-parse", "refs/remotes/origin/main",
                     git_bin=git_bin, timeout=timeout, env=env)

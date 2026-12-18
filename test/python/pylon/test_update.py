@@ -102,6 +102,32 @@ class PylonCheckoutTest(unittest.TestCase):
         self.assertEqual(self.head(self.checkout), second)
         self.assertEqual((self.checkout / "file.txt").read_text(), "second\n")
 
+    def test_fetch_does_not_apply_extra_remote_mappings(self):
+        run_git(self.checkout, "config", "--add", "remote.origin.fetch",
+                "+refs/heads/main:refs/heads/topic")
+        run_git(self.checkout, "branch", "topic")
+        self.advance()
+        update.update_pylon_checkout(self.checkout, str(self.remote))
+        topic = subprocess.run(
+            ["git", "-C", str(self.checkout), "rev-parse", "refs/heads/topic"],
+            check=True, capture_output=True, text=True,
+        ).stdout.strip()
+        self.assertEqual(topic, self.first)
+
+    def test_refuses_in_progress_merge(self):
+        run_git(self.checkout, "switch", "-q", "-c", "topic")
+        (self.checkout / "topic.txt").write_text("topic\n", encoding="utf-8")
+        run_git(self.checkout, "add", "topic.txt")
+        run_git(self.checkout, "commit", "-qm", "topic")
+        run_git(self.checkout, "switch", "-q", "main")
+        (self.checkout / "main.txt").write_text("main\n", encoding="utf-8")
+        run_git(self.checkout, "add", "main.txt")
+        run_git(self.checkout, "commit", "-qm", "main")
+        run_git(self.checkout, "merge", "--no-ff", "--no-commit", "topic")
+        with self.assertRaisesRegex(update.Error, "in-progress Git operation"):
+            update.update_pylon_checkout(self.checkout, str(self.remote))
+        self.assertTrue((self.checkout / ".git/MERGE_HEAD").exists())
+
     def test_ref_lock_failure_keeps_checkout_clean(self):
         second = self.advance()
         lock = self.checkout / ".git/refs/heads/main.lock"
@@ -181,6 +207,12 @@ class PylonCheckoutTest(unittest.TestCase):
         with self.assertRaisesRegex(update.Error, "checkout not found"):
             update.update_pylon_checkout(self.tmp / "missing", str(self.remote))
 
+    def test_verify_checkout_identity_rejects_wrong_head_or_origin(self):
+        with self.assertRaisesRegex(skills.Error, "HEAD changed"):
+            skills.verify_checkout_identity(self.checkout, "b" * 40, str(self.remote))
+        with self.assertRaisesRegex(skills.Error, "origin differs"):
+            skills.verify_checkout_identity(self.checkout, self.first, str(self.tmp / "other"))
+
     def test_git_timeout_is_a_retryable_error(self):
         slow = make_script(self.tmp / "slow-git", "exec sleep 5\n")
         start = time.monotonic()
@@ -245,15 +277,13 @@ class FastForwardSafetyTest(unittest.TestCase):
         self.assertIn(" leading.txt", skills._tree_paths(
             checkout, before, git_bin="git", timeout=None, env=None,
         ))
-        real_git = skills.git
+        real_apply = skills._apply_patch
 
-        def leftover_git(target, *args, **options):
-            result = real_git(target, *args, **options)
-            if Path(target) == checkout and args[:1] == ("read-tree",):
-                (checkout / " leading.txt").write_text("leftover\n", encoding="utf-8")
-            return result
+        def leftover_apply(*args, **options):
+            real_apply(*args, **options)
+            (checkout / " leading.txt").write_text("leftover\n", encoding="utf-8")
 
-        with mock.patch.object(skills, "git", side_effect=leftover_git):
+        with mock.patch.object(skills, "_apply_patch", side_effect=leftover_apply):
             with self.assertRaisesRegex(skills.Error, "incomplete"):
                 skills.fast_forward(checkout, before, after)
         self.assertEqual((checkout / " leading.txt").read_text(), "leftover\n")
@@ -322,7 +352,7 @@ class FastForwardSafetyTest(unittest.TestCase):
         self.assertEqual((checkout / "a/child").read_text(), "child\n")
         self.assertEqual(self.status(checkout), "")
 
-    def test_branch_switch_during_ref_update_does_not_move_other_branch(self):
+    def test_branch_switch_during_ref_update_does_not_touch_other_branch(self):
         checkout, before, after, _ = self.make_case()
         real_git = skills.git
 
@@ -333,7 +363,7 @@ class FastForwardSafetyTest(unittest.TestCase):
             return real_git(target, *args, **options)
 
         with mock.patch.object(skills, "git", side_effect=switch_git):
-            with self.assertRaisesRegex(skills.Error, "incomplete|repair by hand"):
+            with self.assertRaisesRegex(skills.Error, "repair by hand"):
                 skills.fast_forward(checkout, before, after)
         refs = subprocess.run(
             ["git", "-C", str(checkout), "show-ref", "--heads"],
@@ -342,6 +372,68 @@ class FastForwardSafetyTest(unittest.TestCase):
         ref_commits = dict(line.split(" ", 1)[::-1] for line in refs.splitlines())
         self.assertEqual(ref_commits["refs/heads/topic"], before)
         self.assertEqual(ref_commits["refs/heads/main"], after)
+        self.assertEqual(self.status(checkout), "")
+        self.assertEqual((checkout / "old.txt").read_text(), "original\n")
+
+    def test_locks_block_switch_during_apply(self):
+        checkout, before, after, _ = self.make_case()
+        real_apply = skills._apply_patch
+
+        def switch_attempt(*args, **options):
+            result = subprocess.run(
+                ["git", "-C", str(checkout), "switch", "-q", "-c", "topic"],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            real_apply(*args, **options)
+
+        with mock.patch.object(skills, "_apply_patch", side_effect=switch_attempt):
+            skills.fast_forward(checkout, before, after)
+        self.assertEqual(_head(checkout), after)
+        self.assertEqual(self.status(checkout), "")
+
+    def test_existing_index_lock_aborts_before_ref_update(self):
+        checkout, before, after, _ = self.make_case()
+        (checkout / ".git/index.lock").write_text("locked", encoding="utf-8")
+        with self.assertRaisesRegex(skills.Error, "another Git operation is running"):
+            skills.fast_forward(checkout, before, after)
+        main = subprocess.run(
+            ["git", "-C", str(checkout), "rev-parse", "refs/heads/main"],
+            check=True, capture_output=True, text=True,
+        ).stdout.strip()
+        self.assertEqual(main, before)
+        self.assertEqual((checkout / "old.txt").read_text(), "original\n")
+
+    def test_ignored_nested_repository_conflict_is_refused(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name)
+        remote = base / "remote"
+        remote.mkdir()
+        run_git(remote, "init", "-q", "-b", "main")
+        (remote / "f").write_text("first\n", encoding="utf-8")
+        run_git(remote, "add", "f")
+        run_git(remote, "commit", "-qm", "initial")
+        checkout = base / "checkout"
+        run_git(base, "clone", "-q", "-b", "main", str(remote), str(checkout))
+        nested = checkout / "newdir"
+        nested.mkdir()
+        run_git(nested, "init", "-q", "-b", "main")
+        (nested / "file").write_text("local\n", encoding="utf-8")
+        (checkout / ".git/info/exclude").write_text("newdir/\n", encoding="utf-8")
+        (remote / "newdir").mkdir()
+        (remote / "newdir/file").write_text("upstream\n", encoding="utf-8")
+        run_git(remote, "add", "newdir/file")
+        run_git(remote, "commit", "-qm", "add nested path")
+        with self.assertRaisesRegex(update.Error, "would be overwritten"):
+            update.update_pylon_checkout(checkout, str(remote))
+        self.assertEqual((nested / "file").read_text(), "local\n")
+        self.assertEqual(
+            subprocess.run(["git", "-C", str(checkout), "rev-parse", "refs/heads/main"],
+                           check=True, capture_output=True, text=True).stdout.strip(),
+            subprocess.run(["git", "-C", str(remote), "rev-parse", "HEAD~1"],
+                           check=True, capture_output=True, text=True).stdout.strip(),
+        )
 
     def test_local_file_conflicts_refuse_before_ref_update(self):
         for ignored in (False, True):
@@ -375,17 +467,74 @@ class FastForwardSafetyTest(unittest.TestCase):
                 self.assertEqual(main, before)
                 self.assertEqual((checkout / "new.txt").read_text(), "local\n")
 
+    def test_concurrent_ignored_file_is_not_overwritten_by_apply(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name)
+        remote = base / "remote"
+        remote.mkdir()
+        run_git(remote, "init", "-q", "-b", "main")
+        (remote / "f").write_text("first\n", encoding="utf-8")
+        run_git(remote, "add", "f")
+        run_git(remote, "commit", "-qm", "initial")
+        checkout = base / "checkout"
+        run_git(base, "clone", "-q", "-b", "main", str(remote), str(checkout))
+        (checkout / ".git/info/exclude").write_text("new.txt\n", encoding="utf-8")
+        (remote / "new.txt").write_text("upstream\n", encoding="utf-8")
+        run_git(remote, "add", "new.txt")
+        run_git(remote, "commit", "-qm", "add")
+        before = _head(checkout)
+        after = _head(remote)
+        run_git(checkout, "fetch", "-q", "origin")
+        real_apply = skills._apply_patch
+
+        def racing_apply(*args, **options):
+            (checkout / "new.txt").write_text("local\n", encoding="utf-8")
+            real_apply(*args, **options)
+
+        with mock.patch.object(skills, "_apply_patch", side_effect=racing_apply):
+            with self.assertRaisesRegex(skills.Error, "repair by hand"):
+                skills.fast_forward(checkout, before, after)
+        self.assertEqual((checkout / "new.txt").read_text(), "local\n")
+        self.assertEqual(_head(checkout), after)
+
+    def test_symlink_ancestor_replacement_is_complete(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name)
+        remote = base / "remote"
+        remote.mkdir()
+        run_git(remote, "init", "-q", "-b", "main")
+        (remote / "a").mkdir()
+        (remote / "a/x").write_text("x\n", encoding="utf-8")
+        run_git(remote, "add", "-A")
+        run_git(remote, "commit", "-qm", "nested")
+        before = _head(remote)
+        checkout = base / "checkout"
+        run_git(base, "clone", "-q", "-b", "main", str(remote), str(checkout))
+        (remote / "b").mkdir()
+        (remote / "a/x").rename(remote / "b/x")
+        (remote / "a").rmdir()
+        (remote / "a").symlink_to("b")
+        run_git(remote, "add", "-A")
+        run_git(remote, "commit", "-qm", "move and link")
+        after = _head(remote)
+        run_git(checkout, "fetch", "-q", "origin")
+        skills.fast_forward(checkout, before, after)
+        self.assertEqual(_head(checkout), after)
+        self.assertEqual((checkout / "b/x").read_text(), "x\n")
+        self.assertTrue((checkout / "a").is_symlink())
+        self.assertEqual(self.status(checkout), "")
+
     def test_failed_delete_reports_incomplete_update(self):
         checkout, before, after, _ = self.make_case()
-        real_git = skills.git
+        real_apply = skills._apply_patch
 
-        def leftover_git(target, *args, **options):
-            result = real_git(target, *args, **options)
-            if Path(target) == checkout and args[:1] == ("read-tree",):
-                (checkout / "old.txt").write_text("leftover\n", encoding="utf-8")
-            return result
+        def leftover_apply(*args, **options):
+            real_apply(*args, **options)
+            (checkout / "old.txt").write_text("leftover\n", encoding="utf-8")
 
-        with mock.patch.object(skills, "git", side_effect=leftover_git):
+        with mock.patch.object(skills, "_apply_patch", side_effect=leftover_apply):
             with self.assertRaisesRegex(skills.Error, "incomplete"):
                 skills.fast_forward(checkout, before, after)
         self.assertEqual(_head(checkout), after)
@@ -612,6 +761,19 @@ class SanitizedLogTest(unittest.TestCase):
         self.enterContext(mock.patch.object(skills, "update_sources"))
         self.enterContext(mock.patch.object(skills, "require_clean_main"))
         self.enterContext(mock.patch.object(skills, "require_full_checkout"))
+
+        def fake_git(checkout, *args, **kwargs):
+            if args == ("rev-parse", "--show-toplevel"):
+                return str(checkout)
+            if args[:1] == ("remote",):
+                return skills.SOURCES[skills.POLICY]
+            if args == ("branch", "--show-current"):
+                return "main"
+            if args == ("rev-parse", "HEAD"):
+                return "a" * 40
+            raise AssertionError(args)
+
+        self.enterContext(mock.patch.object(skills, "git", side_effect=fake_git))
         self.enterContext(mock.patch.object(skills, "link_skills", return_value=[]))
         self.enterContext(mock.patch.object(skills, "link_preferences", return_value=[]))
         self.enterContext(mock.patch.object(skills, "skill_hooks", return_value=({}, [])))

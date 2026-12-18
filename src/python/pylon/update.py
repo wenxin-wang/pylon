@@ -72,8 +72,8 @@ def update_pylon_checkout(checkout, remote=PYLON_REMOTE, *, git_bin="git"):
     if origins != [remote]:
         raise Error(f"{checkout}: origin differs from the configured source; fix it by hand")
     before = _git(checkout, "rev-parse", "HEAD", git_bin=git_bin)
-    _git(checkout, "fetch", "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main",
-          git_bin=git_bin)
+    _git(checkout, "fetch", "--refmap=", "--no-tags", "origin",
+          "+refs/heads/main:refs/remotes/origin/main", git_bin=git_bin)
     after = _git(checkout, "rev-parse", "refs/remotes/origin/main", git_bin=git_bin)
     try:
         _git(checkout, "merge-base", "--is-ancestor", before, after, git_bin=git_bin)
@@ -125,10 +125,21 @@ def update_agent_policy(*, sanitize=False):
                                   timeout=GIT_TIMEOUT, env=GIT_ENV, lock=False)
             sources_ok = True
             try:
+                expected_heads = {}
+                for name, checkout in zip(skills.SOURCES, checkouts):
+                    if checkout.exists():
+                        expected_heads[name] = skills.git(
+                            checkout, "rev-parse", "HEAD",
+                            timeout=GIT_TIMEOUT, env=GIT_ENV,
+                        )
                 with skills.host_install_lock():
-                    for checkout in checkouts:
-                        if not checkout.exists():
+                    for name, checkout in zip(skills.SOURCES, checkouts):
+                        if name not in expected_heads:
                             raise skills.Error(f"{checkout}: missing checkout")
+                        skills.verify_checkout_identity(
+                            checkout, expected_heads[name], skills.SOURCES[name],
+                            timeout=GIT_TIMEOUT, env=GIT_ENV,
+                        )
                         skills.require_clean_main(
                             checkout, timeout=GIT_TIMEOUT, env=GIT_ENV, include_ignored=True,
                         )

@@ -256,10 +256,12 @@ def combine(sources, *, box=None):
     return policies
 
 
-def git(checkout, source, *args, git_bin="git"):
+def git(checkout, source, *args, git_bin="git", timeout=None, env=None):
+    run_env = None if env is None else {**os.environ, **env}
     try:
-        result = subprocess.run([str(git_bin), "-C", str(checkout), *args], capture_output=True)
-    except OSError:
+        result = subprocess.run([str(git_bin), "-C", str(checkout), *args],
+                                capture_output=True, timeout=timeout, env=run_env)
+    except (OSError, subprocess.TimeoutExpired):
         fail(source, "boxes", "git", "cannot read committed policy")
     if result.returncode:
         fail(source, "boxes", "git", "cannot read committed policy")
@@ -281,12 +283,15 @@ def entries(data, source):
     return found
 
 
-def from_git(checkout, commit, *, source=None, only=None, git_bin="git"):
+def from_git(checkout, commit, *, source=None, only=None, git_bin="git",
+             timeout=None, env=None):
     """Read immutable declarations; combine applies any _default policy."""
     source = str(checkout) if source is None else source
     if not isinstance(commit, str) or not OID.fullmatch(commit):
         fail(source, "boxes", "commit", "expected a full commit ID")
-    root = entries(git(checkout, source, "ls-tree", "-z", commit, "--", "boxes", git_bin=git_bin), source)
+    options = {"git_bin": git_bin, "timeout": timeout, "env": env}
+    root = entries(git(checkout, source, "ls-tree", "-z", commit, "--", "boxes",
+                       **options), source)
     if not root:
         return {}
     if len(root) != 1 or root[0][0:2] != ("040000", "tree"):
@@ -294,13 +299,13 @@ def from_git(checkout, commit, *, source=None, only=None, git_bin="git"):
     policies = {}
     default_filename = f"{DEFAULT_POLICY_NAME}.toml"
     for mode, kind, oid, filename in entries(
-            git(checkout, source, "ls-tree", "-z", root[0][2], git_bin=git_bin), source):
+            git(checkout, source, "ls-tree", "-z", root[0][2], **options), source):
         if only is not None and filename not in (f"{only}.toml", default_filename):
             continue
         name = box_name(filename, source)
         if kind != "blob" or mode not in ("100644", "100755"):
             fail(source, f"boxes/{filename}", "type", "expected a regular file")
-        policies[name] = parse(git(checkout, source, "cat-file", "blob", oid, git_bin=git_bin),
+        policies[name] = parse(git(checkout, source, "cat-file", "blob", oid, **options),
                                source=source, path=f"boxes/{filename}")
     return policies
 
