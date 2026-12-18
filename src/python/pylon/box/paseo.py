@@ -369,7 +369,7 @@ def _reflection_matches(schedule, cfg):
                        "delete the schedule for recreation to change thinking")
     if cfg.model is None and agent.get("model") is not None:
         raise BoxError("Paseo reflection schedule has a model; set [reflection].model explicitly "
-                       "or delete the schedule for recreation with the provider default")
+                       "or delete the schedule for recreation with automatic model selection by Paseo")
     return (
         schedule["prompt"] == REFLECTION_PROMPT
         and cadence.get("type") == "cron"
