@@ -57,19 +57,19 @@
      - **恢复与安全状态：** 按回收站 ID 恢复并立即启动（`--start`）、按盒名恢复并保持停机均通过。恢复后 Git 仓库、关联 worktree、stash、嵌套卷内容与文件属主、`server-id` 及一条人为构造的空闲会话记录均原样保留；宿主 Paseo 登记数按“1 → 0 → 1”正常变化。启动时会切到最新的 `agent-policy` 策略链接，之前撤销的网络放行规则和旧的 `publish` 端口转发都不会自动复活。
    - **尚未实测 / 延后项：** 桌面和手机 app 手动清理旧连接及恢复后是否出现重复 host 仍待实机核对；运行中 agent 检查仅靠模拟数据覆盖，尚未实测真实凭据撤权；30 天到期自动清理仍按计划延后。
    - **实测顺带发现的既有问题（已修复）：** 宿主以 `umask 077` 启动新盒时，rootfs 里生成的目录和 `/etc/passwd`、`/etc/group`、`/etc/subuid`、`/etc/subgid` 等文件受 umask 影响变成 `0700`/`0600`，其中 root 所有的文件对盒内普通用户不可读，导致嵌套 Podman 读不到映射、退回单 UID。已改为在 `build_rootfs` 中显式设置目录 `0755` 和普通文件 `0644`（先于 `chown`），并在 `umask 077` 下补齐回归测试。
-2. 验证 session 笔记能否跨重建保留。在测试盒已挂载的 `~/.local/state/agents/` 中写入一条笔记，重建测试盒后核对内容是否一致。
+2. 按 12/18 决定把 session 笔记改为每盒独立持久目录（不再跨盒共享宿主同一份 `~/.local/state/agents/`），并验证笔记跨重建保留、普通盒子无法读写其他盒子的笔记；每个盒子独立做 reflection。
 3. 升级盒内 Claude Code（当前固定为 `2.1.287`，Paseo v0.21.3 注入 MCP 需要 `>= 2.1.326`），在主监听为 Unix socket 的测试盒中实测以下行为。
    - 分别用升级后的 Claude Code、Codex（`auto` 沙箱）、OpenCode 2.5.1 原生 bridge 和 Google Antigravity CLI 1.5.30 ACP 核对工具实际送达，发起委派并确认主 agent 收到 `notifyOnFinish` 回调。Codex 同时验证原生 MCP 的回环连通性和 `paseo` CLI 兜底（显式传 `--host unix:///run/box/paseo.sock`）。
    - 创建定时任务和 heartbeat，分别重启和重建测试盒，核对任务、启用状态和后续触发情况，显式删除后确认不再运行。
 4. 按 [README 待定项](README.md#待定) 与人的优先级确认后续阶段范围，包括 SSH＋sudo 审批与宿主部署接口。Paseo 已默认提供 `schedules` 工具，v2 定时启动盒内 session 的[反思任务](../261122-reflection/README.md)仍待正式接入。
-5. 讨论并确定[特权盒子设计](privileged-box-design.md)的近期范围、SSH 接入前提与后续 `sudo` 审批设计（12/18 已定核心路线，见该文档“决定”）。
-   - **特权盒子 SSH 接入前提（待确认）：** 补上逐盒网络放行策略，只对特权盒子放行宿主 `sshd` 端口，不能用当前宿主级 `[network].allow_egress` 代替；为特权盒子隔离 session 笔记并核查 `boxes/_default.toml` 及其他可写共享路径；使用专用盒子名和全新状态，禁止同名旧普通盒子升级，恢复时核对原始用途；默认禁用定时任务／heartbeat 或启用前逐项确认，并明确停盒后的残留 SSH 会话、宿主任务、有效授权与同账号持久化的核查和接受度。
+5. 实现并验证[特权盒子设计](privileged-box-design.md)（12/18 已定核心路线与初步选择，见该文档“决定”）。
+   - **SSH 接入前提与实现（待完成）：** 补上逐盒网络放行策略，只对特权盒子放行宿主 `sshd` 端口，不能用当前宿主级 `[network].allow_egress` 代替；实现每盒独立 session 笔记目录并核查 `boxes/_default.toml` 及其他可写共享路径；使用专用盒子名和全新状态，禁止同名旧普通盒子升级，恢复时核对原始用途；优先尝试禁用 auto accept、定时任务／heartbeat（按 Paseo 配置能力尽量做，不作为硬前提）；停盒后核对残留 SSH 会话、宿主任务与有效授权。
    - **后续宿主普通用户 `sudo` 改走审批的设计（待确认）：** 审批信任根（含审批页及其发布链、PAM 与验签配置、passkey 公钥和 root 管理的 SSH 密钥／证书）由 root 保护；不得使用 `NOPASSWD`、禁用 sudo 时间戳缓存；来源由目标机 root 侧可信判定，`ExposeAuthInfo`／`SSH_USER_AUTH` 只作辅助不得作为授权依据，未知来源默认拒绝；审批部署后 fail-closed。
-   - **其他待定设计项：** SSH 凭据常态策略（专用凭据配合按需启停 vs 登录本身也走短期审批授权）、默认模型与收紧会话权限（如禁止 auto accept）、宿主服务清单与默认 `sudo` 期限、普通盒子经盒外确认向其他盒子或特权盒子转交的入口。
-   - **验收：** 按[特权盒子设计](privileged-box-design.md#待讨论)的候选验收逐项实测后确认近期范围。
+   - **服务清单与默认期限的先期试点：** 先按设计文档建议选测试机上一个无关键影响的宿主用户 Shepherd 服务，用窄 `sudoers` 规则与较短有效期试跑完整审批、到期与撤销流程，记录审批次数和操作摩擦，再定服务清单、`sudoers` 范围与默认期限。
+   - **验收：** 按[特权盒子设计](privileged-box-design.md#待讨论)的候选验收逐项实测后确认。
 6. 讨论、核查 `system-dev` 的宿主日志访问和[共享路径与绑定挂载扩展设计](shared-mounts-design.md)。
-   - **日志范围与挂载：** 确认 `/var/log`、`~/.local/state/shepherd` 与 Paseo 自身日志的具体清单和权限；验证整目录挂载在默认 `.git` 递归检查遇到无权遍历子目录时是否在启动前失败，优先评估专用日志目录或明确文件清单，不随意放宽 `allow_git`。
-   - **挂载能力与 NFS：** 确定单文件、路径映射、符号链接和 NFS automount 的语义与实现；实测 NFS 空闲卸载／重挂载、`allow_git` 扫描边界、只读／读写及删盒清理。
+   - **日志集中化与清单：** 盘点全部 user/system Shepherd、宿主 Paseo、`box-manager` 辅助服务等日志当前落点及逐应用/服务的日志落点配置；把日志集中到与配置、凭据、会话数据分开的专用日志目录后再只读挂入 `system-dev`，并核对日志轮转、权限与保留策略。
+   - **挂载能力与 NFS：** 验证整目录挂载在默认 `.git` 递归检查遇到无权遍历子目录时的处理（不随意放宽 `allow_git`）；确定单文件、路径映射、符号链接和 NFS automount 的语义与实现，并实测 NFS 空闲卸载／重挂载、只读／读写及删盒清理。
    - **验收：** 按[共享路径与绑定挂载扩展设计](shared-mounts-design.md#待讨论)中的候选验收确认。
 
 ## 明确延后（初版日常可用后再加）

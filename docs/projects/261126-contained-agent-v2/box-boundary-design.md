@@ -18,7 +18,7 @@ v1 来源固定为 uraj `1e434fd433fb872225f2d20cca9df174ff278d77`，核对通�
 | 主机参考目录 | 公共只读清单含 `~/src`、`~/.llm-wiki`、`~/.gitconfig.local`，存在才挂；[公共 specs][v1-common] | **已定：** HOME 只放声明过的东西，主机目录走共享路径授权。目录只读仍可泄露内容；不由“路径相同”自动继承 v1 公共清单 |
 | 全局偏好和 skills | 只读挂 `~/.agents`、`~/.local/share/agent-policies`；Codex、Pi 又对 skills 加临时 overlay；[公共 specs][v1-common]、[Codex/Pi specs][v1-codex] | **已定：** 所有盒子共用相同的已批准偏好、全局 skills 及其配套文件，由宿主更新；宿主保留生效来源副本，见[agent 策略的提供方式](#agent-策略的提供方式) |
 | 旧全局记忆 | `~/.llm-memory` 实际用 `share`，是可写挂载；注释却写只读，不能只按注释判断；[公共 specs][v1-common] | **已定：** 不默认搬入这条旧挂载。[reflection](../261122-reflection/reflection-design.md)已采用偏好、文档和 wiki 保存结论；确有共享数据需求再列授权 |
-| session 笔记 | 公共 specs 未列 `~/.local/state/agents/`；项目附加挂载另算；[公共 specs][v1-common] | **已定：** 此宿主目录可读写挂入，见[项目要求](README.md#目标)。它是共享数据，重建保留；删除盒子不能删除宿主原件，也不能把它宣称为每盒私有状态 |
+| session 笔记 | 公共 specs 未列 `~/.local/state/agents/`；项目附加挂载另算；[公共 specs][v1-common] | **已定（12/18 更新）：** 每个盒子使用独立的持久 session 笔记目录，不再共享宿主同一份目录；笔记跨重建保留，普通盒子不能读写其他盒子的笔记。早期共享 `~/.local/state/agents/` 的决定已被替代 |
 | Paseo 状态与附件 | 公共清单只读挂主机 `~/.cache/paseo-tmp`、`~/.paseo/uploads`，其他 Paseo 状态不提供；[公共 specs][v1-common] | **已定：** 每盒独立 daemon、`$PASEO_HOME` 和附件目录，保留会话、worktree、`server-id`，只给本盒 socket；connected hosts 的图片和文件路径在原型实测 |
 | Guix 缓存与 roots | `(guix-daemon)` 开 `--nesting`，用项目缓存覆盖主机缓存，并可写挂宿主用户的 `profiles`、`inferiors`；[`guix-daemon-options`][v1-guix] | **已定：** 盒内可用主机 daemon。**待原型确定：** 每盒缓存和 profile/GC root 的落点；同盒缓存复用见[现有待定](README.md#待定)。只挂 socket 不代表客户端能枚举主机 roots，查询可参考[真实构建记录](store-artifact-measure-20261202.md) |
 | 浏览器登录和任务数据 | 非 Podman remote 路径只读挂已发布快照，任务副本在临时 HOME；remote 路径不挂快照与 GPU；[浏览器说明][v1-browser]、[`browser-options`][v1-browser-code] | **已定：** render nodes 默认提供，任务需要登录时沿用已发布快照与任务副本；第一阶段是否需要登录、授权盒子和清理细节仍随真实任务确定，见[浏览器登录](#浏览器登录) |
@@ -141,7 +141,8 @@ coding agent 与它运行的任意脚本已经相互隔离。额度 key 的方�
 - 新建、重建、回收站恢复后，HOME 的路径、用户和权限正确，Codex 信任和完整数据库
   目录仍在；同盒第二个 session 可正常使用，宿主原配置没有被改写。
 - 盒内全局偏好和 skills 的链接能解析、更新能到达；其余宿主 HOME、其他盒子专属数据、
-  不在授权中的源检出与附件不可见。显式共享的 session 笔记另验跨重建保留。
+  不在授权中的源检出与附件不可见。每个盒子使用独立的持久 session 笔记目录，另验跨重建
+  保留，并核对普通盒子看不到或改不了其他盒子的笔记。
 - GitHub helper/gh 真正续签，SSH 只提供获准身份与目标，换机器或端口后的信任更新有
   明确流程；不把启动成功当成撤销与隔离已经通过。
 - Guix 包安装、profile/GC root、嵌套 Podman 和 GPU 按已有设计实测；缓存用两个不同
