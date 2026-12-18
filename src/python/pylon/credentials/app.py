@@ -2,6 +2,7 @@
 
 import base64
 from datetime import datetime, timezone
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -59,12 +60,15 @@ class AppSigner:
 
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, request, response, code, message, headers, new_url):
-        return None  # Do not forward JWTs to a redirected destination.
+        return None  # Do not forward credentials to a redirected destination.
 
 
 class GitHubAPI:
     def __init__(self):
         self.opener = build_opener(NoRedirect())
+
+    def revoke(self, token: str) -> None:
+        self("DELETE", "/installation/token", token)
 
     def __call__(self, method, path, jwt, body=None):
         request = Request("https://api.github.com" + path, method=method,
@@ -77,6 +81,10 @@ class GitHubAPI:
         try:
             with self.opener.open(request, timeout=10) as response:
                 data = response.read(MAX_RESPONSE + 1)
+                if method == "DELETE":
+                    if response.status != 204 or data:
+                        raise ValueError
+                    return None
                 if response.status != (201 if method == "POST" else 200) or len(data) > MAX_RESPONSE:
                     raise ValueError
             result = json.loads(data)
@@ -86,7 +94,7 @@ class GitHubAPI:
         except HTTPError as error:
             error.close()
             raise CredentialError(f"github_api_{error.code}") from None
-        except (OSError, ValueError):
+        except (OSError, ValueError, HTTPException):
             raise CredentialError("github_api_unavailable_or_invalid") from None
 
 

@@ -26,6 +26,7 @@
        util-linux
        openssl
        git
+       github-cli
        python
        coreutils
        nss-certs))

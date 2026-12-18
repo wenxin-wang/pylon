@@ -109,7 +109,7 @@
 重复发布幂等复用原端口，单盒默认限制最多 32 个已发布端口与 256 条并发转发连接，取消发布、容器退出或停盒时立即释放本盒监听。
 修改 `[network].lan_address` 或 `[network].publish_port_range` 需重启盒子生效（`pylon box apply-network` 仅热更新 `allow_egress`）。
 宿主还可在 `~/.config/pylon/host.toml` 中配置
-`[github_app]`（自动启停每盒凭据服务）与 `[paseo]`（通过 `paseo host add` 幂等登记 connected
+`[github_app]`（自动启停每盒凭据服务，也供宿主更新策略）与 `[paseo]`（通过 `paseo host add` 幂等登记 connected
 hosts）。配置 `[paseo]` 时，`host`（宿主 daemon 地址）与 `home`（宿主 Paseo 数据目录）
 必须二选一，分别对应 CLI 的 `--host` 和 `--home`。
 
@@ -325,8 +325,10 @@ Codex 认证记为 `absent` 后继续同步模型配置。如果复制认证后�
 定时更新入口由 `pylon-auto-update` 服务执行 `pylon auto-update run`，每 5 分钟快进宿主
 受管 pylon 检出并同步 agent-policy，不读写 `~/src/pylon`，不重建或切换 profile，也不重启服务，见
 [skills 的定时更新](skills.md#定时更新)。服务定义和开机创建目录由宿主配置负责；
-`pylon-auto-update` 的服务定义与实机验收待部署侧接入，运行它需要目标用户可用的
-`HOME`、PATH、非交互认证的 `gh`、Git 凭据（`gh auth setup-git`）和 CA 证书。
+`pylon-auto-update` 需要目标用户的 `HOME`、`[github_app]` 配置和可读的私钥。
+`box-host` profile 提供 Git、`gh`、OpenSSL 和 CA 证书。宿主直接申请
+[只读 App token](skills.md#更新策略用的-github-身份)，无须先启动盒子或登录桌面。
+这个用途不增加盒内可领取的仓库或权限。
 安装 profile 不会启动服务。Guix Home 的用户
 Shepherd 只管跟桌面会话一起起停的服务。首次从 Secret Service 导出 Google Antigravity CLI
 认证仍须在已解锁的桌面会话里建盒或同步。以后开机沿用盒内家目录中权限为 `0600` 的文件。

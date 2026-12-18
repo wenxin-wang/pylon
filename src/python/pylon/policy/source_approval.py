@@ -68,7 +68,7 @@ def verify(activities, before, after, owner):
     raise Error("main activity does not cover the installed-to-fetched range")
 
 
-def check(remote, before, after):
+def check(remote, before, after, *, env=None):
     """Read all cursor pages without actor, time or activity-type filters."""
     match = REMOTE.fullmatch(remote)
     if not match:
@@ -84,11 +84,13 @@ def check(remote, before, after):
             ["gh", "api", "--hostname", "github.com", "--method", "GET",
              "--paginate", "--slurp", "--header", "Accept: application/vnd.github+json",
              "--header", "X-GitHub-Api-Version: 2022-11-28", endpoint],
-            capture_output=True, text=True, timeout=60)
+            capture_output=True, text=True, timeout=60, env=env)
     except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError):
         raise Error("cannot read GitHub activity; check gh authentication and connectivity") from None
     if result.returncode:
-        raise Error("cannot read GitHub activity; check gh permissions, rate limit and connectivity")
+        hint = ("check GitHub App permissions" if env is not None else
+                "check gh login and access to the desktop keyring/session bus")
+        raise Error(f"cannot read GitHub activity; {hint}, rate limit and connectivity")
     try:
         pages = json.loads(result.stdout)
         if not isinstance(pages, list) or not all(isinstance(p, list) for p in pages):

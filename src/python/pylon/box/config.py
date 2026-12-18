@@ -177,6 +177,11 @@ def _runtime_base(uid):
     return ensure_private_dir(Path(f"/tmp/pylon-runtime-{uid}"), uid, strict_existing_mode=True)
 
 
+def host_config_path(home):
+    base = os.environ.get("XDG_CONFIG_HOME")
+    return (Path(base) if base else home / ".config") / "pylon/host.toml"
+
+
 @dataclass(frozen=True)
 class Layout:
     state_root: Path
@@ -200,12 +205,10 @@ class Layout:
         pw = pwd.getpwuid(uid)
         owner_home = Path(pw.pw_dir)
         state_base = cls.state_base(owner_home)
-        xdg_config = os.environ.get("XDG_CONFIG_HOME")
-        config_base = Path(xdg_config) if xdg_config else owner_home / ".config"
         return cls(
             state_root=state_base / "pylon",
             runtime_root=_runtime_base(uid) / "boxes",
-            host_config=config_base / "pylon/host.toml",
+            host_config=host_config_path(owner_home),
             sources_root=skills.CHECKOUTS,
             session_notes_dir=state_base / "agents",
             owner_home=owner_home,
