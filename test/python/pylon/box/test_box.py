@@ -1016,7 +1016,10 @@ class BoxManagerTest(unittest.TestCase):
         ))
         self.enterContext(mock.patch("sys.stdout"))
         self.enterContext(mock.patch("sys.stderr"))
-        self.enterContext(mock.patch.object(skills, "update_sources"))
+        self.enterContext(mock.patch.object(
+            skills, "update_sources",
+            return_value={"agent-policy": skills.git(repo, "rev-parse", "HEAD")},
+        ))
         self.enterContext(mock.patch.object(sys, "argv", ["pylon", "skills", "update"]))
         self.assertEqual(cli["main"](), 0)
         self.assertFalse((self.tmp / "run").exists())

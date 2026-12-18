@@ -1567,7 +1567,8 @@ def _sync_box_links(layout, name, metadata, snapshot, *, guest_profile=None):
     )
 
 
-def sync_policy(layout, names=(), *, host_profile=None):
+def sync_policy(layout, names=(), *, host_profile=None, expected_revisions=None,
+                git_timeout=None, git_env=None):
     """Publish one shared snapshot and reconcile selected HOME links without Podman."""
     targets = list(dict.fromkeys(names)) if names else _box_names(layout)
     if not targets:
@@ -1579,7 +1580,10 @@ def sync_policy(layout, names=(), *, host_profile=None):
 
     results = []
     with skills.source_lock(layout.sources_root, shared=True):
-        snapshot = box_snapshot.sync_agent_policy_snapshot(layout, host_profile=host_profile)
+        snapshot = box_snapshot.sync_agent_policy_snapshot(
+            layout, host_profile=host_profile, expected_revisions=expected_revisions,
+            git_timeout=git_timeout, git_env=git_env,
+        )
         if snapshot is None:
             raise BoxError("no accepted agent-policy source; run 'pylon skills update' first")
         for name in targets:

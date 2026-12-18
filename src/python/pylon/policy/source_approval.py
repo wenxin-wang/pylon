@@ -85,7 +85,7 @@ def check(remote, before, after):
              "--paginate", "--slurp", "--header", "Accept: application/vnd.github+json",
              "--header", "X-GitHub-Api-Version: 2022-11-28", endpoint],
             capture_output=True, text=True, timeout=60)
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError):
         raise Error("cannot read GitHub activity; check gh authentication and connectivity") from None
     if result.returncode:
         raise Error("cannot read GitHub activity; check gh permissions, rate limit and connectivity")

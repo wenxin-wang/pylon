@@ -14,10 +14,11 @@ from pylon.box.config import BoxError, POLICY_MOUNT, resolve_tool
 from pylon.policy import box_policy, skills
 
 
-def _stage_policy(checkout, revision, git, staging):
+def _stage_policy(checkout, revision, git, staging, *, git_timeout=None, git_env=None):
     """Only committed blobs may enter the shared mount, even on a clean checkout."""
     def read(*args):
-        return box_policy.git(checkout, checkout.name, *args, git_bin=git)
+        return box_policy.git(checkout, checkout.name, *args, git_bin=git,
+                              timeout=git_timeout, env=git_env)
 
     paths = ["skills"]
     if checkout.name == skills.POLICY:
@@ -64,7 +65,8 @@ def _stage_policy(checkout, revision, git, staging):
             dst.chmod(0o755 if mode == "100755" and path != "preferences.md" else 0o644)
 
 
-def accepted_revisions(layout, *, host_profile=None, sources=None):
+def accepted_revisions(layout, *, host_profile=None, sources=None,
+                       git_timeout=None, git_env=None):
     """Verify each installed source before using its files or granting access."""
     sources = skills.SOURCES if sources is None else sources
     if host_profile is None and layout.host_profile.exists():
@@ -78,30 +80,36 @@ def accepted_revisions(layout, *, host_profile=None, sources=None):
         if git is None:
             git = resolve_tool("git", host_profile, allow_path=host_profile is None)
         try:
-            skills.require_clean_main(checkout, git_bin=git)
-            if skills.git(checkout, "remote", "get-url", "--all", "origin", git_bin=git) != remote:
+            skills.require_clean_main(checkout, git_bin=git,
+                                      timeout=git_timeout, env=git_env)
+            if skills.git(checkout, "remote", "get-url", "--all", "origin", git_bin=git,
+                          timeout=git_timeout, env=git_env) != remote:
                 raise BoxError(f"agent-policy source {name!r} origin does not match configured remote")
-            revisions[name] = skills.git(checkout, "rev-parse", "HEAD", git_bin=git)
+            revisions[name] = skills.git(checkout, "rev-parse", "HEAD", git_bin=git,
+                                         timeout=git_timeout, env=git_env)
         except skills.Error as error:
             raise BoxError(f"invalid agent-policy source {name!r}: {error}") from None
     return git, revisions
 
 
-def sync_agent_policy_snapshot(layout, *, sources=None, host_profile=None, expected_revisions=None):
+def sync_agent_policy_snapshot(layout, *, sources=None, host_profile=None,
+                               expected_revisions=None, git_timeout=None, git_env=None):
     """Build or reuse the shared read-only agent-policy snapshot from accepted checkouts.
 
     Returns (skill_names, has_preferences) or None if no accepted sources exist yet.
     """
     with skills.source_lock(layout.sources_root, shared=True):
-        git, revisions = accepted_revisions(layout, host_profile=host_profile, sources=sources)
+        git, revisions = accepted_revisions(layout, host_profile=host_profile, sources=sources,
+                                            git_timeout=git_timeout, git_env=git_env)
         if expected_revisions is not None and revisions != expected_revisions:
             raise BoxError("agent-policy changed before snapshot; retry")
         if not revisions:
             return None
-        return _publish_snapshot(layout, revisions, git)
+        return _publish_snapshot(layout, revisions, git, git_timeout=git_timeout,
+                                 git_env=git_env)
 
 
-def _publish_snapshot(layout, revisions, git):
+def _publish_snapshot(layout, revisions, git, *, git_timeout=None, git_env=None):
     layout.state_root.mkdir(mode=0o700, parents=True, exist_ok=True)
     layout.policy_snapshot_lock.touch(mode=0o600, exist_ok=True)
     with layout.policy_snapshot_lock.open("r+") as lock_file:
@@ -119,7 +127,8 @@ def _publish_snapshot(layout, revisions, git):
                 for name in revisions:
                     checkout = layout.sources_root / name
                     try:
-                        _stage_policy(checkout, revisions[name], git, staging)
+                        _stage_policy(checkout, revisions[name], git, staging,
+                                      git_timeout=git_timeout, git_env=git_env)
                     except box_policy.Error as error:
                         raise BoxError(f"cannot read committed agent policy for {checkout.name}") from error
                 names = sorted(path.name for path in (staging / "skills").iterdir())

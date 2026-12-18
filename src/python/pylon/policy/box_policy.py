@@ -13,6 +13,8 @@ import stat
 import subprocess
 import tomllib
 
+from pylon.process import run_process
+
 BOX_NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 BOX_NAME_MAX_LENGTH = 63
 REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}")
@@ -256,10 +258,26 @@ def combine(sources, *, box=None):
     return policies
 
 
-def git(checkout, source, *args, git_bin="git"):
+GIT_REPO_ENV_VARS = (
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE",
+    "GIT_PREFIX", "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+    "GIT_QUARANTINE_PATH", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE",
+    "GIT_REPLACE_REF_BASE",
+)
+
+
+def git(checkout, source, *args, git_bin="git", timeout=None, env=None):
+    run_env = {key: value for key, value in os.environ.items()
+               if key not in GIT_REPO_ENV_VARS}
+    if env:
+        run_env.update(env)
+    run_env["GIT_NO_REPLACE_OBJECTS"] = "1"
+    run_env["GIT_GRAFT_FILE"] = os.devnull
     try:
-        result = subprocess.run([str(git_bin), "-C", str(checkout), *args], capture_output=True)
-    except OSError:
+        result = run_process([str(git_bin), "-C", str(checkout), *args],
+                             timeout=timeout, env=run_env)
+    except (OSError, subprocess.TimeoutExpired):
         fail(source, "boxes", "git", "cannot read committed policy")
     if result.returncode:
         fail(source, "boxes", "git", "cannot read committed policy")
@@ -281,12 +299,15 @@ def entries(data, source):
     return found
 
 
-def from_git(checkout, commit, *, source=None, only=None, git_bin="git"):
+def from_git(checkout, commit, *, source=None, only=None, git_bin="git",
+             timeout=None, env=None):
     """Read immutable declarations; combine applies any _default policy."""
     source = str(checkout) if source is None else source
     if not isinstance(commit, str) or not OID.fullmatch(commit):
         fail(source, "boxes", "commit", "expected a full commit ID")
-    root = entries(git(checkout, source, "ls-tree", "-z", commit, "--", "boxes", git_bin=git_bin), source)
+    options = {"git_bin": git_bin, "timeout": timeout, "env": env}
+    root = entries(git(checkout, source, "ls-tree", "-z", commit, "--", "boxes",
+                       **options), source)
     if not root:
         return {}
     if len(root) != 1 or root[0][0:2] != ("040000", "tree"):
@@ -294,13 +315,13 @@ def from_git(checkout, commit, *, source=None, only=None, git_bin="git"):
     policies = {}
     default_filename = f"{DEFAULT_POLICY_NAME}.toml"
     for mode, kind, oid, filename in entries(
-            git(checkout, source, "ls-tree", "-z", root[0][2], git_bin=git_bin), source):
+            git(checkout, source, "ls-tree", "-z", root[0][2], **options), source):
         if only is not None and filename not in (f"{only}.toml", default_filename):
             continue
         name = box_name(filename, source)
         if kind != "blob" or mode not in ("100644", "100755"):
             fail(source, f"boxes/{filename}", "type", "expected a regular file")
-        policies[name] = parse(git(checkout, source, "cat-file", "blob", oid, git_bin=git_bin),
+        policies[name] = parse(git(checkout, source, "cat-file", "blob", oid, **options),
                                source=source, path=f"boxes/{filename}")
     return policies
 

@@ -1,3 +1,4 @@
+import fcntl
 import json
 import os
 import shutil
@@ -73,6 +74,17 @@ class SkillsTest(unittest.TestCase):
         self.update()
         self.assertTrue((self.tool_dirs[0] / "other/SKILL.md").is_file())
 
+    def test_update_keeps_correct_skill_links(self):
+        self.update()
+        link = self.tool_dirs[0] / "workshop"
+        before = link.lstat().st_ino
+        self.assertEqual(self.update(), [])
+        self.assertEqual(link.lstat().st_ino, before)
+        link.unlink()
+        link.symlink_to(self.checkout / "skills" / "other")
+        self.assertEqual(self.update(), [])
+        self.assertEqual(os.readlink(link), str(self.checkout / "skills" / "workshop"))
+
     def test_removed_skill_loses_its_link(self):
         self.update()
         run("git", "rm", "-q", "-r", "skills/workshop", cwd=self.remote)
@@ -122,6 +134,26 @@ class SkillsTest(unittest.TestCase):
         foreign.mkdir()
         skills.remove_links(self.checkouts, self.tool_dirs)
         self.assertEqual([p.name for p in self.tool_dirs[0].iterdir()], ["mine"])
+
+
+class HostInstallLockTest(unittest.TestCase):
+    def test_host_install_lock_is_exclusive(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        backups = Path(tmp.name) / "state/settings-backup"
+        backups.parent.mkdir(parents=True)
+        backups.parent.chmod(0o755)
+        with mock.patch.object(skills, "BACKUPS", backups):
+            with skills.host_install_lock():
+                lock = backups.parent / "skills-install.lock"
+                self.assertEqual((lock.parent.stat().st_mode & 0o777), 0o700)
+                self.assertEqual((lock.stat().st_mode & 0o777), 0o600)
+                with lock.open("a") as other:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with lock.open("a") as other:
+                fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(other, fcntl.LOCK_UN)
 
 
 class PreferencesTest(unittest.TestCase):
