@@ -102,6 +102,28 @@ class PylonCheckoutTest(unittest.TestCase):
         self.assertEqual(self.head(self.checkout), second)
         self.assertEqual((self.checkout / "file.txt").read_text(), "second\n")
 
+    def test_ignores_git_config_affecting_diff_and_apply(self):
+        run_git(self.checkout, "config", "diff.noprefix", "true")
+        run_git(self.checkout, "config", "color.ui", "always")
+        run_git(self.checkout, "config", "apply.whitespace", "fix")
+        second = self.advance("second   \n")
+        result = update.update_pylon_checkout(self.checkout, str(self.remote))
+        self.assertTrue(result["changed"])
+        self.assertEqual(self.head(self.checkout), second)
+        self.assertEqual((self.checkout / "file.txt").read_text(), "second   \n")
+
+    def test_rejects_symbolic_remote_tracking_ref(self):
+        run_git(self.checkout, "branch", "topic")
+        run_git(self.checkout, "symbolic-ref", "refs/remotes/origin/main", "refs/heads/topic")
+        self.advance()
+        with self.assertRaisesRegex(update.Error, "symbolic ref"):
+            update.update_pylon_checkout(self.checkout, str(self.remote))
+        topic = subprocess.run(
+            ["git", "-C", str(self.checkout), "rev-parse", "refs/heads/topic"],
+            check=True, capture_output=True, text=True,
+        ).stdout.strip()
+        self.assertEqual(topic, self.first)
+
     def test_fetch_does_not_apply_extra_remote_mappings(self):
         run_git(self.checkout, "config", "--add", "remote.origin.fetch",
                 "+refs/heads/main:refs/heads/topic")
@@ -200,12 +222,26 @@ class PylonCheckoutTest(unittest.TestCase):
         self.assertEqual(self.head(self.checkout), local)
         self.assertEqual((self.checkout / "local.txt").read_text(), "local\n")
 
-    def test_refuses_foreign_origin_and_missing_checkout(self):
+    def test_refuses_foreign_origin_and_clones_missing_checkout(self):
         run_git(self.checkout, "remote", "set-url", "origin", str(self.tmp / "other"))
         with self.assertRaisesRegex(update.Error, "origin differs"):
             update.update_pylon_checkout(self.checkout, str(self.remote))
-        with self.assertRaisesRegex(update.Error, "checkout not found"):
-            update.update_pylon_checkout(self.tmp / "missing", str(self.remote))
+        managed = self.tmp / "managed/main"
+        second = self.advance()
+        result = update.update_pylon_checkout(managed, str(self.remote))
+        self.assertEqual(result, {"before": None, "after": second, "changed": True})
+        self.assertEqual(self.head(managed), second)
+        self.assertEqual((managed / "file.txt").read_text(), "second\n")
+        self.assertEqual(
+            update.update_pylon_checkout(managed, str(self.remote)),
+            {"before": second, "after": second, "changed": False},
+        )
+
+    def test_default_checkout_is_managed_copy_not_src(self):
+        self.assertEqual(
+            update.default_pylon_checkout(Path("/home/example")),
+            Path("/home/example/.local/share/pylon/main"),
+        )
 
     def test_verify_checkout_identity_rejects_wrong_head_or_origin(self):
         with self.assertRaisesRegex(skills.Error, "HEAD changed"):
@@ -281,7 +317,8 @@ class FastForwardSafetyTest(unittest.TestCase):
 
         def leftover_apply(*args, **options):
             real_apply(*args, **options)
-            (checkout / " leading.txt").write_text("leftover\n", encoding="utf-8")
+            if not options.get("check"):
+                (checkout / " leading.txt").write_text("leftover\n", encoding="utf-8")
 
         with mock.patch.object(skills, "_apply_patch", side_effect=leftover_apply):
             with self.assertRaisesRegex(skills.Error, "incomplete"):
@@ -380,11 +417,12 @@ class FastForwardSafetyTest(unittest.TestCase):
         real_apply = skills._apply_patch
 
         def switch_attempt(*args, **options):
-            result = subprocess.run(
-                ["git", "-C", str(checkout), "switch", "-q", "-c", "topic"],
-                capture_output=True, text=True,
-            )
-            self.assertNotEqual(result.returncode, 0)
+            if not options.get("check"):
+                result = subprocess.run(
+                    ["git", "-C", str(checkout), "switch", "-q", "-c", "topic"],
+                    capture_output=True, text=True,
+                )
+                self.assertNotEqual(result.returncode, 0)
             real_apply(*args, **options)
 
         with mock.patch.object(skills, "_apply_patch", side_effect=switch_attempt):
@@ -493,10 +531,10 @@ class FastForwardSafetyTest(unittest.TestCase):
             real_apply(*args, **options)
 
         with mock.patch.object(skills, "_apply_patch", side_effect=racing_apply):
-            with self.assertRaisesRegex(skills.Error, "repair by hand"):
+            with self.assertRaisesRegex(skills.Error, "kept the current checkout"):
                 skills.fast_forward(checkout, before, after)
         self.assertEqual((checkout / "new.txt").read_text(), "local\n")
-        self.assertEqual(_head(checkout), after)
+        self.assertEqual(_head(checkout), before)
 
     def test_symlink_ancestor_replacement_is_complete(self):
         tmp = tempfile.TemporaryDirectory()
@@ -532,7 +570,8 @@ class FastForwardSafetyTest(unittest.TestCase):
 
         def leftover_apply(*args, **options):
             real_apply(*args, **options)
-            (checkout / "old.txt").write_text("leftover\n", encoding="utf-8")
+            if not options.get("check"):
+                (checkout / "old.txt").write_text("leftover\n", encoding="utf-8")
 
         with mock.patch.object(skills, "_apply_patch", side_effect=leftover_apply):
             with self.assertRaisesRegex(skills.Error, "incomplete"):
@@ -604,6 +643,11 @@ class UpdateCycleTest(unittest.TestCase):
         lines, problems = update.report_lines(failed, include_unchanged=True)
         self.assertEqual(lines, [])
         self.assertEqual(problems, ["pylon: dirty", "agent-policy: API unavailable"])
+        partial = self.report(
+            policy={"before": "a" * 40, "after": "b" * 40, "changed": True,
+                    "sources_ok": False},
+        )
+        self.assertEqual(update.report_lines(partial, include_unchanged=False), ([], []))
 
     def test_daemon_uses_fixed_start_schedule_and_logs(self):
         class Stop(Exception):
@@ -758,7 +802,9 @@ class SanitizedLogTest(unittest.TestCase):
                 {"type": "command", "command": "~/.agents/skills/gone/hook.py"},
             ]}],
         }}), encoding="utf-8")
-        self.enterContext(mock.patch.object(skills, "update_sources"))
+        self.enterContext(mock.patch.object(
+            skills, "update_sources", return_value={"agent-policy": "a" * 40},
+        ))
         self.enterContext(mock.patch.object(skills, "require_clean_main"))
         self.enterContext(mock.patch.object(skills, "require_full_checkout"))
 

@@ -108,18 +108,21 @@ OpenCode 的默认全局指令入口是 `~/.config/opencode/AGENTS.md`，Google 
 
 一轮更新依次做两件事，互不取消：
 
-1. 快进宿主 `~/src/pylon` 检出（可用 `--pylon-checkout` 指定）。只有目录是仓库根、
-   工作区干净、位于 `main`、不使用稀疏检出（`core.sparseCheckout` 或 skip-worktree），
-   且 `origin` 为 `https://github.com/wenxin-wang/pylon.git` 的检出才会快进；快进先用
-   旧提交校验以 CAS 更新 `refs/heads/main`，再持有 Git 索引锁和 HEAD 锁，用
-   `git apply --index` 通过临时索引更新工作树和索引，不会移动其他分支，也不受仓库
-   squash/autoStash 配置影响。更新前和写入时都会拒绝会覆盖未跟踪或被忽略本地文件的
-   冲突；fetch 只采用命令指定的映射（`--refmap=`），不应用仓库配置的额外分支映射；
-   已有 Git 操作（merge、cherry-pick、rebase 等）或相关锁存在时拒绝更新。更新后核对当前
-   分支、`refs/heads/main`、`HEAD`、索引和工作树完整。有未提交或未跟踪文件、在其他分支、
-   远端不是快进、`origin` 不符、应用后仍有残留文件或 ref 更新失败时报告错误，下一轮
-   重试；失败或检出不完整时保留现场并报出需要人工恢复，**不自动回滚或重置**，以免覆盖
-   并发写入的本地文件。
+1. 更新宿主受管 pylon 检出 `~/.local/share/pylon/main`（可用 `--pylon-checkout`
+   指定），**不改人自己的工作副本 `~/src/pylon`**。首次缺少检出时把它克隆到相邻临时
+   目录、核对后改名放入；已有检出须是仓库根、工作区干净、位于 `main`、不使用稀疏检出
+   （`core.sparseCheckout` 或 skip-worktree），且 `origin` 为
+   `https://github.com/wenxin-wang/pylon.git`。快进先用旧提交校验以 CAS 更新
+   `refs/heads/main`，再持有 Git 索引锁和 HEAD 锁，用 `git apply --index` 通过临时索引
+   更新工作树和索引，不会移动其他分支，也不受仓库 squash/autoStash/diff/apply 配置
+   影响。更新前和写入时都会拒绝会覆盖未跟踪或被忽略本地文件的冲突；fetch 只采用命令
+   指定的映射（`--refmap=`），不应用仓库配置的额外分支映射，`refs/remotes/origin/main`
+   为符号引用时拒绝更新；已有 Git 操作（merge、cherry-pick、rebase 等）或相关锁存在时
+   拒绝更新。更新后核对当前分支、`refs/heads/main`、`HEAD`、索引和工作树完整。有未
+   提交或未跟踪文件、在其他分支、远端不是快进、`origin` 不符、应用后仍有残留文件或
+   ref 更新失败时报告错误，下一轮重试；失败或检出不完整时保留现场并报出需要人工恢复，
+   **不自动回滚或重置**。受管检出由自动更新独占维护，不支持外部进程同时写入；Git 锁
+   只与其他 Git 操作互斥，普通非 Git 并发写入不在数据安全保证范围。
 2. 运行与 `pylon skills update` 相同的来源批准、盒子策略格式检查、宿主链接与 hook 安装，
    以及共享快照和逐盒链接同步。来源更新与宿主安装连续持有来源锁，并在取得宿主安装锁后
    核对检出存在、仓库根和 origin、仍是刚批准的 `main` 提交、干净完整，避免采用残留或
@@ -176,9 +179,10 @@ PYTHONPATH=src/python python3 -m unittest discover -s test/python/pylon
 ## 影响范围
 
 - **写哪些文件**：
-  - `~/src/pylon`（或 `--pylon-checkout` 指定的根目录）：自动更新只在干净的 `main` 上快进
-    工作树和分支；被忽略的本地文件、未跟踪文件或其他分支的改动不会被覆盖。失败或检出
-    不完整时保留现场并报出需要人工恢复，不自动回滚或重置。
+  - `~/.local/share/pylon/main`（或 `--pylon-checkout` 指定的根目录）：自动更新独占维护的
+    受管 pylon 检出，只在干净的 `main` 上快进工作树和分支；首次缺少时克隆。人自己的
+    `~/src/pylon` 工作副本不被读写。被忽略的本地文件、未跟踪文件或其他分支的改动不会
+    被覆盖；失败或检出不完整时保留现场并报出需要人工恢复，不自动回滚或重置。
   - `$XDG_STATE_HOME/pylon/auto-update.lock`、`auto-update-daemon.lock`（默认在
     `~/.local/state/pylon/`）：单轮更新和常驻实例的互斥锁；`~/.local/state/pylon/
     skills-install.lock`：宿主安装/删除的互斥锁。锁文件权限 `0600`，所在状态目录权限
@@ -234,8 +238,9 @@ PYTHONPATH=src/python python3 -m unittest discover -s test/python/pylon
   备份目录里的文件拷回原路径；要回到旧版本，在检出里
   `git checkout <提交>`，下次 `update` 会因为不在 `main` 而停下，直到人切回 `main`。
   停止 `pylon-auto-update` 服务即可停止定时更新。
-- **定时更新**：`pylon auto-update run` 按固定周期执行 `auto-update once`，只快进宿主
-  pylon 检出并更新 agent 策略分发，不重建、切换 Guix profile，也不重启服务。来源批准、
+- **定时更新**：`pylon auto-update run` 按固定周期执行 `auto-update once`，只更新受管
+  pylon 检出并更新 agent 策略分发，不读写 `~/src/pylon`，不重建、切换 Guix profile，也不
+  重启服务。来源批准、
   格式检查与失败处理沿用上面的规则；错误只写日志，下一轮重试。
 - **容器**：容器里要只读挂载 `~/.local/share/agent-policies`、`~/.agents`，用 Codex 的话还有
   `~/.codex`，用 Qoder CLI 的话还有 `~/.qoder/AGENTS.md` 和 `~/.qoder/skills`，否则链接是断的。

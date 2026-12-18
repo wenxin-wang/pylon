@@ -6,7 +6,9 @@ import fcntl
 import math
 import os
 from pathlib import Path
+import subprocess
 import sys
+import tempfile
 import time
 
 from pylon import box
@@ -24,7 +26,8 @@ class Error(Exception):
 
 
 def default_pylon_checkout(home=None):
-    return (Path(home) if home is not None else Path.home()) / "src/pylon"
+    base = Path(home) if home is not None else Path.home()
+    return base / ".local/share/pylon/main"
 
 
 def default_lock_path(home=None):
@@ -56,6 +59,34 @@ def _require_clean_main(checkout, git_bin):
 def update_pylon_checkout(checkout, remote=PYLON_REMOTE, *, git_bin="git"):
     """Fast-forward a clean pylon main checkout without touching profiles or services."""
     checkout = Path(checkout)
+    if not checkout.exists():
+        checkout.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".pylon-main-", dir=checkout.parent) as tmp:
+            staging = Path(tmp) / "checkout"
+            run_env = {**os.environ, **GIT_ENV}
+            try:
+                result = subprocess.run(
+                    [git_bin, "clone", "--single-branch", "--branch", "main",
+                     remote, str(staging)], capture_output=True, text=True,
+                    timeout=GIT_TIMEOUT, env=run_env,
+                )
+            except subprocess.TimeoutExpired:
+                raise Error("git clone: timed out") from None
+            except UnicodeDecodeError:
+                raise Error("git clone: output is not valid text") from None
+            except OSError as error:
+                raise Error(f"git clone: {error}") from None
+            if result.returncode != 0:
+                raise Error(f"git clone: {result.stderr.strip()}")
+            top = Path(_git(staging, "rev-parse", "--show-toplevel", git_bin=git_bin)).resolve()
+            if top != staging.resolve():
+                raise Error(f"{staging}: not the Git checkout root ({top})")
+            _require_clean_main(staging, git_bin)
+            _head = _git(staging, "rev-parse", "HEAD", git_bin=git_bin)
+            if checkout.exists():
+                raise Error(f"{checkout}: appeared during clone; retry")
+            staging.rename(checkout)
+            return {"before": None, "after": _head, "changed": True}
     if not checkout.is_dir():
         raise Error(f"pylon checkout not found: {checkout}")
     top = Path(_git(checkout, "rev-parse", "--show-toplevel", git_bin=git_bin)).resolve()
@@ -72,6 +103,11 @@ def update_pylon_checkout(checkout, remote=PYLON_REMOTE, *, git_bin="git"):
     if origins != [remote]:
         raise Error(f"{checkout}: origin differs from the configured source; fix it by hand")
     before = _git(checkout, "rev-parse", "HEAD", git_bin=git_bin)
+    try:
+        skills.reject_symbolic_remote_ref(checkout, git_bin=git_bin,
+                                          timeout=GIT_TIMEOUT, env=GIT_ENV)
+    except skills.Error as error:
+        raise Error(str(error)) from None
     _git(checkout, "fetch", "--refmap=", "--no-tags", "origin",
           "+refs/heads/main:refs/remotes/origin/main", git_bin=git_bin)
     after = _git(checkout, "rev-parse", "refs/remotes/origin/main", git_bin=git_bin)
@@ -94,10 +130,14 @@ def update_pylon_checkout(checkout, remote=PYLON_REMOTE, *, git_bin="git"):
     return {"before": before, "after": after, "changed": before != after}
 
 
-def sync_box_policy_links(layout, names=(), *, host_profile=None):
+def sync_box_policy_links(layout, names=(), *, host_profile=None,
+                          expected_revisions=None, git_timeout=None, git_env=None):
     messages = []
     problems = []
-    for item in box.sync_policy(layout, names, host_profile=host_profile):
+    for item in box.sync_policy(
+        layout, names, host_profile=host_profile,
+        expected_revisions=expected_revisions, git_timeout=git_timeout, git_env=git_env,
+    ):
         if item["status"] == "failed":
             problems.append(f"{item['name']}: policy link sync failed: {item['error']}")
         else:
@@ -121,23 +161,16 @@ def update_agent_policy(*, sanitize=False):
     sources_ok = False
     try:
         with skills.source_lock(skills.CHECKOUTS):
-            skills.update_sources(skills.CHECKOUTS, skills.SOURCES,
-                                  timeout=GIT_TIMEOUT, env=GIT_ENV, lock=False)
+            approved = skills.update_sources(skills.CHECKOUTS, skills.SOURCES,
+                                             timeout=GIT_TIMEOUT, env=GIT_ENV, lock=False)
             sources_ok = True
             try:
-                expected_heads = {}
-                for name, checkout in zip(skills.SOURCES, checkouts):
-                    if checkout.exists():
-                        expected_heads[name] = skills.git(
-                            checkout, "rev-parse", "HEAD",
-                            timeout=GIT_TIMEOUT, env=GIT_ENV,
-                        )
                 with skills.host_install_lock():
                     for name, checkout in zip(skills.SOURCES, checkouts):
-                        if name not in expected_heads:
+                        if name not in approved:
                             raise skills.Error(f"{checkout}: missing checkout")
                         skills.verify_checkout_identity(
-                            checkout, expected_heads[name], skills.SOURCES[name],
+                            checkout, approved[name], skills.SOURCES[name],
                             timeout=GIT_TIMEOUT, env=GIT_ENV,
                         )
                         skills.require_clean_main(
@@ -162,7 +195,10 @@ def update_agent_policy(*, sanitize=False):
                 layout = box.Layout.default()
                 if layout.state_root != state:
                     raise box.BoxError("HOME does not match the box owner's state directory")
-                box_messages, box_problems = sync_box_policy_links(layout)
+                box_messages, box_problems = sync_box_policy_links(
+                    layout, expected_revisions=approved,
+                    git_timeout=GIT_TIMEOUT, git_env=GIT_ENV,
+                )
                 messages += box_messages
                 problems += box_problems
             except (box.BoxError, OSError, ValueError) as error:
@@ -218,12 +254,15 @@ def report_lines(report, *, include_unchanged=False):
     pylon = report["pylon"]
     if pylon and "error" not in pylon:
         if pylon["changed"]:
-            lines.append(f"pylon: updated {_short(pylon['before'])}..{_short(pylon['after'])}")
+            if pylon["before"]:
+                lines.append(f"pylon: updated {_short(pylon['before'])}..{_short(pylon['after'])}")
+            else:
+                lines.append(f"pylon: cloned {_short(pylon['after'])}")
         elif include_unchanged:
             lines.append(f"pylon: up to date ({_short(pylon['after'])})")
 
     policy = report["agent_policy"]
-    if policy["changed"]:
+    if policy["changed"] and policy["sources_ok"]:
         lines.append(
             f"agent-policy: updated {_short(policy['before'])}..{_short(policy['after'])}"
         )

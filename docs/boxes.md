@@ -231,7 +231,7 @@ Codex 认证记为 `absent` 后继续同步模型配置。如果复制认证后�
 宿主用 System Shepherd 以目标普通用户运行服务。常驻的 `paseo-host-v2` 执行
 `pylon paseo-host run`，一次性的 `pylon-boxes-autostart` 执行 `pylon box autostart`；
 定时更新入口由 `pylon-auto-update` 服务执行 `pylon auto-update run`，每 5 分钟快进宿主
-pylon 检出并同步 agent-policy，不重建或切换 profile，也不重启服务，见
+受管 pylon 检出并同步 agent-policy，不读写 `~/src/pylon`，不重建或切换 profile，也不重启服务，见
 [skills 的定时更新](skills.md#定时更新)。服务定义和开机创建目录由宿主配置负责；
 `pylon-auto-update` 的服务定义与实机验收待部署侧接入，运行它需要目标用户可用的
 `HOME`、PATH、非交互认证的 `gh`、Git 凭据（`gh auth setup-git`）和 CA 证书。

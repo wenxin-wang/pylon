@@ -52,7 +52,7 @@ UID 的镜像，盒子里访问发布的端口是透明的。
 |---|---|
 | 主机上的 v2 软件 | pylon 提供 `box-manager` 及所需软件的包定义和 manifest，装到独立 profile；Podman、passt 和辅助程序使用明确的版本与路径，不依赖主机登录 shell 的 PATH |
 | 盒子里的软件 | 沿用前节的 Guix rootfs 和盒内 profile；与主机管理程序的 profile 分开，保留盒内按需装包的能力 |
-| 用户服务 | 宿主接入 System Shepherd，常驻的 `paseo-host-v2` 运行 `pylon paseo-host run`，一次性的 `pylon-boxes-autostart` 运行 `pylon box autostart`，常驻的 `pylon-auto-update` 运行 `pylon auto-update run`（只快进检出和策略分发，不重建或重启 profile） |
+| 用户服务 | 宿主接入 System Shepherd，常驻的 `paseo-host-v2` 运行 `pylon paseo-host run`，一次性的 `pylon-boxes-autostart` 运行 `pylon box autostart`，常驻的 `pylon-auto-update` 运行 `pylon auto-update run`（只更新受管 pylon 检出和策略分发，不读写 `~/src/pylon`，不重建或重启 profile） |
 | 宿主条件 | 主机 Guix daemon、subordinate ID、主机上具备特权的 `newuidmap/newgidmap`、cgroup 委托、设备访问及防火墙配置，由宿主配置提供；profile 不能授予这些权限 |
 
 profile 固定所用的 channel 与包定义提交，可独立于主机系统选择包版本。
@@ -332,10 +332,11 @@ agent-policy 的新提交要过两道检查才在主机上生效。做在 `bin/p
 维护相应盒子的全局偏好与 skill 链接。CI、变更报告与运行中应用盒子策略仍待实现。
 
 触发（12/18）：每台主机上一个常驻入口 `pylon auto-update run`，按 5 分钟固定启动周期
-执行 `pylon auto-update once`：先把宿主 `~/src/pylon` 的干净 `main` 快进到远端（拒绝
-稀疏检出和会覆盖本地文件的冲突，不移动其他分支，并核对分支、索引和工作树完整；失败
-保留现场，不自动回滚，等待人工恢复），再用常驻进程里同一份策略更新流程执行
-`skills update`（不重新加载刚快进的 pylon 代码，取得安装锁后核对检出干净完整）。没有新提交时不请求 GitHub activity API，但仍检查盒子
+执行 `pylon auto-update once`：先把独立受管检出 `~/.local/share/pylon/main` 的干净
+`main` 更新到远端（首次缺少时克隆；拒绝稀疏检出和会覆盖本地文件的冲突，不移动其他
+分支，并核对分支、索引和工作树完整；失败保留现场，不自动回滚，等待人工恢复），再用
+常驻进程里同一份策略更新流程执行 `skills update`（不重新加载刚快进的 pylon 代码，取得
+安装锁后核对检出干净完整）。人的 `~/src/pylon` 工作副本不参与自动更新。没有新提交时不请求 GitHub activity API，但仍检查盒子
 策略格式并刷新分发。连不上网或 Git 操作超过 60 秒只记带时间的日志，下一轮再试；手动
 `once` 与周期重叠时也记录本轮跳过并继续；来源批准或格式检查失败保留上一版，宿主安装或
 单盒同步失败不回滚已成功部分；网络恢复后自动补上。入口只更新检出和策略分发，不重建或

@@ -202,6 +202,11 @@ def paseo_host_command(args):
 
 def auto_update_command(args):
     checkout = args.pylon_checkout or host_update.default_pylon_checkout()
+
+    def stop(signum, frame):
+        raise KeyboardInterrupt
+
+    previous_term = signal.signal(signal.SIGTERM, stop)
     try:
         if args.action == "once":
             report = host_update.run_cycle(pylon_checkout=checkout)
@@ -213,9 +218,14 @@ def auto_update_command(args):
             return 1 if problems else 0
         with host_update.update_lock(host_update.default_daemon_lock_path()):
             host_update.run_daemon(args.interval, pylon_checkout=checkout)
+    except KeyboardInterrupt:
+        print("auto-update interrupted", file=sys.stderr)
+        return 130
     except (host_update.Error, BoxError, OSError, ValueError) as error:
         print(f"auto-update {args.action} failed: {error}", file=sys.stderr)
         return 1
+    finally:
+        signal.signal(signal.SIGTERM, previous_term)
     return 0
 
 
@@ -511,7 +521,7 @@ def main():
     )
     auto.set_defaults(run=auto_update_command)
     auto.add_argument("--pylon-checkout", type=Path, default=None,
-                      help="host pylon checkout (default: ~/src/pylon)")
+                      help="managed pylon checkout (default: ~/.local/share/pylon/main)")
     auto_actions = auto.add_subparsers(dest="action", required=True)
     auto_actions.add_parser("once", help="run one update cycle")
     auto_run = auto_actions.add_parser("run", help="run update cycles in the foreground")
