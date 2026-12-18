@@ -34,8 +34,10 @@ Claude Code 默认只留 30 天的会话记录（设置项 `cleanupPeriodDays`�
 还有正在写的 assistant 回复（它所在 session 仍忙碌，且回复创建于 `until` 前 24 小时内），
 过滤会先把本轮有效上界 `effective_until` 收窄到最早一条未完成回复的创建时间之前，只读取
 `since < timestamp <= effective_until` 的消息；这条回复和它之后的消息留到下一轮完成后再读。
-这样反思自己用 OpenCode 运行时，不会因为当前正在执行的回复还没写完而卡住。已空闲或超过
-24 小时的未完成回复视为遗留数据，过滤会告警并按已有文本处理，不阻塞水位推进。没有
+这样反思自己用 OpenCode 运行时，不会因为当前正在执行的回复还没写完而卡住。旧版 OpenCode
+没有忙碌状态，未完成回复只按创建时间是否超过 24 小时判断是否活跃；创建时间不晚于 `since`
+的未完成回复不再限制窗口，告警后跳过。已空闲或超过 24 小时的未完成回复视为遗留数据，过滤
+会告警并按已有文本处理，不阻塞水位推进。没有
 `since` 时读取 `timestamp <= effective_until` 的当前全部可用记录。一轮全部读完、PR 都
 提了，才把 `read_until` 推进到 `effective_until`；中途失败，下一轮就重读。同一盒的定时
 运行和手动运行共用一把锁，在锁内串行完成读取当前值、比较和原子替换：只在
@@ -56,8 +58,10 @@ Google Antigravity CLI 的会话记录都留在本盒 HOME，重建盒子后继�
 时只读了宿主的 Claude Code 记录和选定的个人仓库会话，记录在
 [第一轮全扫](reflection-measure-20261123.md)。OpenCode 跳过子会话和合成文本（例如自动
 插入的文件内容）；Antigravity 优先读 `transcript_full.jsonl`，缺失时才读
-`transcript.jsonl`，并跳过 `conversation_summaries` 记录为子对话的会话。被委派或子代理
-的会话不计作人的发言。
+`transcript.jsonl`，并跳过 `conversation_summaries` 记录为子对话的会话。
+`conversation_summaries` 不可用或没有对应记录时，无法确认会话来源，过滤会告警并跳过；
+回退到截断版 `transcript.jsonl` 时，标为正文截断的记录无法确认来源，也会告警并跳过。
+被委派或子代理的会话不计作人的发言。
 
 ## 为什么不做线索
 
