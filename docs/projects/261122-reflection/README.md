@@ -14,9 +14,9 @@ llm-wiki，做事方式提到它所属的地方（某个 workshop，或策略仓
 
 - 结果：个人 workshop 的反思能定时运行，把有出处、经核对的改进提成 PR 交给人审，
   并记录读到的时间点，供下一轮接着读。
-- 验收：确定运行周期、会话认领和已读时间点的存放方式后，在 v2 盒中完成一次定时
-  触发的反思；只读取认领的会话，按[设计](reflection-design.md#产出)核对并提交值得
-  保留的提议。验证整轮结束后才推进时间点，失败重试和下一轮读取符合
+- 验收：在一个 v2 盒中由 Paseo schedule 完成一次定时触发的反思；只读取本盒的会话
+  记录，按[设计](reflection-design.md#产出)核对并提交值得保留的提议。验证整轮结束
+  后才推进本盒时间点，失败重试和下一轮读取符合
   [已读规则](reflection-design.md#读什么)。
 - 范围：先完成个人 workshop 的自动反思；工作机隔离、日 recap 和周 recap 分别留在
   后续步骤。本阶段的产出仍是提议，由人审阅后决定是否采用。
@@ -24,7 +24,8 @@ llm-wiki，做事方式提到它所属的地方（某个 workshop，或策略仓
   的能力；具体接入随自动化步骤验证。
 - 时间窗口：会话记录有保留期限。宿主上 11/24 00:32 之后尚未读取的遗留记录已在 12/18
   手动补读（[第二轮全扫](reflection-measure-20261218.md)）；后续新记录仍按
-  [TODO 第 4 步](TODO.md)处理。
+  [TODO 第 4 步](TODO.md)处理。盒内自动反思只读本盒记录：如果它在记录到期前还没实际
+  运行并覆盖新的来源，就先手动补读。
 
 ## 背景
 
@@ -62,10 +63,6 @@ session 笔记的 hook 安装由 [skills](../../skills.md) 领域维护；定时
   这个循环，属于人机合作，不是 agent 之间的合作。
 - 11/23：每次全扫过滤后的会话记录，不做线索（第一轮检验下来不值）；读记录用便宜的模型
   （比如 Sonnet）。见[设计](reflection-design.md#为什么不做线索)。
-- 11/23：读哪些会话，由各 workshop 自己认领；怎么认领，第 4 步定。见
-  [设计](reflection-design.md#读什么)。
-- 11/24：读过的不再读：每个 workshop 在宿主上记一个时间点，这之前的消息算读过。见
-  [设计](reflection-design.md#读什么)。
 - 11/26：每个 session 一份只放待办的 session 笔记，放在宿主上、不进 git；做成全局 skill，
   要能给 Claude Code 以外的工具用，hook 由 skills 模块装。contained-agent v1 不补挂载，等
   v2。见
@@ -78,6 +75,12 @@ session 笔记的 hook 安装由 [skills](../../skills.md) 领域维护；定时
   否掉的教训不再提。见[设计](reflection-design.md#产出)。
 - 11/23：反思在 contained-agent-v2 的容器里由定时器启动，等 v2。见
   [设计](reflection-design.md#在哪跑)。
+- 12/18：反思按盒子各自运行，只读本盒全部持久会话记录，不做跨盒汇总；按会话工作
+  目录归属到对应 workshop 和仓库。定时器用盒内 Paseo schedule，默认每月 1 日和 15 日
+  09:00（北京时间）。读过的不再读：按消息时间记已读时间点，不按 session；每盒一个
+  时间点，放在本盒 `~/.local/state/reflection/read.json`。过滤脚本提升为 agent-policy
+  的全局 skill `reflection`，支持 Claude Code、Codex、OpenCode 和 Google Antigravity CLI。
+  见[设计](reflection-design.md#读什么)和[在哪跑](reflection-design.md#在哪跑)。
 - 11/23：不做汇总各项目状态的脚本，也不默认给每个 session（对目标明确的 session 是干扰）；
   下一步选择规则归 workshop skill，当前结果顺序见[优先顺序](../../priorities.md)。
 - 11/23：“最近关心什么”不在这个项目里做：人自己记在 spaces 里；agent 要不要读，等 OpenClaw
