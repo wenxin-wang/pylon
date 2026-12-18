@@ -386,6 +386,20 @@ class SharedPathsTest(unittest.TestCase):
         with self.assertRaisesRegex(config.BoxError, r"\.git"):
             box_shared_paths.resolve_shared_paths(self.layout, policy_file)
 
+    def test_shared_paths_cannot_expose_host_or_other_box_notes(self):
+        for directory in (self.layout.session_notes_dir,
+                          self.owner_home / ".local/state/agents",
+                          self.layout.box_home("other") / ".local/state/agents"):
+            directory.mkdir(parents=True)
+            for mode in ("ro", "rw"):
+                with self.subTest(directory=directory, mode=mode), self.assertRaisesRegex(
+                    config.BoxError, "reserved or sensitive"
+                ):
+                    box_shared_paths.resolve_shared_paths(
+                        self.layout,
+                        box_policy.Policy(shared_paths=(box_policy.SharedPath(str(directory), mode),)),
+                    )
+
     def test_missing_symlinks_and_reserved_host_paths_rejected(self):
         with self.assertRaisesRegex(config.BoxError, "does not exist"):
             box_shared_paths.resolve_shared_paths(

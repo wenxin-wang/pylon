@@ -54,18 +54,21 @@
    - **已实现与单测：** 宿主端已实现 `pylon box delete`、`trash`、`restore`。Python 全套 204 项测试通过（覆盖真实 Git 仓库与 worktree、模拟 Podman 卷、同名冲突、删除失败回滚和策略链接更新），并在断网命名空间内用两个 Paseo 0.21.3 daemon 验证了 agent 列表查询、host 登记、注销、重复注销和重新登记。
    - **宿主实测（临时测试盒，Podman 6.2.1 / Paseo 0.21.3）：**
      - **删前检查：** 验证了 `clean`（无风险）、`findings`（检出未保存工作）和 `incomplete`（停机或无法核实）三种结果；其中非空卷包含了只有盒内嵌套 UID 可读的目录，通过 `podman unshare` 正常识别，未漏报。
-     - **删除与容错：** 删除后会自动释放本盒之前通过 `publish` 暴露的端口监听，且不改动宿主机共享目录（如共享笔记、策略快照原件）；若向宿主 Paseo 注销 host 失败，盒子数据留在原地不进回收站，修复配置后重跑 `delete` 即可完成。
+     - **删除与容错：** 删除后会自动释放本盒之前通过 `publish` 暴露的端口监听，且不改动宿主机共享目录（如当时共享的笔记、策略快照原件）；若向宿主 Paseo 注销 host 失败，盒子数据留在原地不进回收站，修复配置后重跑 `delete` 即可完成。
      - **恢复与安全状态：** 按回收站 ID 恢复并立即启动（`--start`）、按盒名恢复并保持停机均通过。恢复后 Git 仓库、关联 worktree、stash、嵌套卷内容与文件属主、`server-id` 及一条人为构造的空闲会话记录均原样保留；宿主 Paseo 登记数按“1 → 0 → 1”正常变化。启动时会切到最新的 `agent-policy` 策略链接，之前撤销的网络放行规则和旧的 `publish` 端口转发都不会自动复活。
    - **尚未实测 / 延后项：** 桌面和手机 app 手动清理旧连接及恢复后是否出现重复 host 仍待实机核对；运行中 agent 检查仅靠模拟数据覆盖，尚未实测真实凭据撤权；30 天到期自动清理仍按计划延后。
    - **实测顺带发现的既有问题（已修复）：** 宿主以 `umask 077` 启动新盒时，rootfs 里生成的目录和 `/etc/passwd`、`/etc/group`、`/etc/subuid`、`/etc/subgid` 等文件受 umask 影响变成 `0700`/`0600`，其中 root 所有的文件对盒内普通用户不可读，导致嵌套 Podman 读不到映射、退回单 UID。已改为在 `build_rootfs` 中显式设置目录 `0755` 和普通文件 `0644`（先于 `chown`），并在 `umask 077` 下补齐回归测试。
-2. 拆分[各盒的 session 笔记](privileged-box-design.md#防止普通盒子给特权会话写指令)。
-   写入测试笔记，重建后确认仍能读到。另用普通盒子尝试读取和改写别盒笔记，两次都应失败。
+2. **已完成** [每盒单独保存 session 笔记](privileged-box-design.md#防止普通盒子给特权会话写指令)。
+   - 在两个断网的临时 Podman 6.2.1 盒子里用同一个会话 ID 验证。旧版能读写对方的测试笔记。
+     换用新版后，两盒都不能读取或改写对方的笔记，宿主旧笔记原样保留。
+   - 重建和从回收站恢复后，给 `session-notes` 钩子传入模拟的压缩和恢复事件，只读到本盒待办。
+     正式盒子仍需[切换挂载](../../boxes.md#用法与接入)，第 5 项接入前再用 Claude Code 实测压缩。
 3. 升级盒内 Claude Code（当前固定为 `2.1.287`，Paseo v0.21.3 注入 MCP 需要 `>= 2.1.326`），在主监听为 Unix socket 的测试盒中实测以下行为。
    - 分别用升级后的 Claude Code、Codex（`auto` 沙箱）、OpenCode 2.5.1 原生 bridge 和 Google Antigravity CLI 1.5.30 ACP 核对工具实际送达，发起委派并确认主 agent 收到 `notifyOnFinish` 回调。Codex 同时验证原生 MCP 的回环连通性和 `paseo` CLI 兜底（显式传 `--host unix:///run/box/paseo.sock`）。
    - 创建定时任务和 heartbeat，分别重启和重建测试盒，核对任务、启用状态和后续触发情况，显式删除后确认不再运行。
 4. 和人确认[后续范围](README.md#待定)，包括 sudo 审批和宿主部署接口。
    [定时反思](../../boxes.md#定时反思)已有宿主配置入口，实机验收见 [reflection 第 4 步](../261122-reflection/TODO.md)。
-5. 实现[特权盒子](privileged-box-design.md)。先完成第 2 项，检查共享目录，按盒子分别限制网络访问。
+5. 实现[特权盒子](privileged-box-design.md)。先检查共享目录，按盒子分别限制网络访问。
    再验证宿主登录、跨盒转交和旧盒恢复，按[初版验收提议](privileged-box-design.md#初版怎样验收提议)核对结果。
    后续另做 [sudo 审批试点](privileged-box-design.md#试点还要决定什么)。
 6. 逐项盘点宿主服务的日志，集中存放后[验证 system-dev 只能读取日志](shared-mounts-design.md#怎样验证提议)。

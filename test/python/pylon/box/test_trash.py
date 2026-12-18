@@ -424,7 +424,8 @@ class LifecycleTest(TrashTest):
             (path / "keep").write_text("untouched")
         (self.home / "shared").symlink_to(layout.session_notes_dir)
         files = ("home/src/repo", "home/.paseo/server-id", "home/.paseo/sessions/one",
-                 "home/.paseo/worktrees/one", "podman/volumes/data")
+                 "home/.paseo/worktrees/one", "home/.local/state/agents/sessions/one/todo.md",
+                 "podman/volumes/data")
         for rel in files:
             path = layout.box_dir("dev") / rel
             path.parent.mkdir(parents=True, exist_ok=True)
