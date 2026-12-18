@@ -130,6 +130,98 @@ Paseo v0.21.3 的 [app 会保留已保存的名字](https://github.com/getpaseo/
 凭据实现位于 `src/python/pylon/credentials/`，从 skills 维护的已接受来源读取授权，并复用盒子策略
 字段检查；不自行批准或推进来源。
 
+### 定时反思
+
+先把全局 skill `reflection` [同步到各盒](skills.md#用法)，再在宿主
+`~/.config/pylon/host.toml` 加入顶层的 `[reflection]`。这项配置适用于本机所有盒子，
+不要求配置用于登记 connected hosts 的 `[paseo]`。
+
+```toml
+[reflection]
+provider = "claude"
+mode = "bypassPermissions"
+cron = "0 9 1,15 * *"
+timezone = "Asia/Shanghai"
+cwd = "~"
+```
+
+`provider` 和 `mode` 必填。上例使用默认的时间、时区和目录。每台宿主可以单独选模型。
+下面是 OpenCode 搭配 DeepSeek Flash 的配置示例。
+
+```toml
+[reflection]
+provider = "opencode"
+model = "deepseek/deepseek-flash"
+mode = "build"
+# thinking = "high"
+```
+
+下面是 Codex 搭配 GPT-6 Luna 的配置示例。
+
+```toml
+[reflection]
+provider = "codex"
+model = "gpt-6-luna"
+mode = "full-access"
+# thinking = "medium"
+```
+
+请确认各盒已登录，所选模式能在无人值守时完成反思。所有字段都要用非空的单行可打印
+字符串，首尾不能有空白，开头不能是 `-`。
+
+- `provider` 只写提供方 ID，不能含 `/`。`model` 可选，填写该提供方在 Paseo 中可用的
+  模型 ID，保留 ID 内的 `/`。省略时由 Paseo 自动选择模型（优先选标为默认的模型，否则
+  选目录第一项）；需要固定模型时请显式填写 ID。
+- `thinking` 可选。要指定推理强度，取消注释并填写所选模型支持的选项 ID。省略时
+  新任务不指定推理强度。`provider`、`model` 和 `thinking` 都不能含空白。
+- `cron` 依次指定分、时、日、月和星期。支持数字列表、升序区间、`*` 以及在区间或
+  `*` 后指定步长。星期日可写 `0` 或 `7`，pylon 会把 `7` 换算为 Paseo 使用的 `0`。
+  `timezone` 使用 IANA 时区名，由 Paseo 在创建或更新时核验。默认在每月 1 日和 15 日
+  北京时间 09:00 运行。
+- `cwd` 可写绝对路径、`~` 或 `~/...`，默认从本盒家目录开始。该路径在每个盒子里
+  都必须是已有目录。触发时若目录不存在或路径指向普通文件，Paseo 会把任务标为
+  `completed`，下次 pylon 核对时会报错。
+
+每次触发会新建 agent，按 `reflection` skill 回顾本盒会话，结束后自动归档工作区。
+反思会消耗模型额度，能执行的操作受本盒已有授权限制。
+
+- `start`、`create --start`、`rebuild`、`restore --start` 和 `autostart` 启动盒子时，
+  pylon 等盒内 Paseo 就绪，先核对名为 `reflection` 的任务，再按 `[paseo]` 登记盒子。
+  任一步失败都会中止启动并清理本次启动的容器，已写入盒内家目录的任务会保留。
+  只有 `start`、`rebuild` 和 `restore --start` 接受 `--no-paseo`，此时两步都跳过。
+- 要换模型，修改宿主 `host.toml` 中的 `model`，按需一起修改 `provider` 和 `mode`。
+  已运行的盒子可以重启，也可以在宿主执行 `pylon box autostart <name>`。
+  后者只要盒内 Paseo socket 就绪就会核对任务，失败时报告 `failed`，保留运行中的盒子。
+- 省略 `[reflection]` 时 pylon 不管理反思任务。移除配置不会删除已保存在各盒
+  `~/.paseo/schedules` 的任务。要停用反思，移除配置后还须在各盒核对任务 ID，
+  执行 `paseo schedule delete <id>`。只删除任务而保留配置，下次核对时会重新创建。
+
+请把 `reflection` 这个名字留给反思。任务缺失时 pylon 会创建它，已有任务仅在配置
+变化时原地更新。任务必须以新建 agent（`new-agent`）为目标，状态为 `active` 或
+`paused`，暂停的任务不会自动恢复。pylon 管理提示词、周期、时区和目标配置中的
+`provider`、`model`、`thinkingOptionId`、`modeId`、`cwd`、`archiveOnFinish`。
+核对时，Paseo CLI 返回的模型和推理选项缺失或为 `null` 都按未指定处理；Paseo 0.21.3
+的持久存储不接受这两个字段为 `null`，不要手工在任务文件里写 `null`。以下情况会报错并
+保留原任务。
+
+- 任务已指定模型，但宿主省略了 `model`。请显式填写要用的模型。要恢复由 Paseo 自动选择
+  模型，须删除任务再由 pylon 重建。
+- 任务的 `thinkingOptionId` 与宿主的 `thinking` 不一致。Paseo 0.21.3 的命令行只在创建时
+  接受 `--thinking`，新增、修改或取消这个选项都须删除任务再重建。
+- 有多个同名任务，或任务设有运行次数上限（`maxRuns`）、到期时间（`expiresAt`）或其他
+  额外目标配置。
+
+遇到冲突或 `completed` 时，按以下步骤处理。
+
+1. 若启动已回滚，可先在宿主暂时移除 `[reflection]` 再启动该盒。此期间其他盒子
+   启动时也会跳过核对。
+2. 在盒内运行 `paseo schedule ls --all --json` 查看所有同名任务，包括发给已有 agent 的
+   任务。对 `new-agent` 任务用 `paseo schedule inspect <id> --json` 查看详情。
+3. 保留所需内容，处理重名或移除额外选项。对已完成或设有次数、期限限制的任务，先检查
+   工作目录，再用 `paseo schedule delete <id>` 删除确认要重建的任务。
+4. 恢复宿主配置后运行 `pylon box autostart <name>`，让 pylon 重新核对并补建任务。
+   重建的任务默认为 `active`。若要继续暂停，请在盒内对新任务执行 `paseo schedule pause <id>`。
+
 ### 认证与模型路由
 
 Codex 认证初始化使用 `pylon.box.codex_auth`；Claude Code、OpenCode 与 Google Antigravity CLI 认证初始化和显式同步使用
@@ -271,7 +363,8 @@ autostart = ["system-dev", "web"]
 中的 Git。随盒启动的 GitHub 凭据服务在每次核对授权时也使用启动时选定的这一版 Git。
 `pylon box autostart web --wait-paseo 30` 只处理指定的盒子。配置了 `[paseo]` 且有目标时，
 先等宿主 `paseo host ls --json` 成功，默认等 20 秒，超时则整次退出。已运行的盒子保留
-原会话，socket 就绪时重新核对登记。逐盒输出 `started`、`already_running` 或 `failed`，
+原会话，socket 就绪时按配置重新核对登记和[定时反思](#定时反思)任务。
+逐盒输出 `started`、`already_running` 或 `failed`，
 单盒忙、元数据损坏或启动失败时继续处理后续盒子，最后退出码为 1。修正后可重跑。移出清单只影响下次启动，
 立即停盒用 `pylon box stop <name>`。
 

@@ -87,6 +87,17 @@ class HostPaseo:
 
 
 @dataclass(frozen=True)
+class HostReflection:
+    provider: str
+    mode: str
+    cwd: Path
+    cron: str = "0 9 1,15 * *"
+    timezone: str = "Asia/Shanghai"
+    model: str | None = None
+    thinking: str | None = None
+
+
+@dataclass(frozen=True)
 class EgressRule:
     address: str
     version: int
@@ -117,6 +128,7 @@ class HostConfig:
     paseo: HostPaseo | None = None
     network: HostNetwork | None = None
     boxes: HostBoxes | None = None
+    reflection: HostReflection | None = None
 
 
 def _check_private_dir(path, uid):
@@ -505,6 +517,75 @@ def validate_publish_port_range(raw):
     return (low, high)
 
 
+def _reflection_cron(value):
+    fields = value.split()
+    bounds = ((0, 59), (0, 23), (1, 31), (1, 12), (0, 7))
+    if len(fields) != len(bounds):
+        raise BoxError("[reflection].cron must be a five-field cron expression")
+    for index, (low, high) in enumerate(bounds):
+        parts = fields[index].split(",")
+        for i, part in enumerate(parts):
+            base, slash, step = part.partition("/")
+            if slash and (not re.fullmatch(r"[1-9][0-9]?", step) or int(step) > high - low + 1
+                          or (base != "*" and "-" not in base)):
+                raise BoxError(f"invalid [reflection].cron step in field {index + 1}")
+            if base == "*":
+                continue
+            match = re.fullmatch(r"([0-9]{1,2})(?:-([0-9]{1,2}))?", base)
+            if not match:
+                raise BoxError(f"invalid [reflection].cron field {index + 1}")
+            start = int(match[1])
+            end = int(match[2] or match[1])
+            if not low <= start <= end <= high:
+                raise BoxError(f"[reflection].cron field {index + 1} must be an ascending range within {low}-{high}")
+            # Paseo accepts only 0 for Sunday. Apply a range's step before mapping 7 to 0.
+            if index == 4 and end == 7:
+                parts[i] = ",".join(str(day % 7) for day in range(start, end + 1, int(step or 1)))
+        fields[index] = ",".join(parts)
+    return " ".join(fields)
+
+
+def _read_reflection(raw, path, owner_home):
+    if not isinstance(raw, dict):
+        raise BoxError(f"[reflection] in {path} must be a table")
+    unknown = set(raw) - {"provider", "mode", "model", "thinking", "cron", "timezone", "cwd"}
+    if unknown:
+        raise BoxError(f"unknown keys in [reflection]: {', '.join(sorted(unknown))}")
+
+    def field(key, default=None):
+        value = raw.get(key, default)
+        if not isinstance(value, str) or not value or not value.isprintable() or value != value.strip():
+            raise BoxError(f"[reflection].{key} must be a non-empty printable string without surrounding whitespace")
+        if value.startswith("-"):
+            raise BoxError(f"[reflection].{key} must not start with '-'")
+        return value
+
+    def optional_id(key):
+        if key not in raw:
+            return None
+        value = field(key)
+        if any(c.isspace() for c in value):
+            raise BoxError(f"[reflection].{key} must be an ID without whitespace")
+        return value
+
+    provider = field("provider")
+    if "/" in provider or any(c.isspace() for c in provider):
+        raise BoxError("[reflection].provider must be a provider ID without whitespace or '/'")
+    mode = field("mode")
+    cron = _reflection_cron(field("cron", HostReflection.cron))
+    timezone = field("timezone", HostReflection.timezone)
+    # Paseo resolves the time zone at deployment. The host Python may lack tzdata.
+    if not re.fullmatch(r"[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+)*", timezone):
+        raise BoxError("[reflection].timezone must be an IANA time zone name")
+    cwd = field("cwd", "~")
+    try:
+        directory = expand_owner_path(cwd, owner_home)
+    except BoxError as error:
+        raise BoxError(f"[reflection].cwd: {error}") from None
+    return HostReflection(provider=provider, mode=mode, cwd=directory, cron=cron, timezone=timezone,
+                          model=optional_id("model"), thinking=optional_id("thinking"))
+
+
 def read_host_config(path, owner_home):
     """Read non-secret host configuration (~/.config/pylon/host.toml)."""
     if not path.exists():
@@ -513,7 +594,7 @@ def read_host_config(path, owner_home):
         data = tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, tomllib.TOMLDecodeError) as error:
         raise BoxError(f"invalid host config {path}: {error}") from None
-    unknown_top = set(data) - {"github_app", "paseo", "network", "boxes"}
+    unknown_top = set(data) - {"github_app", "paseo", "network", "boxes", "reflection"}
     if unknown_top:
         raise BoxError(f"unknown keys in {path}: {', '.join(sorted(unknown_top))}")
 
@@ -621,7 +702,9 @@ def read_host_config(path, owner_home):
             publish_port_range=port_range,
         )
 
-    return HostConfig(github_app=github_app, paseo=paseo_cfg, network=network_cfg, boxes=boxes)
+    reflection = _read_reflection(data["reflection"], path, owner_home) if "reflection" in data else None
+    return HostConfig(github_app=github_app, paseo=paseo_cfg, network=network_cfg, boxes=boxes,
+                      reflection=reflection)
 
 
 def atomic_write_json(path, data):

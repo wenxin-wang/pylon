@@ -322,6 +322,69 @@ class HostBootTest(unittest.TestCase):
             with self.assertRaises(box.BoxError):
                 config.read_host_config(cfg, self.base)
 
+    def test_reflection_config(self):
+        cfg = self.layout.host_config
+        cfg.parent.mkdir(parents=True)
+        cfg.write_text("[boxes]\n")
+        self.assertIsNone(config.read_host_config(cfg, self.base).reflection)
+        cfg.write_text('[reflection]\nprovider = "claude"\nmode = "bypassPermissions"\n')
+        reflection = config.read_host_config(cfg, self.base).reflection
+        self.assertEqual(reflection, box.HostReflection(
+            provider="claude", mode="bypassPermissions", cwd=self.base,
+            cron="0 9 1,15 * *", timezone="Asia/Shanghai", model=None, thinking=None,
+        ))
+        for path, expected in (("~/src/work", self.base / "src/work"), ("/work", Path("/work"))):
+            cfg.write_text('[reflection]\nprovider = "opencode"\nmode = "build"\n'
+                           'model = "deepseek/deepseek-flash"\nthinking = "high"\n'
+                           f'cron = "*/30 * * * *"\ntimezone = "UTC"\ncwd = "{path}"\n')
+            self.assertEqual(config.read_host_config(cfg, self.base).reflection, box.HostReflection(
+                provider="opencode", mode="build", cwd=expected, cron="*/30 * * * *", timezone="UTC",
+                model="deepseek/deepseek-flash", thinking="high",
+            ))
+        for model in ("gpt-6-luna", "org/model.v2:fast"):
+            cfg.write_text(f'[reflection]\nprovider = "codex"\nmode = "full-access"\nmodel = "{model}"')
+            self.assertEqual(config.read_host_config(cfg, self.base).reflection, box.HostReflection(
+                provider="codex", mode="full-access", cwd=self.base, model=model, thinking=None,
+            ))
+
+    def test_reflection_cron_ranges_and_sunday(self):
+        cfg = self.layout.host_config
+        cfg.parent.mkdir(parents=True)
+        for cron, expected in (
+            ("0,59 0-23 1-31/2 1,12 0-6", "0,59 0-23 1-31/2 1,12 0-6"),
+            ("0 0 * * 7", "0 0 * * 0"),
+            ("*/15 8-18/2 * * 1,5-7", "*/15 8-18/2 * * 1,5,6,0"),
+            ("0 9 * * 1-7/2", "0 9 * * 1,3,5,0"),
+            ("0 9 * * 2-7/2", "0 9 * * 2,4,6"),
+        ):
+            cfg.write_text(f'[reflection]\nprovider = "opencode"\nmode = "build"\ncron = "{cron}"')
+            with self.subTest(cron=cron):
+                self.assertEqual(config.read_host_config(cfg, self.base).reflection.cron, expected)
+
+    def test_invalid_reflection_config(self):
+        cfg = self.layout.host_config
+        cfg.parent.mkdir(parents=True)
+        for text in ('reflection = true', '[reflection]\nmode = "build"', '[reflection]\nprovider = "codex"',
+                     '[reflection]\nprovider = "codex"\nmode = "full-access"\nextra = false'):
+            cfg.write_text(text)
+            with self.subTest(text=text), self.assertRaisesRegex(box.BoxError, "reflection"):
+                config.read_host_config(cfg, self.base)
+        for key, invalid in (
+            ("provider", ["two providers", "codex/model"]), ("mode", []),
+            ("model", ["two models"]), ("thinking", ["very high"]),
+            ("cron", ["bad", "0 0 * *", "99 99 99 99 99", "60 0 * * *", "0 24 * * *",
+                      "0 0 0 * *", "0 0 32 * *", "0 0 * 0 *", "0 0 * 13 *", "0 0 * * 8",
+                      "0 0 * * 5-2", "0 0 * * 1,8", "0 0 * * 1,,2", "0 0 * * 1-",
+                      "*/0 * * * *", "1/2 * * * *", "*/2/3 * * * *", "0 0 * * 1-7/0"]),
+            ("timezone", ["not a zone", "/UTC"]),
+            ("cwd", ["relative", "~alice/src"]),
+        ):
+            for value in [42, "", " ", " a", "a ", "a\nb", "a\tb", "a\x7f", "-x", "--help", *invalid]:
+                fields = {"provider": "codex", "mode": "full-access", key: value}
+                cfg.write_text("[reflection]\n" + "\n".join(f"{k} = {json.dumps(v)}" for k, v in fields.items()))
+                with self.subTest(key=key, value=value), self.assertRaisesRegex(box.BoxError, key):
+                    config.read_host_config(cfg, self.base)
+
     def test_wait_for_host_paseo(self):
         cfg = config.HostPaseo(host="127.0.0.1:6768")
         with mock.patch.object(paseo.time, "sleep"), mock.patch.object(subprocess, "run") as run:
@@ -400,6 +463,36 @@ class HostBootTest(unittest.TestCase):
         self.assertIn("does not exist", results[1]["error"])
         state.assert_called_once()
         start.assert_called_once()
+
+    def test_autostart_running_reflection_without_host_registration(self):
+        layout = self.layout
+        layout.host_profile.mkdir(parents=True)
+        layout.host_config.parent.mkdir(parents=True)
+        layout.host_config.write_text('[reflection]\nprovider = "codex"\nmode = "full-access"')
+        for name in ("bad", "offline", "live"):
+            self.prepare_box(name)
+        running = layout.gcroots_dir / "box-live-guest"
+        old = self.base / "old"
+        old.mkdir()
+        gc_roots.register_runtime_gc_root(running, old)
+        with mock.patch.object(lifecycle, "container_state", return_value="running"), \
+                mock.patch.object(paseo, "paseo_socket_ready", side_effect=[True, False, True]), \
+                mock.patch.object(paseo, "ensure_reflection_schedule",
+                                  side_effect=[box.BoxError("schedule failed"), "added"]) as ensure, \
+                mock.patch.object(paseo, "register_paseo_host") as register, \
+                mock.patch.object(lifecycle, "_start_box_locked") as start:
+            results = box.autostart_boxes(layout, names=["bad", "offline", "live"])
+        self.assertEqual(results, [
+            {"name": "bad", "status": "failed", "error": "schedule failed"},
+            {"name": "offline", "status": "already_running"},
+            {"name": "live", "status": "already_running"},
+        ])
+        register.assert_not_called()
+        start.assert_not_called()
+        self.assertEqual(ensure.call_count, 2)
+        self.assertEqual(ensure.call_args.args[1], layout.box_run_dir("live") / "paseo.sock")
+        self.assertEqual(ensure.call_args.kwargs["guest_profile"].resolve(), old)
+        self.assertEqual(ensure.call_args.kwargs["host_profile"], layout.host_profile)
 
     def test_autostart_continues_and_reregisters(self):
         self.layout.host_profile.mkdir(parents=True)

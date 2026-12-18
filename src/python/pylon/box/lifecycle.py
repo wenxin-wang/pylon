@@ -664,6 +664,18 @@ def add_repo(layout, name, source, *, target=None, host_profile=None, git_bin=No
         return metadata
 
 
+def _configure_box_paseo(layout, name, host_cfg, sock, *, paseo_bin, host_profile, guest_profile):
+    if host_cfg.reflection is not None:
+        box_paseo.ensure_reflection_schedule(
+            layout, sock, host_cfg.reflection,
+            paseo_bin=paseo_bin, host_profile=host_profile, guest_profile=guest_profile,
+        )
+    if host_cfg.paseo is not None:
+        return box_paseo.register_paseo_host(
+            layout, name, host_cfg.paseo, sock, paseo_bin=paseo_bin, host_profile=host_profile,
+        )
+
+
 def autostart_boxes(
     layout,
     *,
@@ -699,10 +711,12 @@ def autostart_boxes(
                 state = container_state(layout, name, podman_bin=podman_bin, host_profile=host_profile)
                 if state == "running":
                     sock = layout.box_run_dir(name) / PASEO_SOCKET_NAME
-                    if host_cfg.paseo and box_paseo.paseo_socket_ready(sock):
-                        box_paseo.register_paseo_host(
-                            layout, name, host_cfg.paseo, sock,
+                    if (host_cfg.paseo or host_cfg.reflection) and box_paseo.paseo_socket_ready(sock):
+                        running = layout.gcroots_dir / f"box-{name}-guest"
+                        _configure_box_paseo(
+                            layout, name, host_cfg, sock,
                             paseo_bin=paseo_bin, host_profile=host_profile,
+                            guest_profile=running if running.is_dir() else Path(metadata["box_profile"]),
                         )
                     results.append({"name": name, "status": "already_running"})
                 else:
@@ -1043,11 +1057,10 @@ def _start_box_locked(
                 layout, name, paseo_sock,
                 podman_bin=podman_bin, host_profile=host_profile,
             )
-            if host_cfg.paseo is not None:
-                paseo_registered = box_paseo.register_paseo_host(
-                    layout, name, host_cfg.paseo, paseo_sock,
-                    paseo_bin=paseo_bin, host_profile=host_profile,
-                )
+            paseo_registered = _configure_box_paseo(
+                layout, name, host_cfg, paseo_sock,
+                paseo_bin=paseo_bin, host_profile=host_profile, guest_profile=guest_profile,
+            )
 
         return {
             "name": name,
