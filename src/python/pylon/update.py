@@ -125,15 +125,16 @@ def update_agent_policy(*, sanitize=False):
                                   timeout=GIT_TIMEOUT, env=GIT_ENV, lock=False)
             sources_ok = True
             try:
-                for checkout in checkouts:
-                    if checkout.exists():
+                with skills.host_install_lock():
+                    for checkout in checkouts:
+                        if not checkout.exists():
+                            raise skills.Error(f"{checkout}: missing checkout")
                         skills.require_clean_main(
                             checkout, timeout=GIT_TIMEOUT, env=GIT_ENV, include_ignored=True,
                         )
                         skills.require_full_checkout(
                             checkout, timeout=GIT_TIMEOUT, env=GIT_ENV,
                         )
-                with skills.host_install_lock():
                     problems += skills.link_skills(checkouts, skills.TOOL_DIRS)
                     problems += skills.link_preferences(policy, skills.GLOBAL_FILES)
                     wanted, found = skills.skill_hooks(checkouts, skill_dir)
