@@ -28,9 +28,13 @@
      默认每月 1 日和 15 日 09:00（北京时间）；已读时间点每盒一个，放本盒
      `~/.local/state/reflection/read.json`；过滤脚本放进 agent-policy 全局 skill
      `reflection`，支持 Claude Code、Codex、OpenCode 和 Google Antigravity CLI。
-   - **待完成：** 在 agent-policy 加入 skill、过滤脚本和单测（覆盖时间窗边界、失败不推进
-     时间点、损坏/缺失状态和下一轮续读）；合并并同步到盒子后，由人在选定的 v2 盒创建
-     Paseo schedule，跑一次真实定时触发的反思，并验证失败重试和下一轮续读，记录验收证据。
+   - pylon 已接入[宿主配置](../../boxes.md#定时反思)。单测用模拟的 Paseo CLI 验证了
+     任务创建、更新和重复核对，也覆盖了启动失败清理和运行中盒子的 `autostart`。
+   - 在 agent-policy 加入 skill、过滤脚本和单测，覆盖时间窗边界、失败不推进时间点、
+     损坏或缺失状态和下一轮续读。
+   - skill 合并并同步到各盒后，仍须在宿主配置 `[reflection]`，通过启动或 `autostart`
+     应用到盒子。在选定的 v2 盒验证一次真实定时触发的反思、失败重试和下一轮续读，
+     记录验收证据。
    - 会话记录只留 30 天：宿主上 11/24 00:32 之后尚未读取的遗留记录已于 12/18 手动补读
      （[第二轮全扫](reflection-measure-20261218.md)）；之后盒内自动反思只覆盖本盒记录，
      若自动反思在记录到期前仍未运行，按同样的起读时间手动补读新记录；即使 skill 已就绪，

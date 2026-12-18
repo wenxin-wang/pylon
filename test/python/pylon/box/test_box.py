@@ -1658,6 +1658,124 @@ class BoxManagerTest(unittest.TestCase):
         # Paths with colons (PCI sysfs) must use --mount instead of --volume.
         self.assertIn(f"type=bind,source={fake_pci_dir},destination={fake_pci_dir},readonly=true", run_call)
 
+    def test_reflection_start_order_and_rollback(self):
+        box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
+        self.layout.host_config.parent.mkdir(parents=True)
+        self.layout.host_config.write_text(
+            '[paseo]\nhost = "localhost:6768"\n[reflection]\nprovider = "claude"\nmode = "bypassPermissions"'
+        )
+        calls = mock.Mock()
+        calls.ensure.side_effect = box.BoxError("schedule failed")
+        with mock.patch.object(paseo, "wait_for_paseo_socket", calls.ready), \
+                mock.patch.object(paseo, "register_paseo_host", calls.register), \
+                mock.patch.object(paseo, "ensure_reflection_schedule", calls.ensure), \
+                self.assertRaisesRegex(box.BoxError, "schedule failed"):
+            box.start_box(self.layout, "dev", network=False, nested_podman=False, gpu=False,
+                          podman_bin=self.fake_podman, paseo_bin="custom-paseo")
+        self.assertEqual([call[0] for call in calls.mock_calls], ["ready", "register", "ensure"])
+        calls.ensure.assert_called_once_with(
+            self.layout, self.layout.box_run_dir("dev") / "paseo.sock",
+            config.HostReflection(provider="claude", mode="bypassPermissions", cwd=self.owner_home),
+            paseo_bin="custom-paseo", host_profile=None, guest_profile=self.guest_profile,
+        )
+        self.assertEqual(json.loads(self.podman_state.read_text()), {})
+        self.assertFalse((self.layout.gcroots_dir / "box-dev-guest").is_symlink())
+
+    def test_reflection_requires_config_and_paseo(self):
+        self.layout.host_config.parent.mkdir(parents=True)
+        with mock.patch.object(paseo, "wait_for_paseo_socket") as ready, \
+                mock.patch.object(paseo, "ensure_reflection_schedule") as ensure:
+            for name in ("absent", "enabled", "disabled"):
+                box.create_box(self.layout, name, codex_auth_mode="login", host_home=self.owner_home)
+                if name == "enabled":
+                    self.layout.host_config.write_text('[reflection]\nprovider = "opencode"\nmode = "build"')
+                box.start_box(self.layout, name, network=False, paseo=name != "disabled",
+                              nested_podman=False, gpu=False, podman_bin=self.fake_podman)
+        self.assertEqual(ready.call_count, 2)
+        ensure.assert_called_once()
+        self.assertEqual(ensure.call_args.args[1], self.layout.box_run_dir("enabled") / "paseo.sock")
+
+    def test_reflection_schedule_create_update_and_repeat(self):
+        cfg = config.HostReflection(provider="opencode", mode="build", cwd=self.owner_home / "work dir",
+                                    cron="30 8 * * *", timezone="UTC")
+        sock = self.layout.box_run_dir("dev") / "paseo.sock"
+        prompt = "Use the reflection skill to run this box's scheduled reflection."
+        cadence = {"type": "cron", "expression": cfg.cron, "timezone": "UTC"}
+        agent = {"provider": "opencode", "modeId": "build", "cwd": str(cfg.cwd), "archiveOnFinish": True}
+        target = {"type": "new-agent", "config": agent}
+        current = {"name": "reflection", "id": "s1", "prompt": prompt, "cadence": cadence, "target": target}
+        summary = {"name": "reflection", "id": "s1", "cadence": "cron:30 8 * * * (UTC)",
+                   "target": "new-agent:opencode"}
+        binary = str(self.guest_profile / "bin/paseo")
+        base = ["--json", "--host", f"unix://{sock.resolve()}"]
+        timing = ["--name", "reflection", "--cron", "30 8 * * *", "--timezone", "UTC"]
+        options = ["--provider", "opencode", "--mode", "build", "--cwd", str(cfg.cwd), "--archive-on-finish"]
+
+        def reconcile(*responses):
+            with mock.patch.object(subprocess, "run", side_effect=[
+                subprocess.CompletedProcess([], 0, json.dumps(data), "") for data in responses
+            ]) as run:
+                status = paseo.ensure_reflection_schedule(self.layout, sock, cfg, guest_profile=self.guest_profile)
+            for call in run.call_args_list:
+                self.assertFalse(call.kwargs.get("shell", False))
+                self.assertEqual(call.kwargs["timeout"], 30)
+                self.assertEqual(call.kwargs["env"]["HOME"], str(self.owner_home))
+            return status, [call.args[0] for call in run.call_args_list]
+
+        listing = [binary, "schedule", "ls", *base]
+        inspect = [binary, "schedule", "inspect", "s1", *base]
+        self.assertEqual(reconcile([{"name": None, "id": "other"}], summary), ("added", [
+            listing, [binary, "schedule", "create", prompt, *timing, *options, *base],
+        ]))
+        self.assertEqual(reconcile({"items": [summary]}, current), ("unchanged", [listing, inspect]))
+        self.assertEqual(reconcile({"schedules": [current]}), ("unchanged", [listing]))
+        changes = [
+            {"prompt": "old"},
+            {"cadence": {"type": "every", "everyMs": 60000}},
+            {"cadence": dict(cadence, expression="0 0 * * *")},
+            {"cadence": dict(cadence, timezone="Asia/Shanghai")},
+        ]
+        for patch in ({"modeId": "plan"}, {"provider": "codex"}, {"cwd": "/tmp"}, {"archiveOnFinish": False}):
+            changes.append({"target": dict(target, config=dict(agent, **patch))})
+        for change in changes:
+            with self.subTest(change=change):
+                self.assertEqual(reconcile([summary], dict(current, **change), current), ("updated", [
+                    listing, inspect, [binary, "schedule", "update", "s1", *timing, "--prompt", prompt, *options, *base],
+                ]))
+
+    def test_reflection_schedule_failures(self):
+        cfg = config.HostReflection(provider="codex", mode="full-access", cwd=self.owner_home)
+        sock = self.layout.box_run_dir("dev") / "paseo.sock"
+        summary = {"id": "s1", "name": "reflection", "target": "new-agent:codex"}
+
+        def output(data):
+            return subprocess.CompletedProcess([], 0, json.dumps(data), "")
+
+        invalid = subprocess.CompletedProcess([], 0, "private output", "")
+        failed = subprocess.CompletedProcess([], 2, "", "private error")
+        for responses, message in (
+            ([invalid], "JSON"), ([output({})], "schedules"), ([output([{}])], "name"),
+            ([output([summary, summary])], "multiple"), ([output([{"name": "reflection"}])], "ID"),
+            ([output([dict(summary, id="--help")])], "ID"),
+            ([output([summary]), invalid], "inspect"), ([output([summary]), output(summary)], "invalid"),
+            ([output([summary]), output(dict(summary, id="other"))], "ID"),
+            ([output([summary]), output(dict(summary, name="other"))], "changed"),
+            ([output([]), invalid], "create"), ([failed], "exit code 2"), ([output([]), failed], "create"),
+            ([subprocess.TimeoutExpired("paseo", 30)], "timed out"),
+        ):
+            with self.subTest(message=message), mock.patch.object(subprocess, "run", side_effect=responses) as run, \
+                    self.assertRaisesRegex(box.BoxError, message) as caught:
+                paseo.ensure_reflection_schedule(self.layout, sock, cfg, paseo_bin="/bin/custom-paseo")
+            self.assertNotIn("private", str(caught.exception))
+            self.assertEqual(run.call_args.args[0][0], "/bin/custom-paseo")
+            self.assertEqual(run.call_count, len(responses))
+
+        sock.parent.mkdir(parents=True)
+        sock.symlink_to(self.tmp / "other.sock")
+        with mock.patch.object(subprocess, "run") as run, self.assertRaisesRegex(box.BoxError, "symlink"):
+            paseo.ensure_reflection_schedule(self.layout, sock, cfg, paseo_bin="/bin/custom-paseo")
+        run.assert_not_called()
+
     def test_register_paseo_host_idempotent(self):
         paseo_cfg = config.HostPaseo(host="unix:///tmp/host-paseo.sock")
         sock = self.tmp / "run/paseo.sock"

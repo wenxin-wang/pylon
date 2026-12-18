@@ -130,6 +130,40 @@ Paseo v0.21.3 的 [app 会保留已保存的名字](https://github.com/getpaseo/
 凭据实现位于 `src/python/pylon/credentials/`，从 skills 维护的已接受来源读取授权，并复用盒子策略
 字段检查；不自行批准或推进来源。
 
+### 定时反思
+
+先把全局 skill `reflection` [同步到各盒](skills.md#用法)，再在宿主
+`~/.config/pylon/host.toml` 加入顶层的 `[reflection]`。这项配置适用于本机所有盒子，
+不要求配置用于登记 connected hosts 的 `[paseo]`。
+
+```toml
+[reflection]
+provider = "claude"
+mode = "bypassPermissions"
+cron = "0 9 1,15 * *"
+timezone = "Asia/Shanghai"
+cwd = "~"
+```
+
+`provider` 和 `mode` 必填。只写 provider ID，不附加模型名。请确认各盒已登录，
+所选模式能在无人值守时完成反思。其余三项在示例中取默认值。Paseo 按五段式 `cron`
+和 `timezone` 指定的时区触发，默认在每月 1 日和 15 日北京时间 09:00 运行。
+`cwd` 是盒内工作目录，可写绝对路径、`~` 或 `~/...`，默认从本盒家目录开始。
+每次触发会新建 agent，按 `reflection` skill 回顾本盒会话，结束后自动归档工作区。
+反思会消耗模型额度，能执行的操作受本盒已有授权限制。
+
+- `start`、`create --start`、`rebuild`、`restore --start` 和 `autostart` 启动盒子时，
+  pylon 等盒内 Paseo 就绪后核对名为 `reflection` 的定时任务。缺少时创建，配置有变化时
+  原地更新，一致时保留。请把这个名字留给反思，手动创建的同名任务也会被更新。
+  pylon 不会自动恢复已暂停的任务。核对失败会中止启动并清理本次启动的容器。
+  使用 `--no-paseo` 时跳过。
+- 已运行的盒子可以重启，也可以在宿主执行 `pylon box autostart <name>`。
+  后者只要盒内 Paseo socket 就绪就会核对任务，失败时报告 `failed`，保留运行中的盒子。
+  若有多个同名任务，请先在盒内用 `paseo schedule ls --json` 核对并处理重复项，再重试。
+- 省略 `[reflection]` 时 pylon 不管理反思任务。移除配置不会删除已保存在各盒
+  `~/.paseo/schedules` 的任务。要停用反思，移除配置后还须在各盒核对任务 ID，
+  执行 `paseo schedule delete <id>`。只删除任务而保留配置，下次核对时会重新创建。
+
 ### 认证与模型路由
 
 Codex 认证初始化使用 `pylon.box.codex_auth`；Claude Code、OpenCode 与 Google Antigravity CLI 认证初始化和显式同步使用
@@ -271,7 +305,8 @@ autostart = ["system-dev", "web"]
 中的 Git。随盒启动的 GitHub 凭据服务在每次核对授权时也使用启动时选定的这一版 Git。
 `pylon box autostart web --wait-paseo 30` 只处理指定的盒子。配置了 `[paseo]` 且有目标时，
 先等宿主 `paseo host ls --json` 成功，默认等 20 秒，超时则整次退出。已运行的盒子保留
-原会话，socket 就绪时重新核对登记。逐盒输出 `started`、`already_running` 或 `failed`，
+原会话，socket 就绪时按配置重新核对登记和[定时反思](#定时反思)任务。
+逐盒输出 `started`、`already_running` 或 `failed`，
 单盒忙、元数据损坏或启动失败时继续处理后续盒子，最后退出码为 1。修正后可重跑。移出清单只影响下次启动，
 立即停盒用 `pylon box stop <name>`。
 

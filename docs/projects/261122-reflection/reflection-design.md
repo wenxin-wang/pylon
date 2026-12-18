@@ -158,7 +158,13 @@ Hermes 那样，单独一个常驻文件记 agent 对人的了解，设硬上限
 漏跑后须在未读记录过期前及时手动重跑。若希望自动容忍一次失败，要另定更短周期或自动
 重试（见[读什么](#读什么)）。过滤脚本和操作说明将作为策略仓库的全局 skill `reflection`
 提供，从共用的策略快照读取；脚本需要支持 Claude Code、Codex、OpenCode 和 Google
-Antigravity CLI 的盒内记录。部署由人在需要的盒子里创建 schedule。
+Antigravity CLI 的盒内记录。
+
+人在宿主的 `host.toml` 配置一次 `[reflection]`，pylon 在每盒启动时通过本盒 Paseo
+socket 核对名为 `reflection` 的任务，缺少时创建，配置变化时更新。接入放在共用的启动
+路径里，手动启动、重建和恢复后启动也能覆盖。对已经运行的盒子，`pylon box autostart <name>`
+在 socket 就绪时做同样的核对，无须中断会话。配置、停用和故障处理见
+[定时反思](../../boxes.md#定时反思)。
 
 ## 参考
 
