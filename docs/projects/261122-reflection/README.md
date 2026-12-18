@@ -67,9 +67,6 @@ session 笔记的 hook 安装由 [skills](../../skills.md) 领域维护；定时
   要能给 Claude Code 以外的工具用，hook 由 skills 模块装。contained-agent v1 不补挂载，等
   v2。见
   [设计](reflection-design.md#session-笔记)。
-- 12/18：session 笔记改为每个盒子使用独立的持久目录，不跨盒共享，普通盒子不能读取或
-  改写其他盒子的笔记；每个盒子独立做反思。见
-  [设计](reflection-design.md#session-笔记)。
 - 11/23：每条提议直接提 PR 到它所属的 workshop 或策略仓库，在那个 PR 里商量；对人的观察
   不单设全局记忆，改写成偏好。见[设计](reflection-design.md#产出)。
 - 11/24：补 llm-wiki 的 PR 先由另一个 agent 对上游审一轮，再交给人。见

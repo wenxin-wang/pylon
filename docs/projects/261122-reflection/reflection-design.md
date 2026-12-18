@@ -93,7 +93,10 @@ workshop 之外，所有盒子都挂载同一份，盒内路径相同。一个 s
 contained-agent v1 没挂这个目录，笔记写在容器的临时 home 里，退出就没了；11/26 定了不在
 v1 上补。contained-agent-v2 已把宿主该目录可读写挂入各盒，见
 [家目录初始化](../261126-contained-agent-v2/home-init-design.md#首次提供什么)；跨重建保留
-仍待 v2 验证。
+仍待 v2 验证。12/18 另有 contained-agent-v2 决定将 session 笔记改为每盒独立持久目录
+（尚未实现，见[特权盒子设计](../261126-contained-agent-v2/privileged-box-design.md)与
+[contained-agent-v2 TODO](../261126-contained-agent-v2/TODO.md) 第 2 项）；实现前仍按上述
+共享挂载。
 
 不进 git：笔记是零碎的草稿，session 结束就没人再读，进 git 只会多出提交和冲突。
 

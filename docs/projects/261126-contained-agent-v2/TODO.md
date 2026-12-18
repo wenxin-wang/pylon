@@ -57,11 +57,11 @@
      - **恢复与安全状态：** 按回收站 ID 恢复并立即启动（`--start`）、按盒名恢复并保持停机均通过。恢复后 Git 仓库、关联 worktree、stash、嵌套卷内容与文件属主、`server-id` 及一条人为构造的空闲会话记录均原样保留；宿主 Paseo 登记数按“1 → 0 → 1”正常变化。启动时会切到最新的 `agent-policy` 策略链接，之前撤销的网络放行规则和旧的 `publish` 端口转发都不会自动复活。
    - **尚未实测 / 延后项：** 桌面和手机 app 手动清理旧连接及恢复后是否出现重复 host 仍待实机核对；运行中 agent 检查仅靠模拟数据覆盖，尚未实测真实凭据撤权；30 天到期自动清理仍按计划延后。
    - **实测顺带发现的既有问题（已修复）：** 宿主以 `umask 077` 启动新盒时，rootfs 里生成的目录和 `/etc/passwd`、`/etc/group`、`/etc/subuid`、`/etc/subgid` 等文件受 umask 影响变成 `0700`/`0600`，其中 root 所有的文件对盒内普通用户不可读，导致嵌套 Podman 读不到映射、退回单 UID。已改为在 `build_rootfs` 中显式设置目录 `0755` 和普通文件 `0644`（先于 `chown`），并在 `umask 077` 下补齐回归测试。
-2. 按 12/18 决定把 session 笔记改为每盒独立持久目录（不再跨盒共享宿主同一份 `~/.local/state/agents/`），并验证笔记跨重建保留、普通盒子既不能读取也不能改写其他盒子的笔记；每个盒子独立做 reflection。
+2. 按 12/18 决定把 session 笔记改为每盒独立持久目录（不再跨盒共享宿主同一份 `~/.local/state/agents/`），并验证笔记跨重建保留、普通盒子既不能读取也不能改写其他盒子的笔记。
 3. 升级盒内 Claude Code（当前固定为 `2.1.287`，Paseo v0.21.3 注入 MCP 需要 `>= 2.1.326`），在主监听为 Unix socket 的测试盒中实测以下行为。
    - 分别用升级后的 Claude Code、Codex（`auto` 沙箱）、OpenCode 2.5.1 原生 bridge 和 Google Antigravity CLI 1.5.30 ACP 核对工具实际送达，发起委派并确认主 agent 收到 `notifyOnFinish` 回调。Codex 同时验证原生 MCP 的回环连通性和 `paseo` CLI 兜底（显式传 `--host unix:///run/box/paseo.sock`）。
    - 创建定时任务和 heartbeat，分别重启和重建测试盒，核对任务、启用状态和后续触发情况，显式删除后确认不再运行。
-4. 按 [README 待定项](README.md#待定) 与人的优先级确认后续阶段范围，包括 SSH＋sudo 审批与宿主部署接口。Paseo 已默认提供 `schedules` 工具，v2 定时启动盒内 session 的[反思任务](../261122-reflection/README.md)仍待正式接入。
+4. 按 [README 待定项](README.md#待定) 与人的优先级确认后续阶段范围，包括 SSH＋sudo 审批与宿主部署接口。Paseo 已默认提供 `schedules` 工具，每盒独立反思按[reflection 设计](../261122-reflection/reflection-design.md)运行，待 reflection skill 合并同步后在真实盒子做定时验收。
 5. 实现并验证[特权盒子设计](privileged-box-design.md)（12/18 已定核心路线与初步选择，见该文档“决定”；先逐步完成宿主用户态 SSH 接入与跨盒转交，宿主 `sudo` 审批留到后续试点）。
    - **初版 SSH 接入与网络：** 补上逐盒网络放行策略，只对特权盒子放行宿主 `sshd` 端口，不能用当前宿主级 `[network].allow_egress` 代替；验证普通盒子在网络层和认证层都无法连接宿主 `sshd`。
    - **初版笔记与其他可写路径：** 实现每盒独立 session 笔记目录，核查 `boxes/_default.toml` 及其他可写共享路径，避免普通盒子读写其他盒子的笔记。
