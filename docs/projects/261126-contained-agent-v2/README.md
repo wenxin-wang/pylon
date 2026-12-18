@@ -166,6 +166,10 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
 
 ## 决定
 
+- 12/18：专用宿主操作盒子命名为特权盒子（privileged box），沿用独立普通盒子形态，允许直接
+  SSH 登录宿主普通用户以统一处理宿主配置编辑、宿主用户态管理命令与后续 SSH＋sudo 提权，
+  不再为它单独做宿主文件按需挂载或放宽共享路径禁止目录规则；后续开放宿主普通用户免密 sudo
+  走审批通道时须落实 root 保护的信任根与来源隔离，见[特权盒子设计](privileged-box-design.md)。
 - 12/11：先做最小可用的正式 `box-manager` 初版（直接写进 `src/`），再用初版盒子跑通首次
   真实 Bot review；冻结 `exp/261126-contained-agent-v2/`，不再在临时入口上叠代新功能或
   为了单次验收开专门的文档 PR。
@@ -310,7 +314,7 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   以及本地 clone 不带工作现场的边界。
 - [step-1-handoff](step-1-handoff.md)：第 1 步交接：迁设计并讨论，已知的坑。
 - [box-design](box-design.md)：盒子的设计和理由。
-- [host box 设计](host-box-design.md)：专用宿主操作盒子的用途、按需挂载、服务操作和待讨论问题。
+- [特权盒子设计](privileged-box-design.md)：特权盒子（privileged box）的用途、直接 SSH 宿主普通用户的边界、免密 sudo 走审批时的注意事项和待讨论问题。
 - [共享路径与绑定挂载扩展设计](shared-mounts-design.md)：日志访问、单文件与路径映射挂载、
   符号链接和 NFS automount 的现状与待讨论问题。
 - [盒子策略首版格式](box-policy-design.md)：GitHub 开发仓库的 TOML 字段、省略行为、拒绝条件与
