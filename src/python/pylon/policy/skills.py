@@ -763,6 +763,13 @@ def update_checkout(checkout, remote, *, approve=source_approval.check, other_ch
                                timeout=timeout, env=env)
         reject_symbolic_remote_ref(checkout, git_bin=git_bin,
                                    timeout=timeout, env=env)
+        if network_env is not None:
+            # A global insteadOf rule can disguise a stale mirror as the expected
+            # origin. Check again with fetch's Git config, before giving it a token.
+            config_env = {k: v for k, v in network_env.items() if k != "GH_TOKEN"}
+            if git(checkout, "remote", "get-url", "--all", "origin", git_bin=git_bin,
+                   timeout=timeout, network_env=config_env) != remote:
+                raise Error(f"{checkout}: origin differs in the GitHub App fetch environment")
         with fetched_main(checkout, remote, git_bin=git_bin,
                           timeout=timeout, env=env, network_env=network_env) as after:
             # A force push may be approved by the human, but never silently resets

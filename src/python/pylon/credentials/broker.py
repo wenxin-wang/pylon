@@ -45,9 +45,13 @@ class Credential:
     token: str = field(repr=False)
     expires_at: float
 
+    @staticmethod
+    def valid_token(token):
+        return (isinstance(token, str) and 0 < len(token) < MAX_MESSAGE // 2
+                and all(33 <= ord(char) <= 126 for char in token))
+
     def valid(self, now):
-        return (isinstance(self.token, str) and 0 < len(self.token) < MAX_MESSAGE // 2
-                and all(33 <= ord(char) <= 126 for char in self.token)
+        return (self.valid_token(self.token)
                 and type(self.expires_at) in (int, float) and math.isfinite(self.expires_at)
                 and self.expires_at > now)
 

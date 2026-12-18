@@ -141,5 +141,13 @@ class AppIssuer:
             if not credential.valid(now) or credential.expires_at > now + 3660:
                 raise ValueError
             return credential
-        except (KeyError, TypeError, AttributeError, ValueError, OverflowError):
+        except (KeyError, TypeError, AttributeError, ValueError, OverflowError, OSError):
+            # A token can already exist even when its scope or expiry is wrong.
+            # Use it only to revoke itself, never for reading the source.
+            token = result.get("token") if isinstance(result, dict) else None
+            if route.purpose == "policy-read" and Credential.valid_token(token):
+                try:
+                    self.api.revoke(token)
+                except CredentialError:
+                    raise CredentialError("invalid_installation_token_revocation_unconfirmed") from None
             raise CredentialError("invalid_installation_token") from None

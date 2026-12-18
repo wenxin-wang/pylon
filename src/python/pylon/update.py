@@ -175,18 +175,22 @@ def _policy_auth(app, problems, remote):
         try:
             # Keep all personal gh/git configuration and credential stores out of
             # these children. Reset any checkout-local helpers before adding gh.
-            keep = ("PATH", "SSL_CERT_FILE", "SSL_CERT_DIR", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH")
+            keep = ("PATH", "SSL_CERT_FILE", "SSL_CERT_DIR", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH",
+                    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+                    "http_proxy", "https_proxy", "all_proxy", "no_proxy")
             yield {
                 **{key: os.environ[key] for key in keep if key in os.environ},
                 **GIT_ENV, "HOME": home, "GH_CONFIG_DIR": home, "GH_PROMPT_DISABLED": "1",
                 "GH_TOKEN": credential.token,
                 "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
                 "GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": os.devnull,
-                "GIT_CONFIG_COUNT": "3",
+                "GIT_CONFIG_COUNT": "4",
                 "GIT_CONFIG_KEY_0": "credential.helper", "GIT_CONFIG_VALUE_0": "",
                 "GIT_CONFIG_KEY_1": "credential.https://github.com.helper",
                 "GIT_CONFIG_VALUE_1": "!gh auth git-credential",
                 "GIT_CONFIG_KEY_2": "core.hooksPath", "GIT_CONFIG_VALUE_2": os.devnull,
+                # A generic http.extraHeader reset loses to URL-specific headers.
+                "GIT_CONFIG_KEY_3": f"http.{remote}.extraHeader", "GIT_CONFIG_VALUE_3": "",
             }
         finally:
             try:
@@ -216,8 +220,11 @@ def update_agent_policy(*, sanitize=False, require_app=False):
         home = Path.home()
         try:
             app = read_host_config(host_config_path(home), home).github_app
-        except (box.BoxError, OSError, ValueError):
-            raise skills.Error("cannot read pylon host.toml; check host configuration") from None
+        except (box.BoxError, OSError, ValueError) as error:
+            # Only the fixed schema messages are safe in unattended logs.
+            if isinstance(error, box.BoxError) and str(error).startswith("[github_app]"):
+                raise skills.Error(f"invalid pylon host.toml: {error}") from None
+            raise skills.Error("cannot read pylon host.toml; check path, permissions and syntax") from None
         if require_app and app is None:
             raise skills.Error("auto-update requires [github_app] in pylon host.toml")
         authenticate = partial(_policy_auth, app, problems) if app else None

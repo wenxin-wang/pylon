@@ -1199,6 +1199,62 @@ esac
         self.assertEqual(os.environ["GH_TOKEN"], "personal")
         self.assertNotIn("synthetic-", (self.checkout / ".git/config").read_text())
 
+    def test_global_rewrite_cannot_disguise_a_stale_mirror(self):
+        self.assertEqual(update.update_agent_policy(), ([], [], True))
+        mirror = (self.root / "mirror").as_uri()
+        run_git(self.checkout, "remote", "set-url", "origin", mirror)
+        config = self.root / "gitconfig"
+        run_git(self.root, "config", "--file", str(config), f"url.{self.remote}.insteadOf", mirror)
+        os.environ["GIT_CONFIG_GLOBAL"] = str(config)
+        self.assertEqual(skills.git(self.checkout, "remote", "get-url", "origin"), self.remote)
+        self.commit("revocation")
+        _, errors, accepted = update.update_agent_policy(require_app=True)
+        self.assertFalse(accepted)
+        self.assertIn("origin differs", errors[0])
+        self.assertEqual(self.downloads, ["clone"])
+        self.assertEqual(self.link.read_text(), "first")
+        self.api.revoke.assert_called_with(self.issued[-1])
+
+    def test_preserves_network_settings_but_resets_local_http_authorization(self):
+        run_git(self.origin, "config", "http.https://github.com/.extraHeader", "X-Test: stale")
+        run_git(self.origin, "config", f"http.{self.remote}.extraHeader", "X-Test: specific")
+        query = ["git", "config", "--get-urlmatch", "http.extraHeader", self.remote]
+        self.assertTrue(subprocess.check_output(query, cwd=self.origin).strip())
+        settings = {"HTTPS_PROXY": "http://proxy.invalid", "no_proxy": "example.invalid",
+                    "ALL_PROXY": "http://proxy.invalid", "SSL_CERT_FILE": "/test/cert"}
+        os.environ.update(settings)
+        app = update.read_host_config(self.config, self.root).github_app
+        with update._policy_auth(app, [], self.remote) as env:
+            self.assertEqual({key: env[key] for key in settings}, settings)
+            self.assertEqual(subprocess.check_output(query, cwd=self.origin, env=env).strip(), b"")
+
+    def test_unexpected_write_grant_is_revoked_and_never_used(self):
+        def overbroad(*args):
+            result = self.github(*args)
+            if args[0] == "POST":
+                result["permissions"] = {"contents": "write"}
+            return result
+        self.api.side_effect = overbroad
+        _, errors, accepted = update.update_agent_policy(require_app=True)
+        self.assertFalse(accepted)
+        self.assertIn("invalid_installation_token", errors[0])
+        self.assertNotIn(self.issued[0], str(errors))
+        self.api.revoke.assert_called_once_with(self.issued[0])
+        self.api.revoke.side_effect = update.CredentialError("github_api_503")
+        _, errors, accepted = update.update_agent_policy(require_app=True)
+        self.assertFalse(accepted)
+        self.assertIn("revocation_unconfirmed", errors[0])
+        self.assertNotIn(self.issued[-1], str(errors))
+        self.assertEqual(self.downloads, [])
+
+    def test_invalid_config_reports_schema_without_echoing_values(self):
+        self.config.write_text('[github_app]\napp_id = "sensitive"\n')
+        _, errors, accepted = update.update_agent_policy(require_app=True)
+        self.assertFalse(accepted)
+        self.assertIn("app_id", errors[0])
+        self.assertNotIn("sensitive", errors[0])
+        self.api.assert_not_called()
+
     def test_rejection_keeps_baseline_and_revokes(self):
         self.assertEqual(update.update_agent_policy(), ([], [], True))
         before = _head(self.checkout)

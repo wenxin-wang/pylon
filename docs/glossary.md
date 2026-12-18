@@ -5,8 +5,8 @@
 一个东西只有一个名字，一个名字只指一个东西。新词先在这里登记再用；
 编号前必须带语义名。中文文档用中文名，英文文档用英文名，二者都登记。
 Guix 的既有术语可直接用英文原名，如 profile、generation、GC root。代码标识符跟着术语走。
-GitHub 的 installation access token 首次写英文全名，后文简称 App token；开发和权限申请
-是它的不同用途，PAT 与测试凭据分别称呼。
+GitHub 的 installation access token 首次写英文全名，后文简称 App token。盒内开发、
+权限申请和宿主只读更新策略是它的不同用途，PAT 与测试凭据分别称呼。
 
 ## 工作方式
 
