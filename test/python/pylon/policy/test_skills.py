@@ -74,6 +74,17 @@ class SkillsTest(unittest.TestCase):
         self.update()
         self.assertTrue((self.tool_dirs[0] / "other/SKILL.md").is_file())
 
+    def test_update_keeps_correct_skill_links(self):
+        self.update()
+        link = self.tool_dirs[0] / "workshop"
+        before = link.lstat().st_ino
+        self.assertEqual(self.update(), [])
+        self.assertEqual(link.lstat().st_ino, before)
+        link.unlink()
+        link.symlink_to(self.checkout / "skills" / "other")
+        self.assertEqual(self.update(), [])
+        self.assertEqual(os.readlink(link), str(self.checkout / "skills" / "workshop"))
+
     def test_removed_skill_loses_its_link(self):
         self.update()
         run("git", "rm", "-q", "-r", "skills/workshop", cwd=self.remote)

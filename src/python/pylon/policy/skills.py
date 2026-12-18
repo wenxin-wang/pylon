@@ -893,6 +893,8 @@ def link_skills(checkouts, tool_dirs):
         for name, target in wanted.items():
             link = tool_dir / name
             if ours(link, checkouts):
+                if os.readlink(link) == str(target):
+                    continue
                 link.unlink()
             elif link.exists() or link.is_symlink():
                 problems.append(f"{link} exists and is not ours; skipped")
