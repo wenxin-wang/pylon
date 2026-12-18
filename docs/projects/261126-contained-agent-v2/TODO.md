@@ -16,8 +16,8 @@
 - `update.py`：`pylon auto-update once/run` 按 5 分钟固定周期更新独立受管检出
   `~/.local/share/pylon/main`（不读写 `~/src/pylon`）并运行上述策略更新，带轮次/常驻/
   宿主安装锁、Git 超时、脱敏日志、完整工作树核对与不覆盖本地文件的保留现场处理；不
-  重建、切换 profile 或重启服务。宿主 `pylon-auto-update` 服务定义和实机验收仍待部署侧
-  接入。
+  重建、切换 profile 或重启服务。已有宿主在桌面会话环境下手动跑通一轮，System
+  Shepherd 无人登录时的更新仍待验收。
 - `credentials/{app,broker,client}.py`（#89）：`pylon github-credentials serve/acquire`，宿主用 OpenSSL 签 JWT 换 App token，经每盒 Unix socket 提供；盒内领取后直接用原生 `gh` 和 Git。
 - `box/codex_auth.py`、`box/agent_auth.py`、`box/secret_service.py`（#90、#102、#103）：建盒时默认从宿主按需复制 Codex / Claude Code / OpenCode / Google Antigravity CLI 认证（`copy-host`，Antigravity 支持宿主私有文件与已解锁 Secret Service 导出到盒内文件存储），支持显式 `login`、`pylon box sync-auth` 同步及自动刷新盒内 Paseo provider/模型快照。
 - `box/{config,snapshot,rootfs,paseo,network,publish,lifecycle}.py` + `env/guix/manifests/box-{host,guest}.scm`（#96、#97、#102、#103、#104、#105）：`pylon box` 单盒生命周期、每盒独立 Podman `--root`/`--runroot`、持久 HOME 与 Podman 存储、`agent-policy` 快照、GitHub 凭据自动启停、盒内 Paseo daemon（路线 C）+ `refresh-paseo`、多 Agent（Claude Code 2.1.287 + Codex 0.177.3 + OpenCode 2.5.1 + Google Antigravity CLI 1.5.30）、`[paseo]` connected hosts 幂等登记、嵌套 Podman、GPU render nodes、盒内 netns `nftables` 出网隔离（`apply-network` 与 `[network].allow_egress` 热更新），以及每盒按需服务发布（`pylon box-publish` / `pylon box publish|unpublish|ports`，支持 `lan`/`localhost` 与盒内 `127.0.0.1` 服务）。
@@ -62,16 +62,14 @@
    - 分别用升级后的 Claude Code、Codex（`auto` 沙箱）、OpenCode 2.5.1 原生 bridge 和 Google Antigravity CLI 1.5.30 ACP 核对工具实际送达，发起委派并确认主 agent 收到 `notifyOnFinish` 回调。Codex 同时验证原生 MCP 的回环连通性和 `paseo` CLI 兜底（显式传 `--host unix:///run/box/paseo.sock`）。
    - 创建定时任务和 heartbeat，分别重启和重建测试盒，核对任务、启用状态和后续触发情况，显式删除后确认不再运行。
 4. 按 [README 待定项](README.md#待定) 与人的优先级确认后续阶段范围，包括 SSH＋sudo 审批与宿主部署接口。Paseo 已默认提供 `schedules` 工具，v2 定时启动盒内 session 的[反思任务](../261122-reflection/README.md)仍待正式接入。
-5. 处理宿主 `gh` keyring 登录在非桌面进程中的误判与自动更新凭据问题。桌面会话把 `gh`
-   token 存在 gnome-keyring，而 Paseo 宿主 agent、`pylon-auto-update` 等非桌面进程缺少
-   `DBUS_SESSION_BUS_ADDRESS` / `XDG_RUNTIME_DIR` 时，`gh auth status` 会把读不到
-   keyring 报成 token invalid，`pylon skills update` 的来源批准也会失败。
-   - 让来源批准在 `gh` 失败时区分或提示 keyring/会话总线环境问题，并在
-     [skills](../../skills.md)和 [boxes](../../boxes.md)的宿主运行要求里写明 `gh` 的存储
-     方式和所需环境。
-   - 决定并实现宿主自动更新使用的凭据方式，例如宿主 `gh` 改用 `--insecure-storage`
-     明文存储，或通过 SOPS/环境提供独立 `GH_TOKEN`；在无桌面会话环境下验证
-     `pylon skills update` 和 `pylon auto-update` 能完成来源批准。
+5. 验证无人登录时的自动更新，保留个人 `gh` 的 keyring 登录。
+   - 按[第 5 步交接](step-5-handoff.md)在宿主实测现有 GitHub App 能否用只读 token
+     拉取策略并完成来源批准。根据结果决定凭据方案，再接入并验收 `pylon skills update`
+     和 `pylon auto-update`。
+   - 另行改进个人登录的报错。宿主上缺少 `DBUS_SESSION_BUS_ADDRESS` /
+     `XDG_RUNTIME_DIR` 时，`gh auth status` 曾把读不到 keyring 报成 token invalid。
+     来源批准失败时应提示检查会话环境，并在 [skills](../../skills.md) 和
+     [boxes](../../boxes.md) 中说明各入口的凭据要求。
 
 ## 明确延后（初版日常可用后再加）
 
