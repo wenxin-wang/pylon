@@ -26,7 +26,8 @@ v2 做好之前，uraj 里的 contained-agent（v1）照常用，不为 v2 改�
   第 4 步）。
 - 每个盒子有独立的持久 session 笔记目录，不再共享宿主上的 `~/.local/state/agents/`
   同一份目录；笔记跨重建保留，普通盒子既不能读取也不能改写其他盒子的笔记
-  （[reflection](../261122-reflection/README.md) 第 3 步）。
+  （见 [TODO](TODO.md) 第 2 项与[特权盒子设计](privileged-box-design.md)；基础 session
+  笔记能力由 [reflection](../261122-reflection/README.md) 第 3 步提供）。
 - 调研怎样让 agent 的环境只拿到它该用的秘密。把某一个秘密单独移出环境，一次能做到；
   但秘密不都天然分出级别，要找通用的办法。
 - 让 agent 写的脚本默认用一个有额度的 API key（也可以在 v2 做完之后）：Claude Code
