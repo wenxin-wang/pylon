@@ -297,19 +297,20 @@ class CheckoutApprovalTest(unittest.TestCase):
         (self.remote / "local.conf").write_text("upstream\n")
         self.git(self.remote, "add", "-f", "local.conf")
         self.git(self.remote, "commit", "-qm", "synthetic ignored path")
-        with self.assertRaisesRegex(skills.Error, "would be overwritten"):
+        with self.assertRaisesRegex(skills.Error, "local changes"):
             skills.update_checkout(self.checkout, str(self.remote), approve=lambda *args: None)
         self.assert_old()
         self.assertEqual((self.checkout / "local.conf").read_text(), "keep\n")
 
-    def test_failed_ref_update_is_rolled_back(self):
+    def test_failed_ref_update_requires_manual_repair(self):
         candidate = self.advance()
         lock = self.checkout / ".git/refs/heads/main.lock"
         lock.write_text("locked")
-        with self.assertRaisesRegex(skills.Error, "rolled back incomplete fast-forward"):
+        with self.assertRaisesRegex(skills.Error, "repair by hand"):
             self.update()
-        self.assert_old()
+        self.assertEqual(self.git(self.checkout, "rev-parse", "HEAD"), self.base)
         lock.unlink()
+        self.git(self.checkout, "reset", "--hard", self.base)
         self.update()
         self.assertEqual(self.git(self.checkout, "rev-parse", "HEAD"), candidate)
         self.assertEqual((self.checkout / self.file).read_text(), "candidate skill\n")

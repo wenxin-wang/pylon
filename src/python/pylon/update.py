@@ -61,6 +61,11 @@ def update_pylon_checkout(checkout, remote=PYLON_REMOTE, *, git_bin="git"):
     top = Path(_git(checkout, "rev-parse", "--show-toplevel", git_bin=git_bin)).resolve()
     if top != checkout.resolve():
         raise Error(f"{checkout}: not the Git checkout root ({top}); fix it by hand")
+    try:
+        skills.require_full_checkout(checkout, git_bin=git_bin,
+                                     timeout=GIT_TIMEOUT, env=GIT_ENV)
+    except skills.Error as error:
+        raise Error(str(error)) from None
     _require_clean_main(checkout, git_bin)
     origins = _git(checkout, "remote", "get-url", "--all", "origin",
                    git_bin=git_bin).splitlines()
@@ -115,12 +120,20 @@ def update_agent_policy(*, sanitize=False):
     problems = []
     sources_ok = False
     try:
-        skills.update_sources(skills.CHECKOUTS, skills.SOURCES,
-                              timeout=GIT_TIMEOUT, env=GIT_ENV)
-        sources_ok = True
-        try:
-            with skills.host_install_lock():
-                with skills.source_lock(skills.CHECKOUTS, shared=True):
+        with skills.source_lock(skills.CHECKOUTS):
+            skills.update_sources(skills.CHECKOUTS, skills.SOURCES,
+                                  timeout=GIT_TIMEOUT, env=GIT_ENV, lock=False)
+            sources_ok = True
+            try:
+                for checkout in checkouts:
+                    if checkout.exists():
+                        skills.require_clean_main(
+                            checkout, timeout=GIT_TIMEOUT, env=GIT_ENV, include_ignored=True,
+                        )
+                        skills.require_full_checkout(
+                            checkout, timeout=GIT_TIMEOUT, env=GIT_ENV,
+                        )
+                with skills.host_install_lock():
                     problems += skills.link_skills(checkouts, skills.TOOL_DIRS)
                     problems += skills.link_preferences(policy, skills.GLOBAL_FILES)
                     wanted, found = skills.skill_hooks(checkouts, skill_dir)
@@ -128,8 +141,8 @@ def update_agent_policy(*, sanitize=False):
                     problems += skills.sync_hooks(
                         wanted, *hook_args, skills.BACKUPS, include_details=not sanitize,
                     )
-        except (skills.Error, OSError, ValueError) as error:
-            problems.append(f"host skills installation failed: {error}")
+            except (skills.Error, OSError, ValueError) as error:
+                problems.append(f"host skills installation failed: {error}")
         # A skills-only installation needs no box runtime directory.
         state = box.Layout.state_base(Path.home()) / "pylon"
         if (state / "boxes").is_dir():
