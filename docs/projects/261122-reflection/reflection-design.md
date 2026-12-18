@@ -87,13 +87,13 @@ agent 自己判断，pylon 下几天里只记了 4 条），而是靠 hook：人
 
 为什么不放 worktree 的 `tmp/`：压缩后要靠 agent 自己记得去读，worktree 删掉就没了。
 
-放在哪：每个 session 一个目录 `~/.local/state/agents/sessions/<id>/`，在宿主上、所有
-workshop 之外，所有盒子都挂载同一份，盒内路径相同。一个 session 常常跨好几个仓库，笔记
-不属于哪个 workshop。反思的已读时间点不放这里，放在本盒私有 HOME，见上文。
-contained-agent v1 没挂这个目录，笔记写在容器的临时 home 里，退出就没了；11/26 定了不在
-v1 上补。contained-agent-v2 已把宿主该目录可读写挂入各盒，见
-[家目录初始化](../261126-contained-agent-v2/home-init-design.md#首次提供什么)；跨重建保留
-仍待 v2 验证。
+每个 session 在 `~/.local/state/agents/sessions/<id>/` 下写笔记。会话可能跨仓库，
+所以笔记放在各 workshop 之外。反思的已读时间点另存于本盒私有 HOME。
+
+v1 的笔记随临时家目录一起消失，11/26 决定不再补。v2 目前把宿主同一个目录
+[可读写地挂进各盒](../261126-contained-agent-v2/home-init-design.md#首次提供什么)。
+12/18 决定改为[每盒单独保存](../261126-contained-agent-v2/privileged-box-design.md#防止普通盒子给特权会话写指令)，
+实现和重建验证见 [v2 TODO](../261126-contained-agent-v2/TODO.md) 第 2 项。
 
 不进 git：笔记是零碎的草稿，session 结束就没人再读，进 git 只会多出提交和冲突。
 
@@ -105,10 +105,9 @@ contained-agent-v2 再接，和 llm-wiki 的 hook 一样。
 
 代码放在策略仓库里，做成全局 skill `session-notes`：`SKILL.md` 写 agent 怎么用笔记，hook
 脚本放在它的 `scripts/` 下，和 llm-wiki 的索引脚本一样。skills 模块会把它装好，路径固定、
-只跟 `main`；pylon 没有只跟 `main` 的检出，hook 找不到一个固定的脚本路径。skill 在
-`hooks.json` 里写明它要的 hook，skills 模块把它写进 `~/.claude/settings.json`：用户级
-的 hook 只能放在这个文件里，人又有好几个配置变体，手贴容易漏。代价是 skills 模块从只建链接
-变成改人的配置，见 [skills](../../skills.md#影响范围)。
+只跟 `main`。skill 在 `hooks.json` 里写明它要的 hook，skills 模块把它写进
+`~/.claude/settings.json`：用户级的 hook 只能放在这个文件里，人又有好几个配置变体，手贴
+容易漏。代价是 skills 模块从只建链接变成改人的配置，见 [skills](../../skills.md#影响范围)。
 
 以后笔记也可能被当成 agent 之间传话的地方。那很像之前作废的信箱设计，到时要防止又做复杂。
 

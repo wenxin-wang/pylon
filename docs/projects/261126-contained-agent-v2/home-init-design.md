@@ -25,7 +25,7 @@
 | Codex 登录 | 首次按人的选择在盒内登录，或从宿主复制一次；认证状态随 HOME 保留 | `--box-config FILE` 的 `codex.auth` 选择 `login` 或 `copy-host`；复制由初始化代码执行。文件存储用于这个临时实验，不据此决定全部 provider 的秘密提供方式 |
 | Git 配置 | 明确盒内身份和所需 helper；不继承人的全局凭据配置 | clone 时不加载宿主全局 Git 配置；保留来源的远端 `origin`，没有远端时移除临时本地 `origin`；身份和凭据 helper 尚未初始化 |
 | SSH | 专用 agent、获准身份、经人核对的服务器公钥记录（`known_hosts`）与 SSH 客户端配置；宿主只增删自己提供的 key，保留盒内自行添加的 key | 每次进入只有空的专用 agent，无真实 key 和目标。真实管理目标仍待接入 |
-| session 笔记 | 按已定要求可读写挂入宿主的 `~/.local/state/agents/`，是共享数据 | 可显式 `--notes DIRECTORY`；离线检查只使用生成的共享目录 |
+| session 笔记 | 目前各盒共享宿主的 `~/.local/state/agents/`，计划[按盒分开保存](privileged-box-design.md#防止普通盒子给特权会话写指令) | 可显式 `--notes DIRECTORY`；冻结原型使用单个显式共享目录，只验证重建保留，未验证跨盒隔离 |
 | Paseo、Guix、Podman 与缓存 | 保留各盒状态；软件及启动环境接环境组合项目，缓存与 GC root 另验 | 当前入口提供 Codex、Python、Git、shell 和 OpenSSH 等实验工具；显式暴露调用环境中已安装的原生 `bwrap`、`rg` 与 `find`。不启动 Paseo、不接 Guix daemon 或嵌套 Podman |
 | GitHub 凭据 | 通过本盒 socket 显式领取短期登录，私钥留在宿主；公开贡献 PAT 仍须列获准盒子 | `enter` 可显式接入本盒 socket、客户端和原生 gh；领取后独立 gh/Git 复用临时登录，重建后重新领取；PAT 尚未接入 |
 | 浏览器登录、其他秘密 | 依既定授权逐项提供 | 此入口尚未提供，也不继承宿主 provider key、代理和其他环境变量 |

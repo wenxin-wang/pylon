@@ -32,7 +32,7 @@
 - [guix-packages](guix-packages.md)负责包定义和软件本身的运行依赖；boxes 负责选择包、
   组合 profile、管理服务与持久数据，复用[环境组合约定](resources/guix-environment-composition.md)。
 - 正式实现放在 `src/`，命令入口放在 `bin/`，运行配置放在 `env/`，不能依赖实验目录。
-  宿主和远端的特权操作沿用 SSH＋sudo 与审批通道，由目标机的配置和授权管理。
+  宿主登录和管理员操作的后续方案见[特权盒子设计](projects/261126-contained-agent-v2/privileged-box-design.md)。
 
 ## 用法与接入
 
