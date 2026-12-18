@@ -665,17 +665,15 @@ def add_repo(layout, name, source, *, target=None, host_profile=None, git_bin=No
 
 
 def _configure_box_paseo(layout, name, host_cfg, sock, *, paseo_bin, host_profile, guest_profile):
-    registered = None
-    if host_cfg.paseo is not None:
-        registered = box_paseo.register_paseo_host(
-            layout, name, host_cfg.paseo, sock, paseo_bin=paseo_bin, host_profile=host_profile,
-        )
     if host_cfg.reflection is not None:
         box_paseo.ensure_reflection_schedule(
             layout, sock, host_cfg.reflection,
             paseo_bin=paseo_bin, host_profile=host_profile, guest_profile=guest_profile,
         )
-    return registered
+    if host_cfg.paseo is not None:
+        return box_paseo.register_paseo_host(
+            layout, name, host_cfg.paseo, sock, paseo_bin=paseo_bin, host_profile=host_profile,
+        )
 
 
 def autostart_boxes(

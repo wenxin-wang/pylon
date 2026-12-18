@@ -146,23 +146,45 @@ cwd = "~"
 ```
 
 `provider` 和 `mode` 必填。只写 provider ID，不附加模型名。请确认各盒已登录，
-所选模式能在无人值守时完成反思。其余三项在示例中取默认值。Paseo 按五段式 `cron`
-和 `timezone` 指定的时区触发，默认在每月 1 日和 15 日北京时间 09:00 运行。
-`cwd` 是盒内工作目录，可写绝对路径、`~` 或 `~/...`，默认从本盒家目录开始。
+所选模式能在无人值守时完成反思。所有字段都要用非空的单行可打印字符串，首尾不能有
+空白，开头不能是 `-`。其余三项在示例中取默认值。
+
+- `cron` 依次指定分、时、日、月和星期。支持数字列表、升序区间、`*` 以及在区间或
+  `*` 后指定步长。星期日可写 `0` 或 `7`，pylon 会把 `7` 换算为 Paseo 使用的 `0`。
+  `timezone` 使用 IANA 时区名，由 Paseo 在创建或更新时核验。默认在每月 1 日和 15 日
+  北京时间 09:00 运行。
+- `cwd` 可写绝对路径、`~` 或 `~/...`，默认从本盒家目录开始。该路径在每个盒子里
+  都必须是已有目录。触发时若目录不存在或路径指向普通文件，Paseo 会把任务标为
+  `completed`，下次 pylon 核对时会报错。
+
 每次触发会新建 agent，按 `reflection` skill 回顾本盒会话，结束后自动归档工作区。
 反思会消耗模型额度，能执行的操作受本盒已有授权限制。
 
 - `start`、`create --start`、`rebuild`、`restore --start` 和 `autostart` 启动盒子时，
-  pylon 等盒内 Paseo 就绪后核对名为 `reflection` 的定时任务。缺少时创建，配置有变化时
-  原地更新，一致时保留。请把这个名字留给反思，手动创建的同名任务也会被更新。
-  pylon 不会自动恢复已暂停的任务。核对失败会中止启动并清理本次启动的容器。
-  使用 `--no-paseo` 时跳过。
+  pylon 等盒内 Paseo 就绪，先核对名为 `reflection` 的任务，再按 `[paseo]` 登记盒子。
+  任一步失败都会中止启动并清理本次启动的容器，已写入盒内家目录的任务会保留。
+  只有 `start`、`rebuild` 和 `restore --start` 接受 `--no-paseo`，此时两步都跳过。
 - 已运行的盒子可以重启，也可以在宿主执行 `pylon box autostart <name>`。
   后者只要盒内 Paseo socket 就绪就会核对任务，失败时报告 `failed`，保留运行中的盒子。
-  若有多个同名任务，请先在盒内用 `paseo schedule ls --json` 核对并处理重复项，再重试。
 - 省略 `[reflection]` 时 pylon 不管理反思任务。移除配置不会删除已保存在各盒
   `~/.paseo/schedules` 的任务。要停用反思，移除配置后还须在各盒核对任务 ID，
   执行 `paseo schedule delete <id>`。只删除任务而保留配置，下次核对时会重新创建。
+
+请把 `reflection` 这个名字留给反思。任务缺失时 pylon 会创建它，已有任务仅在配置
+变化时原地更新。任务必须以新建 agent（`new-agent`）为目标，状态为 `active` 或
+`paused`，暂停的任务不会自动恢复。pylon 管理提示词、周期、时区和目标配置中的
+`provider`、`modeId`、`cwd`、`archiveOnFinish`。若有多个同名任务、运行次数上限
+（`maxRuns`）、到期时间（`expiresAt`）或模型等额外目标配置，pylon 会报错。
+
+遇到冲突或 `completed` 时，按以下步骤处理。
+
+1. 若启动已回滚，可先在宿主暂时移除 `[reflection]` 再启动该盒。此期间其他盒子
+   启动时也会跳过核对。
+2. 在盒内运行 `paseo schedule ls --all --json` 查看所有同名任务，包括发给已有 agent 的
+   任务。对 `new-agent` 任务用 `paseo schedule inspect <id> --json` 查看详情。
+3. 保留所需内容，处理重名或移除额外选项。对已完成或设有次数、期限限制的任务，先检查
+   工作目录，再用 `paseo schedule delete <id>` 删除确认要重建的任务。
+4. 恢复宿主配置后运行 `pylon box autostart <name>`，让 pylon 重新核对并补建任务。
 
 ### 认证与模型路由
 

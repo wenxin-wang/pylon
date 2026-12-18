@@ -340,6 +340,20 @@ class HostBootTest(unittest.TestCase):
                 provider="opencode", mode="build", cwd=expected, cron="*/30 * * * *", timezone="UTC",
             ))
 
+    def test_reflection_cron_ranges_and_sunday(self):
+        cfg = self.layout.host_config
+        cfg.parent.mkdir(parents=True)
+        for cron, expected in (
+            ("0,59 0-23 1-31/2 1,12 0-6", "0,59 0-23 1-31/2 1,12 0-6"),
+            ("0 0 * * 7", "0 0 * * 0"),
+            ("*/15 8-18/2 * * 1,5-7", "*/15 8-18/2 * * 1,5,6,0"),
+            ("0 9 * * 1-7/2", "0 9 * * 1,3,5,0"),
+            ("0 9 * * 2-7/2", "0 9 * * 2,4,6"),
+        ):
+            cfg.write_text(f'[reflection]\nprovider = "opencode"\nmode = "build"\ncron = "{cron}"')
+            with self.subTest(cron=cron):
+                self.assertEqual(config.read_host_config(cfg, self.base).reflection.cron, expected)
+
     def test_invalid_reflection_config(self):
         cfg = self.layout.host_config
         cfg.parent.mkdir(parents=True)
@@ -350,10 +364,14 @@ class HostBootTest(unittest.TestCase):
                 config.read_host_config(cfg, self.base)
         for key, invalid in (
             ("provider", ["two providers", "codex/model"]), ("mode", []),
-            ("cron", ["bad", "0 0 * *"]), ("timezone", ["not a zone", "/UTC"]),
+            ("cron", ["bad", "0 0 * *", "99 99 99 99 99", "60 0 * * *", "0 24 * * *",
+                      "0 0 0 * *", "0 0 32 * *", "0 0 * 0 *", "0 0 * 13 *", "0 0 * * 8",
+                      "0 0 * * 5-2", "0 0 * * 1,8", "0 0 * * 1,,2", "0 0 * * 1-",
+                      "*/0 * * * *", "1/2 * * * *", "*/2/3 * * * *", "0 0 * * 1-7/0"]),
+            ("timezone", ["not a zone", "/UTC"]),
             ("cwd", ["relative", "~alice/src"]),
         ):
-            for value in [42, "", " ", "a\nb", "a\tb", "a\x7f", *invalid]:
+            for value in [42, "", " ", " a", "a ", "a\nb", "a\tb", "a\x7f", "-x", "--help", *invalid]:
                 fields = {"provider": "codex", "mode": "full-access", key: value}
                 cfg.write_text("[reflection]\n" + "\n".join(f"{k} = {json.dumps(v)}" for k, v in fields.items()))
                 with self.subTest(key=key, value=value), self.assertRaisesRegex(box.BoxError, key):

@@ -1,11 +1,13 @@
 """In-box Paseo configuration, readiness checks, schedules and connected-hosts registration."""
 
 import base64
+from functools import partial
 import json
 import math
 import os
 from pathlib import Path
 import socket
+import stat
 import struct
 import subprocess
 import time
@@ -277,19 +279,95 @@ def _schedule_id(schedule):
     return value
 
 
+def _schedule_error_detail(result):
+    # Only relay the CLI's JSON message, never raw output, stack traces or details.
+    for output in (result.stderr, result.stdout):
+        try:
+            data = json.loads(output or "")
+        except ValueError:
+            continue
+        if not isinstance(data, dict):
+            continue
+        error = data.get("error")
+        if isinstance(error, dict):
+            error = error.get("message")
+        for message in (error, data.get("message")):
+            if isinstance(message, str):
+                clean = "".join(c if c.isprintable() else " " for c in message).strip()
+                if clean:
+                    return ": " + clean[:240]
+    return ""
+
+
+def _run_schedule(binary, env, fd, action, *args):
+    target = f"unix:///proc/self/fd/{fd}"
+    argv = [str(binary), "schedule", action, *args, "--json", "--host", target]
+    try:
+        result = subprocess.run(
+            argv, env=env, pass_fds=(fd,), capture_output=True, text=True, timeout=30,
+        )
+    except subprocess.TimeoutExpired:
+        raise BoxError(f"timed out running Paseo schedule {action}") from None
+    except OSError as error:
+        raise BoxError(f"cannot run Paseo schedule {action}: {error.strerror}") from None
+    except UnicodeError:
+        raise BoxError(f"invalid Paseo schedule {action} output") from None
+    if result.returncode:
+        detail = _schedule_error_detail(result)
+        raise BoxError(f"Paseo schedule {action} failed (exit code {result.returncode}){detail}")
+    if action == "ls":
+        return _parse_paseo_list(result.stdout, ("schedules", "items"))
+    try:
+        data = json.loads(result.stdout)
+    except ValueError:
+        raise BoxError(f"invalid Paseo schedule {action} JSON response") from None
+    if not isinstance(data, dict):
+        raise BoxError(f"invalid Paseo schedule {action} response")
+    returned_id = _schedule_id(data)
+    if action != "create" and returned_id != args[0]:
+        raise BoxError(f"unexpected Paseo schedule ID after {action}")
+    return data
+
+
+def _check_reflection_target(target):
+    # Paseo lists targets as "new-agent:provider" but inspect returns an object.
+    if isinstance(target, str):
+        kind = target.partition(":")[0]
+    elif isinstance(target, dict):
+        kind = target.get("type")
+    else:
+        raise BoxError("invalid Paseo reflection schedule target")
+    if kind != "new-agent":
+        raise BoxError("Paseo schedule 'reflection' conflicts with a non-new-agent target; "
+                       "rename or remove the conflicting schedule")
+
+
 def _reflection_matches(schedule, cfg):
+    if schedule.get("name") != "reflection":
+        raise BoxError("Paseo reflection schedule changed during inspection")
+    status = schedule.get("status")
+    if status == "completed":
+        raise BoxError("Paseo reflection schedule completed; inspect it, check cwd and delete it for recreation")
+    if status not in ("active", "paused"):
+        raise BoxError("invalid Paseo reflection schedule status; expected active or paused")
+    if schedule.get("maxRuns") is not None or schedule.get("expiresAt") is not None:
+        raise BoxError("Paseo reflection schedule has maxRuns or expiresAt; delete it for recreation")
     cadence = schedule.get("cadence")
     target = schedule.get("target")
     if not isinstance(cadence, dict) or not isinstance(target, dict) or not isinstance(schedule.get("prompt"), str):
         raise BoxError("invalid Paseo reflection schedule")
+    _check_reflection_target(target)
     agent = target.get("config")
+    if not isinstance(agent, dict):
+        raise BoxError("invalid Paseo reflection target config")
+    if agent.keys() - {"provider", "modeId", "cwd", "archiveOnFinish"}:
+        raise BoxError("Paseo reflection schedule has unmanaged target options; "
+                       "remove the extra options or delete it for recreation")
     return (
         schedule["prompt"] == REFLECTION_PROMPT
         and cadence.get("type") == "cron"
         and cadence.get("expression") == cfg.cron
         and cadence.get("timezone") == cfg.timezone
-        and target.get("type") == "new-agent"
-        and isinstance(agent, dict)
         and agent.get("provider") == cfg.provider
         and agent.get("modeId") == cfg.mode
         and agent.get("cwd") == str(cfg.cwd)
@@ -301,60 +379,40 @@ def ensure_reflection_schedule(layout, sock_path, cfg, *, paseo_bin=None, host_p
     """Reconcile the named schedule on the box daemon without triggering a run."""
     binary = _box_paseo_binary(layout, paseo_bin, host_profile, guest_profile, allow_path=host_profile is None)
     env = podman_env(layout, host_profile=host_profile)
+    env.pop("PASEO_PASSWORD", None)
 
-    def schedule(action, *args):
-        # The box can write to its socket directory. Don't follow links to another daemon.
-        if sock_path.is_symlink():
-            raise BoxError(f"refusing symlink for Paseo schedule socket: {sock_path}")
-        target = f"unix://{sock_path.resolve()}"
-        argv = [str(binary), "schedule", action, *args, "--json", "--host", target]
-        try:
-            result = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=30)
-        except subprocess.TimeoutExpired:
-            raise BoxError(f"timed out running Paseo schedule {action} at {target}") from None
-        except OSError as error:
-            raise BoxError(f"cannot run Paseo schedule {action}: {error.strerror}") from None
-        except UnicodeError:
-            raise BoxError(f"invalid Paseo schedule {action} output") from None
-        if result.returncode:
-            raise BoxError(f"Paseo schedule {action} failed at {target} (exit code {result.returncode})")
-        if action == "ls":
-            return _parse_paseo_list(result.stdout, ("schedules", "items"))
-        try:
-            data = json.loads(result.stdout)
-        except ValueError:
-            raise BoxError(f"invalid Paseo schedule {action} JSON response") from None
-        if not isinstance(data, dict):
-            raise BoxError(f"invalid Paseo schedule {action} response")
-        returned_id = _schedule_id(data)
-        if action != "create" and returned_id != args[0]:
-            raise BoxError(f"unexpected Paseo schedule ID after {action}")
-        return data
+    # The box can replace its socket path between CLI calls. Pin the same inode throughout.
+    try:
+        fd = os.open(sock_path, os.O_PATH | os.O_NOFOLLOW)
+    except OSError as error:
+        raise BoxError(f"cannot open Paseo schedule socket {sock_path}: {error.strerror}") from None
+    try:
+        if not stat.S_ISSOCK(os.fstat(fd).st_mode):
+            raise BoxError(f"expected a Unix socket, not a symlink or other file: {sock_path}")
+        schedule = partial(_run_schedule, binary, env, fd)
+        rows = schedule("ls", "--all")
+        if any("name" not in row or (row["name"] is not None and not isinstance(row["name"], str)) for row in rows):
+            raise BoxError("invalid Paseo schedule name")
+        matches = [row for row in rows if row["name"] == "reflection"]
+        if len(matches) > 1:
+            raise BoxError("multiple Paseo schedules named 'reflection'")
 
-    rows = schedule("ls")
-    if any("name" not in row or (row["name"] is not None and not isinstance(row["name"], str)) for row in rows):
-        raise BoxError("invalid Paseo schedule name")
-    matches = [row for row in rows if row["name"] == "reflection"]
-    if len(matches) > 1:
-        raise BoxError("multiple Paseo schedules named 'reflection'")
+        timing = ["--name=reflection", f"--cron={cfg.cron}", f"--timezone={cfg.timezone}"]
+        agent = [f"--provider={cfg.provider}", f"--mode={cfg.mode}", f"--cwd={cfg.cwd}", "--archive-on-finish"]
+        if not matches:
+            schedule("create", REFLECTION_PROMPT, *timing, *agent)
+            return "added"
 
-    timing = ["--name", "reflection", "--cron", cfg.cron, "--timezone", cfg.timezone]
-    agent = ["--provider", cfg.provider, "--mode", cfg.mode, "--cwd", str(cfg.cwd), "--archive-on-finish"]
-    if not matches:
-        schedule("create", REFLECTION_PROMPT, *timing, *agent)
-        return "added"
-
-    current = matches[0]
-    schedule_id = _schedule_id(current)
-    # Paseo 0.21.3 lists summaries with string cadence/target and no prompt.
-    if isinstance(current.get("target"), str):
+        schedule_id = _schedule_id(matches[0])
+        if "target" in matches[0]:
+            _check_reflection_target(matches[0]["target"])
         current = schedule("inspect", schedule_id)
-        if current.get("name") != "reflection":
-            raise BoxError("Paseo reflection schedule changed during inspection")
-    if _reflection_matches(current, cfg):
-        return "unchanged"
-    schedule("update", schedule_id, *timing, "--prompt", REFLECTION_PROMPT, *agent)
-    return "updated"
+        if _reflection_matches(current, cfg):
+            return "unchanged"
+        schedule("update", schedule_id, *timing, f"--prompt={REFLECTION_PROMPT}", *agent)
+        return "updated"
+    finally:
+        os.close(fd)
 
 
 def _parse_providers_json(raw):

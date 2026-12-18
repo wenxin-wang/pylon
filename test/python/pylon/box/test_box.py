@@ -1,6 +1,7 @@
 """Unit tests for pylon.box."""
 
 from concurrent.futures import ThreadPoolExecutor
+import errno
 import fcntl
 import http.server
 import json
@@ -1665,21 +1666,25 @@ class BoxManagerTest(unittest.TestCase):
             '[paseo]\nhost = "localhost:6768"\n[reflection]\nprovider = "claude"\nmode = "bypassPermissions"'
         )
         calls = mock.Mock()
-        calls.ensure.side_effect = box.BoxError("schedule failed")
+        calls.ensure.side_effect = [box.BoxError("schedule failed"), "added"]
+        calls.register.side_effect = box.BoxError("registration failed")
         with mock.patch.object(paseo, "wait_for_paseo_socket", calls.ready), \
                 mock.patch.object(paseo, "register_paseo_host", calls.register), \
-                mock.patch.object(paseo, "ensure_reflection_schedule", calls.ensure), \
-                self.assertRaisesRegex(box.BoxError, "schedule failed"):
-            box.start_box(self.layout, "dev", network=False, nested_podman=False, gpu=False,
-                          podman_bin=self.fake_podman, paseo_bin="custom-paseo")
-        self.assertEqual([call[0] for call in calls.mock_calls], ["ready", "register", "ensure"])
-        calls.ensure.assert_called_once_with(
-            self.layout, self.layout.box_run_dir("dev") / "paseo.sock",
-            config.HostReflection(provider="claude", mode="bypassPermissions", cwd=self.owner_home),
-            paseo_bin="custom-paseo", host_profile=None, guest_profile=self.guest_profile,
-        )
-        self.assertEqual(json.loads(self.podman_state.read_text()), {})
-        self.assertFalse((self.layout.gcroots_dir / "box-dev-guest").is_symlink())
+                mock.patch.object(paseo, "ensure_reflection_schedule", calls.ensure):
+            for error, order in (("schedule failed", ["ready", "ensure"]),
+                                 ("registration failed", ["ready", "ensure", "register"])):
+                calls.reset_mock()
+                with self.assertRaisesRegex(box.BoxError, error):
+                    box.start_box(self.layout, "dev", network=False, nested_podman=False, gpu=False,
+                                  podman_bin=self.fake_podman, paseo_bin="custom-paseo")
+                self.assertEqual([call[0] for call in calls.mock_calls], order)
+                calls.ensure.assert_called_once_with(
+                    self.layout, self.layout.box_run_dir("dev") / "paseo.sock",
+                    config.HostReflection(provider="claude", mode="bypassPermissions", cwd=self.owner_home),
+                    paseo_bin="custom-paseo", host_profile=None, guest_profile=self.guest_profile,
+                )
+                self.assertEqual(json.loads(self.podman_state.read_text()), {})
+                self.assertFalse((self.layout.gcroots_dir / "box-dev-guest").is_symlink())
 
     def test_reflection_requires_config_and_paseo(self):
         self.layout.host_config.parent.mkdir(parents=True)
@@ -1695,40 +1700,55 @@ class BoxManagerTest(unittest.TestCase):
         ensure.assert_called_once()
         self.assertEqual(ensure.call_args.args[1], self.layout.box_run_dir("enabled") / "paseo.sock")
 
+    def _reflection_socket(self):
+        path = self.tmp / "paseo.sock"
+        server = self.enterContext(socket.socket(socket.AF_UNIX))
+        server.bind(str(path))
+        server.listen()
+        return path, server
+
     def test_reflection_schedule_create_update_and_repeat(self):
         cfg = config.HostReflection(provider="opencode", mode="build", cwd=self.owner_home / "work dir",
                                     cron="30 8 * * *", timezone="UTC")
-        sock = self.layout.box_run_dir("dev") / "paseo.sock"
+        sock, _ = self._reflection_socket()
         prompt = "Use the reflection skill to run this box's scheduled reflection."
         cadence = {"type": "cron", "expression": cfg.cron, "timezone": "UTC"}
         agent = {"provider": "opencode", "modeId": "build", "cwd": str(cfg.cwd), "archiveOnFinish": True}
         target = {"type": "new-agent", "config": agent}
-        current = {"name": "reflection", "id": "s1", "prompt": prompt, "cadence": cadence, "target": target}
+        current = {"name": "reflection", "id": "s1", "prompt": prompt, "cadence": cadence, "target": target,
+                   "status": "active", "maxRuns": None, "expiresAt": None}
         summary = {"name": "reflection", "id": "s1", "cadence": "cron:30 8 * * * (UTC)",
                    "target": "new-agent:opencode"}
         binary = str(self.guest_profile / "bin/paseo")
-        base = ["--json", "--host", f"unix://{sock.resolve()}"]
-        timing = ["--name", "reflection", "--cron", "30 8 * * *", "--timezone", "UTC"]
-        options = ["--provider", "opencode", "--mode", "build", "--cwd", str(cfg.cwd), "--archive-on-finish"]
+        timing = ["--name=reflection", "--cron=30 8 * * *", "--timezone=UTC"]
+        options = ["--provider=opencode", "--mode=build", f"--cwd={cfg.cwd}", "--archive-on-finish"]
 
         def reconcile(*responses):
-            with mock.patch.object(subprocess, "run", side_effect=[
-                subprocess.CompletedProcess([], 0, json.dumps(data), "") for data in responses
-            ]) as run:
+            outputs = [subprocess.CompletedProcess([], 0, json.dumps(data), "") for data in responses]
+            with mock.patch.dict(os.environ, {"PASEO_PASSWORD": "test-only"}), \
+                    mock.patch.object(subprocess, "run", side_effect=outputs) as run:
                 status = paseo.ensure_reflection_schedule(self.layout, sock, cfg, guest_profile=self.guest_profile)
+                self.assertEqual(os.environ["PASEO_PASSWORD"], "test-only")
+            fd, = run.call_args.kwargs["pass_fds"]
             for call in run.call_args_list:
                 self.assertFalse(call.kwargs.get("shell", False))
                 self.assertEqual(call.kwargs["timeout"], 30)
                 self.assertEqual(call.kwargs["env"]["HOME"], str(self.owner_home))
-            return status, [call.args[0] for call in run.call_args_list]
+                self.assertFalse("PASEO_PASSWORD" in call.kwargs["env"])
+                self.assertEqual(call.kwargs["pass_fds"], (fd,))
+                self.assertEqual(call.args[0][-3:], ["--json", "--host", f"unix:///proc/self/fd/{fd}"])
+            with self.assertRaises(OSError):
+                os.fstat(fd)
+            return status, [call.args[0][:-3] for call in run.call_args_list]
 
-        listing = [binary, "schedule", "ls", *base]
-        inspect = [binary, "schedule", "inspect", "s1", *base]
+        listing = [binary, "schedule", "ls", "--all"]
+        inspect = [binary, "schedule", "inspect", "s1"]
         self.assertEqual(reconcile([{"name": None, "id": "other"}], summary), ("added", [
-            listing, [binary, "schedule", "create", prompt, *timing, *options, *base],
+            listing, [binary, "schedule", "create", prompt, *timing, *options],
         ]))
         self.assertEqual(reconcile({"items": [summary]}, current), ("unchanged", [listing, inspect]))
-        self.assertEqual(reconcile({"schedules": [current]}), ("unchanged", [listing]))
+        self.assertEqual(reconcile({"schedules": [current]}, dict(current, status="paused")),
+                         ("unchanged", [listing, inspect]))
         changes = [
             {"prompt": "old"},
             {"cadence": {"type": "every", "everyMs": 60000}},
@@ -1740,12 +1760,12 @@ class BoxManagerTest(unittest.TestCase):
         for change in changes:
             with self.subTest(change=change):
                 self.assertEqual(reconcile([summary], dict(current, **change), current), ("updated", [
-                    listing, inspect, [binary, "schedule", "update", "s1", *timing, "--prompt", prompt, *options, *base],
+                    listing, inspect, [binary, "schedule", "update", "s1", *timing, f"--prompt={prompt}", *options],
                 ]))
 
     def test_reflection_schedule_failures(self):
         cfg = config.HostReflection(provider="codex", mode="full-access", cwd=self.owner_home)
-        sock = self.layout.box_run_dir("dev") / "paseo.sock"
+        sock, _ = self._reflection_socket()
         summary = {"id": "s1", "name": "reflection", "target": "new-agent:codex"}
 
         def output(data):
@@ -1769,12 +1789,105 @@ class BoxManagerTest(unittest.TestCase):
             self.assertNotIn("private", str(caught.exception))
             self.assertEqual(run.call_args.args[0][0], "/bin/custom-paseo")
             self.assertEqual(run.call_count, len(responses))
+            with self.assertRaises(OSError):
+                os.fstat(run.call_args.kwargs["pass_fds"][0])
 
-        sock.parent.mkdir(parents=True)
-        sock.symlink_to(self.tmp / "other.sock")
-        with mock.patch.object(subprocess, "run") as run, self.assertRaisesRegex(box.BoxError, "symlink"):
-            paseo.ensure_reflection_schedule(self.layout, sock, cfg, paseo_bin="/bin/custom-paseo")
-        run.assert_not_called()
+    def test_reflection_requires_socket_without_following_symlinks(self):
+        cfg = config.HostReflection(provider="codex", mode="full-access", cwd=self.owner_home)
+        sock, _ = self._reflection_socket()
+        link = self.tmp / "link"
+        link.symlink_to(sock)
+        regular = self.tmp / "regular"
+        regular.touch()
+        with mock.patch.object(subprocess, "run") as run:
+            for path in (link, regular, self.tmp / "missing"):
+                with self.subTest(path=path), self.assertRaisesRegex(box.BoxError, "socket"):
+                    paseo.ensure_reflection_schedule(self.layout, path, cfg, paseo_bin="paseo")
+            with mock.patch.object(os, "open", side_effect=OSError(errno.ELOOP, "symlink loop")), \
+                    self.assertRaisesRegex(box.BoxError, "socket"):
+                paseo.ensure_reflection_schedule(self.layout, sock, cfg, paseo_bin="paseo")
+            run.assert_not_called()
+
+    def test_reflection_socket_replacement_cannot_redirect_create(self):
+        cfg = config.HostReflection(provider="codex", mode="full-access", cwd=self.owner_home)
+        path, original = self._reflection_socket()
+        other = self.enterContext(socket.socket(socket.AF_UNIX))
+        other.bind(str(self.tmp / "other.sock"))
+        other.listen()
+        binary = self.tmp / "paseo"
+        binary.write_text(textwrap.dedent(f"""\
+            #!{sys.executable}
+            from pathlib import Path
+            import socket, sys
+
+            target = sys.argv[sys.argv.index("--host") + 1].removeprefix("unix://")
+            with socket.socket(socket.AF_UNIX) as conn:
+                conn.connect(target)
+                conn.sendall(sys.argv[2].encode())
+            if sys.argv[2] == "ls":
+                path = Path(__file__).with_name("paseo.sock")
+                path.unlink()
+                path.symlink_to("other.sock")
+                print("[]")
+            else:
+                print('{{"id":"s1"}}')
+        """))
+        binary.chmod(0o755)
+        self.assertEqual(paseo.ensure_reflection_schedule(self.layout, path, cfg, paseo_bin=binary), "added")
+        self.assertTrue(path.is_symlink())
+        original.settimeout(1)
+        for action in (b"ls", b"create"):
+            with original.accept()[0] as conn:
+                self.assertEqual(conn.recv(16), action)
+        other.setblocking(False)
+        with self.assertRaises(BlockingIOError):
+            other.accept()
+
+    def test_reflection_schedule_conflicts(self):
+        cfg = config.HostReflection(provider="codex", mode="full-access", cwd=self.owner_home)
+        sock, _ = self._reflection_socket()
+        summary = {"id": "s1", "name": "reflection", "target": "new-agent:codex"}
+        current = dict(summary, status="active", prompt="old", cadence={"type": "every", "everyMs": 60000},
+                       target={"type": "new-agent", "config": {"provider": "codex", "cwd": "/tmp"}})
+
+        def conflict(message, *responses):
+            outputs = [subprocess.CompletedProcess([], 0, json.dumps(data), "") for data in responses]
+            with mock.patch.object(subprocess, "run", side_effect=outputs) as run, \
+                    self.assertRaisesRegex(box.BoxError, message):
+                paseo.ensure_reflection_schedule(self.layout, sock, cfg, paseo_bin="paseo")
+            self.assertEqual([call.args[0][2] for call in run.call_args_list], ["ls", "inspect"][:len(outputs)])
+
+        for target in ("agent:abc", "self:abc", {"type": "agent"}, {"type": "self"}):
+            with self.subTest(target=target):
+                conflict("conflict", [dict(summary, target=target)])
+        conflict("conflict", [summary], dict(current, target={"type": "agent"}))
+        conflict("completed.*delete", [current], dict(current, status="completed"))
+        conflict("status", [summary], dict(current, status="unknown"))
+        conflict("maxRuns", [summary], dict(current, maxRuns=1))
+        conflict("expiresAt", [summary], dict(current, expiresAt="2027-01-01T00:00:00Z"))
+        for key in ("model", "thinkingOptionId", "isolation", "providerOptions", "featureValues",
+                    "systemPrompt", "mcpServers", "title", "futureOption"):
+            with self.subTest(key=key):
+                agent = {**current["target"]["config"], key: None}
+                conflict("unmanaged.*delete", [summary], dict(current, target={"type": "new-agent", "config": agent}))
+
+    def test_reflection_schedule_sanitizes_cli_errors(self):
+        cfg = config.HostReflection(provider="codex", mode="full-access", cwd=self.owner_home)
+        sock, _ = self._reflection_socket()
+        message = "Invalid cron time zone:\nBad/Zone\x1b\x7f" + "!" * 500
+        for stdout, stderr in (
+            ("private", json.dumps({"error": {"message": message, "details": "private"}})),
+            (json.dumps({"error": message}), "private"),
+            ("", json.dumps({"message": message, "trace": "private"})),
+        ):
+            failed = subprocess.CompletedProcess([], 2, stdout, stderr)
+            with mock.patch.object(subprocess, "run", return_value=failed), \
+                    self.assertRaisesRegex(box.BoxError, "Invalid cron time zone: Bad/Zone") as caught:
+                paseo.ensure_reflection_schedule(self.layout, sock, cfg, paseo_bin="paseo")
+            detail = str(caught.exception)
+            self.assertTrue(detail.isprintable())
+            self.assertLess(len(detail), 300)
+            self.assertNotIn("private", detail)
 
     def test_register_paseo_host_idempotent(self):
         paseo_cfg = config.HostPaseo(host="unix:///tmp/host-paseo.sock")
