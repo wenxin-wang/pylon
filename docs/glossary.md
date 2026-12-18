@@ -80,6 +80,7 @@ GitHub 的 installation access token 首次写英文全名，后文简称 App to
 |---|---|
 | 盒子（box） | agent 工作的地方：一个长期存在的容器，coding agent 和它用的 Podman 都在里面，每个盒子对应一件事 |
 | 特权盒子（privileged box） | 只在少数宿主操作中使用的专用盒子，通过 SSH 登录宿主普通用户执行宿主文件编辑与控制操作，后续结合审批通道申请宿主提权；与日常开发盒子分开，具体设计见[特权盒子设计](projects/261126-contained-agent-v2/privileged-box-design.md) |
+| 跨盒转交（cross-box transfer） | 把任务从一个盒子交给另一个盒子（含特权盒子），由宿主在目标盒 Paseo 创建一个可见的主 agent；普通盒子经每盒控制通道向宿主提交请求并复用共用盒外审批通道，指向特权盒子的转交必须盒外强确认；区别于同一 Paseo daemon 内委派给子 agent |
 | boxes | 负责长期盒子的运行、授权执行、凭据入口和恢复的领域，入口为 [boxes](boxes.md) |
 | 盒子回收站（box trash） | 宿主存放已删除盒子专属数据的目录，每次删除生成独立的回收站 ID，恢复时可据此选中一份数据 |
 | 盒内文件树（box file tree） | 盒子里可见的全部目录和文件，包括系统目录、临时目录、盒内家目录和获准挂载 |
