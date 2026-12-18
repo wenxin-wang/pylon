@@ -79,7 +79,7 @@ session 笔记的 hook 安装由 [skills](../../skills.md) 领域维护；定时
   目录归属到对应 workshop 和仓库。定时器用盒内 Paseo schedule，默认每月 1 日和 15 日
   09:00（北京时间）。读过的不再读：按消息时间记已读时间点，不按 session；每盒一个
   时间点，放在本盒 `~/.local/state/reflection/read.json`。过滤脚本提升为 agent-policy
-  的全局 skill `reflection`，支持 Claude Code 和 Codex。
+  的全局 skill `reflection`，支持 Claude Code、Codex、OpenCode 和 Google Antigravity CLI。
   见[设计](reflection-design.md#读什么)和[在哪跑](reflection-design.md#在哪跑)。
 - 11/23：不做汇总各项目状态的脚本，也不默认给每个 session（对目标明确的 session 是干扰）；
   下一步选择规则归 workshop skill，当前结果顺序见[优先顺序](../../priorities.md)。

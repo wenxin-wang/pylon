@@ -27,7 +27,7 @@
    - **已定：** 每盒各自反思本盒全部持久会话，不做跨盒汇总；由盒内 Paseo schedule 触发，
      默认每月 1 日和 15 日 09:00（北京时间）；已读时间点每盒一个，放本盒
      `~/.local/state/reflection/read.json`；过滤脚本放进 agent-policy 全局 skill
-     `reflection`，支持 Claude Code 和 Codex。
+     `reflection`，支持 Claude Code、Codex、OpenCode 和 Google Antigravity CLI。
    - **待完成：** 在 agent-policy 加入 skill、过滤脚本和单测（覆盖时间窗边界、失败不推进
      时间点、损坏/缺失状态和下一轮续读）；合并并同步到盒子后，由人在选定的 v2 盒创建
      Paseo schedule，跑一次真实定时触发的反思，并验证失败重试和下一轮续读，记录验收证据。

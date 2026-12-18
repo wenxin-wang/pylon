@@ -4,7 +4,8 @@
 
 ## 读什么
 
-主要读 Claude Code 和 Codex 的本地会话记录，PR 和 `TODO.md` 的变化作补充。只看 PR
+主要读 Claude Code、Codex、OpenCode 和 Google Antigravity CLI 的本地会话记录，PR 和
+`TODO.md` 的变化作补充。只看 PR
 看不到过程，而人在会话里纠正 agent 的地方最有价值。
 
 会话记录很大，不能整篇交给模型。11/23 量过：过去 7 天 `~/.claude/projects/` 下有 308 个
@@ -37,17 +38,19 @@ Claude Code 默认只留 30 天的会话记录（设置项 `cleanupPeriodDays`�
 完成后原子改名替换，避免写到一半留下损坏文件，也避免两轮重叠时较旧的一轮覆盖较新值。
 文件不存在、为空或解析失败按没有有效记录处理，重读当前还能拿到的全部记录，不把损坏
 内容当成时间点。
-Claude Code 通常只保留 30 天，Codex 归档可能更久，所以第一次或状态丢失时可能多花一轮
-全扫的钱（第一轮约 120 万 token）。没选的两种：按 session 记读到哪一条，要存的东西多，
+Claude Code 通常只保留 30 天，Codex 归档可能更久，OpenCode 和 Google Antigravity CLI 的
+保留期限以各自工具为准，所以第一次或状态丢失时可能多花一轮全扫的钱（第一轮约 120 万
+token）。没选的两种：按 session 记读到哪一条，要存的东西多，
 只有一轮读到一半失败时才省事；什么都不记、每轮读最近 N 天，漏跑一次就漏掉一段。第一轮
 读到 11/24 00:32（北京时间）。
 
 读哪些会话：每个盒子只读本盒的持久会话记录，不做跨盒汇总。盒内的记录都算本盒的范围，
 不再另设认领配置。归属按每条记录的工作目录判断对应的仓库和 workshop，记录没有工作目录
 时回退到 session 的 cwd；跨仓库 session 的每条证据分别归到对应仓库；不属于任何仓库的
-会话只在适合所有 workshop 时归到策略仓库，否则跳过。Claude Code 和 Codex 的会话、归档
-记录都留在本盒 HOME，重建盒子后继续存在；第一轮手工全扫时只读了宿主的 Claude Code
-记录和选定的个人仓库会话，记录在[第一轮全扫](reflection-measure-20261123.md)。
+会话只在适合所有 workshop 时归到策略仓库，否则跳过。Claude Code、Codex、OpenCode 和
+Google Antigravity CLI 的会话记录都留在本盒 HOME，重建盒子后继续存在；第一轮手工全扫
+时只读了宿主的 Claude Code 记录和选定的个人仓库会话，记录在
+[第一轮全扫](reflection-measure-20261123.md)。
 
 ## 为什么不做线索
 
@@ -142,8 +145,8 @@ Hermes 那样，单独一个常驻文件记 agent 对人的了解，设硬上限
 14–17 天，给 30 天保留期留出余量，但漏跑一次可能让距上次成功阅读超过 30 天；失败或
 漏跑后须在未读记录过期前及时手动重跑。若希望自动容忍一次失败，要另定更短周期或自动
 重试（见[读什么](#读什么)）。过滤脚本和操作说明将作为策略仓库的全局 skill `reflection`
-提供，从共用的策略快照读取；脚本需要支持 Claude Code 和 Codex 的盒内记录。部署由人在
-需要的盒子里创建 schedule。
+提供，从共用的策略快照读取；脚本需要支持 Claude Code、Codex、OpenCode 和 Google
+Antigravity CLI 的盒内记录。部署由人在需要的盒子里创建 schedule。
 
 ## 参考
 
