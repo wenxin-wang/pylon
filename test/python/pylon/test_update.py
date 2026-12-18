@@ -1,15 +1,19 @@
 import contextlib
+import fcntl
 import io
+import json
 import os
 from pathlib import Path
 import runpy
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
 from pylon import update
+from pylon.policy import skills
 
 
 def run_git(cwd, *args):
@@ -25,6 +29,12 @@ def run_git(cwd, *args):
         "GIT_COMMITTER_EMAIL": "test@example.com",
     }
     subprocess.run(["git", "-C", str(cwd), *args], env=env, check=True, capture_output=True)
+
+
+def make_script(path, body):
+    path.write_text("#!/bin/sh\n" + body, encoding="utf-8")
+    path.chmod(0o755)
+    return path
 
 
 class PylonCheckoutTest(unittest.TestCase):
@@ -49,6 +59,13 @@ class PylonCheckoutTest(unittest.TestCase):
         )
         return result.stdout.strip()
 
+    def status(self, repo):
+        result = subprocess.run(
+            ["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=all"],
+            check=True, capture_output=True, text=True,
+        )
+        return result.stdout
+
     def advance(self, text="second\n"):
         (self.remote / "file.txt").write_text(text, encoding="utf-8")
         run_git(self.remote, "add", "file.txt")
@@ -64,6 +81,39 @@ class PylonCheckoutTest(unittest.TestCase):
         unchanged = update.update_pylon_checkout(self.checkout, str(self.remote))
         self.assertEqual(unchanged, {"before": second, "after": second, "changed": False})
 
+    def test_does_not_overwrite_ignored_local_file(self):
+        (self.checkout / ".git/info/exclude").write_text("local.conf\n", encoding="utf-8")
+        (self.checkout / "local.conf").write_text("local\n", encoding="utf-8")
+        (self.remote / "local.conf").write_text("upstream\n", encoding="utf-8")
+        run_git(self.remote, "add", "-f", "local.conf")
+        run_git(self.remote, "commit", "-qm", "add tracked ignored path")
+        with self.assertRaisesRegex(update.Error, "would be overwritten"):
+            update.update_pylon_checkout(self.checkout, str(self.remote))
+        self.assertEqual(self.head(self.checkout), self.first)
+        self.assertEqual((self.checkout / "local.conf").read_text(), "local\n")
+        self.assertEqual(self.status(self.checkout), "")
+
+    def test_ignores_configured_squash_and_verifies_head(self):
+        run_git(self.checkout, "config", "branch.main.mergeOptions", "--squash")
+        second = self.advance()
+        result = update.update_pylon_checkout(self.checkout, str(self.remote))
+        self.assertTrue(result["changed"])
+        self.assertEqual(self.head(self.checkout), second)
+        self.assertEqual((self.checkout / "file.txt").read_text(), "second\n")
+
+    def test_recovers_incomplete_ref_update_after_lock_failure(self):
+        second = self.advance()
+        lock = self.checkout / ".git/refs/heads/main.lock"
+        lock.write_text("locked", encoding="utf-8")
+        with self.assertRaisesRegex(update.Error, "rolled back incomplete fast-forward"):
+            update.update_pylon_checkout(self.checkout, str(self.remote))
+        self.assertEqual(self.head(self.checkout), self.first)
+        self.assertEqual((self.checkout / "file.txt").read_text(), "first\n")
+        self.assertEqual(self.status(self.checkout), "")
+        lock.unlink()
+        result = update.update_pylon_checkout(self.checkout, str(self.remote))
+        self.assertEqual(result, {"before": self.first, "after": second, "changed": True})
+
     def test_refuses_dirty_or_untracked_checkout(self):
         self.advance()
         (self.checkout / "file.txt").write_text("local change\n", encoding="utf-8")
@@ -78,6 +128,15 @@ class PylonCheckoutTest(unittest.TestCase):
             update.update_pylon_checkout(self.checkout, str(self.remote))
         self.assertEqual(self.head(self.checkout), self.first)
         self.assertEqual((self.checkout / "untracked").read_text(), "keep\n")
+
+    def test_refuses_subdirectory_of_checkout(self):
+        self.advance()
+        subdir = self.checkout / "subdir"
+        subdir.mkdir()
+        with self.assertRaisesRegex(update.Error, "not the Git checkout root"):
+            update.update_pylon_checkout(subdir, str(self.remote))
+        self.assertEqual(self.head(self.checkout), self.first)
+        self.assertEqual((self.checkout / "file.txt").read_text(), "first\n")
 
     def test_refuses_other_branch(self):
         self.advance()
@@ -104,6 +163,25 @@ class PylonCheckoutTest(unittest.TestCase):
         with self.assertRaisesRegex(update.Error, "checkout not found"):
             update.update_pylon_checkout(self.tmp / "missing", str(self.remote))
 
+    def test_git_timeout_is_a_retryable_error(self):
+        slow = make_script(self.tmp / "slow-git", "exec sleep 5\n")
+        start = time.monotonic()
+        with mock.patch.object(update, "GIT_TIMEOUT", 0.05):
+            with self.assertRaisesRegex(update.Error, "timed out"):
+                update.update_pylon_checkout(self.checkout, str(self.remote), git_bin=str(slow))
+        self.assertLess(time.monotonic() - start, 2)
+
+    def test_git_noninteractive_env_and_decode_errors(self):
+        env_git = make_script(self.tmp / "env-git", 'printf "%s" "$GIT_TERMINAL_PROMPT"\n')
+        self.assertEqual(
+            skills.git(self.tmp, "show", git_bin=str(env_git),
+                       env=skills.GIT_NONINTERACTIVE_ENV),
+            "0",
+        )
+        bad = make_script(self.tmp / "bad-git", "printf '\\377'\n")
+        with self.assertRaisesRegex(skills.Error, "not valid text"):
+            skills.git(self.tmp, "show", git_bin=str(bad))
+
 
 class UpdateCycleTest(unittest.TestCase):
     def report(self, *, pylon=None, policy=None, messages=None, problems=None):
@@ -124,9 +202,11 @@ class UpdateCycleTest(unittest.TestCase):
         )
         with mock.patch.object(update, "update_pylon_checkout",
                                side_effect=update.Error("not on main")), \
-                mock.patch.object(update, "update_agent_policy", return_value=policy_report), \
+                mock.patch.object(update, "update_agent_policy",
+                                  return_value=policy_report) as policy, \
                 mock.patch.object(update, "_head", side_effect=["a" * 40, "b" * 40]):
             report = update.update_once(pylon_checkout=Path("/missing"))
+        policy.assert_called_once_with(sanitize=True)
         self.assertEqual(report["pylon"], {"error": "not on main"})
         self.assertEqual(report["agent_policy"]["changed"], True)
         self.assertEqual(report["messages"], ["dev: policy links synced"])
@@ -167,36 +247,158 @@ class UpdateCycleTest(unittest.TestCase):
         self.assertEqual(lines, [])
         self.assertEqual(problems, ["pylon: dirty", "agent-policy: API unavailable"])
 
-    def test_daemon_runs_cycles_and_sleeps(self):
+    def test_daemon_uses_fixed_start_schedule_and_logs(self):
         class Stop(Exception):
             pass
 
+        clock = [0.0]
+        sleeps = []
+        calls = []
         reports = [self.report(), self.report(
             pylon={"before": "a" * 40, "after": "b" * 40, "changed": True},
         )]
-        sleeps = []
+
+        def cycle(**kwargs):
+            calls.append(kwargs)
+            clock[0] += 45
+            return reports[len(calls) - 1]
 
         def sleep(seconds):
             sleeps.append(seconds)
+            clock[0] += seconds
             if len(sleeps) == 2:
                 raise Stop
 
-        with mock.patch.object(update, "update_once", side_effect=reports) as once, \
-                mock.patch.object(update, "_log") as log:
+        with mock.patch.object(update, "_log") as log:
             with self.assertRaises(Stop):
-                update.run_daemon(300, pylon_checkout=Path("/checkout"), sleep=sleep)
-        self.assertEqual([call.kwargs["pylon_checkout"] for call in once.call_args_list],
-                         [Path("/checkout"), Path("/checkout")])
-        self.assertEqual(sleeps, [300, 300])
+                update.run_daemon(300, pylon_checkout=Path("/checkout"), sleep=sleep,
+                                  monotonic=lambda: clock[0], cycle=cycle)
+        self.assertEqual(calls, [
+            {"pylon_checkout": Path("/checkout"), "pylon_remote": update.PYLON_REMOTE},
+        ] * 2)
+        self.assertEqual(sleeps, [255, 255])
         self.assertEqual(log.call_args_list[0], mock.call([], []))
         self.assertEqual(log.call_args_list[1], mock.call(
             ["pylon: updated aaaaaaa..bbbbbbb"], [],
         ))
 
+    def test_daemon_skips_missed_cycles_and_releases_lock_while_sleeping(self):
+        class Stop(Exception):
+            pass
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        lock_path = Path(tmp.name) / "state/pylon/auto-update.lock"
+        clock = [0.0]
+        sleeps = []
+        reports = [self.report()]
+
+        def cycle(**kwargs):
+            clock[0] += 700
+            return reports[0]
+
+        with mock.patch.object(update, "update_once", return_value=reports[0]):
+            def sleep(seconds):
+                sleeps.append(seconds)
+                # The cycle lock must not be held during sleep.
+                with update.update_lock(lock_path):
+                    pass
+                clock[0] += seconds
+                raise Stop
+            with mock.patch.object(update, "_log"):
+                with self.assertRaises(Stop):
+                    update.run_daemon(300, sleep=sleep, monotonic=lambda: clock[0],
+                                      cycle=cycle, cycle_lock_path=lock_path)
+        self.assertEqual(sleeps, [200])
+
+    def test_daemon_releases_cycle_lock_with_default_cycle(self):
+        class Stop(Exception):
+            pass
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        lock_path = Path(tmp.name) / "state/pylon/auto-update.lock"
+        report = self.report()
+        released = []
+
+        def sleep(seconds):
+            with update.update_lock(lock_path):
+                released.append(True)
+            raise Stop
+
+        with mock.patch.object(update, "update_once", return_value=report), \
+                mock.patch.object(update, "_log"):
+            with self.assertRaises(Stop):
+                update.run_daemon(300, sleep=sleep, cycle_lock_path=lock_path)
+        self.assertEqual(released, [True])
+
     def test_daemon_rejects_bad_interval(self):
         for interval in (0, -1, float("nan"), float("inf"), True, "300"):
             with self.subTest(interval=interval), self.assertRaisesRegex(update.Error, "interval"):
                 update.run_daemon(interval, sleep=lambda _: self.fail("slept"))
+
+
+class SanitizedLogTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.enterContext(mock.patch.dict(os.environ, {
+            "HOME": str(self.tmp / "home"),
+            "XDG_STATE_HOME": str(self.tmp / "state"),
+        }))
+        self.enterContext(mock.patch.multiple(
+            skills,
+            CHECKOUTS=self.tmp / "policies",
+            SOURCES={"agent-policy": "https://example.invalid/agent-policy.git"},
+            POLICY="agent-policy",
+            TOOL_DIRS=[self.tmp / "agents/skills"],
+            GLOBAL_FILES=[],
+            HOOK_DIR=self.tmp / "agents/skills",
+            CLAUDE_SETTINGS=self.tmp / "settings.json",
+            BACKUPS=self.tmp / "state/settings-backup",
+        ))
+        (self.tmp / "policies/agent-policy").mkdir(parents=True)
+        (self.tmp / "agents/skills").mkdir(parents=True)
+        (self.tmp / "settings.json").write_text(json.dumps({"hooks": {
+            "SessionStart": [{"hooks": [
+                {"type": "command", "command": "echo SECRET-LOCAL-HOOK"},
+                {"type": "command", "command": "~/.agents/skills/gone/hook.py"},
+            ]}],
+        }}), encoding="utf-8")
+        self.enterContext(mock.patch.object(skills, "update_sources"))
+        self.enterContext(mock.patch.object(skills, "link_skills", return_value=[]))
+        self.enterContext(mock.patch.object(skills, "link_preferences", return_value=[]))
+        self.enterContext(mock.patch.object(skills, "skill_hooks", return_value=({}, [])))
+        self.enterContext(mock.patch.object(skills, "write_settings",
+                                            side_effect=PermissionError("read-only")))
+
+    def test_daemon_sanitizes_hook_configuration_from_errors(self):
+        messages, problems, sources_ok = update.update_agent_policy(sanitize=True)
+        self.assertTrue(sources_ok)
+        self.assertEqual(messages, [])
+        self.assertEqual(len(problems), 1)
+        self.assertIn("cannot write", problems[0])
+        self.assertNotIn("SECRET-LOCAL-HOOK", "\n".join(problems))
+
+        messages, problems, sources_ok = update.update_agent_policy(sanitize=False)
+        self.assertTrue(sources_ok)
+        self.assertIn("SECRET-LOCAL-HOOK", "\n".join(problems))
+
+    def test_host_changes_hold_the_shared_install_lock(self):
+        lock = skills.BACKUPS.parent / "skills-install.lock"
+        entered = []
+
+        def link_skills(*args):
+            with lock.open("a") as other:
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            entered.append(True)
+            return []
+
+        with mock.patch.object(skills, "link_skills", side_effect=link_skills):
+            update.update_agent_policy(sanitize=True)
+        self.assertEqual(entered, [True])
 
 
 class LockContextTest(unittest.TestCase):
@@ -249,10 +451,23 @@ class AutoUpdateCliTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(stdout, "pylon: updated aaaaaaa..bbbbbbb\n")
         self.assertIn("agent-policy: API unavailable", stderr)
-        once.assert_called_once_with(pylon_checkout=self.tmp / "checkout")
+        once.assert_called_once_with(
+            pylon_checkout=self.tmp / "checkout", pylon_remote=update.PYLON_REMOTE,
+        )
 
-    def test_once_fails_when_lock_is_held(self):
+    def test_once_fails_when_cycle_lock_is_held(self):
         lock = update.default_lock_path()
+        with update.update_lock(lock):
+            code, stdout, stderr = self.run_cli()
+        self.assertEqual(code, 1)
+        self.assertEqual(stdout, "")
+        self.assertIn("already running", stderr)
+
+    def test_run_fails_when_daemon_lock_is_held(self):
+        self.enterContext(mock.patch.object(sys, "argv", [
+            "pylon", "auto-update", "run", "--interval", "300",
+        ]))
+        lock = update.default_daemon_lock_path()
         with update.update_lock(lock):
             code, stdout, stderr = self.run_cli()
         self.assertEqual(code, 1)

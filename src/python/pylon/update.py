@@ -14,7 +14,9 @@ from pylon.box.config import ensure_private_dir
 from pylon.policy import skills
 
 DEFAULT_INTERVAL = 300.0
+GIT_TIMEOUT = 60.0
 PYLON_REMOTE = "https://github.com/wenxin-wang/pylon.git"
+GIT_ENV = skills.GIT_NONINTERACTIVE_ENV
 
 
 class Error(Exception):
@@ -30,9 +32,23 @@ def default_lock_path(home=None):
     return box.Layout.state_base(base) / "pylon/auto-update.lock"
 
 
+def default_daemon_lock_path(home=None):
+    base = Path(home) if home is not None else Path.home()
+    return box.Layout.state_base(base) / "pylon/auto-update-daemon.lock"
+
+
 def _git(checkout, *args, git_bin="git"):
     try:
-        return skills.git(checkout, *args, git_bin=git_bin)
+        return skills.git(checkout, *args, git_bin=git_bin,
+                          timeout=GIT_TIMEOUT, env=GIT_ENV)
+    except skills.Error as error:
+        raise Error(str(error)) from None
+
+
+def _require_clean_main(checkout, git_bin):
+    try:
+        skills.require_clean_main(checkout, git_bin=git_bin,
+                                  timeout=GIT_TIMEOUT, env=GIT_ENV)
     except skills.Error as error:
         raise Error(str(error)) from None
 
@@ -42,11 +58,12 @@ def update_pylon_checkout(checkout, remote=PYLON_REMOTE, *, git_bin="git"):
     checkout = Path(checkout)
     if not checkout.is_dir():
         raise Error(f"pylon checkout not found: {checkout}")
-    try:
-        skills.require_clean_main(checkout, git_bin=git_bin)
-    except skills.Error as error:
-        raise Error(str(error)) from None
-    origins = _git(checkout, "remote", "get-url", "--all", "origin", git_bin=git_bin).splitlines()
+    top = Path(_git(checkout, "rev-parse", "--show-toplevel", git_bin=git_bin)).resolve()
+    if top != checkout.resolve():
+        raise Error(f"{checkout}: not the Git checkout root ({top}); fix it by hand")
+    _require_clean_main(checkout, git_bin)
+    origins = _git(checkout, "remote", "get-url", "--all", "origin",
+                   git_bin=git_bin).splitlines()
     if origins != [remote]:
         raise Error(f"{checkout}: origin differs from the configured source; fix it by hand")
     before = _git(checkout, "rev-parse", "HEAD", git_bin=git_bin)
@@ -57,22 +74,38 @@ def update_pylon_checkout(checkout, remote=PYLON_REMOTE, *, git_bin="git"):
         _git(checkout, "merge-base", "--is-ancestor", before, after, git_bin=git_bin)
     except Error:
         raise Error(f"{checkout}: fetched main is not a fast-forward; kept the current checkout") from None
-    try:
-        skills.require_clean_main(checkout, git_bin=git_bin)
-    except skills.Error as error:
-        raise Error(str(error)) from None
+    _require_clean_main(checkout, git_bin)
     if _git(checkout, "rev-parse", "HEAD", git_bin=git_bin) != before:
         raise Error(f"{checkout}: main changed during update; retry")
     if before != after:
-        _git(checkout, "merge", "--ff-only", after, git_bin=git_bin)
+        try:
+            skills.fast_forward(checkout, before, after, git_bin=git_bin,
+                                timeout=GIT_TIMEOUT, env=GIT_ENV)
+        except skills.Error as error:
+            raise Error(str(error)) from None
+        if _git(checkout, "rev-parse", "HEAD", git_bin=git_bin) != after:
+            raise Error(f"{checkout}: fast-forward did not advance HEAD to {after}; "
+                        "repair by hand")
     return {"before": before, "after": after, "changed": before != after}
 
 
-def update_agent_policy():
+def sync_box_policy_links(layout, names=(), *, host_profile=None):
+    messages = []
+    problems = []
+    for item in box.sync_policy(layout, names, host_profile=host_profile):
+        if item["status"] == "failed":
+            problems.append(f"{item['name']}: policy link sync failed: {item['error']}")
+        else:
+            messages.append(f"{item['name']}: policy links synced")
+    return messages, problems
+
+
+def update_agent_policy(*, sanitize=False):
     """Update installed agent-policy sources, host links/hooks and box links.
 
     Returns (messages, problems, sources_ok).  Host installation and box sync
-    failures do not undo already accepted source updates.
+    failures do not undo already accepted source updates.  sanitize omits
+    local hook configuration from errors intended for persistent logs.
     """
     checkouts = [skills.CHECKOUTS / name for name in skills.SOURCES]
     policy = skills.CHECKOUTS / skills.POLICY
@@ -82,14 +115,18 @@ def update_agent_policy():
     problems = []
     sources_ok = False
     try:
-        skills.update_sources(skills.CHECKOUTS, skills.SOURCES)
+        skills.update_sources(skills.CHECKOUTS, skills.SOURCES,
+                              timeout=GIT_TIMEOUT, env=GIT_ENV)
         sources_ok = True
         try:
-            problems += skills.link_skills(checkouts, skills.TOOL_DIRS)
-            problems += skills.link_preferences(policy, skills.GLOBAL_FILES)
-            wanted, found = skills.skill_hooks(checkouts, skill_dir)
-            problems += found
-            problems += skills.sync_hooks(wanted, *hook_args, skills.BACKUPS)
+            with skills.host_install_lock():
+                problems += skills.link_skills(checkouts, skills.TOOL_DIRS)
+                problems += skills.link_preferences(policy, skills.GLOBAL_FILES)
+                wanted, found = skills.skill_hooks(checkouts, skill_dir)
+                problems += found
+                problems += skills.sync_hooks(
+                    wanted, *hook_args, skills.BACKUPS, include_details=not sanitize,
+                )
         except (skills.Error, OSError, ValueError) as error:
             problems.append(f"host skills installation failed: {error}")
         # A skills-only installation needs no box runtime directory.
@@ -99,11 +136,9 @@ def update_agent_policy():
                 layout = box.Layout.default()
                 if layout.state_root != state:
                     raise box.BoxError("HOME does not match the box owner's state directory")
-                for item in box.sync_policy(layout):
-                    if item["status"] == "failed":
-                        problems.append(f"{item['name']}: policy link sync failed: {item['error']}")
-                    else:
-                        messages.append(f"{item['name']}: policy links synced")
+                box_messages, box_problems = sync_box_policy_links(layout)
+                messages += box_messages
+                problems += box_problems
             except (box.BoxError, OSError, ValueError) as error:
                 problems.append(f"box sync-policy failed: {error}")
     except (skills.Error, OSError) as error:
@@ -135,7 +170,7 @@ def update_once(*, pylon_checkout=None, pylon_remote=PYLON_REMOTE, git_bin="git"
         report["problems"].append(f"pylon: {error}")
     policy_checkout = skills.CHECKOUTS / skills.POLICY
     before = _head(policy_checkout, git_bin=git_bin)
-    messages, problems, sources_ok = update_agent_policy()
+    messages, problems, sources_ok = update_agent_policy(sanitize=True)
     after = _head(policy_checkout, git_bin=git_bin)
     report["agent_policy"] = {
         "before": before,
@@ -192,6 +227,11 @@ def update_lock(path):
         os.close(fd)
 
 
+def run_cycle(*, pylon_checkout=None, pylon_remote=PYLON_REMOTE, lock_path=None):
+    with update_lock(lock_path or default_lock_path()):
+        return update_once(pylon_checkout=pylon_checkout, pylon_remote=pylon_remote)
+
+
 def _log(lines, problems):
     stamp = datetime.now().astimezone().isoformat(timespec="seconds")
     for line in lines:
@@ -201,13 +241,24 @@ def _log(lines, problems):
 
 
 def run_daemon(interval=DEFAULT_INTERVAL, *, pylon_checkout=None, pylon_remote=PYLON_REMOTE,
-               sleep=None):
+               sleep=None, monotonic=None, cycle=None, cycle_lock_path=None):
     if not isinstance(interval, (int, float)) or isinstance(interval, bool) \
             or not math.isfinite(interval) or interval <= 0:
         raise Error("interval must be a positive number of seconds")
     sleep = time.sleep if sleep is None else sleep
+    monotonic = time.monotonic if monotonic is None else monotonic
+    cycle = cycle or (
+        lambda **kwargs: run_cycle(lock_path=cycle_lock_path, **kwargs)
+    )
+    next_run = monotonic()
     while True:
-        report = update_once(pylon_checkout=pylon_checkout, pylon_remote=pylon_remote)
+        report = cycle(pylon_checkout=pylon_checkout, pylon_remote=pylon_remote)
         lines, problems = report_lines(report, include_unchanged=False)
         _log(lines, problems)
-        sleep(interval)
+        next_run += interval
+        now = monotonic()
+        if next_run <= now:
+            next_run += math.ceil((now - next_run) / interval) * interval
+        delay = next_run - monotonic()
+        if delay > 0:
+            sleep(delay)

@@ -230,9 +230,11 @@ Codex 认证记为 `absent` 后继续同步模型配置。如果复制认证后�
 
 宿主用 System Shepherd 以目标普通用户运行服务。常驻的 `paseo-host-v2` 执行
 `pylon paseo-host run`，一次性的 `pylon-boxes-autostart` 执行 `pylon box autostart`；
-定时更新另由常驻的 `pylon-auto-update` 执行 `pylon auto-update run`，每 5 分钟快进宿主
+定时更新入口由 `pylon-auto-update` 服务执行 `pylon auto-update run`，每 5 分钟快进宿主
 pylon 检出并同步 agent-policy，不重建或切换 profile，也不重启服务，见
-[skills 的定时更新](skills.md#定时更新)。服务定义和开机创建目录由宿主配置负责。
+[skills 的定时更新](skills.md#定时更新)。服务定义和开机创建目录由宿主配置负责；
+`pylon-auto-update` 的服务定义与实机验收待部署侧接入，运行它需要目标用户可用的
+`HOME`、PATH、非交互认证的 `gh`、Git 凭据（`gh auth setup-git`）和 CA 证书。
 安装 profile 不会启动服务。Guix Home 的用户
 Shepherd 只管跟桌面会话一起起停的服务。首次从 Secret Service 导出 Google Antigravity CLI
 认证仍须在已解锁的桌面会话里建盒或同步。以后开机沿用盒内家目录中权限为 `0600` 的文件。

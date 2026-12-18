@@ -97,24 +97,33 @@ OpenCode 的默认全局指令入口是 `~/.config/opencode/AGENTS.md`，Google 
 ### 定时更新
 
 `bin/pylon auto-update once` 执行一轮宿主更新，`bin/pylon auto-update run` 是前台常驻入口，
-默认每 300 秒执行一轮（5 分钟），可用 `--interval` 改间隔。两者共用单实例锁
-`~/.local/state/pylon/auto-update.lock`，避免定时服务与手动命令重叠执行。
+默认按 300 秒（5 分钟）的固定启动时刻运行，可用 `--interval` 改间隔；第一轮立即执行，
+单轮超时则跳过错过的周期。每轮开始时取得 `~/.local/state/pylon/auto-update.lock`，结束时
+释放；`run` 另持 `auto-update-daemon.lock` 防止重复常驻，但睡眠期间不持轮次锁，因此
+服务运行时可以手动执行 `once`。`skills update` 和 `skills remove` 修改宿主链接与 hook
+时共用 `skills-install.lock`，不会与定时更新重叠修改这些文件。
 
 一轮更新依次做两件事，互不取消：
 
-1. 快进宿主 `~/src/pylon` 检出（可用 `--pylon-checkout` 指定）。只有干净、位于 `main`
-   且 `origin` 为 `https://github.com/wenxin-wang/pylon.git` 的检出才会用
-   `git merge --ff-only` 快进；有未提交或未跟踪文件、在其他分支、远端不是快进或
-   origin 不符时报告错误并保持检出不变，下一轮重试。
+1. 快进宿主 `~/src/pylon` 检出（可用 `--pylon-checkout` 指定）。只有目录是仓库根、
+   工作区干净、位于 `main` 且 `origin` 为 `https://github.com/wenxin-wang/pylon.git`
+   的检出才会快进；快进不会覆盖 Git 忽略的本地文件，也不受仓库 squash 配置影响，并在
+   应用后核对 `HEAD`。有未提交或未跟踪文件、在其他分支、远端不是快进、`origin` 不符
+   或分支更新失败时报告错误，下一轮重试；可安全识别的不完整快进会回滚，其余报出需要
+   人工恢复。
 2. 运行与 `pylon skills update` 相同的来源批准、盒子策略格式检查、宿主链接与 hook 安装，
-   以及共享快照和逐盒链接同步；失败时保留上一版，下一轮重试。
+   以及共享快照和逐盒链接同步。来源批准或格式检查失败时保留上一版来源和现有链接、
+   hook；宿主安装或单盒同步失败时不回滚已经接受的来源和已经成功的分发，只报告错误并
+   在下一轮重试。Git 网络操作使用 60 秒超时并禁用交互式凭据提示。
 
-定时入口只在有更新或错误时记录带时间的日志，没有变化时不输出。它**只更新宿主
-pylon 检出和 agent 策略**，不重新构建或切换 `~/.local/state/pylon/profiles/box-host`，
-也不重启 `paseo-host-v2` 或任何盒子；这些软件 profile 的更新以后由 CI 扩展。宿主上由
-System Shepherd 的 `pylon-auto-update` 服务运行 `pylon auto-update run`，服务定义和
-启停由宿主配置负责；停止服务即可停止定时更新，不会收回已经分发的偏好、skills、hook
-或盒子策略。
+定时入口只在检出或来源有更新、或出现错误时记录带时间的日志；来源未变但修复缺失
+链接成功时不输出，错误不含本地 hook 的完整配置。它**只更新宿主 pylon 检出并更新
+agent 策略分发**，不重新构建或切换 `~/.local/state/pylon/profiles/box-host`，也不重启
+`paseo-host-v2` 或任何盒子；这些软件 profile 的更新以后由 CI 扩展。宿主服务需要提供
+目标用户的 `HOME`、非交互认证的 `gh`、可用的 Git 凭据和 CA 证书。宿主上由 System
+Shepherd 的 `pylon-auto-update` 服务运行 `pylon auto-update run`，服务定义和启停由
+宿主配置负责（服务定义与实机验收待部署侧接入）；停止服务即可停止定时更新，不会收回
+已经分发的偏好、skills、hook 或盒子策略。
 
 ### 来源批准与恢复
 
@@ -154,6 +163,12 @@ PYTHONPATH=src/python python3 -m unittest discover -s test/python/pylon
 ## 影响范围
 
 - **写哪些文件**：
+  - `~/src/pylon`（或 `--pylon-checkout` 指定的根目录）：自动更新只在干净的 `main` 上快进
+    工作树和分支；被忽略的本地文件、未跟踪文件或其他分支的改动不会被覆盖，失败时保留
+    原检出或回滚不完整快进。
+  - `~/.local/state/pylon/auto-update.lock`、`auto-update-daemon.lock`、
+    `skills-install.lock`：单轮更新、常驻实例和宿主安装/删除的互斥锁，权限 `0600`，
+    父目录 `0700`。
   - `~/.local/share/agent-policies/<来源>`：每个来源的检出，只在 `main` 上快进。检出不在
     `main` 或有本地改动时，`update` 报错退出，不动它。fetch 可以更新 Git 对象和远端跟踪
     引用，只有检查通过才改本地 `main` 和工作文件；批准失败不修改现有链接与 hook。
@@ -181,8 +196,9 @@ PYTHONPATH=src/python python3 -m unittest discover -s test/python/pylon
     0600，写完再改成原文件的权限）、改名替换，中途出错不会留下半个文件。重写后的 JSON
     统一 2 格缩进，键的顺序不变。`<时间>` 目录是 0700，但里面的副本沿用原文件的权限
     （现在 644）；副本不会自动删。
-  - 写不了的文件（只读、在 `/gnu/store` 里）、读不懂的文件、断掉的链接：跳过并报错；写不了
-    的会打出它应有的 `"hooks"`，人可以手贴。
+  - 写不了的文件（只读、在 `/gnu/store` 里）、读不懂的文件、断掉的链接：跳过并报错；手动
+    `skills update` 会打出写不了的文件应有的 `"hooks"`，人可以手贴；定时更新的日志只报告
+    文件路径和错误，不输出本地 hook 的完整配置。
 - **每个 session 都会读到什么**：全局 skill 的名字和描述，以及偏好全文。所以来源
   仓库的 `main` 上有什么，所有 agent 都会看到、照着做。来源仓库的改动要经人批准合并。
 - **每个 session 都会跑什么**：skill 声明的 hook。`update` 之后，来源仓库 `main` 上的这些
@@ -193,7 +209,7 @@ PYTHONPATH=src/python python3 -m unittest discover -s test/python/pylon
 - **网络**：`update` 用 `git` 和 `gh api` 通过 HTTPS 只读访问 GitHub。Git 沿用
   `gh auth setup-git` 配好的凭据；activity API 沿用宿主 `gh` 的身份，私有来源要求
   Contents 读权限。代码不读取或输出 token，API 错误不回显完整响应；本次 activity 的
-  全分页查询合计最多等待 60 秒。
+  全分页查询合计最多等待 60 秒；定时更新的 Git 网络操作另有 60 秒超时并禁用交互式提示。
 - **权限和秘密**：不用 sudo。会读、改上面那些配置文件，里面可能有 `env`（token 之类）；
   副本留在备份目录里，见上。
 - **坏了会怎样**：所有 agent 新开的 session 同时受影响；已经开着的 session 不受影响，
@@ -202,9 +218,9 @@ PYTHONPATH=src/python python3 -m unittest discover -s test/python/pylon
   备份目录里的文件拷回原路径；要回到旧版本，在检出里
   `git checkout <提交>`，下次 `update` 会因为不在 `main` 而停下，直到人切回 `main`。
   停止 `pylon-auto-update` 服务即可停止定时更新。
-- **定时更新**：`pylon auto-update run` 按间隔循环执行 `auto-update once`，只快进宿主
-  pylon 检出和工作目录，不重建、切换 Guix profile，也不重启服务。来源批准、格式检查
-  与失败处理沿用上面的规则；错误只写日志，下一轮重试。
+- **定时更新**：`pylon auto-update run` 按固定周期执行 `auto-update once`，只快进宿主
+  pylon 检出并更新 agent 策略分发，不重建、切换 Guix profile，也不重启服务。来源批准、
+  格式检查与失败处理沿用上面的规则；错误只写日志，下一轮重试。
 - **容器**：容器里要只读挂载 `~/.local/share/agent-policies`、`~/.agents`，用 Codex 的话还有
   `~/.codex`，用 Qoder CLI 的话还有 `~/.qoder/AGENTS.md` 和 `~/.qoder/skills`，否则链接是断的。
   这种直挂方式只适用于通用容器。
@@ -223,8 +239,9 @@ PYTHONPATH=src/python python3 -m unittest discover -s test/python/pylon
   单盒失败不回滚共享快照、已接受的来源或其他盒子。修复后重跑 `box sync-policy`。
   旧版本仍留在快照目录中，进程已经打开的文件也可能继续可读。
 - **启停与恢复。** 通知 boxes 应用盒子策略，不代执行 root 命令。宿主上
-  `pylon-auto-update` 服务的身份、启停、恢复及未清理内容的处理由宿主配置负责并须实际
-  实测；停止定时同步不会收回已发内容或停止正在运行的盒子，运行授权的撤销由 boxes 处理。
+  `pylon-auto-update` 服务的身份、启停、恢复及未清理内容的处理由宿主配置负责，服务定义
+  与实机验收待部署侧接入；停止定时同步不会收回已发内容或停止正在运行的盒子，运行授权
+  的撤销由 boxes 处理。
 
 ## 项目
 

@@ -52,7 +52,7 @@ UID 的镜像，盒子里访问发布的端口是透明的。
 |---|---|
 | 主机上的 v2 软件 | pylon 提供 `box-manager` 及所需软件的包定义和 manifest，装到独立 profile；Podman、passt 和辅助程序使用明确的版本与路径，不依赖主机登录 shell 的 PATH |
 | 盒子里的软件 | 沿用前节的 Guix rootfs 和盒内 profile；与主机管理程序的 profile 分开，保留盒内按需装包的能力 |
-| 用户服务 | 宿主接入 System Shepherd，常驻的 `paseo-host-v2` 运行 `pylon paseo-host run`，一次性的 `pylon-boxes-autostart` 运行 `pylon box autostart` |
+| 用户服务 | 宿主接入 System Shepherd，常驻的 `paseo-host-v2` 运行 `pylon paseo-host run`，一次性的 `pylon-boxes-autostart` 运行 `pylon box autostart`，常驻的 `pylon-auto-update` 运行 `pylon auto-update run`（只快进检出和策略分发，不重建或重启 profile） |
 | 宿主条件 | 主机 Guix daemon、subordinate ID、主机上具备特权的 `newuidmap/newgidmap`、cgroup 委托、设备访问及防火墙配置，由宿主配置提供；profile 不能授予这些权限 |
 
 profile 固定所用的 channel 与包定义提交，可独立于主机系统选择包版本。
@@ -331,11 +331,12 @@ agent-policy 的新提交要过两道检查才在主机上生效。做在 `bin/p
 `pylon.box.snapshot` 从已接受的来源准备[共享只读快照](home-init-design.md#agent-策略怎样提供)，
 维护相应盒子的全局偏好与 skill 链接。CI、变更报告与运行中应用盒子策略仍待实现。
 
-触发（12/18）：每台主机上一个常驻入口 `pylon auto-update run`，每 5 分钟执行一次
-`pylon auto-update once`：先把宿主 `~/src/pylon` 的干净 `main` 快进到远端，再运行
-`pylon skills update`。没有新提交时不请求 GitHub activity API，但仍检查盒子策略格式并
-刷新分发。连不上网或检查失败只记带时间的日志，下一轮再试，保留上一版；网络恢复后
-自动补上。入口只更新检出和策略分发，不重建或切换 Guix profile，也不重启服务。
+触发（12/18）：每台主机上一个常驻入口 `pylon auto-update run`，按 5 分钟固定启动周期
+执行 `pylon auto-update once`：先把宿主 `~/src/pylon` 的干净 `main` 快进到远端（不覆盖
+被忽略的本地文件），再运行 `pylon skills update`。没有新提交时不请求 GitHub activity
+API，但仍检查盒子策略格式并刷新分发。连不上网或 Git 操作超过 60 秒只记带时间的日志，
+下一轮再试；来源批准或格式检查失败保留上一版，宿主安装或单盒同步失败不回滚已成功部分；
+网络恢复后自动补上。入口只更新检出和策略分发，不重建或切换 Guix profile，也不重启服务。
 
 `box-manager` 只读这份检出，不读人的工作副本（里面可能有没合并的改动）。它读策略时再校验
 一遍兜底：某个文件不合格，只拒绝那个盒子新的授权操作，已经生效的不动。
@@ -379,9 +380,9 @@ agent-policy 里另有一个 CI workflow：checkout 公开的 pylon，跑同一�
   来源批准代码归 skills，当前不依赖盒子管理服务。
 - agent 暂无 Workflows 写权限，不能发布新的 CI workflow 内容；仍能修改校验代码和被 CI
   调用的脚本，检查是否被削弱要由人读 diff。主机上的检查跑的是本机的 pylon，不受影响。
-- 定时器接入后，合并的偏好、skill、hook 和盒子策略按上述检查自动到各主机，最多等待一个
-  5 分钟周期；只更新宿主检出和策略分发，不自动重建或切换 pylon 的 Guix profile，也不
-  重启服务。人的 token 与 agent 身份仍须分开。
+- 定时器接入后，合并的偏好、skill、hook 和盒子策略按上述检查自动到各主机，按 5 分钟
+  周期触发（单轮超时则跳过错过的周期）；只更新宿主检出和策略分发，不自动重建或切换
+  pylon 的 Guix profile，也不重启服务。人的 token 与 agent 身份仍须分开。
 - 检查失败只记在日志里，有了通知通道才会推给人。
 - 每台主机要有 `pylon-auto-update` 服务，由宿主 System Shepherd 配置定义和启动。
 - 没核实：activity 记录保留多久，文档没写。查不到时停止更新，由人在宿主核对具体

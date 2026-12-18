@@ -21,13 +21,11 @@ from pylon.policy import box_policy, skills  # noqa: E402
 
 
 def sync_policy_links(layout, names=(), *, host_profile=None):
-    results = box.sync_policy(layout, names, host_profile=host_profile)
-    problems = []
-    for item in results:
-        if item["status"] == "failed":
-            problems.append(f"{item['name']}: policy link sync failed: {item['error']}")
-        else:
-            print(f"{item['name']}: policy links synced")
+    messages, problems = host_update.sync_box_policy_links(
+        layout, names, host_profile=host_profile,
+    )
+    for message in messages:
+        print(message)
     return problems
 
 
@@ -41,11 +39,12 @@ def skills_command(args):
             for message in messages:
                 print(message)
         elif args.command == "remove":
-            skills.remove_links(checkouts, skills.TOOL_DIRS)
-            skills.remove_preferences(policy, skills.GLOBAL_FILES)
-            problems += skills.sync_hooks(
-                {}, checkouts, skills.HOOK_DIR, skills.CLAUDE_SETTINGS, skills.BACKUPS,
-            )
+            with skills.host_install_lock():
+                skills.remove_links(checkouts, skills.TOOL_DIRS)
+                skills.remove_preferences(policy, skills.GLOBAL_FILES)
+                problems += skills.sync_hooks(
+                    {}, checkouts, skills.HOOK_DIR, skills.CLAUDE_SETTINGS, skills.BACKUPS,
+                )
         if args.command != "update" or sources_ok:
             for line in (skills.status(checkouts, skills.TOOL_DIRS)
                          + skills.preferences_status(policy, skills.GLOBAL_FILES)
@@ -204,15 +203,15 @@ def paseo_host_command(args):
 def auto_update_command(args):
     checkout = args.pylon_checkout or host_update.default_pylon_checkout()
     try:
-        with host_update.update_lock(host_update.default_lock_path()):
-            if args.action == "once":
-                report = host_update.update_once(pylon_checkout=checkout)
-                lines, problems = host_update.report_lines(report, include_unchanged=True)
-                for line in lines:
-                    print(line)
-                for problem in problems:
-                    print(problem, file=sys.stderr)
-                return 1 if problems else 0
+        if args.action == "once":
+            report = host_update.run_cycle(pylon_checkout=checkout)
+            lines, problems = host_update.report_lines(report, include_unchanged=True)
+            for line in lines:
+                print(line)
+            for problem in problems:
+                print(problem, file=sys.stderr)
+            return 1 if problems else 0
+        with host_update.update_lock(host_update.default_daemon_lock_path()):
             host_update.run_daemon(args.interval, pylon_checkout=checkout)
     except (host_update.Error, BoxError, OSError, ValueError) as error:
         print(f"auto-update {args.action} failed: {error}", file=sys.stderr)

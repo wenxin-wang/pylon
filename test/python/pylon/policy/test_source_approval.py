@@ -283,6 +283,29 @@ class CheckoutApprovalTest(unittest.TestCase):
         self.assert_old()
         self.assertNotEqual(self.git(self.checkout, "rev-parse", "refs/remotes/origin/main"), candidate)
 
+    def test_ignored_local_file_is_not_overwritten(self):
+        (self.checkout / ".git/info/exclude").write_text("local.conf\n")
+        (self.checkout / "local.conf").write_text("keep\n")
+        (self.remote / "local.conf").write_text("upstream\n")
+        self.git(self.remote, "add", "-f", "local.conf")
+        self.git(self.remote, "commit", "-qm", "synthetic ignored path")
+        with self.assertRaisesRegex(skills.Error, "would be overwritten"):
+            skills.update_checkout(self.checkout, str(self.remote), approve=lambda *args: None)
+        self.assert_old()
+        self.assertEqual((self.checkout / "local.conf").read_text(), "keep\n")
+
+    def test_failed_ref_update_is_rolled_back(self):
+        candidate = self.advance()
+        lock = self.checkout / ".git/refs/heads/main.lock"
+        lock.write_text("locked")
+        with self.assertRaisesRegex(skills.Error, "rolled back incomplete fast-forward"):
+            self.update()
+        self.assert_old()
+        lock.unlink()
+        self.update()
+        self.assertEqual(self.git(self.checkout, "rev-parse", "HEAD"), candidate)
+        self.assertEqual((self.checkout / self.file).read_text(), "candidate skill\n")
+
     def test_non_fast_forward_is_never_reset_even_if_human_approved(self):
         self.git(self.remote, "checkout", "--orphan", "rewritten")
         self.git(self.remote, "rm", "-rf", ".")

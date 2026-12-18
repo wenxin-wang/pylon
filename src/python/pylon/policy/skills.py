@@ -56,15 +56,26 @@ HOOKS_FILE = "hooks.json"
 HOOK_DIR = TOOL_DIRS[1]
 # A hook command that runs code from ~/.agents/skills/<name>/ belongs to that skill.
 HOOK_OWNER = re.compile(r"~/\.agents/skills/([^/\s]+)/")
+GIT_NONINTERACTIVE_ENV = {"GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"}
 
 
 class Error(Exception):
     pass
 
 
-def git(checkout, *args, git_bin="git"):
-    result = subprocess.run([git_bin, "-C", str(checkout), *args],
-                            capture_output=True, text=True)
+def git(checkout, *args, git_bin="git", timeout=None, env=None):
+    run_env = None if env is None else {**os.environ, **env}
+    try:
+        result = subprocess.run(
+            [git_bin, "-C", str(checkout), *args],
+            capture_output=True, text=True, timeout=timeout, env=run_env,
+        )
+    except subprocess.TimeoutExpired:
+        raise Error(f"git {' '.join(args)}: timed out") from None
+    except UnicodeDecodeError:
+        raise Error(f"git {' '.join(args)}: output is not valid text") from None
+    except OSError as error:
+        raise Error(f"git {' '.join(args)}: {error}") from None
     if result.returncode != 0:
         raise Error(f"git {' '.join(args)}: {result.stderr.strip()}")
     return result.stdout.strip()
@@ -87,14 +98,80 @@ def check_candidate(checkout, remote, before, after, approve, other_checkouts, s
         raise Error(f"box policy format check failed: {error}") from None
 
 
-def require_clean_main(checkout, *, git_bin="git"):
-    if git(checkout, "branch", "--show-current", git_bin=git_bin) != "main":
+def require_clean_main(checkout, *, git_bin="git", timeout=None, env=None):
+    if git(checkout, "branch", "--show-current", git_bin=git_bin,
+           timeout=timeout, env=env) != "main":
         raise Error(f"{checkout} is not on main; fix it by hand")
-    if git(checkout, "status", "--porcelain", "--untracked-files=all", git_bin=git_bin):
+    if git(checkout, "status", "--porcelain", "--untracked-files=all", git_bin=git_bin,
+           timeout=timeout, env=env):
         raise Error(f"{checkout} has local changes; fix it by hand")
 
 
-def update_checkout(checkout, remote, *, approve=source_approval.check, other_checkouts=()):
+def _git_succeeds(checkout, *args, git_bin="git", timeout=None, env=None):
+    try:
+        git(checkout, *args, git_bin=git_bin, timeout=timeout, env=env)
+        return True
+    except Error:
+        return False
+
+
+def fast_forward(checkout, before, after, *, git_bin="git", timeout=None, env=None):
+    """Apply an already checked fast-forward and recover a failed ref update.
+
+    The merge does not overwrite ignored local files or honor squash options.
+    If Git updates the worktree and index but cannot advance the branch, a
+    clean intermediate state is rolled back; anything else needs repair by hand.
+    """
+    def run(*args):
+        return git(checkout, *args, git_bin=git_bin, timeout=timeout, env=env)
+
+    try:
+        run("merge", "--ff-only", "--no-squash", "--no-overwrite-ignore", after)
+    except Error as error:
+        merge_error = error
+    else:
+        if run("rev-parse", "HEAD") == after:
+            return
+        merge_error = Error(f"{checkout}: fast-forward did not advance HEAD to {after}")
+
+    try:
+        current = run("rev-parse", "HEAD")
+    except Error:
+        current = None
+    if current == after:
+        raise Error(f"{merge_error}; HEAD is already at {after}") from None
+    if current != before:
+        raise Error(f"{merge_error}; checkout is not at the expected commit {before}; "
+                    "repair by hand") from None
+    try:
+        index_tree = run("write-tree")
+        before_tree = run("rev-parse", f"{before}^{{tree}}")
+        target_tree = run("rev-parse", f"{after}^{{tree}}")
+    except Error:
+        index_tree = before_tree = target_tree = None
+    worktree_clean = _git_succeeds(checkout, "diff", "--quiet",
+                                   git_bin=git_bin, timeout=timeout, env=env)
+    if index_tree == before_tree and before_tree is not None and worktree_clean:
+        raise Error(f"{merge_error}; kept the current checkout") from None
+    if (index_tree == target_tree and target_tree is not None
+            and worktree_clean):
+        try:
+            # Avoid reset --hard: updating the same locked ref would fail again.
+            run("read-tree", "--reset", "-u", before)
+        except Error:
+            pass
+        else:
+            if (run("rev-parse", "HEAD") == before
+                    and run("write-tree") == before_tree
+                    and _git_succeeds(checkout, "diff", "--quiet",
+                                      git_bin=git_bin, timeout=timeout, env=env)):
+                raise Error(f"{merge_error}; rolled back incomplete fast-forward "
+                            f"to {before}") from None
+    raise Error(f"{merge_error}; checkout is in an incomplete state; repair by hand") from None
+
+
+def update_checkout(checkout, remote, *, approve=source_approval.check, other_checkouts=(),
+                    timeout=None, env=None):
     """Verify the fixed fetched commit before checking it out or fast-forwarding.
 
     Existing clean main is the locally trusted baseline. A new checkout needs
@@ -103,38 +180,50 @@ def update_checkout(checkout, remote, *, approve=source_approval.check, other_ch
     checkout.parent.mkdir(parents=True, exist_ok=True)
     with (checkout.parent / f".{checkout.name}.update.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        run_env = None if env is None else {**os.environ, **env}
         if not checkout.exists():
             with tempfile.TemporaryDirectory(prefix=f".{checkout.name}-", dir=checkout.parent) as tmp:
                 staging = Path(tmp) / "source"
-                result = subprocess.run(
-                    ["git", "clone", "--no-checkout", "--single-branch", "--branch", "main",
-                     remote, str(staging)], capture_output=True, text=True)
+                try:
+                    result = subprocess.run(
+                        ["git", "clone", "--no-checkout", "--single-branch", "--branch", "main",
+                         remote, str(staging)], capture_output=True, text=True,
+                        timeout=timeout, env=run_env)
+                except subprocess.TimeoutExpired:
+                    raise Error("git clone: timed out") from None
+                except UnicodeDecodeError:
+                    raise Error("git clone: output is not valid text") from None
+                except OSError as error:
+                    raise Error(f"git clone: {error}") from None
                 if result.returncode != 0:
                     raise Error(f"git clone: {result.stderr.strip()}")
-                after = git(staging, "rev-parse", "HEAD")
+                after = git(staging, "rev-parse", "HEAD", timeout=timeout, env=env)
                 check_candidate(staging, remote, "0" * len(after), after, approve,
                                 other_checkouts, checkout.name)
-                git(staging, "reset", "--hard", after)
+                git(staging, "reset", "--hard", after, timeout=timeout, env=env)
                 staging.rename(checkout)
             return
-        require_clean_main(checkout)
-        if git(checkout, "remote", "get-url", "--all", "origin") != remote:
+        require_clean_main(checkout, timeout=timeout, env=env)
+        if git(checkout, "remote", "get-url", "--all", "origin",
+               timeout=timeout, env=env) != remote:
             raise Error(f"{checkout}: origin differs from the configured source; fix it by hand")
-        before = git(checkout, "rev-parse", "HEAD")
-        git(checkout, "fetch", "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main")
-        after = git(checkout, "rev-parse", "refs/remotes/origin/main")
+        before = git(checkout, "rev-parse", "HEAD", timeout=timeout, env=env)
+        git(checkout, "fetch", "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main",
+            timeout=timeout, env=env)
+        after = git(checkout, "rev-parse", "refs/remotes/origin/main", timeout=timeout, env=env)
         # A force push may be approved by the human, but never silently resets
         # this checkout. A divergent source needs manual recovery.
         try:
-            git(checkout, "merge-base", "--is-ancestor", before, after)
+            git(checkout, "merge-base", "--is-ancestor", before, after,
+                timeout=timeout, env=env)
         except Error:
             raise Error(f"{checkout}: fetched main is not a fast-forward; "
                         "kept the installed version") from None
         check_candidate(checkout, remote, before, after, approve, other_checkouts, checkout.name)
-        require_clean_main(checkout)
-        if git(checkout, "rev-parse", "HEAD") != before:
+        require_clean_main(checkout, timeout=timeout, env=env)
+        if git(checkout, "rev-parse", "HEAD", timeout=timeout, env=env) != before:
             raise Error(f"{checkout}: main changed during approval; retry")
-        git(checkout, "merge", "--ff-only", after)
+        fast_forward(checkout, before, after, timeout=timeout, env=env)
 
 
 @contextmanager
@@ -146,14 +235,32 @@ def source_lock(root, *, shared=False):
         yield
 
 
-def update_sources(root, sources):
+@contextmanager
+def host_install_lock():
+    """Serialize changes to host links and hook settings across commands."""
+    path = BACKUPS.parent / "skills-install.lock"
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def update_sources(root, sources, *, timeout=None, env=None):
     """Serialize source updates so duplicate box checks see other installed sources."""
     with source_lock(root):
         checkouts = [root / name for name in sources]
         for name, remote in sources.items():
             checkout = root / name
-            update_checkout(checkout, remote,
-                            other_checkouts=[other for other in checkouts if other != checkout])
+            options = {"other_checkouts": [other for other in checkouts if other != checkout]}
+            if timeout is not None:
+                options["timeout"] = timeout
+            if env is not None:
+                options["env"] = env
+            update_checkout(checkout, remote, **options)
 
 
 def skills_in(checkout):
@@ -369,12 +476,14 @@ def write_settings(path, data, backup_dir):
             tmp.unlink()
 
 
-def sync_hooks(wanted, checkouts, skill_dir, settings, backups):
+def sync_hooks(wanted, checkouts, skill_dir, settings, backups, *, include_details=True):
     """Make every settings file hold exactly the wanted skill hooks.
 
     A hook is ours when it runs code under ~/.agents/skills/<name>/ and <name>
     is our link or gone; other hooks and settings are left alone. Returns the
     problems found; a file that can't be read or written is skipped.
+    include_details=False omits the suggested hooks JSON for logs that must
+    not contain unrelated local hook commands.
     """
     def mine(handler):
         name = hook_owner(handler)
@@ -397,9 +506,12 @@ def sync_hooks(wanted, checkouts, skill_dir, settings, backups):
         try:
             write_settings(path, new, backup_dir)
         except OSError as e:
-            snippet = json.dumps({"hooks": new.get("hooks", {})}, indent=2)
-            problems.append(f"{path}: cannot write ({e}); its hooks should be:\n"
-                            f"{snippet}")
+            if include_details:
+                snippet = json.dumps({"hooks": new.get("hooks", {})}, indent=2)
+                problems.append(f"{path}: cannot write ({e}); its hooks should be:\n"
+                                f"{snippet}")
+            else:
+                problems.append(f"{path}: cannot write ({e}); skipped")
     return problems
 
 

@@ -1,3 +1,4 @@
+import fcntl
 import json
 import os
 import shutil
@@ -122,6 +123,23 @@ class SkillsTest(unittest.TestCase):
         foreign.mkdir()
         skills.remove_links(self.checkouts, self.tool_dirs)
         self.assertEqual([p.name for p in self.tool_dirs[0].iterdir()], ["mine"])
+
+
+class HostInstallLockTest(unittest.TestCase):
+    def test_host_install_lock_is_exclusive(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        backups = Path(tmp.name) / "state/settings-backup"
+        with mock.patch.object(skills, "BACKUPS", backups):
+            with skills.host_install_lock():
+                lock = backups.parent / "skills-install.lock"
+                self.assertEqual((lock.stat().st_mode & 0o777), 0o600)
+                with lock.open("a") as other:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with lock.open("a") as other:
+                fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(other, fcntl.LOCK_UN)
 
 
 class PreferencesTest(unittest.TestCase):
