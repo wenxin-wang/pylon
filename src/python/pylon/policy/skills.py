@@ -23,6 +23,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import time
@@ -56,7 +57,9 @@ HOOKS_FILE = "hooks.json"
 HOOK_DIR = TOOL_DIRS[1]
 # A hook command that runs code from ~/.agents/skills/<name>/ belongs to that skill.
 HOOK_OWNER = re.compile(r"~/\.agents/skills/([^/\s]+)/")
-GIT_NONINTERACTIVE_ENV = {"GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"}
+GIT_NONINTERACTIVE_ENV = {
+    "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "", "GCM_INTERACTIVE": "never",
+}
 
 
 class Error(Exception):
@@ -115,58 +118,163 @@ def _git_succeeds(checkout, *args, git_bin="git", timeout=None, env=None):
         return False
 
 
+def _nul_paths(text):
+    return {path for path in text.split("\0") if path}
+
+
+def _tree_paths(checkout, commit, *, git_bin, timeout, env):
+    return _nul_paths(git(
+        checkout, "ls-tree", "-r", "-z", "--name-only", commit,
+        git_bin=git_bin, timeout=timeout, env=env,
+    ))
+
+
+def _worktree_paths(checkout, *, ignored, git_bin, timeout, env):
+    args = ["ls-files", "--others", "-z", "--exclude-standard"]
+    if ignored:
+        args.append("--ignored")
+    return _nul_paths(git(
+        checkout, *args, git_bin=git_bin, timeout=timeout, env=env,
+    ))
+
+
+def _path_conflicts(path, others):
+    return any(path == other or path.startswith(other + "/")
+               or other.startswith(path + "/") for other in others)
+
+
+def _can_restore_worktree(checkout, before_paths, after_paths, *,
+                          git_bin, timeout, env):
+    try:
+        if _worktree_paths(checkout, ignored=False, git_bin=git_bin,
+                           timeout=timeout, env=env):
+            return False
+        for local in _worktree_paths(checkout, ignored=True, git_bin=git_bin,
+                                     timeout=timeout, env=env):
+            if _path_conflicts(local, before_paths):
+                return False
+    except Error:
+        return False
+    for rel in before_paths:
+        target = checkout / rel
+        try:
+            target.lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            if rel not in after_paths:
+                return False
+        current = checkout
+        for part in Path(rel).parts[:-1]:
+            current = current / part
+            try:
+                info = current.lstat()
+            except FileNotFoundError:
+                continue
+            if not stat.S_ISDIR(info.st_mode):
+                return False
+    return True
+
+
+def _fast_forward_complete(checkout, before, after, *, git_bin, timeout, env):
+    def run(*args):
+        return git(checkout, *args, git_bin=git_bin, timeout=timeout, env=env)
+
+    try:
+        if run("rev-parse", "HEAD") != after:
+            return False
+        if run("write-tree") != run("rev-parse", f"{after}^{{tree}}"):
+            return False
+        if not _git_succeeds(checkout, "diff", "--quiet",
+                             git_bin=git_bin, timeout=timeout, env=env):
+            return False
+        if run("status", "--porcelain", "--untracked-files=all"):
+            return False
+        before_paths = _tree_paths(checkout, before, git_bin=git_bin,
+                                   timeout=timeout, env=env)
+        after_paths = _tree_paths(checkout, after, git_bin=git_bin,
+                                  timeout=timeout, env=env)
+        return not any(os.path.lexists(checkout / rel)
+                       for rel in before_paths - after_paths)
+    except Error:
+        return False
+
+
 def fast_forward(checkout, before, after, *, git_bin="git", timeout=None, env=None):
     """Apply an already checked fast-forward and recover a failed ref update.
 
     The merge does not overwrite ignored local files or honor squash options.
-    If Git updates the worktree and index but cannot advance the branch, a
-    clean intermediate state is rolled back; anything else needs repair by hand.
+    A completed merge must leave HEAD, index and the worktree matching the
+    target commit. If Git updates the worktree and index but cannot advance the
+    branch, a clean intermediate state is rolled back only when it cannot
+    clobber untracked or ignored files; anything else needs repair by hand.
     """
+    checkout = Path(checkout)
+
     def run(*args):
         return git(checkout, *args, git_bin=git_bin, timeout=timeout, env=env)
 
     try:
         run("merge", "--ff-only", "--no-squash", "--no-overwrite-ignore", after)
+        merge_error = None
     except Error as error:
         merge_error = error
-    else:
-        if run("rev-parse", "HEAD") == after:
+    if _fast_forward_complete(checkout, before, after, git_bin=git_bin,
+                              timeout=timeout, env=env):
+        if merge_error is None:
             return
-        merge_error = Error(f"{checkout}: fast-forward did not advance HEAD to {after}")
+        raise Error(f"{merge_error}; HEAD is already at {after}") from None
 
     try:
         current = run("rev-parse", "HEAD")
     except Error:
         current = None
     if current == after:
-        raise Error(f"{merge_error}; HEAD is already at {after}") from None
+        base = merge_error or f"{checkout}: fast-forward did not produce a complete checkout"
+        raise Error(f"{base}; HEAD is at {after} but worktree/index is incomplete; "
+                    "repair by hand") from None
     if current != before:
         raise Error(f"{merge_error}; checkout is not at the expected commit {before}; "
                     "repair by hand") from None
+    merge_error = merge_error or Error(f"{checkout}: fast-forward reported success "
+                                       "but checkout is incomplete")
     try:
         index_tree = run("write-tree")
         before_tree = run("rev-parse", f"{before}^{{tree}}")
         target_tree = run("rev-parse", f"{after}^{{tree}}")
     except Error:
         index_tree = before_tree = target_tree = None
-    worktree_clean = _git_succeeds(checkout, "diff", "--quiet",
-                                   git_bin=git_bin, timeout=timeout, env=env)
+    worktree_clean = (_git_succeeds(checkout, "diff", "--quiet",
+                                    git_bin=git_bin, timeout=timeout, env=env)
+                      and run("status", "--porcelain", "--untracked-files=all") == "")
     if index_tree == before_tree and before_tree is not None and worktree_clean:
         raise Error(f"{merge_error}; kept the current checkout") from None
     if (index_tree == target_tree and target_tree is not None
-            and worktree_clean):
+            and _git_succeeds(checkout, "diff", "--quiet",
+                              git_bin=git_bin, timeout=timeout, env=env)):
         try:
-            # Avoid reset --hard: updating the same locked ref would fail again.
-            run("read-tree", "--reset", "-u", before)
+            before_paths = _tree_paths(checkout, before, git_bin=git_bin,
+                                       timeout=timeout, env=env)
+            after_paths = _tree_paths(checkout, after, git_bin=git_bin,
+                                      timeout=timeout, env=env)
         except Error:
-            pass
-        else:
-            if (run("rev-parse", "HEAD") == before
-                    and run("write-tree") == before_tree
-                    and _git_succeeds(checkout, "diff", "--quiet",
-                                      git_bin=git_bin, timeout=timeout, env=env)):
-                raise Error(f"{merge_error}; rolled back incomplete fast-forward "
-                            f"to {before}") from None
+            before_paths = after_paths = None
+        if (before_paths is not None
+                and _can_restore_worktree(checkout, before_paths, after_paths,
+                                          git_bin=git_bin, timeout=timeout, env=env)):
+            try:
+                # Avoid reset --hard: updating the same locked ref would fail again.
+                run("read-tree", "--reset", "-u", before)
+            except Error:
+                pass
+            else:
+                if (run("rev-parse", "HEAD") == before
+                        and run("write-tree") == before_tree
+                        and run("status", "--porcelain", "--untracked-files=all") == ""
+                        and _git_succeeds(checkout, "diff", "--quiet",
+                                          git_bin=git_bin, timeout=timeout, env=env)):
+                    raise Error(f"{merge_error}; rolled back incomplete fast-forward "
+                                f"to {before}") from None
     raise Error(f"{merge_error}; checkout is in an incomplete state; repair by hand") from None
 
 
@@ -235,11 +343,26 @@ def source_lock(root, *, shared=False):
         yield
 
 
+def _ensure_private_state_dir(path):
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+        raise Error(f"unsafe state directory {path}")
+    if info.st_mode & 0o077:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            if os.fstat(fd).st_uid != os.getuid():
+                raise Error(f"unsafe state directory {path}")
+            os.fchmod(fd, 0o700)
+        finally:
+            os.close(fd)
+
+
 @contextmanager
 def host_install_lock():
     """Serialize changes to host links and hook settings across commands."""
     path = BACKUPS.parent / "skills-install.lock"
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    _ensure_private_state_dir(path.parent)
     fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     try:
         os.fchmod(fd, 0o600)

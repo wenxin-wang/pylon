@@ -120,13 +120,14 @@ def update_agent_policy(*, sanitize=False):
         sources_ok = True
         try:
             with skills.host_install_lock():
-                problems += skills.link_skills(checkouts, skills.TOOL_DIRS)
-                problems += skills.link_preferences(policy, skills.GLOBAL_FILES)
-                wanted, found = skills.skill_hooks(checkouts, skill_dir)
-                problems += found
-                problems += skills.sync_hooks(
-                    wanted, *hook_args, skills.BACKUPS, include_details=not sanitize,
-                )
+                with skills.source_lock(skills.CHECKOUTS, shared=True):
+                    problems += skills.link_skills(checkouts, skills.TOOL_DIRS)
+                    problems += skills.link_preferences(policy, skills.GLOBAL_FILES)
+                    wanted, found = skills.skill_hooks(checkouts, skill_dir)
+                    problems += found
+                    problems += skills.sync_hooks(
+                        wanted, *hook_args, skills.BACKUPS, include_details=not sanitize,
+                    )
         except (skills.Error, OSError, ValueError) as error:
             problems.append(f"host skills installation failed: {error}")
         # A skills-only installation needs no box runtime directory.
@@ -252,9 +253,13 @@ def run_daemon(interval=DEFAULT_INTERVAL, *, pylon_checkout=None, pylon_remote=P
     )
     next_run = monotonic()
     while True:
-        report = cycle(pylon_checkout=pylon_checkout, pylon_remote=pylon_remote)
-        lines, problems = report_lines(report, include_unchanged=False)
-        _log(lines, problems)
+        try:
+            report = cycle(pylon_checkout=pylon_checkout, pylon_remote=pylon_remote)
+        except Exception as error:
+            _log([], [f"auto-update cycle failed ({type(error).__name__}): {error}"])
+        else:
+            lines, problems = report_lines(report, include_unchanged=False)
+            _log(lines, problems)
         next_run += interval
         now = monotonic()
         if next_run <= now:

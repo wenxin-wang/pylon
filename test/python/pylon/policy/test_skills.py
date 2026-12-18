@@ -130,9 +130,12 @@ class HostInstallLockTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         backups = Path(tmp.name) / "state/settings-backup"
+        backups.parent.mkdir(parents=True)
+        backups.parent.chmod(0o755)
         with mock.patch.object(skills, "BACKUPS", backups):
             with skills.host_install_lock():
                 lock = backups.parent / "skills-install.lock"
+                self.assertEqual((lock.parent.stat().st_mode & 0o777), 0o700)
                 self.assertEqual((lock.stat().st_mode & 0o777), 0o600)
                 with lock.open("a") as other:
                     with self.assertRaises(BlockingIOError):

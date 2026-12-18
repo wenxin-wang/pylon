@@ -172,15 +172,86 @@ class PylonCheckoutTest(unittest.TestCase):
         self.assertLess(time.monotonic() - start, 2)
 
     def test_git_noninteractive_env_and_decode_errors(self):
-        env_git = make_script(self.tmp / "env-git", 'printf "%s" "$GIT_TERMINAL_PROMPT"\n')
+        env_git = make_script(
+            self.tmp / "env-git",
+            'printf "%s:%s" "$GIT_TERMINAL_PROMPT" "${GIT_ASKPASS-unset}"\n',
+        )
         self.assertEqual(
             skills.git(self.tmp, "show", git_bin=str(env_git),
                        env=skills.GIT_NONINTERACTIVE_ENV),
-            "0",
+            "0:",
         )
         bad = make_script(self.tmp / "bad-git", "printf '\\377'\n")
         with self.assertRaisesRegex(skills.Error, "not valid text"):
             skills.git(self.tmp, "show", git_bin=str(bad))
+
+
+def _head(repo):
+    result = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"], check=True,
+        capture_output=True, text=True,
+    )
+    return result.stdout.strip()
+
+
+class FastForwardSafetyTest(unittest.TestCase):
+    def make_case(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name)
+        remote = base / "remote"
+        remote.mkdir()
+        run_git(remote, "init", "-q", "-b", "main")
+        (remote / "old.txt").write_text("original\n", encoding="utf-8")
+        run_git(remote, "add", "old.txt")
+        run_git(remote, "commit", "-qm", "initial")
+        before = _head(remote)
+        checkout = base / "checkout"
+        run_git(base, "clone", "-q", "-b", "main", str(remote), str(checkout))
+        run_git(remote, "rm", "-q", "old.txt")
+        run_git(remote, "commit", "-qm", "remove")
+        after = _head(remote)
+        run_git(checkout, "fetch", "-q", "origin")
+        return checkout, before, after
+
+    def test_failed_ref_update_never_clobbers_concurrent_local_files(self):
+        for ignored in (False, True):
+            with self.subTest(ignored=ignored):
+                checkout, before, after = self.make_case()
+                if ignored:
+                    (checkout / ".git/info/exclude").write_text("old.txt\n", encoding="utf-8")
+                (checkout / ".git/refs/heads/main.lock").write_text("locked", encoding="utf-8")
+                real_git = skills.git
+
+                def racing_git(target, *args, **options):
+                    try:
+                        return real_git(target, *args, **options)
+                    except skills.Error:
+                        if Path(target) == checkout and args[:1] == ("merge",):
+                            (checkout / "old.txt").write_text("local\n", encoding="utf-8")
+                        raise
+
+                with mock.patch.object(skills, "git", side_effect=racing_git):
+                    with self.assertRaisesRegex(skills.Error, "repair by hand"):
+                        skills.fast_forward(checkout, before, after)
+                self.assertEqual((checkout / "old.txt").read_text(), "local\n")
+                self.assertEqual(_head(checkout), before)
+
+    def test_failed_delete_reports_incomplete_update(self):
+        checkout, before, after = self.make_case()
+        real_git = skills.git
+
+        def leftover_git(target, *args, **options):
+            result = real_git(target, *args, **options)
+            if Path(target) == checkout and args[:1] == ("merge",):
+                (checkout / "old.txt").write_text("leftover\n", encoding="utf-8")
+            return result
+
+        with mock.patch.object(skills, "git", side_effect=leftover_git):
+            with self.assertRaisesRegex(skills.Error, "incomplete"):
+                skills.fast_forward(checkout, before, after)
+        self.assertEqual(_head(checkout), after)
+        self.assertEqual((checkout / "old.txt").read_text(), "leftover\n")
 
 
 class UpdateCycleTest(unittest.TestCase):
@@ -331,6 +402,40 @@ class UpdateCycleTest(unittest.TestCase):
             with self.assertRaises(Stop):
                 update.run_daemon(300, sleep=sleep, cycle_lock_path=lock_path)
         self.assertEqual(released, [True])
+
+    def test_daemon_logs_cycle_error_and_continues(self):
+        class Stop(Exception):
+            pass
+
+        for error in (update.Error("another auto-update is already running"),
+                      ValueError("unexpected")):
+            with self.subTest(error=type(error).__name__):
+                clock = [0.0]
+                sleeps = []
+                calls = []
+
+                def cycle(**kwargs):
+                    calls.append(1)
+                    if len(calls) == 1:
+                        raise error
+                    return self.report()
+
+                def sleep(seconds):
+                    sleeps.append(seconds)
+                    clock[0] += seconds
+                    if len(sleeps) == 2:
+                        raise Stop
+
+                with mock.patch.object(update, "_log") as log:
+                    with self.assertRaises(Stop):
+                        update.run_daemon(300, sleep=sleep, monotonic=lambda: clock[0],
+                                          cycle=cycle)
+                self.assertEqual(len(calls), 2)
+                self.assertEqual(sleeps, [300, 300])
+                first = log.call_args_list[0].args
+                self.assertEqual(first[0], [])
+                self.assertIn("auto-update cycle failed", first[1][0])
+                self.assertIn(str(error), first[1][0])
 
     def test_daemon_rejects_bad_interval(self):
         for interval in (0, -1, float("nan"), float("inf"), True, "300"):

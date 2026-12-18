@@ -98,19 +98,23 @@ OpenCode 的默认全局指令入口是 `~/.config/opencode/AGENTS.md`，Google 
 
 `bin/pylon auto-update once` 执行一轮宿主更新，`bin/pylon auto-update run` 是前台常驻入口，
 默认按 300 秒（5 分钟）的固定启动时刻运行，可用 `--interval` 改间隔；第一轮立即执行，
-单轮超时则跳过错过的周期。每轮开始时取得 `~/.local/state/pylon/auto-update.lock`，结束时
-释放；`run` 另持 `auto-update-daemon.lock` 防止重复常驻，但睡眠期间不持轮次锁，因此
-服务运行时可以手动执行 `once`。`skills update` 和 `skills remove` 修改宿主链接与 hook
-时共用 `skills-install.lock`，不会与定时更新重叠修改这些文件。
+单轮超时则跳过错过的周期。每轮开始时取得
+`$XDG_STATE_HOME/pylon/auto-update.lock`（默认 `~/.local/state/pylon/auto-update.lock`），
+结束时释放；`run` 另持 `auto-update-daemon.lock` 防止重复常驻，但睡眠期间不持轮次锁，
+因此服务运行时可以手动执行 `once`。手动 `once` 若与下一周期重叠，常驻进程记录本轮
+跳过并继续后续周期。`skills update` 和 `skills remove` 修改宿主链接与 hook 时共用
+`skills-install.lock`，不会与定时更新重叠修改这些文件。常驻进程使用启动时加载的 pylon
+代码；刚快进的 pylon 检出不会在当前进程内重新加载，下次重启服务或手动运行新版本后生效。
 
 一轮更新依次做两件事，互不取消：
 
 1. 快进宿主 `~/src/pylon` 检出（可用 `--pylon-checkout` 指定）。只有目录是仓库根、
    工作区干净、位于 `main` 且 `origin` 为 `https://github.com/wenxin-wang/pylon.git`
    的检出才会快进；快进不会覆盖 Git 忽略的本地文件，也不受仓库 squash 配置影响，并在
-   应用后核对 `HEAD`。有未提交或未跟踪文件、在其他分支、远端不是快进、`origin` 不符
-   或分支更新失败时报告错误，下一轮重试；可安全识别的不完整快进会回滚，其余报出需要
-   人工恢复。
+   应用后核对 `HEAD`、索引和工作树完整。有未提交或未跟踪文件、在其他分支、远端不是
+   快进、`origin` 不符、应用后仍有残留文件或分支更新失败时报告错误，下一轮重试；只有在
+   确认不会覆盖并发本地文件（包括未跟踪和忽略文件）时才回滚不完整的快进，其余报出
+   需要人工恢复。
 2. 运行与 `pylon skills update` 相同的来源批准、盒子策略格式检查、宿主链接与 hook 安装，
    以及共享快照和逐盒链接同步。来源批准或格式检查失败时保留上一版来源和现有链接、
    hook；宿主安装或单盒同步失败时不回滚已经接受的来源和已经成功的分发，只报告错误并
@@ -166,9 +170,9 @@ PYTHONPATH=src/python python3 -m unittest discover -s test/python/pylon
   - `~/src/pylon`（或 `--pylon-checkout` 指定的根目录）：自动更新只在干净的 `main` 上快进
     工作树和分支；被忽略的本地文件、未跟踪文件或其他分支的改动不会被覆盖，失败时保留
     原检出或回滚不完整快进。
-  - `~/.local/state/pylon/auto-update.lock`、`auto-update-daemon.lock`、
-    `skills-install.lock`：单轮更新、常驻实例和宿主安装/删除的互斥锁，权限 `0600`，
-    父目录 `0700`。
+  - `$XDG_STATE_HOME/pylon/auto-update.lock`、`auto-update-daemon.lock`、
+    `skills-install.lock`（默认在 `~/.local/state/pylon/`）：单轮更新、常驻实例和宿主
+    安装/删除的互斥锁，权限 `0600`，父目录 `0700`。
   - `~/.local/share/agent-policies/<来源>`：每个来源的检出，只在 `main` 上快进。检出不在
     `main` 或有本地改动时，`update` 报错退出，不动它。fetch 可以更新 Git 对象和远端跟踪
     引用，只有检查通过才改本地 `main` 和工作文件；批准失败不修改现有链接与 hook。

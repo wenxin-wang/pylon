@@ -122,6 +122,14 @@ class ApiTest(unittest.TestCase):
         run.assert_not_called()
 
     @mock.patch("pylon.policy.source_approval.subprocess.run")
+    def test_non_text_activity_response_is_an_error(self, run):
+        marker = "synthetic-sensitive-output"
+        run.side_effect = UnicodeDecodeError("utf-8", marker.encode(), 0, 1, "invalid")
+        with self.assertRaises(source_approval.Error) as caught:
+            source_approval.check(REMOTE, A, B)
+        self.assertNotIn(marker, str(caught.exception))
+
+    @mock.patch("pylon.policy.source_approval.subprocess.run")
     def test_api_failures_never_include_the_response_or_credentials(self, run):
         marker = "synthetic-private-response"
         failures = [subprocess.CompletedProcess([], 1, marker, marker),
