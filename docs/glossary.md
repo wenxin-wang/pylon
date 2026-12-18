@@ -32,6 +32,7 @@ GitHub 的 installation access token 首次写英文全名，后文简称 App to
 | 声明式配置（declarative configuration） | 写明希望达到的状态，由程序计算和执行所需调整；状态已经符合配置时，无须重复修改 |
 | llm-wiki | workshop 下供 agent 查阅的外部知识资源集合，放在 `llm-wiki/`；文档只在文末参考一节引用，所依赖的结论写在文档正文中；`src/`、`env/` 不引用它 |
 | 反思（reflection） | agent 定期回顾一段时间里的工作，把值得留下的东西整理成 PR 交给人审，由定时器触发 |
+| 自动更新（auto-update） | 宿主上的常驻入口每隔固定时间快进 pylon 检出并运行 `pylon skills update`；第一版只更新检出和 agent 策略分发，不重建、切换或重启软件 profile 与服务 |
 | recap | agent 每天（日 recap）或每周（周 recap）把人做过的工作总结给人读；不是 PR，和反思读同一批会话记录。还没做，见 reflection 项目第 6 步 |
 | session 笔记（session notes） | 一个 session 的待办，放在宿主上，不属于哪个 workshop |
 | 策略仓库（policy repo） | 保存 agent 策略和 contained-agent 盒子策略的来源仓库，当前名为 `agent-policy`；也保存全局 skill 所需的脚本，不是 workshop；格式由 pylon 里读它的代码定义 |

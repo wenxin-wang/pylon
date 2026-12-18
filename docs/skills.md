@@ -67,6 +67,8 @@ Claude Code；来源更新经过批准与盒子策略格式检查，所有盒子
 
 ```sh
 bin/pylon skills update   # 检查批准和格式，更新宿主链接与 hook，再同步到盒子
+bin/pylon auto-update once  # 执行一轮：快进宿主 pylon 检出并运行 skills update
+bin/pylon auto-update run   # 前台常驻，默认每 300 秒执行一轮
 bin/pylon box sync-policy [name ...]  # 用已接受的来源重试分发，默认维护所有盒子的链接
 bin/pylon skills status   # 来源提交、各工具的 skill 和全局偏好链接、配置文件中的 hook
 bin/pylon skills remove   # 删除宿主受管链接和 hook，保留检出与盒内策略
@@ -91,6 +93,28 @@ OpenCode 的默认全局指令入口是 `~/.config/opencode/AGENTS.md`，Google 
 跨来源盒子重名或重复默认策略；无 `boxes` 的来源也可通过。命令不联网，不执行来源脚本，错误只报告来源、文件、字段与原因，
 不回显策略内容。检查期间观察到本地文件或目录变化就停止；此检查不批准来源，也不替代
 `update` 对提交的检查。
+
+### 定时更新
+
+`bin/pylon auto-update once` 执行一轮宿主更新，`bin/pylon auto-update run` 是前台常驻入口，
+默认每 300 秒执行一轮（5 分钟），可用 `--interval` 改间隔。两者共用单实例锁
+`~/.local/state/pylon/auto-update.lock`，避免定时服务与手动命令重叠执行。
+
+一轮更新依次做两件事，互不取消：
+
+1. 快进宿主 `~/src/pylon` 检出（可用 `--pylon-checkout` 指定）。只有干净、位于 `main`
+   且 `origin` 为 `https://github.com/wenxin-wang/pylon.git` 的检出才会用
+   `git merge --ff-only` 快进；有未提交或未跟踪文件、在其他分支、远端不是快进或
+   origin 不符时报告错误并保持检出不变，下一轮重试。
+2. 运行与 `pylon skills update` 相同的来源批准、盒子策略格式检查、宿主链接与 hook 安装，
+   以及共享快照和逐盒链接同步；失败时保留上一版，下一轮重试。
+
+定时入口只在有更新或错误时记录带时间的日志，没有变化时不输出。它**只更新宿主
+pylon 检出和 agent 策略**，不重新构建或切换 `~/.local/state/pylon/profiles/box-host`，
+也不重启 `paseo-host-v2` 或任何盒子；这些软件 profile 的更新以后由 CI 扩展。宿主上由
+System Shepherd 的 `pylon-auto-update` 服务运行 `pylon auto-update run`，服务定义和
+启停由宿主配置负责；停止服务即可停止定时更新，不会收回已经分发的偏好、skills、hook
+或盒子策略。
 
 ### 来源批准与恢复
 
@@ -177,6 +201,10 @@ PYTHONPATH=src/python python3 -m unittest discover -s test/python/pylon
 - **怎么关掉**：`bin/pylon skills remove` 删掉所有链接和装的 hook；配置文件改坏了，把
   备份目录里的文件拷回原路径；要回到旧版本，在检出里
   `git checkout <提交>`，下次 `update` 会因为不在 `main` 而停下，直到人切回 `main`。
+  停止 `pylon-auto-update` 服务即可停止定时更新。
+- **定时更新**：`pylon auto-update run` 按间隔循环执行 `auto-update once`，只快进宿主
+  pylon 检出和工作目录，不重建、切换 Guix profile，也不重启服务。来源批准、格式检查
+  与失败处理沿用上面的规则；错误只写日志，下一轮重试。
 - **容器**：容器里要只读挂载 `~/.local/share/agent-policies`、`~/.agents`，用 Codex 的话还有
   `~/.codex`，用 Qoder CLI 的话还有 `~/.qoder/AGENTS.md` 和 `~/.qoder/skills`，否则链接是断的。
   这种直挂方式只适用于通用容器。
@@ -194,9 +222,9 @@ PYTHONPATH=src/python python3 -m unittest discover -s test/python/pylon
   快照构建失败时保留原 `current`。切换后逐盒更新链接与 `box.json` 中的受管路径，
   单盒失败不回滚共享快照、已接受的来源或其他盒子。修复后重跑 `box sync-policy`。
   旧版本仍留在快照目录中，进程已经打开的文件也可能继续可读。
-- **启停与恢复。** 通知 boxes 应用盒子策略，不代执行 root 命令。定时同步和管理服务的身份、
-  启停、恢复及未清理内容的处理须在实际部署时写入指南并实测；停止定时同步不会收回已发内容
-  或停止正在运行的盒子，运行授权的撤销由 boxes 处理。
+- **启停与恢复。** 通知 boxes 应用盒子策略，不代执行 root 命令。宿主上
+  `pylon-auto-update` 服务的身份、启停、恢复及未清理内容的处理由宿主配置负责并须实际
+  实测；停止定时同步不会收回已发内容或停止正在运行的盒子，运行授权的撤销由 boxes 处理。
 
 ## 项目
 

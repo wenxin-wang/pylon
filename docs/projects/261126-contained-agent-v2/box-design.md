@@ -329,11 +329,13 @@ agent-policy 的新提交要过两道检查才在主机上生效。做在 `bin/p
 盒子策略格式检查共用 `pylon.policy.box_policy`，读取同一提交的 tree 和 blob，拒绝未知字段、
 非法文件、跨来源盒子重名或重复默认策略；独立命令可检查待审工作目录。更新来源和创建、启动、恢复盒子时，
 `pylon.box.snapshot` 从已接受的来源准备[共享只读快照](home-init-design.md#agent-策略怎样提供)，
-维护相应盒子的全局偏好与 skill 链接。定时器、CI、变更报告与运行中应用盒子策略仍待实现。
+维护相应盒子的全局偏好与 skill 链接。CI、变更报告与运行中应用盒子策略仍待实现。
 
-触发（11/28）：每台主机上一个 Shepherd 定时器，每分钟用 `git ls-remote` 查一次 `main` 的
-提交号，变了才跑完整的 `update`；没变就只通知 `box-manager` 检查策略版本，已应用过该版本就不重复修改。
-连不上网只记一行日志，下一分钟再试，网络恢复后自动补上。
+触发（12/18）：每台主机上一个常驻入口 `pylon auto-update run`，每 5 分钟执行一次
+`pylon auto-update once`：先把宿主 `~/src/pylon` 的干净 `main` 快进到远端，再运行
+`pylon skills update`。没有新提交时不请求 GitHub activity API，但仍检查盒子策略格式并
+刷新分发。连不上网或检查失败只记带时间的日志，下一轮再试，保留上一版；网络恢复后
+自动补上。入口只更新检出和策略分发，不重建或切换 Guix profile，也不重启服务。
 
 `box-manager` 只读这份检出，不读人的工作副本（里面可能有没合并的改动）。它读策略时再校验
 一遍兜底：某个文件不合格，只拒绝那个盒子新的授权操作，已经生效的不动。
@@ -365,7 +367,8 @@ agent-policy 里另有一个 CI workflow：checkout 公开的 pylon，跑同一�
   安全，选最简单的。GitHub webhook 要主机能被访问到；经 Paseo relay 叫醒主机上的监听程序
   能做，但要写 relay 客户端、借用 Paseo 的公共 relay，断网时发来的消息还会丢，最后仍要定时
   查兜底。self-hosted runner 不行：同仓库的 PR 也会在 runner 上跑 PR 分支里的 workflow，
-  等于让 agent 用人的权限在主机上执行代码。
+  等于让 agent 用人的权限在主机上执行代码。第一版只快进检出和分发策略，不自动部署
+  pylon 的 Guix profile，避免合并后的代码绕过人工部署直接进入宿主服务。
 
 代价：
 
@@ -376,10 +379,11 @@ agent-policy 里另有一个 CI workflow：checkout 公开的 pylon，跑同一�
   来源批准代码归 skills，当前不依赖盒子管理服务。
 - agent 暂无 Workflows 写权限，不能发布新的 CI workflow 内容；仍能修改校验代码和被 CI
   调用的脚本，检查是否被削弱要由人读 diff。主机上的检查跑的是本机的 pylon，不受影响。
-- 定时器接入后，合并的偏好、skill、hook 和盒子策略按上述检查自动到各主机；当前仍须
-  手动运行 `update`，未承诺一分钟内同步。人的 token 与 agent 身份仍须分开。
+- 定时器接入后，合并的偏好、skill、hook 和盒子策略按上述检查自动到各主机，最多等待一个
+  5 分钟周期；只更新宿主检出和策略分发，不自动重建或切换 pylon 的 Guix profile，也不
+  重启服务。人的 token 与 agent 身份仍须分开。
 - 检查失败只记在日志里，有了通知通道才会推给人。
-- 每台主机的 Guix Home 要加一个定时服务。
+- 每台主机要有 `pylon-auto-update` 服务，由宿主 System Shepherd 配置定义和启动。
 - 没核实：activity 记录保留多久，文档没写。查不到时停止更新，由人在宿主核对具体
   提交并建立或快进受管 `main`，以已接受的版本重新开始检查，不能由 agent 自行跳过。
 
@@ -388,8 +392,8 @@ agent-policy 里另有一个 CI workflow：checkout 公开的 pylon，跑同一�
 - 生效时推送通知，等有了通知通道再做。
 - 有 pylon 不读、只属于 agent-policy 的检查（例如偏好或 skill 的写法）时，让 `update` 在
   批准通过后顺带跑 agent-policy 里的检查脚本。
-- 同一流程以后可以接主机上的自动部署（Guix、agent-policy）：拉 `main`、查批准、跑检查，
-  最后一步从快进检出换成部署。
+- 同一流程以后可以扩展成 CI，接主机上的自动部署（Guix、agent-policy）：拉 `main`、查审批、
+  跑检查，最后一步从快进检出换成重建并切换各种软件 profile。
 
 ## 运行中改授权
 
@@ -425,7 +429,7 @@ agent-policy 里另有一个 CI workflow：checkout 公开的 pylon，跑同一�
 
 代价：
 
-- 慢：要等 issue 被处理、策略 PR 合并，再等最多一分钟的定时器。临时授权的策略变更
+- 慢：要等 issue 被处理、策略 PR 合并，再等最多五分钟的定时器。临时授权的策略变更
   仍需一次加、一次撤。
   以后有了审批通道，可以再加限时的临时授权。
 - skills 的策略同步实现要通知 `box-manager` 应用盒子策略；生效前校验须能独立运行，

@@ -173,6 +173,9 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   `system-dev` 使用复制方式，后续启动保留盒内认证。配置、复制和已有 HOME 的处理见
   [家目录初始化](home-init-design.md#复用宿主-codex-登录)，
   项目和 hook 首次信任仍由人操作。
+- 12/18：宿主定时更新先用最小方式：每 5 分钟快进干净的 `~/src/pylon` 检出并运行
+  `pylon skills update`，不重建或切换 Guix profile，也不重启服务；profile 更新以后再
+  扩展成 CI。见 [skills 的定时更新](../../skills.md#定时更新)。
 - 12/07：新增系统开发盒子 `system-dev`，本轮 Bot review 也在该盒内验收；开发和
   审查可由同盒不同 session 完成。
 - 12/07：真实 GitHub App 签名使用 OpenSSL 命令，作为凭据入口的运行依赖，不新增
@@ -250,8 +253,8 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   有效期另算，见
   [box-design](box-design.md#agent-的-github-身份)。
 - 11/28：盒子策略放在 agent-policy，一个盒子一个 TOML 文件；新提交在主机上生效前由
-  `pylon skills update` 查批准和格式，每台主机上的定时器每分钟触发一次；agent-policy 的
-  CI 跑同一份校验。见
+  `pylon skills update` 查批准和格式，由每台主机上的定时器定期触发（12/18 定为每 5
+  分钟）；agent-policy 的 CI 跑同一份校验。见
   [box-design](box-design.md) 的“盒子策略”。
 - 12/01：盒内 agent 缺权限就向 agent-policy 提 issue，不在盒子里另行 clone 策略仓库。
   人在盒外改策略，经 PR 批准后仍由主机校验、生效，再由 `box-manager` 对运行中的盒子
