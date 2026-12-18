@@ -6,6 +6,7 @@ import signal
 import subprocess
 import threading
 
+_PROTECTED_SIGNALS = {signal.SIGTERM, signal.SIGINT}
 _state = threading.local()
 
 
@@ -48,7 +49,7 @@ def run_process(argv, *, input=None, text=False, timeout=None, env=None, cwd=Non
     blocked = False
     if _signal_protection_enabled():
         try:
-            previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+            previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, _PROTECTED_SIGNALS)
             blocked = True
         except (AttributeError, OSError, ValueError):
             pass

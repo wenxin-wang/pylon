@@ -485,33 +485,35 @@ class PylonCheckoutTest(unittest.TestCase):
         self.assertFalse(managed.exists())
 
     def test_process_creation_interrupt_kills_child(self):
-        marker = self.tmp / "creation-marker"
-        script = make_script(
-            self.tmp / "write-later",
-            f"(sleep 0.3; echo child > '{marker}') &\nsleep 5\n",
-        )
-        real_popen = pylon_process.subprocess.Popen
-        previous = signal.getsignal(signal.SIGTERM)
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            with self.subTest(signal=sig):
+                marker = self.tmp / f"creation-marker-{sig}"
+                script = make_script(
+                    self.tmp / f"write-later-{sig}",
+                    f"(sleep 0.3; echo child > '{marker}') &\nsleep 5\n",
+                )
+                real_popen = pylon_process.subprocess.Popen
+                previous = signal.getsignal(sig)
 
-        def handler(signum, frame):
-            raise KeyboardInterrupt
+                def handler(signum, frame):
+                    raise KeyboardInterrupt
 
-        def spawn_and_signal(*args, **options):
-            proc = real_popen(*args, **options)
-            os.kill(os.getpid(), signal.SIGTERM)
-            return proc
+                def spawn_and_signal(*args, **options):
+                    proc = real_popen(*args, **options)
+                    os.kill(os.getpid(), sig)
+                    return proc
 
-        signal.signal(signal.SIGTERM, handler)
-        try:
-            with mock.patch.object(pylon_process.subprocess, "Popen",
-                                   side_effect=spawn_and_signal):
-                with pylon_process.single_threaded_signals():
-                    with self.assertRaises(KeyboardInterrupt):
-                        pylon_process.run_process([str(script)], timeout=5)
-            time.sleep(0.5)
-            self.assertFalse(marker.exists())
-        finally:
-            signal.signal(signal.SIGTERM, previous)
+                signal.signal(sig, handler)
+                try:
+                    with mock.patch.object(pylon_process.subprocess, "Popen",
+                                           side_effect=spawn_and_signal):
+                        with pylon_process.single_threaded_signals():
+                            with self.assertRaises(KeyboardInterrupt):
+                                pylon_process.run_process([str(script)], timeout=5)
+                    time.sleep(0.5)
+                    self.assertFalse(marker.exists())
+                finally:
+                    signal.signal(sig, previous)
 
     def test_run_process_avoids_preexec_outside_update_entry(self):
         real_popen = pylon_process.subprocess.Popen
@@ -875,7 +877,7 @@ class FastForwardSafetyTest(unittest.TestCase):
 
         def check_mask(*args, **options):
             old = signal.pthread_sigmask(signal.SIG_BLOCK, set())
-            seen.append(signal.SIGTERM in old)
+            seen.append(signal.SIGTERM in old and signal.SIGINT in old)
             real_apply(*args, **options)
 
         with mock.patch.object(skills, "_apply_patch", side_effect=check_mask):
@@ -977,6 +979,33 @@ class FastForwardSafetyTest(unittest.TestCase):
             check=True, capture_output=True, text=True,
         ).stdout.splitlines()
         self.assertEqual(len(refs), 1)
+
+    def test_fetch_error_without_ref_does_not_report_residue(self):
+        checkout, before, after, base = self.make_case()
+        remote = base / "remote"
+        with mock.patch.object(skills, "git",
+                               side_effect=skills.Error("authentication failed")):
+            with self.assertRaisesRegex(skills.Error, "authentication failed") as caught:
+                with skills.fetched_main(checkout, str(remote)):
+                    pass
+        self.assertNotIn("refs/pylon-update", str(caught.exception))
+
+    def test_cleanup_interrupt_reports_temporary_ref(self):
+        checkout, before, after, base = self.make_case()
+        remote = base / "remote"
+        real_git = skills.git
+
+        def interrupt_delete(target, *args, **options):
+            if args[:1] == ("update-ref",) and "-d" in args:
+                raise KeyboardInterrupt
+            return real_git(target, *args, **options)
+
+        with mock.patch.object(skills, "git", side_effect=interrupt_delete):
+            with self.assertRaises(KeyboardInterrupt) as interrupted:
+                with skills.fetched_main(checkout, str(remote)):
+                    pass
+        self.assertTrue(any("refs/pylon-update" in note
+                            for note in getattr(interrupted.exception, "__notes__", ())))
 
     def test_unverified_temp_ref_is_left_for_inspection(self):
         checkout, before, after, base = self.make_case()

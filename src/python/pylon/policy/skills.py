@@ -296,6 +296,23 @@ def require_standalone_checkout(checkout, *, git_bin="git", timeout=None, env=No
                     "fix it by hand")
 
 
+def _ref_exists(checkout, ref, *, git_bin, timeout, env):
+    try:
+        if symbolic_ref_target(checkout, ref, git_bin=git_bin,
+                               timeout=timeout, env=env):
+            return True
+    except Error:
+        return False
+    try:
+        result = run_process(
+            [git_bin, "-C", str(checkout), "rev-parse", "--verify", "--quiet", ref],
+            timeout=timeout, env=git_environment(env),
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return False
+    return result.returncode == 0
+
+
 @contextmanager
 def fetched_main(checkout, remote, *, git_bin="git", timeout=None, env=None):
     ref = f"refs/pylon-update/{os.getpid()}-{uuid.uuid4().hex}"
@@ -309,15 +326,21 @@ def fetched_main(checkout, remote, *, git_bin="git", timeout=None, env=None):
         except BaseException as error:
             detail = (f"temporary ref {ref} may remain after interrupted fetch; "
                       "check refs/pylon-update")
+            remaining = _ref_exists(checkout, ref, git_bin=git_bin,
+                                    timeout=timeout, env=env)
             if isinstance(error, (KeyboardInterrupt, SystemExit)):
-                error.add_note(detail)
+                if remaining:
+                    error.add_note(detail)
                 raise
             if isinstance(error, Error):
-                raise Error(f"{error}; {detail}") from error
-            try:
-                error.add_note(detail)
-            except AttributeError:
-                pass
+                if remaining:
+                    raise Error(f"{error}; {detail}") from error
+                raise
+            if remaining:
+                try:
+                    error.add_note(detail)
+                except AttributeError:
+                    pass
             raise
         created = True
         after = git(checkout, "rev-parse", ref, git_bin=git_bin, timeout=timeout, env=env)
@@ -338,7 +361,14 @@ def fetched_main(checkout, remote, *, git_bin="git", timeout=None, env=None):
                                 "not removed")
                 git(checkout, "update-ref", "--no-deref", "-d", ref, after,
                     git_bin=git_bin, timeout=timeout, env=env)
-            except Error as cleanup_error:
+            except BaseException as cleanup_error:
+                if isinstance(cleanup_error, (KeyboardInterrupt, SystemExit)):
+                    cleanup_error.add_note(
+                        f"temporary ref {ref} may remain; check refs/pylon-update",
+                    )
+                    if active is not None and active is not cleanup_error:
+                        cleanup_error.add_note(f"while handling: {active}")
+                    raise
                 detail = f"cleanup failed to delete {ref}: {cleanup_error}"
                 if active is not None:
                     if isinstance(active, (KeyboardInterrupt, SystemExit)):
@@ -497,9 +527,11 @@ def _apply_patch(checkout, patch, temp_index, *, git_bin, timeout, env, check=Fa
 
 
 @contextmanager
-def _defer_sigterm():
+def _defer_signals():
     try:
-        previous = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+        previous = signal.pthread_sigmask(
+            signal.SIG_BLOCK, {signal.SIGTERM, signal.SIGINT},
+        )
     except (AttributeError, OSError, ValueError):
         yield
         return
@@ -575,7 +607,7 @@ def fast_forward(checkout, before, after, *, git_bin="git", timeout=None, env=No
     temp_index = None
     temp_identity = None
     active_error = None
-    with _defer_sigterm():
+    with _defer_signals():
         try:
             _create_lock_file(index_lock, locks)
             if patch:
