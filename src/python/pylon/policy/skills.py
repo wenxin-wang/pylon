@@ -303,8 +303,22 @@ def fetched_main(checkout, remote, *, git_bin="git", timeout=None, env=None):
     after = None
     active = None
     try:
-        git(checkout, "fetch", "--refmap=", "--no-tags", "origin",
-            f"+refs/heads/main:{ref}", git_bin=git_bin, timeout=timeout, env=env)
+        try:
+            git(checkout, "fetch", "--refmap=", "--no-tags", "origin",
+                f"+refs/heads/main:{ref}", git_bin=git_bin, timeout=timeout, env=env)
+        except BaseException as error:
+            detail = (f"temporary ref {ref} may remain after interrupted fetch; "
+                      "check refs/pylon-update")
+            if isinstance(error, (KeyboardInterrupt, SystemExit)):
+                error.add_note(detail)
+                raise
+            if isinstance(error, Error):
+                raise Error(f"{error}; {detail}") from error
+            try:
+                error.add_note(detail)
+            except AttributeError:
+                pass
+            raise
         created = True
         after = git(checkout, "rev-parse", ref, git_bin=git_bin, timeout=timeout, env=env)
         yield after
@@ -547,9 +561,10 @@ def fast_forward(checkout, before, after, *, git_bin="git", timeout=None, env=No
                     "kept the current checkout")
     patch = git_bytes(checkout, "-c", "diff.noprefix=false",
                       "-c", "diff.interHunkContext=0",
-                      "-c", "diff.ignoreSubmodules=none", "diff", "--no-color",
+                      "-c", "diff.ignoreSubmodules=none",
+                      "-c", "diff.submodule=short", "diff", "--no-color",
                       "--no-ext-diff", "--no-textconv", "--no-renames", "--unified=3",
-                      "--ignore-submodules=none",
+                      "--ignore-submodules=none", "--submodule=short",
                       "--src-prefix=a/", "--dst-prefix=b/", "--binary", "--full-index",
                       before, after, git_bin=git_bin, timeout=timeout, env=env)
     index_path = _git_path(checkout, "index", git_bin=git_bin, timeout=timeout, env=env)

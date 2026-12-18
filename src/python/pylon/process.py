@@ -1,8 +1,26 @@
 """Run Git helper processes in their own process group with timeout cleanup."""
 
+from contextlib import contextmanager
 import os
 import signal
 import subprocess
+import threading
+
+_state = threading.local()
+
+
+@contextmanager
+def single_threaded_signals():
+    previous = getattr(_state, "enabled", False)
+    _state.enabled = True
+    try:
+        yield
+    finally:
+        _state.enabled = previous
+
+
+def _signal_protection_enabled():
+    return getattr(_state, "enabled", False) and threading.active_count() == 1
 
 
 def _kill_group(proc):
@@ -28,11 +46,12 @@ def _kill_group(proc):
 def run_process(argv, *, input=None, text=False, timeout=None, env=None, cwd=None):
     previous_mask = None
     blocked = False
-    try:
-        previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
-        blocked = True
-    except (AttributeError, OSError, ValueError):
-        pass
+    if _signal_protection_enabled():
+        try:
+            previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+            blocked = True
+        except (AttributeError, OSError, ValueError):
+            pass
 
     def child_mask():
         if previous_mask is not None:

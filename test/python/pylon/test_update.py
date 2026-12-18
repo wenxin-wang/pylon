@@ -140,6 +140,22 @@ class PylonCheckoutTest(unittest.TestCase):
             self.first,
         )
 
+    def test_ignores_submodule_diff_config(self):
+        before = self.first
+        run_git(self.remote, "update-index", "--add", "--cacheinfo",
+                f"160000,{before},mod")
+        (self.remote / "file.txt").write_text("second\n", encoding="utf-8")
+        run_git(self.remote, "add", "file.txt")
+        run_git(self.remote, "commit", "-qm", "add gitlink")
+        after = self.head(self.remote)
+        run_git(self.checkout, "fetch", "-q", "origin")
+        run_git(self.checkout, "config", "diff.submodule", "log")
+        result = update.update_pylon_checkout(self.checkout, str(self.remote))
+        self.assertTrue(result["changed"])
+        self.assertEqual(self.head(self.checkout), after)
+        self.assertEqual((self.checkout / "file.txt").read_text(), "second\n")
+        self.assertEqual(self.status(self.checkout), "")
+
     def test_ignores_diff_context_config(self):
         (self.remote / "file.txt").write_text("a\nb\nc\nd\ne\n", encoding="utf-8")
         run_git(self.remote, "add", "file.txt")
@@ -489,12 +505,25 @@ class PylonCheckoutTest(unittest.TestCase):
         try:
             with mock.patch.object(pylon_process.subprocess, "Popen",
                                    side_effect=spawn_and_signal):
-                with self.assertRaises(KeyboardInterrupt):
-                    pylon_process.run_process([str(script)], timeout=5)
+                with pylon_process.single_threaded_signals():
+                    with self.assertRaises(KeyboardInterrupt):
+                        pylon_process.run_process([str(script)], timeout=5)
             time.sleep(0.5)
             self.assertFalse(marker.exists())
         finally:
             signal.signal(signal.SIGTERM, previous)
+
+    def test_run_process_avoids_preexec_outside_update_entry(self):
+        real_popen = pylon_process.subprocess.Popen
+        captured = {}
+
+        def record(*args, **options):
+            captured["preexec_fn"] = options.get("preexec_fn")
+            return real_popen(*args, **options)
+
+        with mock.patch.object(pylon_process.subprocess, "Popen", side_effect=record):
+            pylon_process.run_process(["true"])
+        self.assertIsNone(captured["preexec_fn"])
 
     def test_deferred_sigterm_preserves_active_error(self):
         checkout = self.checkout
@@ -924,6 +953,30 @@ class FastForwardSafetyTest(unittest.TestCase):
                     raise KeyboardInterrupt
             self.assertTrue(any("delete refused" in note
                                 for note in getattr(interrupted.exception, "__notes__", ())))
+
+    def test_interrupted_fetch_reports_temporary_ref(self):
+        checkout, before, after, base = self.make_case()
+        remote = base / "remote"
+        real_git = skills.git
+
+        def fail_after_fetch(target, *args, **options):
+            result = real_git(target, *args, **options)
+            if args[:1] == ("fetch",):
+                raise skills.Error("fetch interrupted")
+            return result
+
+        with mock.patch.object(skills, "git", side_effect=fail_after_fetch):
+            with self.assertRaisesRegex(skills.Error,
+                                        "fetch interrupted.*refs/pylon-update") as caught:
+                with skills.fetched_main(checkout, str(remote)):
+                    pass
+        self.assertIn("may remain", str(caught.exception))
+        refs = subprocess.run(
+            ["git", "-C", str(checkout), "for-each-ref", "--format=%(refname)",
+             "refs/pylon-update"],
+            check=True, capture_output=True, text=True,
+        ).stdout.splitlines()
+        self.assertEqual(len(refs), 1)
 
     def test_unverified_temp_ref_is_left_for_inspection(self):
         checkout, before, after, base = self.make_case()
