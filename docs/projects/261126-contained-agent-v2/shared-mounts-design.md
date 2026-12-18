@@ -1,0 +1,32 @@
+# 共享路径与绑定挂载扩展设计
+
+状态：讨论中，尚未确定近期范围。进度见 [TODO](TODO.md) 第 6 项。
+
+## 要解决的问题
+
+1. `system-dev` 需要像 uraj 中的项目配置那样查看宿主日志，包括 Paseo 日志、`/var/log` 和 `~/.local/state/shepherd` 等。
+2. 共享路径还需要支持单文件挂载、源与目标不同路径、符号链接路径，以及 NFS automount 挂载点。
+3. 以后其他盒子需要读写访问 NFS 共享数据。这些盒子尚未创建，不先给现有盒子增加这项授权。
+
+在 host box 中按需挂载宿主文件的需求可能和这里的挂载机制共用实现，见 [host box 设计](host-box-design.md)。
+
+## 已核对的现状
+
+- 共享路径目前是 agent-policy 中的 `[[shared_paths]]` 授权，支持目录、盒内同路径、`ro` 或 `rw`，并可选 `allow_git`。授权只在启动或重建盒子时应用，更新策略不会改动运行中的挂载；限制见 [盒子用法](../../boxes.md#用法与接入)与[盒子策略首版格式](box-policy-design.md)。
+- 实现位于 `src/python/pylon/box/shared_paths.py`。启动前会逐级用 `O_NOFOLLOW` 打开目录，拒绝路径中任何符号链接，核对目录身份并检查 `.git`；默认 `allow_git = false` 时会递归遍历挂载目录查找 `.git`。启动容器期间通过保持打开的目录描述符和 `/proc/<pid>/fd/<n>`，在 rootless Podman 的用户命名空间内以非递归 bind mount 固定该目录。
+- 盒子启动使用 `--userns=keep-id` 和 `--group-add=keep-groups`。宿主用户属于 `log-readers`，宿主日志如 `/var/log/messages` 和 `/var/log/pylon/*` 是 `root:log-readers`、权限 `0640`；盒内是否实际保留该附加组、因而能读这些日志而仍读不了仅 root 可读的日志，需要实测确认。
+- 宿主 Paseo 的服务输出在 `/var/log/pylon/paseo-host-v2.log`，位于 `/var/log` 之下。宿主 Paseo 自己的日志则在 `~/.local/state/pylon/paseo-host/` 中，与 `config.json`、凭据和会话数据库混在一起，不能整目录只读挂入盒子。单文件 bind mount 还会遇到日志轮转或文件被改名重建后盒内仍指向旧 inode 的问题。
+- 宿主使用 autofs 间接映射挂载 `/mnt/storie`，`/core-data` 和 `/media-data` 是指向 `/mnt/storie/core-data` 和 `/mnt/storie/media-data` 的符号链接。uraj 在宿主启动 Shepherd 前把根挂载设为 shared，并让 agent 命名空间使用 `MS_SLAVE` 而不是 private，使 autofs 触发的挂载能传播到命名空间。相关做法在 uraj 的 `src/guix/uraj/system/base.scm` 和 `src/c/uraj/paseo/agent-supervisor.c`。
+
+## 待讨论
+
+1. **`system-dev` 的日志清单。** 确认需要哪些 Paseo 日志和系统日志，以及哪些目录或文件可以直接只读挂入、哪些必须避开凭据与会话数据。日志权限沿用宿主用户和 `log-readers` 组，不额外给盒子 root 读取能力。
+2. **Paseo 日志的提供方式。** 单文件挂载只能固定当前文件，轮转或替换后需要重新挂载或其他处理；也可以调整宿主 Paseo 的日志落点，让日志单独落在可授权的目录里。先核对实际日志文件、轮转方式和哪些内容必须排除，再在两种方式中选择。
+3. **挂载能力和策略格式。** 单文件挂载的语义（文件被替换或截断时如何处理）、源与目标不同路径的字段、符号链接路径的解析与检查时机、目标路径冲突和重叠规则，以及只读/读写和 `allow_git` 在文件与大目录上的行为。
+4. **NFS automount 与 rootless Podman。** 实测当前共享路径的预打开目录描述符和 bind mount 能否触发并保持 autofs/NFS；空闲卸载后盒内访问、重新挂载、只读/读写和删盒清理分别会怎样；是否需要调整宿主挂载传播、容器挂载传播或挂载实现。`allow_git` 的递归检查不能无意遍历整个 NFS 共享。
+5. **按需/临时挂载。** 与 [host box 设计](host-box-design.md) 的按需挂载确认是否共用一套运行中增减挂载的机制，还是先只支持启动时按已批准策略挂载。
+6. **验收标准。** 至少核对：`system-dev` 能读所需日志而读不了仅 root 可读的文件及不应进入盒子的凭据、数据库；获准的单文件、路径映射、符号链接和 NFS 挂载按预期工作；NFS 空闲卸载与重新访问不损坏或丢失数据；删除盒子不修改宿主共享目录。
+
+## 决定
+
+- 尚未记录决定。

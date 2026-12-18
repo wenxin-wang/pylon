@@ -310,6 +310,9 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   以及本地 clone 不带工作现场的边界。
 - [step-1-handoff](step-1-handoff.md)：第 1 步交接：迁设计并讨论，已知的坑。
 - [box-design](box-design.md)：盒子的设计和理由。
+- [host box 设计](host-box-design.md)：专用宿主操作盒子的用途、按需挂载、服务操作和待讨论问题。
+- [共享路径与绑定挂载扩展设计](shared-mounts-design.md)：日志访问、单文件与路径映射挂载、
+  符号链接和 NFS automount 的现状与待讨论问题。
 - [盒子策略首版格式](box-policy-design.md)：GitHub 开发仓库的 TOML 字段、省略行为、拒绝条件与
   盒子策略格式检查接入验收。
 - [盒子边界清单](box-boundary-design.md)：v1 挂载、HOME、凭据与设备如何对应到 v2，
