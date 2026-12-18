@@ -271,6 +271,7 @@ def git(checkout, source, *args, git_bin="git", timeout=None, env=None):
     if env:
         run_env.update(env)
     run_env["GIT_NO_REPLACE_OBJECTS"] = "1"
+    run_env["GIT_GRAFT_FILE"] = os.devnull
     try:
         result = subprocess.run([str(git_bin), "-C", str(checkout), *args],
                                 capture_output=True, timeout=timeout, env=run_env)

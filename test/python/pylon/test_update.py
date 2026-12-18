@@ -341,6 +341,28 @@ class PylonCheckoutTest(unittest.TestCase):
         self.assertEqual(self.head(self.checkout), third)
         self.assertEqual((self.checkout / "file.txt").read_text(), "third\n")
 
+    def test_ignores_grafts_when_checking_fast_forward(self):
+        first = self.head(self.remote)
+        run_git(self.remote, "checkout", "-q", "--orphan", "rewrite")
+        run_git(self.remote, "rm", "-q", "-rf", ".")
+        (self.remote / "file.txt").write_text("rewritten\n", encoding="utf-8")
+        run_git(self.remote, "add", "file.txt")
+        run_git(self.remote, "commit", "-qm", "rewritten")
+        rewritten = self.head(self.remote)
+        run_git(self.remote, "branch", "-f", "main", rewritten)
+        run_git(self.checkout, "fetch", "-q", "origin")
+        (self.checkout / ".git/info/grafts").write_text(
+            f"{rewritten} {first}\n", encoding="utf-8",
+        )
+        with self.assertRaisesRegex(update.Error, "not a fast-forward"):
+            update.update_pylon_checkout(self.checkout, str(self.remote))
+        self.assertEqual(self.head(self.checkout), first)
+        self.assertEqual((self.checkout / "file.txt").read_text(), "first\n")
+        with self.assertRaisesRegex(skills.Error, "not a fast-forward"):
+            skills.update_checkout(self.checkout, str(self.remote),
+                                   approve=lambda *args: None)
+        self.assertEqual(self.head(self.checkout), first)
+
     def test_push_instead_of_does_not_block_clone(self):
         config = self.tmp / "push-config"
         config.write_text(
@@ -799,6 +821,39 @@ class FastForwardSafetyTest(unittest.TestCase):
                                         "failed to delete temporary fetch ref.*delete refused"):
                 with skills.fetched_main(checkout, str(remote)):
                     pass
+            with self.assertRaisesRegex(
+                skills.Error, "inner failure.*cleanup failed.*delete refused",
+            ) as caught:
+                with skills.fetched_main(checkout, str(remote)):
+                    raise RuntimeError("inner failure")
+            self.assertIsInstance(caught.exception.__cause__, RuntimeError)
+            with self.assertRaises(KeyboardInterrupt) as interrupted:
+                with skills.fetched_main(checkout, str(remote)):
+                    raise KeyboardInterrupt
+            self.assertTrue(any("delete refused" in note
+                                for note in getattr(interrupted.exception, "__notes__", ())))
+
+    def test_unverified_temp_ref_is_left_for_inspection(self):
+        checkout, before, after, base = self.make_case()
+        remote = base / "remote"
+        real_git = skills.git
+
+        def fail_rev_parse(target, *args, **options):
+            if args[:1] == ("rev-parse",) and args[1].startswith("refs/pylon-update/"):
+                raise skills.Error("rev-parse failed")
+            return real_git(target, *args, **options)
+
+        with mock.patch.object(skills, "git", side_effect=fail_rev_parse):
+            with self.assertRaisesRegex(skills.Error,
+                                        "rev-parse failed.*left for inspection"):
+                with skills.fetched_main(checkout, str(remote)):
+                    pass
+        refs = subprocess.run(
+            ["git", "-C", str(checkout), "for-each-ref", "--format=%(refname)",
+             "refs/pylon-update"],
+            check=True, capture_output=True, text=True,
+        ).stdout.splitlines()
+        self.assertEqual(len(refs), 1)
 
     def test_symbolic_temp_ref_is_not_deleted_through(self):
         checkout, before, after, base = self.make_case()

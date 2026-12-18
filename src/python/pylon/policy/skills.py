@@ -26,7 +26,6 @@ import shutil
 import signal
 import stat
 import subprocess
-import sys
 import tempfile
 import time
 import uuid
@@ -78,6 +77,7 @@ def git_environment(extra=None, *, index_file=None):
     if extra:
         env.update(extra)
     env["GIT_NO_REPLACE_OBJECTS"] = "1"
+    env["GIT_GRAFT_FILE"] = os.devnull
     if index_file is not None:
         env["GIT_INDEX_FILE"] = str(index_file)
     return env
@@ -300,31 +300,39 @@ def fetched_main(checkout, remote, *, git_bin="git", timeout=None, env=None):
     ref = f"refs/pylon-update/{os.getpid()}-{uuid.uuid4().hex}"
     created = False
     after = None
+    active = None
     try:
         git(checkout, "fetch", "--refmap=", "--no-tags", "origin",
             f"+refs/heads/main:{ref}", git_bin=git_bin, timeout=timeout, env=env)
         created = True
         after = git(checkout, "rev-parse", ref, git_bin=git_bin, timeout=timeout, env=env)
         yield after
+    except BaseException as error:
+        active = error
+        raise
     finally:
         if created:
             try:
+                if after is None:
+                    raise Error(f"temporary ref {ref} was not verified; "
+                                f"left for inspection")
                 target = symbolic_ref_target(checkout, ref, git_bin=git_bin,
                                              timeout=timeout, env=env)
                 if target:
                     raise Error(f"temporary ref {ref} became a symbolic ref to {target}; "
                                 "not removed")
-                args = ["update-ref", "--no-deref", "-d", ref]
-                if after is not None:
-                    args.append(after)
-                git(checkout, *args, git_bin=git_bin, timeout=timeout, env=env)
+                git(checkout, "update-ref", "--no-deref", "-d", ref, after,
+                    git_bin=git_bin, timeout=timeout, env=env)
             except Error as cleanup_error:
-                active = sys.exc_info()[1]
-                if active is not None and active is not cleanup_error:
-                    raise Error(f"{active}; cleanup failed to delete {ref}: "
-                                f"{cleanup_error}") from active
-                raise Error(f"failed to delete temporary fetch ref {ref}: "
-                            f"{cleanup_error}") from None
+                detail = f"cleanup failed to delete {ref}: {cleanup_error}"
+                if active is not None:
+                    if isinstance(active, (KeyboardInterrupt, SystemExit)):
+                        active.add_note(detail)
+                    else:
+                        raise Error(f"{active}; {detail}") from active
+                else:
+                    raise Error(f"failed to delete temporary fetch ref {ref}: "
+                                f"{cleanup_error}") from None
 
 def reject_remote_rewrites(remote, *, cwd, git_bin="git", timeout=None, env=None):
     try:

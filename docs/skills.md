@@ -111,7 +111,7 @@ OpenCode 的默认全局指令入口是 `~/.config/opencode/AGENTS.md`，Google 
 1. 更新宿主受管 pylon 检出 `~/.local/share/pylon/main`（可用 `--pylon-checkout`
    指定），**不改人自己的工作副本 `~/src/pylon`**。受管检出不能是符号链接，`.git`
    须是检出内的独立目录；受管 Git 操作不继承调用者的 `GIT_DIR`、`GIT_WORK_TREE`、
-   `GIT_INDEX_FILE` 等仓库定位变量，并禁用 Git replace 对象（`GIT_NO_REPLACE_OBJECTS=1`）。
+   `GIT_INDEX_FILE` 等仓库定位变量，并禁用 Git replace 对象和 grafts（`GIT_NO_REPLACE_OBJECTS=1`、`GIT_GRAFT_FILE=/dev/null`）。
    首次缺少检出时把它克隆到相邻临时目录，核对仓库根、
    `origin` 和完整工作树后改名放入；已有检出须是仓库根、工作区干净、位于 `main`、不使用
    稀疏检出（`core.sparseCheckout` 或 skip-worktree），且 `origin` 为
