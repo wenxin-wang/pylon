@@ -559,8 +559,9 @@ Paseo v0.21.3 以 Unix socket 为主监听时，会[自动绑定内部 HTTP 端�
   即使不配 provider，配对的 app 仍能让它开终端、跑 git。因此入口用 `bwrap` 创建独立的
   用户、PID、IPC、UTS 和挂载命名空间，清空继承环境，提供临时 HOME，只读挂载 store、
   证书和必要的账号与名称解析文件。保留宿主网络供回环监听和 relay 使用。
-  v1 退役后，主机上不再直接运行 agent。需要管理主机时启动[特权盒子](privileged-box-design.md)。
-  登记由 `box-manager` 调 CLI 完成，主机 daemon 不用反过来找它。
+  持久可写的挂载只有专用 Paseo 数据目录（默认 `~/.local/state/pylon/paseo-host`）。
+  盒子运行目录中只读挂载 `/run/pylon/<uid>/paseo`，各盒子只挂自己的子目录到
+  `/run/box`。凭据、发布 socket、rootfs 与 runroot 都在另一棵 `boxes/` 目录下。
   v1 退役后不留 agent 直接跑在主机上的那一档；宿主操作需求由独立的
   [特权盒子](privileged-box-design.md)承担，不回到宿主用户环境直接运行 agent。
   登记由 `box-manager` 调 CLI 完成，主机 daemon 不用反过来找它。
@@ -614,8 +615,10 @@ App token；公开上游贡献用独立机器账号和公开仓库范围的 PAT�
   已放行公网，不用为此申请授权。
 - 每个盒子都要能向 agent-policy 提授权申请 issue，无须先取得该仓库的代码读取或写入
   权限。主机为这个用途单独签发限定该仓库、只含 Issues 权限的 App token，不混进用于开发
-- 盒子不能取得能修改审批页或其发布流程的 App token（uraj 11/16）。
-  [特权盒子从宿主取得的身份](privileged-box-design.md#怎样防止审批被绕过)也受此限制。
+  仓库的 App token，也不给 Contents 或 Pull requests 权限。此用途与 `github.repositories` 的开发
+  仓库清单分开，不能因开发清单为空而堵住权限申请。GitHub 的
+  [创建 issue 接口][github-issues]要求 Issues 写权限；公开贡献 PAT 不能访问这个私有仓库。
+  具体凭据接口在实现时核对，不因此在盒子里 clone agent-policy；主机仍只接受人的批准。
 - 主机特权操作的审批页及其发布链不向盒子提供有写权限的 App token（uraj 11/16），
   且特权盒子可取得的宿主身份也不能修改审批页及其发布链；见
   [审批通道和 sudo](#审批通道和-sudo)与[特权盒子设计](privileged-box-design.md)；
