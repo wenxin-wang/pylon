@@ -421,9 +421,27 @@ def ensure_reflection_schedule(layout, sock_path, cfg, *, paseo_bin=None, host_p
         current = schedule("inspect", schedule_id)
         if _reflection_matches(current, cfg):
             return "unchanged"
-        if cfg.model is not None:
-            agent.append(f"--model={cfg.model}")
-        schedule("update", schedule_id, *timing, f"--prompt={REFLECTION_PROMPT}", f"--provider={cfg.provider}", *agent)
+        # Paseo recomputes nextRunAt whenever cadence is resubmitted. Only send
+        # changed fields, and leave cron/timezone out for model-only updates.
+        changes = []
+        cadence = current["cadence"]
+        if (cadence.get("type") != "cron" or cadence.get("expression") != cfg.cron
+                or cadence.get("timezone") != cfg.timezone):
+            changes.extend([f"--cron={cfg.cron}", f"--timezone={cfg.timezone}"])
+        if current.get("prompt") != REFLECTION_PROMPT:
+            changes.append(f"--prompt={REFLECTION_PROMPT}")
+        current_agent = current["target"]["config"]
+        if current_agent.get("provider") != cfg.provider:
+            changes.append(f"--provider={cfg.provider}")
+        if cfg.model is not None and current_agent.get("model") != cfg.model:
+            changes.append(f"--model={cfg.model}")
+        if current_agent.get("modeId") != cfg.mode:
+            changes.append(f"--mode={cfg.mode}")
+        if current_agent.get("cwd") != str(cfg.cwd):
+            changes.append(f"--cwd={cfg.cwd}")
+        if current_agent.get("archiveOnFinish") is not True:
+            changes.append("--archive-on-finish")
+        schedule("update", schedule_id, *changes)
         return "updated"
     finally:
         os.close(fd)

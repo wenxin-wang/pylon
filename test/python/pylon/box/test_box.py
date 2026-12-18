@@ -1754,17 +1754,25 @@ class BoxManagerTest(unittest.TestCase):
         self.assertEqual(reconcile([summary], dict(current, target=dict(target, config=defaults))),
                          ("unchanged", [listing, inspect]))
         changes = [
-            {"prompt": "old"},
-            {"cadence": {"type": "every", "everyMs": 60000}},
-            {"cadence": dict(cadence, expression="0 0 * * *")},
-            {"cadence": dict(cadence, timezone="Asia/Shanghai")},
+            ({"prompt": "old"}, [f"--prompt={prompt}"]),
+            ({"cadence": {"type": "every", "everyMs": 60000}},
+             ["--cron=30 8 * * *", "--timezone=UTC"]),
+            ({"cadence": dict(cadence, expression="0 0 * * *")},
+             ["--cron=30 8 * * *", "--timezone=UTC"]),
+            ({"cadence": dict(cadence, timezone="Asia/Shanghai")},
+             ["--cron=30 8 * * *", "--timezone=UTC"]),
         ]
-        for patch in ({"modeId": "plan"}, {"provider": "codex"}, {"cwd": "/tmp"}, {"archiveOnFinish": False}):
-            changes.append({"target": dict(target, config=dict(agent, **patch))})
-        for change in changes:
+        for patch, expected in (
+            ({"modeId": "plan"}, ["--mode=build"]),
+            ({"provider": "codex"}, ["--provider=opencode"]),
+            ({"cwd": "/tmp"}, [f"--cwd={cfg.cwd}"]),
+            ({"archiveOnFinish": False}, ["--archive-on-finish"]),
+        ):
+            changes.append(({"target": dict(target, config=dict(agent, **patch))}, expected))
+        for change, expected in changes:
             with self.subTest(change=change):
                 self.assertEqual(reconcile([summary], dict(current, **change), current), ("updated", [
-                    listing, inspect, [binary, "schedule", "update", "s1", *timing, f"--prompt={prompt}", *options],
+                    listing, inspect, [binary, "schedule", "update", "s1", *expected],
                 ]))
 
         pinned = replace(cfg, model="deepseek/deepseek-flash", thinking="high")
@@ -1780,8 +1788,8 @@ class BoxManagerTest(unittest.TestCase):
             with self.subTest(previous=previous):
                 old = dict(paused, target=dict(target, config=previous))
                 self.assertEqual(reconcile([summary], old, paused, desired=pinned), ("updated", [
-                    listing, inspect, [binary, "schedule", "update", "s1", *timing, f"--prompt={prompt}",
-                                       *options, "--model=deepseek/deepseek-flash"],
+                    listing, inspect,
+                    [binary, "schedule", "update", "s1", "--model=deepseek/deepseek-flash"],
                 ]))
 
     def test_reflection_schedule_failures(self):
