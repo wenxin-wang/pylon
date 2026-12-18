@@ -114,13 +114,16 @@ OpenCode 的默认全局指令入口是 `~/.config/opencode/AGENTS.md`，Google 
    `GIT_INDEX_FILE` 等仓库定位变量。首次缺少检出时把它克隆到相邻临时目录，核对仓库根、
    `origin` 和完整工作树后改名放入；已有检出须是仓库根、工作区干净、位于 `main`、不使用
    稀疏检出（`core.sparseCheckout` 或 skip-worktree），且 `origin` 为
-   `https://github.com/wenxin-wang/pylon.git`。快进先持有 Git 索引锁，校验旧提交后以 CAS
-   更新 `refs/heads/main`，再持 HEAD 锁并核对分支，用 `git apply --index` 通过临时索引
-   更新工作树和索引，不会移动其他分支，也不受仓库 squash/autoStash/diff/apply 配置
-   影响；配置了会影响来源 URL 的 `url.*.insteadOf` 改写时拒绝更新。更新前和写入时都会拒绝会覆盖未跟踪或被忽略本地文件的冲突；fetch 只采用命令
-   指定的映射（`--refmap=`），不应用仓库配置的额外分支映射，`refs/remotes/origin/main`
-   为符号引用时拒绝更新；已有 Git 操作（merge、cherry-pick、rebase 等）或相关锁存在时
-   拒绝更新。更新后核对当前分支、`refs/heads/main`、`HEAD`、索引和工作树完整。有未
+   `https://github.com/wenxin-wang/pylon.git`。候选提交 fetch 到独立的临时引用
+   `refs/pylon-update/<id>` 后读取并清理，不写可被替换的跟踪引用；fetch 只采用命令指定的
+   映射（`--refmap=`），不应用仓库配置的额外分支映射，`refs/remotes/origin/main` 为符号
+   引用时拒绝更新。快进先持有 Git 索引锁，拒绝符号引用形式的 `refs/heads/main`，校验旧
+   提交后以 `--no-deref` 的 CAS 更新 `refs/heads/main`，再持 HEAD 锁并核对分支，用
+   `git apply --index` 通过临时索引更新工作树和索引，不会移动其他分支，也不受仓库
+   squash/autoStash/diff/apply 配置影响；配置了影响拉取来源 URL 的 `url.*.insteadOf`
+   改写时拒绝更新，仅影响推送的 `pushInsteadOf` 不影响更新。更新前和写入时都会拒绝会
+   覆盖未跟踪或被忽略本地文件的冲突；已有 Git 操作（merge、cherry-pick、rebase 等）或
+   相关锁存在时拒绝更新。更新后核对当前分支、`refs/heads/main`、`HEAD`、索引和工作树完整。有未
    提交或未跟踪文件、在其他分支、远端不是快进、`origin` 不符、应用后仍有残留文件或
    ref 更新失败时报告错误，下一轮重试；失败或检出不完整时保留现场并报出需要人工恢复，
    **不自动回滚或重置**。受管检出由自动更新独占维护，不支持外部进程同时写入；Git 锁
@@ -189,10 +192,11 @@ PYTHONPATH=src/python python3 -m unittest discover -s test/python/pylon
     `~/.local/state/pylon/`）：单轮更新和常驻实例的互斥锁；`~/.local/state/pylon/
     skills-install.lock`：宿主安装/删除的互斥锁。锁文件权限 `0600`，所在状态目录权限
     `0700`。
-  - `~/.local/share/agent-policies/<来源>`：每个来源的检出，只在 `main` 上快进。检出不在
-    `main`、有本地改动（包括未跟踪和被忽略的文件），或使用稀疏检出/skip-worktree 时，
-    `update` 报错退出，不动它。fetch 可以更新 Git 对象和远端跟踪引用，只有检查通过才改
-    本地 `main` 和工作文件；批准失败不修改现有链接与 hook。快进后核对分支、`HEAD`、索引
+  - `~/.local/share/agent-policies/<来源>`：每个来源的检出，只在 `main` 上快进。首次
+    克隆显式使用 `origin`，在临时目录核对独立检出、来源和完整工作树后才发布；检出不在
+    `main`、有本地改动（包括未跟踪和被忽略的文件）、是符号链接/外部 Git 目录或使用稀疏
+    检出/skip-worktree 时，`update` 报错退出，不动它。fetch 把候选提交写入临时引用并在
+    读取后清理，只有检查通过才改本地 `main` 和工作文件；批准失败不修改现有链接与 hook。快进后核对分支、`HEAD`、索引
     和工作树，检出不完整时保留现场并报出需要人工恢复。来源根目录中的 `.update.lock`
     串行化命令的多来源更新，使重名检查读取其他来源的已安装版本；旁边的
     `.<来源>.update.lock` 保证同一来源一次只有一个更新程序执行；初次克隆的临时目录成功

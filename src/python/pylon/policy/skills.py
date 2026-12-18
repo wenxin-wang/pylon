@@ -28,6 +28,7 @@ import stat
 import subprocess
 import tempfile
 import time
+import uuid
 from pathlib import Path
 
 from pylon.policy import box_policy, source_approval
@@ -180,10 +181,7 @@ def verify_checkout_identity(checkout, expected_head, remote, *,
     checkout = Path(checkout)
     if not checkout.is_dir():
         raise Error(f"{checkout}: missing checkout")
-    top = Path(git(checkout, "rev-parse", "--show-toplevel",
-                   git_bin=git_bin, timeout=timeout, env=env)).resolve()
-    if top != checkout.resolve():
-        raise Error(f"{checkout}: not the Git checkout root ({top})")
+    require_standalone_checkout(checkout, git_bin=git_bin, timeout=timeout, env=env)
     origins = git(checkout, "remote", "get-url", "--all", "origin",
                   git_bin=git_bin, timeout=timeout, env=env).splitlines()
     if origins != [remote]:
@@ -242,11 +240,10 @@ def _main_ref(checkout, *, git_bin, timeout, env):
                git_bin=git_bin, timeout=timeout, env=env) == "refs/heads/main"
 
 
-def reject_symbolic_remote_ref(checkout, *, git_bin="git", timeout=None, env=None):
+def symbolic_ref_target(checkout, ref, *, git_bin="git", timeout=None, env=None):
     try:
         result = subprocess.run(
-            [git_bin, "-C", str(checkout), "symbolic-ref", "-q", "--no-recurse",
-             "refs/remotes/origin/main"],
+            [git_bin, "-C", str(checkout), "symbolic-ref", "-q", "--no-recurse", ref],
             capture_output=True, text=True, timeout=timeout, env=git_environment(env),
         )
     except subprocess.TimeoutExpired:
@@ -256,17 +253,68 @@ def reject_symbolic_remote_ref(checkout, *, git_bin="git", timeout=None, env=Non
     except OSError as error:
         raise Error(f"git symbolic-ref: {error}") from None
     if result.returncode == 0:
-        target = result.stdout.strip()
-        raise Error(f"{checkout}: refs/remotes/origin/main is a symbolic ref to {target}; "
+        return result.stdout.strip()
+    if result.returncode == 1:
+        return None
+    raise Error(f"git symbolic-ref: {result.stderr.strip()}")
+
+
+def reject_symbolic_ref(checkout, ref, *, git_bin="git", timeout=None, env=None):
+    target = symbolic_ref_target(checkout, ref, git_bin=git_bin, timeout=timeout, env=env)
+    if target:
+        raise Error(f"{checkout}: {ref} is a symbolic ref to {target}; fix it by hand")
+
+
+def reject_symbolic_remote_ref(checkout, *, git_bin="git", timeout=None, env=None):
+    reject_symbolic_ref(checkout, "refs/remotes/origin/main",
+                        git_bin=git_bin, timeout=timeout, env=env)
+
+
+def require_standalone_checkout(checkout, *, git_bin="git", timeout=None, env=None):
+    checkout = Path(checkout)
+    if checkout.is_symlink():
+        raise Error(f"{checkout}: managed checkout cannot be a symbolic link")
+    if not checkout.is_dir():
+        raise Error(f"checkout not found: {checkout}")
+    dot_git = checkout / ".git"
+    if dot_git.is_symlink() or not dot_git.is_dir():
+        raise Error(f"{checkout}: not a standalone managed Git checkout; fix it by hand")
+    top = Path(git(checkout, "rev-parse", "--show-toplevel",
+                   git_bin=git_bin, timeout=timeout, env=env)).resolve()
+    if top != checkout.resolve():
+        raise Error(f"{checkout}: not the Git checkout root ({top}); fix it by hand")
+    git_dir = Path(git(checkout, "rev-parse", "--path-format=absolute", "--git-dir",
+                       git_bin=git_bin, timeout=timeout, env=env)).resolve()
+    common_dir = Path(git(checkout, "rev-parse", "--path-format=absolute",
+                          "--git-common-dir", git_bin=git_bin,
+                          timeout=timeout, env=env)).resolve()
+    if git_dir != dot_git.resolve() or common_dir != dot_git.resolve():
+        raise Error(f"{checkout}: Git directory is outside the managed checkout; "
                     "fix it by hand")
-    if result.returncode != 1:
-        raise Error(f"git symbolic-ref: {result.stderr.strip()}")
+
+
+@contextmanager
+def fetched_main(checkout, remote, *, git_bin="git", timeout=None, env=None):
+    ref = f"refs/pylon-update/{os.getpid()}-{uuid.uuid4().hex}"
+    created = False
+    try:
+        git(checkout, "fetch", "--refmap=", "--no-tags", "origin",
+            f"+refs/heads/main:{ref}", git_bin=git_bin, timeout=timeout, env=env)
+        created = True
+        yield git(checkout, "rev-parse", ref, git_bin=git_bin, timeout=timeout, env=env)
+    finally:
+        if created:
+            try:
+                git(checkout, "update-ref", "-d", ref, git_bin=git_bin,
+                    timeout=timeout, env=env)
+            except Error:
+                pass
 
 def reject_remote_rewrites(remote, *, cwd, git_bin="git", timeout=None, env=None):
     try:
         result = subprocess.run(
             [git_bin, "-C", str(cwd), "config", "--null", "--get-regexp",
-             r"^url\..*\.(insteadof|pushinsteadof)$"],
+             r"^url\..*\.insteadof$"],
             capture_output=True, timeout=timeout, env=git_environment(env),
         )
     except subprocess.TimeoutExpired:
@@ -433,6 +481,8 @@ def fast_forward(checkout, before, after, *, git_bin="git", timeout=None, env=No
         raise Error(f"{checkout} is not on main; fix it by hand")
     if run("rev-parse", "HEAD") != before:
         raise Error(f"{checkout}: HEAD changed before fast-forward; retry")
+    reject_symbolic_ref(checkout, "refs/heads/main",
+                        git_bin=git_bin, timeout=timeout, env=env)
     require_full_checkout(checkout, git_bin=git_bin, timeout=timeout, env=env)
     after_paths = _tree_paths(checkout, after, git_bin=git_bin,
                               timeout=timeout, env=env)
@@ -470,7 +520,7 @@ def fast_forward(checkout, before, after, *, git_bin="git", timeout=None, env=No
                 except Error as error:
                     raise Error(f"{error}; kept the current checkout") from None
             try:
-                run("update-ref", "refs/heads/main", after, before)
+                run("update-ref", "--no-deref", "refs/heads/main", after, before)
             except Error as error:
                 try:
                     current_ref = run("rev-parse", "refs/heads/main")
@@ -502,6 +552,8 @@ def fast_forward(checkout, before, after, *, git_bin="git", timeout=None, env=No
                     index_tree = run("write-tree", use_env=temp_env)
                     if index_tree != run("rev-parse", f"{after}^{{tree}}"):
                         raise Error("index tree does not match the target commit")
+                    info = temp_index.stat()
+                    temp_identity = (info.st_dev, info.st_ino)
                     os.replace(temp_index, index_path)
                     temp_index = None
                     temp_identity = None
@@ -530,12 +582,10 @@ def fast_forward(checkout, before, after, *, git_bin="git", timeout=None, env=No
                     cleanup_errors.append(f"{path}: {error}")
             if cleanup_errors:
                 detail = "; ".join(cleanup_errors)
-                if isinstance(active_error, Error):
-                    raise Error(f"{active_error}; cleanup failed: {detail}") from active_error
                 if active_error is not None:
-                    active_error.add_note(f"cleanup failed: {detail}")
-                else:
-                    raise Error("failed to clean up update files: " + detail)
+                    prefix = str(active_error) or type(active_error).__name__
+                    raise Error(f"{prefix}; cleanup failed: {detail}") from active_error
+                raise Error("failed to clean up update files: " + detail)
     try:
         complete = _fast_forward_complete(
             checkout, before, after, git_bin=git_bin, timeout=timeout, env=env,
@@ -566,9 +616,9 @@ def update_checkout(checkout, remote, *, approve=source_approval.check, other_ch
                                        timeout=timeout, env=env)
                 try:
                     result = subprocess.run(
-                        [git_bin, "clone", "--no-checkout", "--single-branch", "--branch", "main",
-                         remote, str(staging)], capture_output=True, text=True,
-                        timeout=timeout, env=run_env)
+                        [git_bin, "clone", "--origin", "origin", "--no-checkout",
+                         "--single-branch", "--branch", "main", remote, str(staging)],
+                        capture_output=True, text=True, timeout=timeout, env=run_env)
                 except subprocess.TimeoutExpired:
                     raise Error("git clone: timed out") from None
                 except UnicodeDecodeError:
@@ -577,6 +627,12 @@ def update_checkout(checkout, remote, *, approve=source_approval.check, other_ch
                     raise Error(f"git clone: {error}") from None
                 if result.returncode != 0:
                     raise Error(f"git clone: {result.stderr.strip()}")
+                require_standalone_checkout(staging, git_bin=git_bin,
+                                            timeout=timeout, env=env)
+                origins = git(staging, "remote", "get-url", "--all", "origin",
+                              git_bin=git_bin, timeout=timeout, env=env).splitlines()
+                if origins != [remote]:
+                    raise Error(f"{staging}: origin differs from the configured source")
                 after = git(staging, "rev-parse", "HEAD", git_bin=git_bin,
                             timeout=timeout, env=env)
                 check_candidate(staging, remote, "0" * len(after), after, approve,
@@ -584,8 +640,12 @@ def update_checkout(checkout, remote, *, approve=source_approval.check, other_ch
                                 git_bin=git_bin, timeout=timeout, env=env)
                 git(staging, "reset", "--hard", after, git_bin=git_bin,
                     timeout=timeout, env=env)
+                require_clean_main(staging, git_bin=git_bin, timeout=timeout, env=env,
+                                   include_ignored=True)
+                require_full_checkout(staging, git_bin=git_bin, timeout=timeout, env=env)
                 staging.rename(checkout)
             return after
+        require_standalone_checkout(checkout, git_bin=git_bin, timeout=timeout, env=env)
         require_clean_main(checkout, git_bin=git_bin, timeout=timeout, env=env,
                            include_ignored=True)
         require_full_checkout(checkout, git_bin=git_bin, timeout=timeout, env=env)
@@ -598,31 +658,28 @@ def update_checkout(checkout, remote, *, approve=source_approval.check, other_ch
                                timeout=timeout, env=env)
         reject_symbolic_remote_ref(checkout, git_bin=git_bin,
                                    timeout=timeout, env=env)
-        git(checkout, "fetch", "--refmap=", "--no-tags", "origin",
-            "+refs/heads/main:refs/remotes/origin/main",
-            git_bin=git_bin, timeout=timeout, env=env)
-        after = git(checkout, "rev-parse", "refs/remotes/origin/main",
+        with fetched_main(checkout, remote, git_bin=git_bin,
+                          timeout=timeout, env=env) as after:
+            # A force push may be approved by the human, but never silently resets
+            # this checkout. A divergent source needs manual recovery.
+            try:
+                git(checkout, "merge-base", "--is-ancestor", before, after,
                     git_bin=git_bin, timeout=timeout, env=env)
-        # A force push may be approved by the human, but never silently resets
-        # this checkout. A divergent source needs manual recovery.
-        try:
-            git(checkout, "merge-base", "--is-ancestor", before, after,
-                git_bin=git_bin, timeout=timeout, env=env)
-        except Error:
-            raise Error(f"{checkout}: fetched main is not a fast-forward; "
-                        "kept the installed version") from None
-        check_candidate(checkout, remote, before, after, approve, other_checkouts, checkout.name,
-                        git_bin=git_bin, timeout=timeout, env=env)
-        require_clean_main(checkout, git_bin=git_bin, timeout=timeout, env=env,
-                           include_ignored=True)
-        require_full_checkout(checkout, git_bin=git_bin, timeout=timeout, env=env)
-        if git(checkout, "rev-parse", "HEAD", git_bin=git_bin,
-               timeout=timeout, env=env) != before:
-            raise Error(f"{checkout}: main changed during approval; retry")
-        if before != after:
-            fast_forward(checkout, before, after, git_bin=git_bin,
-                         timeout=timeout, env=env)
-        return after
+            except Error:
+                raise Error(f"{checkout}: fetched main is not a fast-forward; "
+                            "kept the installed version") from None
+            check_candidate(checkout, remote, before, after, approve, other_checkouts,
+                            checkout.name, git_bin=git_bin, timeout=timeout, env=env)
+            require_clean_main(checkout, git_bin=git_bin, timeout=timeout, env=env,
+                               include_ignored=True)
+            require_full_checkout(checkout, git_bin=git_bin, timeout=timeout, env=env)
+            if git(checkout, "rev-parse", "HEAD", git_bin=git_bin,
+                   timeout=timeout, env=env) != before:
+                raise Error(f"{checkout}: main changed during approval; retry")
+            if before != after:
+                fast_forward(checkout, before, after, git_bin=git_bin,
+                             timeout=timeout, env=env)
+            return after
 
 
 @contextmanager

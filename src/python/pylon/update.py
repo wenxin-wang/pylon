@@ -58,24 +58,11 @@ def _require_clean_main(checkout, git_bin):
 
 def _verify_managed_checkout(checkout, remote, git_bin):
     checkout = Path(checkout)
-    if checkout.is_symlink():
-        raise Error(f"{checkout}: managed pylon checkout cannot be a symbolic link")
-    if not checkout.is_dir():
-        raise Error(f"pylon checkout not found: {checkout}")
-    top = Path(_git(checkout, "rev-parse", "--show-toplevel", git_bin=git_bin)).resolve()
-    if top != checkout.resolve():
-        raise Error(f"{checkout}: not the Git checkout root ({top}); fix it by hand")
-    dot_git = checkout / ".git"
-    if dot_git.is_symlink() or not dot_git.is_dir():
-        raise Error(f"{checkout}: not a standalone managed Git checkout; fix it by hand")
-    git_dir = Path(_git(checkout, "rev-parse", "--path-format=absolute", "--git-dir",
-                        git_bin=git_bin)).resolve()
-    common_dir = Path(_git(checkout, "rev-parse", "--path-format=absolute",
-                           "--git-common-dir", git_bin=git_bin)).resolve()
-    expected = dot_git.resolve()
-    if git_dir != expected or common_dir != expected:
-        raise Error(f"{checkout}: Git directory is outside the managed checkout; "
-                    "fix it by hand")
+    try:
+        skills.require_standalone_checkout(checkout, git_bin=git_bin,
+                                           timeout=GIT_TIMEOUT, env=GIT_ENV)
+    except skills.Error as error:
+        raise Error(str(error)) from None
     origins = _git(checkout, "remote", "get-url", "--all", "origin",
                    git_bin=git_bin).splitlines()
     if origins != [remote]:
@@ -128,26 +115,26 @@ def update_pylon_checkout(checkout, remote=PYLON_REMOTE, *, git_bin="git"):
             return {"before": None, "after": _head, "changed": True}
     _verify_managed_checkout(checkout, remote, git_bin)
     before = _git(checkout, "rev-parse", "HEAD", git_bin=git_bin)
-    _git(checkout, "fetch", "--refmap=", "--no-tags", "origin",
-          "+refs/heads/main:refs/remotes/origin/main", git_bin=git_bin)
-    after = _git(checkout, "rev-parse", "refs/remotes/origin/main", git_bin=git_bin)
     try:
-        _git(checkout, "merge-base", "--is-ancestor", before, after, git_bin=git_bin)
-    except Error:
-        raise Error(f"{checkout}: fetched main is not a fast-forward; kept the current checkout") from None
-    _require_clean_main(checkout, git_bin)
-    if _git(checkout, "rev-parse", "HEAD", git_bin=git_bin) != before:
-        raise Error(f"{checkout}: main changed during update; retry")
-    if before != after:
-        try:
-            skills.fast_forward(checkout, before, after, git_bin=git_bin,
-                                timeout=GIT_TIMEOUT, env=GIT_ENV)
-        except skills.Error as error:
-            raise Error(str(error)) from None
-        if _git(checkout, "rev-parse", "HEAD", git_bin=git_bin) != after:
-            raise Error(f"{checkout}: fast-forward did not advance HEAD to {after}; "
-                        "repair by hand")
-    return {"before": before, "after": after, "changed": before != after}
+        with skills.fetched_main(checkout, remote, git_bin=git_bin,
+                                 timeout=GIT_TIMEOUT, env=GIT_ENV) as after:
+            try:
+                _git(checkout, "merge-base", "--is-ancestor", before, after, git_bin=git_bin)
+            except Error:
+                raise Error(f"{checkout}: fetched main is not a fast-forward; "
+                            "kept the current checkout") from None
+            _require_clean_main(checkout, git_bin)
+            if _git(checkout, "rev-parse", "HEAD", git_bin=git_bin) != before:
+                raise Error(f"{checkout}: main changed during update; retry")
+            if before != after:
+                skills.fast_forward(checkout, before, after, git_bin=git_bin,
+                                    timeout=GIT_TIMEOUT, env=GIT_ENV)
+                if _git(checkout, "rev-parse", "HEAD", git_bin=git_bin) != after:
+                    raise Error(f"{checkout}: fast-forward did not advance HEAD to {after}; "
+                                "repair by hand")
+            return {"before": before, "after": after, "changed": before != after}
+    except skills.Error as error:
+        raise Error(str(error)) from None
 
 def sync_box_policy_links(layout, names=(), *, host_profile=None,
                           expected_revisions=None, git_timeout=None, git_env=None):

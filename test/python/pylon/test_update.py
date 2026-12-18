@@ -302,10 +302,53 @@ class PylonCheckoutTest(unittest.TestCase):
         self.advance()
         subdir = self.checkout / "subdir"
         subdir.mkdir()
-        with self.assertRaisesRegex(update.Error, "not the Git checkout root"):
+        with self.assertRaisesRegex(update.Error, "standalone|checkout root"):
             update.update_pylon_checkout(subdir, str(self.remote))
         self.assertEqual(self.head(self.checkout), self.first)
         self.assertEqual((self.checkout / "file.txt").read_text(), "first\n")
+
+    def test_rejects_agent_policy_symlink_checkout_and_git_alias(self):
+        link = self.tmp / "policy-link"
+        link.symlink_to(self.checkout)
+        with self.assertRaisesRegex(skills.Error, "symbolic link"):
+            skills.update_checkout(link, str(self.remote), approve=lambda *args: None)
+        alias = self.tmp / "policy-alias"
+        alias.mkdir()
+        (alias / ".git").symlink_to(self.checkout / ".git")
+        with self.assertRaisesRegex(skills.Error, "standalone"):
+            skills.update_checkout(alias, str(self.remote), approve=lambda *args: None)
+        self.assertEqual((self.checkout / "file.txt").read_text(), "first\n")
+        self.assertEqual(self.head(self.checkout), self.first)
+
+    def test_push_instead_of_does_not_block_clone(self):
+        config = self.tmp / "push-config"
+        config.write_text(
+            f'[url "ssh://example.invalid/"]\n\tpushInsteadOf = {self.remote}\n',
+            encoding="utf-8",
+        )
+        managed = self.tmp / "push-config-main"
+        with mock.patch.dict(os.environ, {
+            "GIT_CONFIG_GLOBAL": str(config), "GIT_CONFIG_NOSYSTEM": "1",
+        }):
+            result = update.update_pylon_checkout(managed, str(self.remote))
+        self.assertTrue(result["changed"])
+        self.assertTrue((managed / "file.txt").is_file())
+
+    def test_agent_policy_first_clone_uses_origin(self):
+        config = self.tmp / "policy-config"
+        config.write_text("[clone]\n\tdefaultRemoteName = upstream\n", encoding="utf-8")
+        managed = self.tmp / "policy-clone"
+        with mock.patch.dict(os.environ, {
+            "GIT_CONFIG_GLOBAL": str(config), "GIT_CONFIG_NOSYSTEM": "1",
+        }):
+            after = skills.update_checkout(managed, str(self.remote),
+                                           approve=lambda *args: None)
+        self.assertEqual(after, self.head(managed))
+        self.assertEqual(
+            subprocess.run(["git", "-C", str(managed), "remote", "get-url", "origin"],
+                           check=True, capture_output=True, text=True).stdout.strip(),
+            str(self.remote),
+        )
 
     def test_refuses_other_branch(self):
         self.advance()
@@ -497,7 +540,8 @@ class FastForwardSafetyTest(unittest.TestCase):
         real_git = skills.git
 
         def switch_git(target, *args, **options):
-            if Path(target) == checkout and args[:2] == ("update-ref", "refs/heads/main"):
+            if (Path(target) == checkout and args[:1] == ("update-ref",)
+                    and "refs/heads/main" in args):
                 subprocess.run(["git", "-C", str(checkout), "switch", "-q", "-c", "topic"],
                                check=True, capture_output=True)
             return real_git(target, *args, **options)
@@ -680,6 +724,28 @@ class FastForwardSafetyTest(unittest.TestCase):
         with mock.patch.object(skills, "_apply_patch", side_effect=check_mask):
             skills.fast_forward(checkout, before, after)
         self.assertEqual(seen, [True, True])
+
+    def test_failed_index_replace_cleans_temp_index_and_locks(self):
+        checkout, before, after, _ = self.make_case()
+        with mock.patch.object(skills.os, "replace",
+                               side_effect=OSError("simulated replace failure")):
+            with self.assertRaisesRegex(skills.Error, "replace failure"):
+                skills.fast_forward(checkout, before, after)
+        self.assertEqual(list((checkout / ".git").glob(".pylon-index-*")), [])
+        self.assertFalse((checkout / ".git/index.lock").exists())
+        self.assertFalse((checkout / ".git/HEAD.lock").exists())
+
+    def test_cleanup_errors_included_with_non_error_failure(self):
+        checkout, before, after, _ = self.make_case()
+
+        def leave_lock(entry):
+            return f"{entry[0]}: simulated cleanup failure"
+
+        with mock.patch.object(skills, "_apply_patch",
+                               side_effect=[None, OSError("disk full")]),                 mock.patch.object(skills, "_cleanup_lock_file", side_effect=leave_lock):
+            with self.assertRaisesRegex(skills.Error,
+                                        "disk full.*cleanup failed.*simulated cleanup failure"):
+                skills.fast_forward(checkout, before, after)
 
     def test_failed_index_verification_cleans_temp_index_and_locks(self):
         checkout, before, after, _ = self.make_case()
@@ -938,6 +1004,7 @@ class SanitizedLogTest(unittest.TestCase):
         self.enterContext(mock.patch.object(
             skills, "update_sources", return_value={"agent-policy": "a" * 40},
         ))
+        self.enterContext(mock.patch.object(skills, "require_standalone_checkout"))
         self.enterContext(mock.patch.object(skills, "require_clean_main"))
         self.enterContext(mock.patch.object(skills, "require_full_checkout"))
 
