@@ -1,6 +1,6 @@
 # contained-agent-v2 进度
 
-状态：进行中：初版最小闭环（含真实桌面/手机 Paseo、局域网网页预览、首次真实 Bot review 与新 Workspace 补授权/协作流）已在正式宿主 `system-dev` 实机验收通过；回收站删除与恢复已通过宿主实测，待核对桌面和手机的连接记录。
+状态：进行中：初版最小闭环（含真实桌面/手机 Paseo、局域网网页预览、首次真实 Bot review 与新 Workspace 补授权/协作流）已在正式宿主 `system-dev` 实机验收通过；回收站删除与恢复已通过宿主实测，待核对桌面和手机的连接记录。特权盒子与日志集中化设计已记录，待按步骤实现和验证。
 
 预期结果：[近期结果](README.md#近期结果)；完整设计与已定决策见 [box-design](box-design.md) 和 [README](README.md#决定)。
 

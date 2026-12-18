@@ -24,7 +24,8 @@ v2 做好之前，uraj 里的 contained-agent（v1）照常用，不为 v2 改�
   llm-wiki 索引。~~ 临时入口已完成原型验收，正式接入的进度见 [TODO](TODO.md)。
 - 能由定时器启动盒子里的 session，跑反思（[reflection](../261122-reflection/README.md)
   第 4 步）。
-- 每个盒子有独立的持久 session 笔记目录，不再共享宿主上的 `~/.local/state/agents/` 同一份目录；笔记跨盒子重建保留，普通盒子不能读写其他盒子的笔记，每个盒子独立做反思
+- 每个盒子有独立的持久 session 笔记目录，不再共享宿主上的 `~/.local/state/agents/`
+  同一份目录；笔记跨重建保留，普通盒子不能读写其他盒子的笔记，每个盒子独立做反思
   （[reflection](../261122-reflection/README.md) 第 3 步）。
 - 调研怎样让 agent 的环境只拿到它该用的秘密。把某一个秘密单独移出环境，一次能做到；
   但秘密不都天然分出级别，要找通用的办法。
@@ -115,7 +116,7 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   [特权盒子](privileged-box-design.md)；人的本机 sudo 与 agent 共用审批后端。静态账号、
   sudo 范围和信任配置由各主机配置管理分发，临时授权由后端管理。来源可信判定、审批
   信任根（含审批页发布链）、免密 `sudo` 接入与 sudo 缓存配合、首次部署流程，在一台
-  测试机上验证后确定；服务清单与默认期限先按[特权盒子设计的建议](privileged-box-design.md#待讨论)做最小试点。Guix 主机共用服务定义，其他系统按实际需要接入。见
+  测试机上验证后确定；后续接入 `sudo` 审批时，再按[特权盒子设计的建议](privileged-box-design.md#待讨论)先做最小试点。Guix 主机共用服务定义，其他系统按实际需要接入。见
   [跨机器配置](box-design.md#跨机器配置与临时授权)。
 - **请求处理与授权期限。** 有效授权内可重复 sudo，临时命令不要求先登记能力、提 PR
   或做 store 打包。请求的等待、取消、恢复、限额和优先级，以及默认期限仍待原型细化。
@@ -323,7 +324,8 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   以及本地 clone 不带工作现场的边界。
 - [step-1-handoff](step-1-handoff.md)：第 1 步交接：迁设计并讨论，已知的坑。
 - [box-design](box-design.md)：盒子的设计和理由。
-- [特权盒子设计](privileged-box-design.md)：特权盒子（privileged box）的用途、直接 SSH 宿主普通用户的边界、免密 `sudo` 走审批时的注意事项和待讨论问题。
+- [特权盒子设计](privileged-box-design.md)：特权盒子（privileged box）的用途、直接 SSH
+  宿主普通用户的边界、免密 `sudo` 走审批时的注意事项和待讨论问题。
 - [共享路径与绑定挂载扩展设计](shared-mounts-design.md)：日志访问、单文件与路径映射挂载、
   符号链接和 NFS automount 的现状与待讨论问题。
 - [盒子策略首版格式](box-policy-design.md)：GitHub 开发仓库的 TOML 字段、省略行为、拒绝条件与
