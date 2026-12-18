@@ -56,7 +56,7 @@ v2 正式支持 Claude Code、Codex、OpenCode 和 Google Antigravity CLI 四个
 | SSH | 宿主专用 ssh-agent 持 key，盒内拿 socket、known_hosts 和 client config；key 可用 `ssh-add -h` 限制目标；[SSH 说明][v1-ssh] | **已定：** 先验证按盒提供专用 ssh-agent，目标与网络能力走盒子策略，进入目标后走当地 sudo；身份、主机信任和刷新细节在原型确定，见[SSH 凭据](#ssh-凭据) |
 | Provider key 和其他环境秘密 | 公共 specs 保留 `PASEO_.*`，各 agent 保留 `OPENAI_.*`、`ANTHROPIC_.*` 等前缀；中央 `(env ...)` 还能按文件注入；[公共 specs][v1-common]、[凭据说明][v1-project] | **已有要求：** 只提供获准秘密，区分 agent 自用和脚本额度 key；具体机制尚未定。不把宿主环境整体复制进去，也不沿用宽前缀就声称完成隔离；测试须同时检查子进程环境和可读的配置文件 |
 | Git 配置与 direnv | 生成会话自己的 `~/.gitconfig`，写 push/LFS/hooks 配置；复制获准 `.envrc` 的 direnv 记录，退出丢弃；[启动代码][v1-bootstrap] | **已定：** Git 在盒内独立仓库运行，manifest 在盒内加载不必申请。**待原型明确：** 盒内 Git 身份、配置初始化和 direnv 的本地使用方式；不再把项目 manifest 交主机求值 |
-| 主机管理权限 | 通用挂载拒绝主机服务、秘密和私人运行目录；[`%denied`][v1-denied] | **已定：** 主机服务管理走目标机 SSH＋sudo。不给盒子挂整个主机 `/run/user`、服务管理 socket 或秘密目录作为替代；已有[审批方案](box-design.md#审批通道和-sudo)不变 |
+| 主机管理权限 | 通用挂载拒绝主机服务、秘密和私人运行目录；[`%denied`][v1-denied] | **已定（12/18 限定阶段）：** 后续阶段主机服务管理走目标机 SSH＋sudo 与审批通道，不给盒子挂整个主机 `/run/user`、服务管理 socket 或秘密目录作为替代；初版特权盒子直接 SSH 宿主普通用户做用户态操作，宿主 root 操作由人在本机终端完成，见[特权盒子设计](privileged-box-design.md)。已有[审批方案](box-design.md#审批通道和-sudo)不变 |
 
 这里区分“数据可以不可以进入盒子”和“进入后由哪些同用户进程可读”。去掉一个环境
 变量，不等于子进程不能从配置或认证文件取得同一个秘密；也不能把同盒内不设防描述成
