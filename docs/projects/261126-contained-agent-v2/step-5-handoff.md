@@ -2,7 +2,24 @@
 
 只用现有 GitHub App 签发的短期只读 token，宿主能否拉取
 `agent-policy` 的 `main` 并通过[来源批准](../../skills.md#来源批准与恢复)？
-进度见 [TODO 第 5 项](TODO.md)。本次只做隔离验证，凭据方案尚未选定。
+进度见 [TODO 第 5 项](TODO.md)。12/18 宿主隔离验证已通过五步检查，结果见 TODO；
+凭据方案与正式接入尚未选定。
+
+## 验证结果
+
+12/18 在宿主按下面的步骤完成隔离验证，五步全部通过：
+
+- 排除个人凭据和桌面会话总线后，`git ls-remote` 因缺少认证失败，不是 DNS 或 TLS 错误。
+- App 签发成功，`AppIssuer` 确认返回的只有 `wenxin-wang/agent-policy` 单仓库、只读
+  `Contents` 和默认只读 `Metadata`，并有约一小时有效期。
+- 用临时 Git 配置和 `GH_TOKEN` 通过 `gh auth git-credential` 克隆 `main` 成功。
+- 从 activity 找到以所拉提交结束的变更，`source_approval.check(remote, before, after)`
+  通过。
+- `DELETE /installation/token` 返回 HTTP 204，临时目录已删除；秘密没有写入命令行、
+  URL、文件或日志，也没有附接口原文。
+
+后续仍需决定是否让宿主自动更新统一使用 App 身份，并验证无人登录时的完整更新、过期
+后重新签发和失败重试。
 
 ## 为什么先试 App
 

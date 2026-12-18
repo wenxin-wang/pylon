@@ -309,7 +309,7 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
 - [本地 clone 实测](local-clone-measure-20261201.md)：硬链接、独立副本和 linked worktree，
   以及本地 clone 不带工作现场的边界。
 - [step-1-handoff](step-1-handoff.md)：第 1 步交接：迁设计并讨论，已知的坑。
-- [第 5 步交接](step-5-handoff.md)说明如何在无人登录的宿主上验证自动更新能否复用 GitHub App。
+- [第 5 步交接](step-5-handoff.md)记录在无人登录的宿主上验证自动更新能否复用 GitHub App 的方案与结果。
 - [box-design](box-design.md)：盒子的设计和理由。
 - [盒子策略首版格式](box-policy-design.md)：GitHub 开发仓库的 TOML 字段、省略行为、拒绝条件与
   盒子策略格式检查接入验收。

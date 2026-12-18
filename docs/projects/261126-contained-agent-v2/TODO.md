@@ -63,9 +63,12 @@
    - 创建定时任务和 heartbeat，分别重启和重建测试盒，核对任务、启用状态和后续触发情况，显式删除后确认不再运行。
 4. 按 [README 待定项](README.md#待定) 与人的优先级确认后续阶段范围，包括 SSH＋sudo 审批与宿主部署接口。Paseo 已默认提供 `schedules` 工具，v2 定时启动盒内 session 的[反思任务](../261122-reflection/README.md)仍待正式接入。
 5. 验证无人登录时的自动更新，保留个人 `gh` 的 keyring 登录。
-   - 按[第 5 步交接](step-5-handoff.md)在宿主实测现有 GitHub App 能否用只读 token
-     拉取策略并完成来源批准。根据结果决定凭据方案，再接入并验收 `pylon skills update`
-     和 `pylon auto-update`。
+   - **宿主隔离验证已通过（12/18）：** 按[第 5 步交接](step-5-handoff.md)在宿主的独立
+     临时环境中排除个人凭据和桌面会话总线后，现有 GitHub App 签发了仅限
+     `wenxin-wang/agent-policy`、`Contents: read` 的短期 token；用它克隆 `main` 并通过
+     `source_approval.check` 的来源批准；撤销返回 HTTP 204，临时目录已清理。
+   - 根据验证结果决定凭据方案，再接入并验收 `pylon skills update` 和
+     `pylon auto-update`，包括无人登录、过期后重新签发和失败重试。
    - 另行改进个人登录的报错。宿主上缺少 `DBUS_SESSION_BUS_ADDRESS` /
      `XDG_RUNTIME_DIR` 时，`gh auth status` 曾把读不到 keyring 报成 token invalid。
      来源批准失败时应提示检查会话环境，并在 [skills](../../skills.md) 和
