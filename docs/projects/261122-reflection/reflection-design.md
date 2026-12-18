@@ -59,8 +59,9 @@ Google Antigravity CLI 的会话记录都留在本盒 HOME，重建盒子后继�
 [第一轮全扫](reflection-measure-20261123.md)。OpenCode 跳过子会话和合成文本（例如自动
 插入的文件内容）；Antigravity 优先读 `transcript_full.jsonl`，缺失时才读
 `transcript.jsonl`，并跳过 `conversation_summaries` 记录为子对话的会话。
-`conversation_summaries` 不可用或没有对应记录时，无法确认会话来源，过滤会告警并跳过；
-回退到截断版 `transcript.jsonl` 时，标为正文截断的记录无法确认来源，也会告警并跳过。
+摘要库缺失或被符号链接跳过，或没有对应记录时，无法确认会话来源，过滤会告警并跳过；
+摘要库损坏或读取出错按读取失败中止本轮。回退到截断版 `transcript.jsonl` 时，标为正文
+截断的记录无法确认来源，也会告警并跳过。
 被委派或子代理的会话不计作人的发言。
 
 ## 为什么不做线索
