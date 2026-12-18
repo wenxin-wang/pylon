@@ -26,15 +26,40 @@ def _kill_group(proc):
 
 
 def run_process(argv, *, input=None, text=False, timeout=None, env=None, cwd=None):
-    proc = subprocess.Popen(
-        argv,
-        stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        text=text, env=env, cwd=cwd, start_new_session=True,
-    )
+    previous_mask = None
+    blocked = False
     try:
+        previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+        blocked = True
+    except (AttributeError, OSError, ValueError):
+        pass
+
+    def child_mask():
+        if previous_mask is not None:
+            try:
+                signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
+            except (OSError, ValueError):
+                pass
+
+    proc = None
+    restored = False
+    try:
+        proc = subprocess.Popen(
+            argv,
+            stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=text, env=env, cwd=cwd, start_new_session=True,
+            preexec_fn=child_mask if blocked else None,
+        )
+        if blocked:
+            restored = True
+            signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
         stdout, stderr = proc.communicate(input=input, timeout=timeout)
     except BaseException:
-        _kill_group(proc)
+        if proc is not None:
+            _kill_group(proc)
         raise
+    finally:
+        if blocked and not restored:
+            signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
     return subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)

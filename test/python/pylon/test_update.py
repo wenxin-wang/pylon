@@ -13,7 +13,7 @@ import time
 import unittest
 from unittest import mock
 
-from pylon import update
+from pylon import process as pylon_process, update
 from pylon.policy import skills
 
 
@@ -445,6 +445,80 @@ class PylonCheckoutTest(unittest.TestCase):
             with self.assertRaisesRegex(update.Error, "timed out"):
                 update.update_pylon_checkout(self.checkout, str(self.remote), git_bin=str(slow))
         self.assertLess(time.monotonic() - start, 2)
+
+    def test_merge_base_timeout_and_missing_git_are_controlled(self):
+        slow = make_script(self.tmp / "slow-git", "exec sleep 5\n")
+        with self.assertRaisesRegex(skills.Error, "merge-base: timed out"):
+            skills.is_ancestor(self.checkout, self.first, self.first,
+                               git_bin=str(slow), timeout=0.05)
+        with self.assertRaisesRegex(skills.Error, "merge-base:"):
+            skills.is_ancestor(self.checkout, self.first, self.first,
+                               git_bin=str(self.tmp / "missing-git"))
+
+    def test_empty_instead_of_rewrite_is_rejected(self):
+        config = self.tmp / "empty-rewrite-config"
+        config.write_text(
+            '[url "ssh://example.invalid/"]\n\tinsteadOf =\n', encoding="utf-8",
+        )
+        managed = self.tmp / "empty-rewrite-main"
+        with mock.patch.dict(os.environ, {
+            "GIT_CONFIG_GLOBAL": str(config), "GIT_CONFIG_NOSYSTEM": "1",
+        }):
+            with self.assertRaisesRegex(update.Error, "URL rewrite"):
+                update.update_pylon_checkout(managed, str(self.remote))
+        self.assertFalse(managed.exists())
+
+    def test_process_creation_interrupt_kills_child(self):
+        marker = self.tmp / "creation-marker"
+        script = make_script(
+            self.tmp / "write-later",
+            f"(sleep 0.3; echo child > '{marker}') &\nsleep 5\n",
+        )
+        real_popen = pylon_process.subprocess.Popen
+        previous = signal.getsignal(signal.SIGTERM)
+
+        def handler(signum, frame):
+            raise KeyboardInterrupt
+
+        def spawn_and_signal(*args, **options):
+            proc = real_popen(*args, **options)
+            os.kill(os.getpid(), signal.SIGTERM)
+            return proc
+
+        signal.signal(signal.SIGTERM, handler)
+        try:
+            with mock.patch.object(pylon_process.subprocess, "Popen",
+                                   side_effect=spawn_and_signal):
+                with self.assertRaises(KeyboardInterrupt):
+                    pylon_process.run_process([str(script)], timeout=5)
+            time.sleep(0.5)
+            self.assertFalse(marker.exists())
+        finally:
+            signal.signal(signal.SIGTERM, previous)
+
+    def test_deferred_sigterm_preserves_active_error(self):
+        checkout = self.checkout
+        before = self.first
+        after = self.advance()
+        run_git(checkout, "fetch", "-q", "origin")
+        previous = signal.getsignal(signal.SIGTERM)
+
+        def handler(signum, frame):
+            raise KeyboardInterrupt
+
+        def interrupt_then_fail(*args, **options):
+            os.kill(os.getpid(), signal.SIGTERM)
+            raise skills.Error("apply failed")
+
+        signal.signal(signal.SIGTERM, handler)
+        try:
+            with mock.patch.object(skills, "_apply_patch", side_effect=interrupt_then_fail):
+                with self.assertRaises(KeyboardInterrupt) as interrupted:
+                    skills.fast_forward(checkout, before, after)
+            self.assertTrue(any("apply failed" in note
+                                for note in getattr(interrupted.exception, "__notes__", ())))
+        finally:
+            signal.signal(signal.SIGTERM, previous)
 
     def test_git_timeout_kills_child_process_group(self):
         marker = self.tmp / "child-marker"

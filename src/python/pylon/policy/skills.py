@@ -356,16 +356,21 @@ def reject_remote_rewrites(remote, *, cwd, git_bin="git", timeout=None, env=None
             continue
         _, value = item.split(b"\n", 1)
         prefix = os.fsdecode(value)
-        if prefix and remote.startswith(prefix):
+        if remote.startswith(prefix):
             raise Error(f"{remote}: configured Git URL rewrite affects this remote; "
                         "fix Git config by hand")
 
 
 def is_ancestor(checkout, before, after, *, git_bin="git", timeout=None, env=None):
-    result = run_process(
-        [git_bin, "-C", str(checkout), "merge-base", "--is-ancestor", before, after],
-        timeout=timeout, env=git_environment(env),
-    )
+    try:
+        result = run_process(
+            [git_bin, "-C", str(checkout), "merge-base", "--is-ancestor", before, after],
+            timeout=timeout, env=git_environment(env),
+        )
+    except subprocess.TimeoutExpired:
+        raise Error("git merge-base: timed out") from None
+    except OSError as error:
+        raise Error(f"git merge-base: {error}") from None
     if result.returncode == 0:
         return True
     if result.returncode == 1:
@@ -484,10 +489,21 @@ def _defer_sigterm():
     except (AttributeError, OSError, ValueError):
         yield
         return
+    active = None
     try:
         yield
+    except BaseException as error:
+        active = error
+        raise
     finally:
-        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+        try:
+            signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+        except KeyboardInterrupt as interrupt:
+            if active is not None:
+                interrupt.add_note(f"interrupted while handling: {active}")
+                for note in getattr(active, "__notes__", ()):
+                    interrupt.add_note(note)
+            raise
 
 
 def fast_forward(checkout, before, after, *, git_bin="git", timeout=None, env=None):
@@ -530,8 +546,10 @@ def fast_forward(checkout, before, after, *, git_bin="git", timeout=None, env=No
         raise Error(f"{checkout}: local path {conflict!r} would be overwritten; "
                     "kept the current checkout")
     patch = git_bytes(checkout, "-c", "diff.noprefix=false",
-                      "-c", "diff.interHunkContext=0", "diff", "--no-color",
+                      "-c", "diff.interHunkContext=0",
+                      "-c", "diff.ignoreSubmodules=none", "diff", "--no-color",
                       "--no-ext-diff", "--no-textconv", "--no-renames", "--unified=3",
+                      "--ignore-submodules=none",
                       "--src-prefix=a/", "--dst-prefix=b/", "--binary", "--full-index",
                       before, after, git_bin=git_bin, timeout=timeout, env=env)
     index_path = _git_path(checkout, "index", git_bin=git_bin, timeout=timeout, env=env)
