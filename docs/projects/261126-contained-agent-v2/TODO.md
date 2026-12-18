@@ -62,6 +62,16 @@
    - 分别用升级后的 Claude Code、Codex（`auto` 沙箱）、OpenCode 2.5.1 原生 bridge 和 Google Antigravity CLI 1.5.30 ACP 核对工具实际送达，发起委派并确认主 agent 收到 `notifyOnFinish` 回调。Codex 同时验证原生 MCP 的回环连通性和 `paseo` CLI 兜底（显式传 `--host unix:///run/box/paseo.sock`）。
    - 创建定时任务和 heartbeat，分别重启和重建测试盒，核对任务、启用状态和后续触发情况，显式删除后确认不再运行。
 4. 按 [README 待定项](README.md#待定) 与人的优先级确认后续阶段范围，包括 SSH＋sudo 审批与宿主部署接口。Paseo 已默认提供 `schedules` 工具，v2 定时启动盒内 session 的[反思任务](../261122-reflection/README.md)仍待正式接入。
+5. 处理宿主 `gh` keyring 登录在非桌面进程中的误判与自动更新凭据问题。桌面会话把 `gh`
+   token 存在 gnome-keyring，而 Paseo 宿主 agent、`pylon-auto-update` 等非桌面进程缺少
+   `DBUS_SESSION_BUS_ADDRESS` / `XDG_RUNTIME_DIR` 时，`gh auth status` 会把读不到
+   keyring 报成 token invalid，`pylon skills update` 的来源批准也会失败。
+   - 让来源批准在 `gh` 失败时区分或提示 keyring/会话总线环境问题，并在
+     [skills](../../skills.md)和 [boxes](../../boxes.md)的宿主运行要求里写明 `gh` 的存储
+     方式和所需环境。
+   - 决定并实现宿主自动更新使用的凭据方式，例如宿主 `gh` 改用 `--insecure-storage`
+     明文存储，或通过 SOPS/环境提供独立 `GH_TOKEN`；在无桌面会话环境下验证
+     `pylon skills update` 和 `pylon auto-update` 能完成来源批准。
 
 ## 明确延后（初版日常可用后再加）
 
