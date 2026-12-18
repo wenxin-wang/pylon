@@ -34,7 +34,7 @@ GitHub 的 installation access token 首次写英文全名，后文简称 App to
 | 反思（reflection） | agent 定期回顾一段时间里的工作，把值得留下的东西整理成 PR 交给人审，由定时器触发 |
 | 自动更新（auto-update） | 宿主上的常驻入口每隔固定时间更新独立的受管 pylon 检出并运行 `pylon skills update`；不改人的 `~/src/pylon` 工作副本，第一版只更新检出和 agent 策略分发，不重建、切换或重启软件 profile 与服务 |
 | recap | agent 每天（日 recap）或每周（周 recap）把人做过的工作总结给人读；不是 PR，和反思读同一批会话记录。还没做，见 reflection 项目第 6 步 |
-| session 笔记（session notes） | 一个 session 的待办，放在宿主上，不属于哪个 workshop；按 12/18 设计决定改为每个盒子使用独立的持久笔记目录，不跨盒共享（尚未实现，见[特权盒子设计](projects/261126-contained-agent-v2/privileged-box-design.md)） |
+| session 笔记（session notes） | 一次会话的待办，保存在宿主上，独立于各 workshop |
 | 策略仓库（policy repo） | 保存 agent 策略和 contained-agent 盒子策略的来源仓库，当前名为 `agent-policy`；也保存全局 skill 所需的脚本，不是 workshop；格式由 pylon 里读它的代码定义 |
 | 领域表（area table） | `README.md` 里的领域表：有哪些领域、维护标准、级别、实现依赖、入口。上限一页。改它要人点头 |
 | 模块（module） | 实现一块代码功能的单元，边界按实现划分，可以服务多个领域 |
@@ -79,8 +79,8 @@ GitHub 的 installation access token 首次写英文全名，后文简称 App to
 | 术语 | 含义 |
 |---|---|
 | 盒子（box） | agent 工作的地方：一个长期存在的容器，coding agent 和它用的 Podman 都在里面，每个盒子对应一件事 |
-| 特权盒子（privileged box） | 只在少数宿主操作中使用的专用盒子，通过 SSH 登录宿主普通用户执行宿主文件编辑与控制操作，后续结合审批通道申请宿主提权；与日常开发盒子分开，具体设计见[特权盒子设计](projects/261126-contained-agent-v2/privileged-box-design.md) |
-| 跨盒转交（cross-box transfer） | 把任务从一个盒子交给另一个盒子（含特权盒子），由宿主在目标盒 Paseo 创建一个可见的主 agent；普通盒子经每盒独立的管理 socket 向宿主提交请求并复用共用盒外审批通道，指向特权盒子的转交必须盒外强确认；区别于同一 Paseo daemon 内委派给子 agent |
+| 特权盒子（privileged box） | 允许通过 SSH 登录人的宿主普通账号、专门用来管理宿主的[盒子](projects/261126-contained-agent-v2/privileged-box-design.md) |
+| 跨盒转交（cross-box transfer） | 把任务交给另一个盒子，获批后由宿主在目标盒子的 Paseo 新建一个可见的主 agent |
 | boxes | 负责长期盒子的运行、授权执行、凭据入口和恢复的领域，入口为 [boxes](boxes.md) |
 | 盒子回收站（box trash） | 宿主存放已删除盒子专属数据的目录，每次删除生成独立的回收站 ID，恢复时可据此选中一份数据 |
 | 盒内文件树（box file tree） | 盒子里可见的全部目录和文件，包括系统目录、临时目录、盒内家目录和获准挂载 |

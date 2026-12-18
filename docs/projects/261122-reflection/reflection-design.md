@@ -87,16 +87,13 @@ agent 自己判断，pylon 下几天里只记了 4 条），而是靠 hook：人
 
 为什么不放 worktree 的 `tmp/`：压缩后要靠 agent 自己记得去读，worktree 删掉就没了。
 
-放在哪：每个 session 一个目录 `~/.local/state/agents/sessions/<id>/`，在宿主上、所有
-workshop 之外，所有盒子都挂载同一份，盒内路径相同。一个 session 常常跨好几个仓库，笔记
-不属于哪个 workshop。反思的已读时间点不放这里，放在本盒私有 HOME，见上文。
-contained-agent v1 没挂这个目录，笔记写在容器的临时 home 里，退出就没了；11/26 定了不在
-v1 上补。contained-agent-v2 已把宿主该目录可读写挂入各盒，见
-[家目录初始化](../261126-contained-agent-v2/home-init-design.md#首次提供什么)；跨重建保留
-仍待 v2 验证。12/18 另有 contained-agent-v2 决定将 session 笔记改为每盒独立持久目录
-（尚未实现，见[特权盒子设计](../261126-contained-agent-v2/privileged-box-design.md)与
-[contained-agent-v2 TODO](../261126-contained-agent-v2/TODO.md) 第 2 项）；实现前仍按上述
-共享挂载。
+每个 session 在 `~/.local/state/agents/sessions/<id>/` 下写笔记。会话可能跨仓库，
+所以笔记放在各 workshop 之外。反思的已读时间点另存于本盒私有 HOME。
+
+v1 的笔记随临时家目录一起消失，11/26 决定不再补。v2 目前把宿主同一个目录
+[可读写地挂进各盒](../261126-contained-agent-v2/home-init-design.md#首次提供什么)。
+12/18 决定改为[每盒单独保存](../261126-contained-agent-v2/privileged-box-design.md#防止普通盒子给特权会话写指令)，
+实现和重建验证见 [v2 TODO](../261126-contained-agent-v2/TODO.md) 第 2 项。
 
 不进 git：笔记是零碎的草稿，session 结束就没人再读，进 git 只会多出提交和冲突。
 
