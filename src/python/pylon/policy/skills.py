@@ -32,6 +32,7 @@ import uuid
 from pathlib import Path
 
 from pylon.policy import box_policy, source_approval
+from pylon.process import run_process
 
 CHECKOUTS = Path.home() / ".local/share/agent-policies"
 # Source name -> remote. The checkout is CHECKOUTS / name.
@@ -90,9 +91,9 @@ class Error(Exception):
 def _git_run(checkout, *args, git_bin, timeout, env, text):
     run_env = git_environment(env)
     try:
-        result = subprocess.run(
+        result = run_process(
             [git_bin, "-C", str(checkout), *args],
-            capture_output=True, text=text, timeout=timeout, env=run_env,
+            text=text, timeout=timeout, env=run_env,
         )
     except subprocess.TimeoutExpired:
         raise Error(f"git {' '.join(args)}: timed out") from None
@@ -244,9 +245,9 @@ def _main_ref(checkout, *, git_bin, timeout, env):
 
 def symbolic_ref_target(checkout, ref, *, git_bin="git", timeout=None, env=None):
     try:
-        result = subprocess.run(
+        result = run_process(
             [git_bin, "-C", str(checkout), "symbolic-ref", "-q", "--no-recurse", ref],
-            capture_output=True, text=True, timeout=timeout, env=git_environment(env),
+            text=True, timeout=timeout, env=git_environment(env),
         )
     except subprocess.TimeoutExpired:
         raise Error("git symbolic-ref: timed out") from None
@@ -336,10 +337,10 @@ def fetched_main(checkout, remote, *, git_bin="git", timeout=None, env=None):
 
 def reject_remote_rewrites(remote, *, cwd, git_bin="git", timeout=None, env=None):
     try:
-        result = subprocess.run(
+        result = run_process(
             [git_bin, "-C", str(cwd), "config", "--null", "--get-regexp",
              r"^url\..*\.insteadof$"],
-            capture_output=True, timeout=timeout, env=git_environment(env),
+            timeout=timeout, env=git_environment(env),
         )
     except subprocess.TimeoutExpired:
         raise Error("git config: timed out") from None
@@ -358,6 +359,19 @@ def reject_remote_rewrites(remote, *, cwd, git_bin="git", timeout=None, env=None
         if prefix and remote.startswith(prefix):
             raise Error(f"{remote}: configured Git URL rewrite affects this remote; "
                         "fix Git config by hand")
+
+
+def is_ancestor(checkout, before, after, *, git_bin="git", timeout=None, env=None):
+    result = run_process(
+        [git_bin, "-C", str(checkout), "merge-base", "--is-ancestor", before, after],
+        timeout=timeout, env=git_environment(env),
+    )
+    if result.returncode == 0:
+        return True
+    if result.returncode == 1:
+        return False
+    stderr = result.stderr.decode("utf-8", "replace").strip()
+    raise Error(f"git merge-base: {stderr}")
 
 
 
@@ -451,8 +465,8 @@ def _apply_patch(checkout, patch, temp_index, *, git_bin, timeout, env, check=Fa
         args.append("--check")
     args.append("-")
     try:
-        result = subprocess.run(
-            args, input=patch, capture_output=True, timeout=timeout, env=run_env,
+        result = run_process(
+            args, input=patch, timeout=timeout, env=run_env,
         )
     except subprocess.TimeoutExpired:
         raise Error("git apply: timed out") from None
@@ -606,10 +620,13 @@ def fast_forward(checkout, before, after, *, git_bin="git", timeout=None, env=No
                     cleanup_errors.append(f"{path}: {error}")
             if cleanup_errors:
                 detail = "; ".join(cleanup_errors)
-                if active_error is not None:
+                if isinstance(active_error, (KeyboardInterrupt, SystemExit)):
+                    active_error.add_note(f"cleanup failed: {detail}")
+                elif active_error is not None:
                     prefix = str(active_error) or type(active_error).__name__
                     raise Error(f"{prefix}; cleanup failed: {detail}") from active_error
-                raise Error("failed to clean up update files: " + detail)
+                else:
+                    raise Error("failed to clean up update files: " + detail)
     try:
         complete = _fast_forward_complete(
             checkout, before, after, git_bin=git_bin, timeout=timeout, env=env,
@@ -641,10 +658,10 @@ def update_checkout(checkout, remote, *, approve=source_approval.check, other_ch
                 reject_remote_rewrites(remote, cwd=checkout.parent, git_bin=git_bin,
                                        timeout=timeout, env=env)
                 try:
-                    result = subprocess.run(
+                    result = run_process(
                         [git_bin, "clone", "--origin", "origin", "--no-checkout",
                          "--single-branch", "--branch", "main", remote, str(staging)],
-                        capture_output=True, text=True, timeout=timeout, env=run_env)
+                        text=True, timeout=timeout, env=run_env)
                 except subprocess.TimeoutExpired:
                     raise Error("git clone: timed out") from None
                 except UnicodeDecodeError:
@@ -689,9 +706,11 @@ def update_checkout(checkout, remote, *, approve=source_approval.check, other_ch
             # A force push may be approved by the human, but never silently resets
             # this checkout. A divergent source needs manual recovery.
             try:
-                git(checkout, "merge-base", "--is-ancestor", before, after,
-                    git_bin=git_bin, timeout=timeout, env=env)
-            except Error:
+                ancestor = is_ancestor(checkout, before, after, git_bin=git_bin,
+                                       timeout=timeout, env=env)
+            except Error as error:
+                raise Error(f"{checkout}: cannot verify fast-forward: {error}") from None
+            if not ancestor:
                 raise Error(f"{checkout}: fetched main is not a fast-forward; "
                             "kept the installed version") from None
             check_candidate(checkout, remote, before, after, approve, other_checkouts,

@@ -94,9 +94,9 @@ def update_pylon_checkout(checkout, remote=PYLON_REMOTE, *, git_bin="git"):
             except skills.Error as error:
                 raise Error(str(error)) from None
             try:
-                result = subprocess.run(
+                result = skills.run_process(
                     [git_bin, "clone", "--origin", "origin", "--single-branch",
-                     "--branch", "main", remote, str(staging)], capture_output=True, text=True,
+                     "--branch", "main", remote, str(staging)], text=True,
                     timeout=GIT_TIMEOUT, env=run_env,
                 )
             except subprocess.TimeoutExpired:
@@ -119,8 +119,11 @@ def update_pylon_checkout(checkout, remote=PYLON_REMOTE, *, git_bin="git"):
         with skills.fetched_main(checkout, remote, git_bin=git_bin,
                                  timeout=GIT_TIMEOUT, env=GIT_ENV) as after:
             try:
-                _git(checkout, "merge-base", "--is-ancestor", before, after, git_bin=git_bin)
-            except Error:
+                ancestor = skills.is_ancestor(checkout, before, after, git_bin=git_bin,
+                                              timeout=GIT_TIMEOUT, env=GIT_ENV)
+            except skills.Error as error:
+                raise Error(f"{checkout}: cannot verify fast-forward: {error}") from None
+            if not ancestor:
                 raise Error(f"{checkout}: fetched main is not a fast-forward; "
                             "kept the current checkout") from None
             _require_clean_main(checkout, git_bin)

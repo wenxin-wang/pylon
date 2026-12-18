@@ -446,6 +446,17 @@ class PylonCheckoutTest(unittest.TestCase):
                 update.update_pylon_checkout(self.checkout, str(self.remote), git_bin=str(slow))
         self.assertLess(time.monotonic() - start, 2)
 
+    def test_git_timeout_kills_child_process_group(self):
+        marker = self.tmp / "child-marker"
+        script = make_script(
+            self.tmp / "spawn-git",
+            f"(sleep 0.4; echo child > '{marker}') &\nsleep 5\n",
+        )
+        with self.assertRaisesRegex(skills.Error, "timed out"):
+            skills.git(self.checkout, "fetch", git_bin=str(script), timeout=0.1)
+        time.sleep(0.6)
+        self.assertFalse(marker.exists())
+
     def test_git_noninteractive_env_and_decode_errors(self):
         env_git = make_script(
             self.tmp / "env-git",
@@ -779,17 +790,24 @@ class FastForwardSafetyTest(unittest.TestCase):
         self.assertFalse((checkout / ".git/HEAD.lock").exists())
 
     def test_cleanup_errors_included_with_non_error_failure(self):
-        checkout, before, after, _ = self.make_case()
-
         def leave_lock(entry):
             return f"{entry[0]}: simulated cleanup failure"
 
+        checkout, before, after, _ = self.make_case()
         with mock.patch.object(skills, "_apply_patch",
                                side_effect=RuntimeError("boom")), \
                 mock.patch.object(skills, "_cleanup_lock_file", side_effect=leave_lock):
             with self.assertRaisesRegex(skills.Error,
                                         "boom.*cleanup failed.*simulated cleanup failure"):
                 skills.fast_forward(checkout, before, after)
+        checkout, before, after, _ = self.make_case()
+        with mock.patch.object(skills, "_apply_patch",
+                               side_effect=KeyboardInterrupt), \
+                mock.patch.object(skills, "_cleanup_lock_file", side_effect=leave_lock):
+            with self.assertRaises(KeyboardInterrupt) as interrupted:
+                skills.fast_forward(checkout, before, after)
+        self.assertTrue(any("simulated cleanup failure" in note
+                            for note in getattr(interrupted.exception, "__notes__", ())))
 
     def test_temp_ref_cleanup_and_failure_reporting(self):
         checkout, before, after, base = self.make_case()
@@ -1286,6 +1304,16 @@ class AutoUpdateCliTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(stdout, "")
         self.assertIn("already running", stderr)
+
+    def test_interrupt_prints_cleanup_notes(self):
+        error = KeyboardInterrupt()
+        error.add_note("cleanup failed to delete refs/pylon-update/test")
+        with mock.patch.object(update, "run_cycle", side_effect=error):
+            code, stdout, stderr = self.run_cli()
+        self.assertEqual(code, 130)
+        self.assertEqual(stdout, "")
+        self.assertIn("auto-update interrupted", stderr)
+        self.assertIn("refs/pylon-update/test", stderr)
 
     def test_run_fails_when_daemon_lock_is_held(self):
         self.enterContext(mock.patch.object(sys, "argv", [

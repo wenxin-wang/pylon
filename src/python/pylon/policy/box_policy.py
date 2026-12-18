@@ -13,6 +13,8 @@ import stat
 import subprocess
 import tomllib
 
+from pylon.process import run_process
+
 BOX_NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 BOX_NAME_MAX_LENGTH = 63
 REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}")
@@ -273,8 +275,8 @@ def git(checkout, source, *args, git_bin="git", timeout=None, env=None):
     run_env["GIT_NO_REPLACE_OBJECTS"] = "1"
     run_env["GIT_GRAFT_FILE"] = os.devnull
     try:
-        result = subprocess.run([str(git_bin), "-C", str(checkout), *args],
-                                capture_output=True, timeout=timeout, env=run_env)
+        result = run_process([str(git_bin), "-C", str(checkout), *args],
+                             timeout=timeout, env=run_env)
     except (OSError, subprocess.TimeoutExpired):
         fail(source, "boxes", "git", "cannot read committed policy")
     if result.returncode:

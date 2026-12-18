@@ -218,8 +218,10 @@ def auto_update_command(args):
             return 1 if problems else 0
         with host_update.update_lock(host_update.default_daemon_lock_path()):
             host_update.run_daemon(args.interval, pylon_checkout=checkout)
-    except KeyboardInterrupt:
+    except KeyboardInterrupt as error:
         print("auto-update interrupted", file=sys.stderr)
+        for note in getattr(error, "__notes__", ()):
+            print(note, file=sys.stderr)
         return 130
     except (host_update.Error, BoxError, OSError, ValueError) as error:
         print(f"auto-update {args.action} failed: {error}", file=sys.stderr)
