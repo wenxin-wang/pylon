@@ -93,6 +93,8 @@ class HostReflection:
     cwd: Path
     cron: str = "0 9 1,15 * *"
     timezone: str = "Asia/Shanghai"
+    model: str | None = None
+    thinking: str | None = None
 
 
 @dataclass(frozen=True)
@@ -546,7 +548,7 @@ def _reflection_cron(value):
 def _read_reflection(raw, path, owner_home):
     if not isinstance(raw, dict):
         raise BoxError(f"[reflection] in {path} must be a table")
-    unknown = set(raw) - {"provider", "mode", "cron", "timezone", "cwd"}
+    unknown = set(raw) - {"provider", "mode", "model", "thinking", "cron", "timezone", "cwd"}
     if unknown:
         raise BoxError(f"unknown keys in [reflection]: {', '.join(sorted(unknown))}")
 
@@ -556,6 +558,14 @@ def _read_reflection(raw, path, owner_home):
             raise BoxError(f"[reflection].{key} must be a non-empty printable string without surrounding whitespace")
         if value.startswith("-"):
             raise BoxError(f"[reflection].{key} must not start with '-'")
+        return value
+
+    def optional_id(key):
+        if key not in raw:
+            return None
+        value = field(key)
+        if any(c.isspace() for c in value):
+            raise BoxError(f"[reflection].{key} must be an ID without whitespace")
         return value
 
     provider = field("provider")
@@ -572,7 +582,8 @@ def _read_reflection(raw, path, owner_home):
         directory = expand_owner_path(cwd, owner_home)
     except BoxError as error:
         raise BoxError(f"[reflection].cwd: {error}") from None
-    return HostReflection(provider=provider, mode=mode, cwd=directory, cron=cron, timezone=timezone)
+    return HostReflection(provider=provider, mode=mode, cwd=directory, cron=cron, timezone=timezone,
+                          model=optional_id("model"), thinking=optional_id("thinking"))
 
 
 def read_host_config(path, owner_home):

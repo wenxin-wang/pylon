@@ -145,10 +145,34 @@ timezone = "Asia/Shanghai"
 cwd = "~"
 ```
 
-`provider` 和 `mode` 必填。只写 provider ID，不附加模型名。请确认各盒已登录，
-所选模式能在无人值守时完成反思。所有字段都要用非空的单行可打印字符串，首尾不能有
-空白，开头不能是 `-`。其余三项在示例中取默认值。
+`provider` 和 `mode` 必填。上例使用默认的时间、时区和目录。每台宿主可以单独选模型。
+下面是 OpenCode 搭配 DeepSeek Flash 的配置示例。
 
+```toml
+[reflection]
+provider = "opencode"
+model = "deepseek/deepseek-flash"
+mode = "build"
+# thinking = "high"
+```
+
+下面是 Codex 搭配 GPT-6 Luna 的配置示例。
+
+```toml
+[reflection]
+provider = "codex"
+model = "gpt-6-luna"
+mode = "full-access"
+# thinking = "medium"
+```
+
+请确认各盒已登录，所选模式能在无人值守时完成反思。所有字段都要用非空的单行可打印
+字符串，首尾不能有空白，开头不能是 `-`。
+
+- `provider` 只写提供方 ID，不能含 `/`。`model` 可选，填写该提供方在 Paseo 中可用的
+  模型 ID，保留 ID 内的 `/`。省略时新任务使用提供方默认模型。
+- `thinking` 可选。要指定推理强度，取消注释并填写所选模型支持的选项 ID。省略时
+  新任务不指定推理强度。`provider`、`model` 和 `thinking` 都不能含空白。
 - `cron` 依次指定分、时、日、月和星期。支持数字列表、升序区间、`*` 以及在区间或
   `*` 后指定步长。星期日可写 `0` 或 `7`，pylon 会把 `7` 换算为 Paseo 使用的 `0`。
   `timezone` 使用 IANA 时区名，由 Paseo 在创建或更新时核验。默认在每月 1 日和 15 日
@@ -164,7 +188,8 @@ cwd = "~"
   pylon 等盒内 Paseo 就绪，先核对名为 `reflection` 的任务，再按 `[paseo]` 登记盒子。
   任一步失败都会中止启动并清理本次启动的容器，已写入盒内家目录的任务会保留。
   只有 `start`、`rebuild` 和 `restore --start` 接受 `--no-paseo`，此时两步都跳过。
-- 已运行的盒子可以重启，也可以在宿主执行 `pylon box autostart <name>`。
+- 要换模型，修改宿主 `host.toml` 中的 `model`，按需一起修改 `provider` 和 `mode`。
+  已运行的盒子可以重启，也可以在宿主执行 `pylon box autostart <name>`。
   后者只要盒内 Paseo socket 就绪就会核对任务，失败时报告 `failed`，保留运行中的盒子。
 - 省略 `[reflection]` 时 pylon 不管理反思任务。移除配置不会删除已保存在各盒
   `~/.paseo/schedules` 的任务。要停用反思，移除配置后还须在各盒核对任务 ID，
@@ -173,8 +198,15 @@ cwd = "~"
 请把 `reflection` 这个名字留给反思。任务缺失时 pylon 会创建它，已有任务仅在配置
 变化时原地更新。任务必须以新建 agent（`new-agent`）为目标，状态为 `active` 或
 `paused`，暂停的任务不会自动恢复。pylon 管理提示词、周期、时区和目标配置中的
-`provider`、`modeId`、`cwd`、`archiveOnFinish`。若有多个同名任务、运行次数上限
-（`maxRuns`）、到期时间（`expiresAt`）或模型等额外目标配置，pylon 会报错。
+`provider`、`model`、`thinkingOptionId`、`modeId`、`cwd`、`archiveOnFinish`。
+核对时，缺失或为 `null` 的模型和推理选项都按未指定处理。以下情况会报错并保留原任务。
+
+- 任务已指定模型，但宿主省略了 `model`。请显式填写要用的模型。要恢复提供方默认模型，
+  须删除任务再由 pylon 重建。
+- 任务的 `thinkingOptionId` 与宿主的 `thinking` 不一致。Paseo 0.21.3 的命令行只在创建时
+  接受 `--thinking`，新增、修改或取消这个选项都须删除任务再重建。
+- 有多个同名任务，或任务设有运行次数上限（`maxRuns`）、到期时间（`expiresAt`）或其他
+  额外目标配置。
 
 遇到冲突或 `completed` 时，按以下步骤处理。
 
@@ -185,6 +217,7 @@ cwd = "~"
 3. 保留所需内容，处理重名或移除额外选项。对已完成或设有次数、期限限制的任务，先检查
    工作目录，再用 `paseo schedule delete <id>` 删除确认要重建的任务。
 4. 恢复宿主配置后运行 `pylon box autostart <name>`，让 pylon 重新核对并补建任务。
+   重建的任务默认为 `active`。若要继续暂停，请在盒内对新任务执行 `paseo schedule pause <id>`。
 
 ### 认证与模型路由
 

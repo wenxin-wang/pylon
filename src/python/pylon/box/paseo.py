@@ -360,15 +360,23 @@ def _reflection_matches(schedule, cfg):
     agent = target.get("config")
     if not isinstance(agent, dict):
         raise BoxError("invalid Paseo reflection target config")
-    if agent.keys() - {"provider", "modeId", "cwd", "archiveOnFinish"}:
+    if agent.keys() - {"provider", "model", "thinkingOptionId", "modeId", "cwd", "archiveOnFinish"}:
         raise BoxError("Paseo reflection schedule has unmanaged target options; "
                        "remove the extra options or delete it for recreation")
+    # Paseo 0.21.3's update CLI cannot change thinking or clear a pinned model.
+    if agent.get("thinkingOptionId") != cfg.thinking:
+        raise BoxError("Paseo reflection schedule thinkingOptionId differs from [reflection].thinking; "
+                       "delete the schedule for recreation to change thinking")
+    if cfg.model is None and agent.get("model") is not None:
+        raise BoxError("Paseo reflection schedule has a model; set [reflection].model explicitly "
+                       "or delete the schedule for recreation with the provider default")
     return (
         schedule["prompt"] == REFLECTION_PROMPT
         and cadence.get("type") == "cron"
         and cadence.get("expression") == cfg.cron
         and cadence.get("timezone") == cfg.timezone
         and agent.get("provider") == cfg.provider
+        and agent.get("model") == cfg.model
         and agent.get("modeId") == cfg.mode
         and agent.get("cwd") == str(cfg.cwd)
         and agent.get("archiveOnFinish") is True
@@ -398,9 +406,13 @@ def ensure_reflection_schedule(layout, sock_path, cfg, *, paseo_bin=None, host_p
             raise BoxError("multiple Paseo schedules named 'reflection'")
 
         timing = ["--name=reflection", f"--cron={cfg.cron}", f"--timezone={cfg.timezone}"]
-        agent = [f"--provider={cfg.provider}", f"--mode={cfg.mode}", f"--cwd={cfg.cwd}", "--archive-on-finish"]
+        agent = [f"--mode={cfg.mode}", f"--cwd={cfg.cwd}", "--archive-on-finish"]
         if not matches:
-            schedule("create", REFLECTION_PROMPT, *timing, *agent)
+            # Create accepts a model only after the first slash in --provider.
+            provider = cfg.provider if cfg.model is None else f"{cfg.provider}/{cfg.model}"
+            if cfg.thinking is not None:
+                agent.append(f"--thinking={cfg.thinking}")
+            schedule("create", REFLECTION_PROMPT, *timing, f"--provider={provider}", *agent)
             return "added"
 
         schedule_id = _schedule_id(matches[0])
@@ -409,7 +421,9 @@ def ensure_reflection_schedule(layout, sock_path, cfg, *, paseo_bin=None, host_p
         current = schedule("inspect", schedule_id)
         if _reflection_matches(current, cfg):
             return "unchanged"
-        schedule("update", schedule_id, *timing, f"--prompt={REFLECTION_PROMPT}", *agent)
+        if cfg.model is not None:
+            agent.append(f"--model={cfg.model}")
+        schedule("update", schedule_id, *timing, f"--prompt={REFLECTION_PROMPT}", f"--provider={cfg.provider}", *agent)
         return "updated"
     finally:
         os.close(fd)

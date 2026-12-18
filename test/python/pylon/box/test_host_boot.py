@@ -331,13 +331,20 @@ class HostBootTest(unittest.TestCase):
         reflection = config.read_host_config(cfg, self.base).reflection
         self.assertEqual(reflection, box.HostReflection(
             provider="claude", mode="bypassPermissions", cwd=self.base,
-            cron="0 9 1,15 * *", timezone="Asia/Shanghai",
+            cron="0 9 1,15 * *", timezone="Asia/Shanghai", model=None, thinking=None,
         ))
         for path, expected in (("~/src/work", self.base / "src/work"), ("/work", Path("/work"))):
             cfg.write_text('[reflection]\nprovider = "opencode"\nmode = "build"\n'
+                           'model = "deepseek/deepseek-flash"\nthinking = "high"\n'
                            f'cron = "*/30 * * * *"\ntimezone = "UTC"\ncwd = "{path}"\n')
             self.assertEqual(config.read_host_config(cfg, self.base).reflection, box.HostReflection(
                 provider="opencode", mode="build", cwd=expected, cron="*/30 * * * *", timezone="UTC",
+                model="deepseek/deepseek-flash", thinking="high",
+            ))
+        for model in ("gpt-6-luna", "org/model.v2:fast"):
+            cfg.write_text(f'[reflection]\nprovider = "codex"\nmode = "full-access"\nmodel = "{model}"')
+            self.assertEqual(config.read_host_config(cfg, self.base).reflection, box.HostReflection(
+                provider="codex", mode="full-access", cwd=self.base, model=model, thinking=None,
             ))
 
     def test_reflection_cron_ranges_and_sunday(self):
@@ -364,6 +371,7 @@ class HostBootTest(unittest.TestCase):
                 config.read_host_config(cfg, self.base)
         for key, invalid in (
             ("provider", ["two providers", "codex/model"]), ("mode", []),
+            ("model", ["two models"]), ("thinking", ["very high"]),
             ("cron", ["bad", "0 0 * *", "99 99 99 99 99", "60 0 * * *", "0 24 * * *",
                       "0 0 0 * *", "0 0 32 * *", "0 0 * 0 *", "0 0 * 13 *", "0 0 * * 8",
                       "0 0 * * 5-2", "0 0 * * 1,8", "0 0 * * 1,,2", "0 0 * * 1-",

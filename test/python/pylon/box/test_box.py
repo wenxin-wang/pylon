@@ -1,6 +1,7 @@
 """Unit tests for pylon.box."""
 
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 import errno
 import fcntl
 import http.server
@@ -1723,11 +1724,11 @@ class BoxManagerTest(unittest.TestCase):
         timing = ["--name=reflection", "--cron=30 8 * * *", "--timezone=UTC"]
         options = ["--provider=opencode", "--mode=build", f"--cwd={cfg.cwd}", "--archive-on-finish"]
 
-        def reconcile(*responses):
+        def reconcile(*responses, desired=cfg):
             outputs = [subprocess.CompletedProcess([], 0, json.dumps(data), "") for data in responses]
             with mock.patch.dict(os.environ, {"PASEO_PASSWORD": "test-only"}), \
                     mock.patch.object(subprocess, "run", side_effect=outputs) as run:
-                status = paseo.ensure_reflection_schedule(self.layout, sock, cfg, guest_profile=self.guest_profile)
+                status = paseo.ensure_reflection_schedule(self.layout, sock, desired, guest_profile=self.guest_profile)
                 self.assertEqual(os.environ["PASEO_PASSWORD"], "test-only")
             fd, = run.call_args.kwargs["pass_fds"]
             for call in run.call_args_list:
@@ -1749,6 +1750,9 @@ class BoxManagerTest(unittest.TestCase):
         self.assertEqual(reconcile({"items": [summary]}, current), ("unchanged", [listing, inspect]))
         self.assertEqual(reconcile({"schedules": [current]}, dict(current, status="paused")),
                          ("unchanged", [listing, inspect]))
+        defaults = dict(agent, model=None, thinkingOptionId=None)
+        self.assertEqual(reconcile([summary], dict(current, target=dict(target, config=defaults))),
+                         ("unchanged", [listing, inspect]))
         changes = [
             {"prompt": "old"},
             {"cadence": {"type": "every", "everyMs": 60000}},
@@ -1761,6 +1765,23 @@ class BoxManagerTest(unittest.TestCase):
             with self.subTest(change=change):
                 self.assertEqual(reconcile([summary], dict(current, **change), current), ("updated", [
                     listing, inspect, [binary, "schedule", "update", "s1", *timing, f"--prompt={prompt}", *options],
+                ]))
+
+        pinned = replace(cfg, model="deepseek/deepseek-flash", thinking="high")
+        named = dict(summary, target="new-agent:opencode/deepseek/deepseek-flash")
+        self.assertEqual(reconcile([], named, desired=pinned), ("added", [
+            listing, [binary, "schedule", "create", prompt, *timing,
+                      "--provider=opencode/deepseek/deepseek-flash", *options[1:], "--thinking=high"],
+        ]))
+        selected = dict(agent, thinkingOptionId="high", model=pinned.model)
+        paused = dict(current, status="paused", target=dict(target, config=selected))
+        self.assertEqual(reconcile([named], paused, desired=pinned), ("unchanged", [listing, inspect]))
+        for previous in (dict(agent, thinkingOptionId="high"), dict(selected, model="other")):
+            with self.subTest(previous=previous):
+                old = dict(paused, target=dict(target, config=previous))
+                self.assertEqual(reconcile([summary], old, paused, desired=pinned), ("updated", [
+                    listing, inspect, [binary, "schedule", "update", "s1", *timing, f"--prompt={prompt}",
+                                       *options, "--model=deepseek/deepseek-flash"],
                 ]))
 
     def test_reflection_schedule_failures(self):
@@ -1850,11 +1871,11 @@ class BoxManagerTest(unittest.TestCase):
         current = dict(summary, status="active", prompt="old", cadence={"type": "every", "everyMs": 60000},
                        target={"type": "new-agent", "config": {"provider": "codex", "cwd": "/tmp"}})
 
-        def conflict(message, *responses):
+        def conflict(message, *responses, desired=cfg):
             outputs = [subprocess.CompletedProcess([], 0, json.dumps(data), "") for data in responses]
             with mock.patch.object(subprocess, "run", side_effect=outputs) as run, \
                     self.assertRaisesRegex(box.BoxError, message):
-                paseo.ensure_reflection_schedule(self.layout, sock, cfg, paseo_bin="paseo")
+                paseo.ensure_reflection_schedule(self.layout, sock, desired, paseo_bin="paseo")
             self.assertEqual([call.args[0][2] for call in run.call_args_list], ["ls", "inspect"][:len(outputs)])
 
         for target in ("agent:abc", "self:abc", {"type": "agent"}, {"type": "self"}):
@@ -1865,7 +1886,15 @@ class BoxManagerTest(unittest.TestCase):
         conflict("status", [summary], dict(current, status="unknown"))
         conflict("maxRuns", [summary], dict(current, maxRuns=1))
         conflict("expiresAt", [summary], dict(current, expiresAt="2027-01-01T00:00:00Z"))
-        for key in ("model", "thinkingOptionId", "isolation", "providerOptions", "featureValues",
+        target = current["target"]
+        pinned = dict(target, config=dict(target["config"], model="gpt-6-luna"))
+        conflict("model.*delete", [summary], dict(current, target=pinned))
+        thinking = dict(target, config=dict(target["config"], thinkingOptionId="high"))
+        conflict("thinking.*delete", [summary], dict(current, target=thinking))
+        for existing in (target, thinking):
+            conflict("thinking.*delete", [summary], dict(current, target=existing),
+                     desired=replace(cfg, thinking="medium", model="gpt-6-luna"))
+        for key in ("isolation", "providerOptions", "featureValues",
                     "systemPrompt", "mcpServers", "title", "futureOption"):
             with self.subTest(key=key):
                 agent = {**current["target"]["config"], key: None}
