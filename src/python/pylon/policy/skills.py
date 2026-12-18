@@ -26,6 +26,7 @@ import shutil
 import signal
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
@@ -76,6 +77,7 @@ def git_environment(extra=None, *, index_file=None):
            if key not in GIT_REPO_ENV_VARS}
     if extra:
         env.update(extra)
+    env["GIT_NO_REPLACE_OBJECTS"] = "1"
     if index_file is not None:
         env["GIT_INDEX_FILE"] = str(index_file)
     return env
@@ -297,18 +299,32 @@ def require_standalone_checkout(checkout, *, git_bin="git", timeout=None, env=No
 def fetched_main(checkout, remote, *, git_bin="git", timeout=None, env=None):
     ref = f"refs/pylon-update/{os.getpid()}-{uuid.uuid4().hex}"
     created = False
+    after = None
     try:
         git(checkout, "fetch", "--refmap=", "--no-tags", "origin",
             f"+refs/heads/main:{ref}", git_bin=git_bin, timeout=timeout, env=env)
         created = True
-        yield git(checkout, "rev-parse", ref, git_bin=git_bin, timeout=timeout, env=env)
+        after = git(checkout, "rev-parse", ref, git_bin=git_bin, timeout=timeout, env=env)
+        yield after
     finally:
         if created:
             try:
-                git(checkout, "update-ref", "-d", ref, git_bin=git_bin,
-                    timeout=timeout, env=env)
-            except Error:
-                pass
+                target = symbolic_ref_target(checkout, ref, git_bin=git_bin,
+                                             timeout=timeout, env=env)
+                if target:
+                    raise Error(f"temporary ref {ref} became a symbolic ref to {target}; "
+                                "not removed")
+                args = ["update-ref", "--no-deref", "-d", ref]
+                if after is not None:
+                    args.append(after)
+                git(checkout, *args, git_bin=git_bin, timeout=timeout, env=env)
+            except Error as cleanup_error:
+                active = sys.exc_info()[1]
+                if active is not None and active is not cleanup_error:
+                    raise Error(f"{active}; cleanup failed to delete {ref}: "
+                                f"{cleanup_error}") from active
+                raise Error(f"failed to delete temporary fetch ref {ref}: "
+                            f"{cleanup_error}") from None
 
 def reject_remote_rewrites(remote, *, cwd, git_bin="git", timeout=None, env=None):
     try:
@@ -550,10 +566,10 @@ def fast_forward(checkout, before, after, *, git_bin="git", timeout=None, env=No
                     temp_identity = (info.st_dev, info.st_ino)
                     temp_env = {**(env or {}), "GIT_INDEX_FILE": str(temp_index)}
                     index_tree = run("write-tree", use_env=temp_env)
-                    if index_tree != run("rev-parse", f"{after}^{{tree}}"):
-                        raise Error("index tree does not match the target commit")
                     info = temp_index.stat()
                     temp_identity = (info.st_dev, info.st_ino)
+                    if index_tree != run("rev-parse", f"{after}^{{tree}}"):
+                        raise Error("index tree does not match the target commit")
                     os.replace(temp_index, index_path)
                     temp_index = None
                     temp_identity = None
@@ -609,6 +625,8 @@ def update_checkout(checkout, remote, *, approve=source_approval.check, other_ch
     with (checkout.parent / f".{checkout.name}.update.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         run_env = git_environment(env)
+        if checkout.is_symlink():
+            raise Error(f"{checkout}: managed checkout cannot be a symbolic link")
         if not checkout.exists():
             with tempfile.TemporaryDirectory(prefix=f".{checkout.name}-", dir=checkout.parent) as tmp:
                 staging = Path(tmp) / "source"

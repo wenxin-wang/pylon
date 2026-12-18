@@ -111,15 +111,17 @@ OpenCode 的默认全局指令入口是 `~/.config/opencode/AGENTS.md`，Google 
 1. 更新宿主受管 pylon 检出 `~/.local/share/pylon/main`（可用 `--pylon-checkout`
    指定），**不改人自己的工作副本 `~/src/pylon`**。受管检出不能是符号链接，`.git`
    须是检出内的独立目录；受管 Git 操作不继承调用者的 `GIT_DIR`、`GIT_WORK_TREE`、
-   `GIT_INDEX_FILE` 等仓库定位变量。首次缺少检出时把它克隆到相邻临时目录，核对仓库根、
+   `GIT_INDEX_FILE` 等仓库定位变量，并禁用 Git replace 对象（`GIT_NO_REPLACE_OBJECTS=1`）。
+   首次缺少检出时把它克隆到相邻临时目录，核对仓库根、
    `origin` 和完整工作树后改名放入；已有检出须是仓库根、工作区干净、位于 `main`、不使用
    稀疏检出（`core.sparseCheckout` 或 skip-worktree），且 `origin` 为
    `https://github.com/wenxin-wang/pylon.git`。候选提交 fetch 到独立的临时引用
    `refs/pylon-update/<id>` 后读取并清理，不写可被替换的跟踪引用；fetch 只采用命令指定的
    映射（`--refmap=`），不应用仓库配置的额外分支映射，`refs/remotes/origin/main` 为符号
-   引用时拒绝更新。快进先持有 Git 索引锁，拒绝符号引用形式的 `refs/heads/main`，校验旧
-   提交后以 `--no-deref` 的 CAS 更新 `refs/heads/main`，再持 HEAD 锁并核对分支，用
-   `git apply --index` 通过临时索引更新工作树和索引，不会移动其他分支，也不受仓库
+   引用时拒绝更新。快进先拒绝符号引用形式的 `refs/heads/main` 并核对旧提交，再持有 Git
+   索引锁、校验补丁可应用性，以 `--no-deref` 的 CAS 更新 `refs/heads/main`，再持 HEAD 锁
+   并核对分支，用 `git apply --index` 通过临时索引更新工作树和索引，不会移动其他分支，
+   也不受仓库
    squash/autoStash/diff/apply 配置影响；配置了影响拉取来源 URL 的 `url.*.insteadOf`
    改写时拒绝更新，仅影响推送的 `pushInsteadOf` 不影响更新。更新前和写入时都会拒绝会
    覆盖未跟踪或被忽略本地文件的冲突；已有 Git 操作（merge、cherry-pick、rebase 等）或

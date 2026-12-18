@@ -317,8 +317,29 @@ class PylonCheckoutTest(unittest.TestCase):
         (alias / ".git").symlink_to(self.checkout / ".git")
         with self.assertRaisesRegex(skills.Error, "standalone"):
             skills.update_checkout(alias, str(self.remote), approve=lambda *args: None)
+        dangling = self.tmp / "dangling-link"
+        dangling.symlink_to(self.tmp / "missing")
+        with self.assertRaisesRegex(skills.Error, "symbolic link"):
+            skills.update_checkout(dangling, str(self.remote), approve=lambda *args: None)
+        self.assertFalse((self.tmp / "missing").exists())
         self.assertEqual((self.checkout / "file.txt").read_text(), "first\n")
         self.assertEqual(self.head(self.checkout), self.first)
+
+    def test_ignores_git_replace_objects(self):
+        (self.remote / "file.txt").write_text("second\n", encoding="utf-8")
+        run_git(self.remote, "add", "file.txt")
+        run_git(self.remote, "commit", "-qm", "second")
+        second = self.head(self.remote)
+        (self.remote / "file.txt").write_text("third\n", encoding="utf-8")
+        run_git(self.remote, "add", "file.txt")
+        run_git(self.remote, "commit", "-qm", "third")
+        third = self.head(self.remote)
+        run_git(self.checkout, "fetch", "-q", "origin")
+        run_git(self.checkout, "replace", third, second)
+        result = update.update_pylon_checkout(self.checkout, str(self.remote))
+        self.assertTrue(result["changed"])
+        self.assertEqual(self.head(self.checkout), third)
+        self.assertEqual((self.checkout / "file.txt").read_text(), "third\n")
 
     def test_push_instead_of_does_not_block_clone(self):
         config = self.tmp / "push-config"
@@ -742,10 +763,77 @@ class FastForwardSafetyTest(unittest.TestCase):
             return f"{entry[0]}: simulated cleanup failure"
 
         with mock.patch.object(skills, "_apply_patch",
-                               side_effect=[None, OSError("disk full")]),                 mock.patch.object(skills, "_cleanup_lock_file", side_effect=leave_lock):
+                               side_effect=RuntimeError("boom")), \
+                mock.patch.object(skills, "_cleanup_lock_file", side_effect=leave_lock):
             with self.assertRaisesRegex(skills.Error,
-                                        "disk full.*cleanup failed.*simulated cleanup failure"):
+                                        "boom.*cleanup failed.*simulated cleanup failure"):
                 skills.fast_forward(checkout, before, after)
+
+    def test_temp_ref_cleanup_and_failure_reporting(self):
+        checkout, before, after, base = self.make_case()
+        remote = base / "remote"
+        with skills.fetched_main(checkout, str(remote)) as fetched:
+            self.assertEqual(fetched, after)
+        refs = subprocess.run(
+            ["git", "-C", str(checkout), "for-each-ref", "refs/pylon-update"],
+            check=True, capture_output=True, text=True,
+        ).stdout
+        self.assertEqual(refs, "")
+        with self.assertRaisesRegex(RuntimeError, "inner failure"):
+            with skills.fetched_main(checkout, str(remote)):
+                raise RuntimeError("inner failure")
+        refs = subprocess.run(
+            ["git", "-C", str(checkout), "for-each-ref", "refs/pylon-update"],
+            check=True, capture_output=True, text=True,
+        ).stdout
+        self.assertEqual(refs, "")
+        real_git = skills.git
+
+        def fail_delete(target, *args, **options):
+            if args[:1] == ("update-ref",) and "-d" in args:
+                raise skills.Error("delete refused")
+            return real_git(target, *args, **options)
+
+        with mock.patch.object(skills, "git", side_effect=fail_delete):
+            with self.assertRaisesRegex(skills.Error,
+                                        "failed to delete temporary fetch ref.*delete refused"):
+                with skills.fetched_main(checkout, str(remote)):
+                    pass
+
+    def test_symbolic_temp_ref_is_not_deleted_through(self):
+        checkout, before, after, base = self.make_case()
+        remote = base / "remote"
+        with self.assertRaisesRegex(skills.Error, "became a symbolic ref"):
+            with skills.fetched_main(checkout, str(remote)):
+                refs = subprocess.run(
+                    ["git", "-C", str(checkout), "for-each-ref", "--format=%(refname)",
+                     "refs/pylon-update"],
+                    check=True, capture_output=True, text=True,
+                ).stdout.splitlines()
+                self.assertEqual(len(refs), 1)
+                run_git(checkout, "symbolic-ref", refs[0], "refs/heads/main")
+        self.assertEqual(
+            subprocess.run(["git", "-C", str(checkout), "rev-parse", "--verify",
+                            "refs/heads/main"], check=True, capture_output=True, text=True,
+            ).stdout.strip(),
+            before,
+        )
+
+    def test_index_tree_mismatch_cleans_temp_index_and_locks(self):
+        checkout, before, after, _ = self.make_case()
+        real_git = skills.git
+
+        def bad_tree(target, *args, **options):
+            if args[:2] == ("rev-parse", f"{after}^{{tree}}"):
+                return "0" * 40
+            return real_git(target, *args, **options)
+
+        with mock.patch.object(skills, "git", side_effect=bad_tree):
+            with self.assertRaisesRegex(skills.Error, "index tree does not match"):
+                skills.fast_forward(checkout, before, after)
+        self.assertEqual(list((checkout / ".git").glob(".pylon-index-*")), [])
+        self.assertFalse((checkout / ".git/index.lock").exists())
+        self.assertFalse((checkout / ".git/HEAD.lock").exists())
 
     def test_failed_index_verification_cleans_temp_index_and_locks(self):
         checkout, before, after, _ = self.make_case()
