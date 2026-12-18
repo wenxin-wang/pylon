@@ -163,8 +163,11 @@ Antigravity CLI 的盒内记录。
 人在宿主的 `host.toml` 配置一次 `[reflection]`，pylon 在每盒启动时通过本盒 Paseo
 socket 核对名为 `reflection` 的任务，缺少时创建，配置变化时更新。接入放在共用的启动
 路径里，手动启动、重建和恢复后启动也能覆盖。对已经运行的盒子，`pylon box autostart <name>`
-在 socket 就绪时做同样的核对，无须中断会话。配置、停用和故障处理见
-[定时反思](../../boxes.md#定时反思)。
+在 socket 就绪时做同样的核对，无须中断会话。需要多个模型同时阅读时，在 `[reflection]`
+后用 `[[reflection.readers]]` 列出 reader；pylon 把列表写进同一个任务的提示词，不增加
+定时任务。`reflection` skill 按列表让每个 reader 独立读完全部批次，主 agent 合并、核对
+证据并统一提 PR，只推进一个已读时间点。省略 `readers` 时沿用原来的分工或主 agent
+直接阅读。配置、停用和故障处理见[定时反思](../../boxes.md#定时反思)。
 
 ## 参考
 

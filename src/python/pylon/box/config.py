@@ -87,6 +87,14 @@ class HostPaseo:
 
 
 @dataclass(frozen=True)
+class HostReflectionReader:
+    provider: str
+    mode: str
+    model: str | None = None
+    thinking: str | None = None
+
+
+@dataclass(frozen=True)
 class HostReflection:
     provider: str
     mode: str
@@ -95,6 +103,7 @@ class HostReflection:
     timezone: str = "Asia/Shanghai"
     model: str | None = None
     thinking: str | None = None
+    readers: tuple[HostReflectionReader, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -548,30 +557,32 @@ def _reflection_cron(value):
 def _read_reflection(raw, path, owner_home):
     if not isinstance(raw, dict):
         raise BoxError(f"[reflection] in {path} must be a table")
-    unknown = set(raw) - {"provider", "mode", "model", "thinking", "cron", "timezone", "cwd"}
+    unknown = set(raw) - {"provider", "mode", "model", "thinking", "cron", "timezone", "cwd", "readers"}
     if unknown:
         raise BoxError(f"unknown keys in [reflection]: {', '.join(sorted(unknown))}")
 
-    def field(key, default=None):
-        value = raw.get(key, default)
+    def field(key, default=None, *, prefix="[reflection]", table=raw):
+        value = table.get(key, default)
         if not isinstance(value, str) or not value or not value.isprintable() or value != value.strip():
-            raise BoxError(f"[reflection].{key} must be a non-empty printable string without surrounding whitespace")
+            raise BoxError(f"{prefix}.{key} must be a non-empty printable string without surrounding whitespace")
         if value.startswith("-"):
-            raise BoxError(f"[reflection].{key} must not start with '-'")
+            raise BoxError(f"{prefix}.{key} must not start with '-'")
         return value
 
-    def optional_id(key):
-        if key not in raw:
+    def optional_id(key, *, prefix="[reflection]", table=raw):
+        if key not in table:
             return None
-        value = field(key)
+        value = field(key, prefix=prefix, table=table)
         if any(c.isspace() for c in value):
-            raise BoxError(f"[reflection].{key} must be an ID without whitespace")
+            raise BoxError(f"{prefix}.{key} must be an ID without whitespace")
         return value
 
     provider = field("provider")
     if "/" in provider or any(c.isspace() for c in provider):
         raise BoxError("[reflection].provider must be a provider ID without whitespace or '/'")
     mode = field("mode")
+    if any(c.isspace() for c in mode):
+        raise BoxError("[reflection].mode must be an ID without whitespace")
     cron = _reflection_cron(field("cron", HostReflection.cron))
     timezone = field("timezone", HostReflection.timezone)
     # Paseo resolves the time zone at deployment. The host Python may lack tzdata.
@@ -582,8 +593,32 @@ def _read_reflection(raw, path, owner_home):
         directory = expand_owner_path(cwd, owner_home)
     except BoxError as error:
         raise BoxError(f"[reflection].cwd: {error}") from None
+
+    raw_readers = raw.get("readers", [])
+    if not isinstance(raw_readers, list):
+        raise BoxError("[reflection].readers must be an array of tables")
+    readers = []
+    for index, item in enumerate(raw_readers):
+        prefix = f"[reflection].readers[{index}]"
+        if not isinstance(item, dict):
+            raise BoxError(f"{prefix} must be a table")
+        unknown = set(item) - {"provider", "mode", "model", "thinking"}
+        if unknown:
+            raise BoxError(f"unknown keys in {prefix}: {', '.join(sorted(unknown))}")
+        reader_provider = field("provider", prefix=prefix, table=item)
+        if "/" in reader_provider or any(c.isspace() for c in reader_provider):
+            raise BoxError(f"{prefix}.provider must be a provider ID without whitespace or '/'")
+        reader_mode = field("mode", prefix=prefix, table=item)
+        if any(c.isspace() for c in reader_mode):
+            raise BoxError(f"{prefix}.mode must be an ID without whitespace")
+        readers.append(HostReflectionReader(
+            provider=reader_provider,
+            mode=reader_mode,
+            model=optional_id("model", prefix=prefix, table=item),
+            thinking=optional_id("thinking", prefix=prefix, table=item),
+        ))
     return HostReflection(provider=provider, mode=mode, cwd=directory, cron=cron, timezone=timezone,
-                          model=optional_id("model"), thinking=optional_id("thinking"))
+                          model=optional_id("model"), thinking=optional_id("thinking"), readers=tuple(readers))
 
 
 def read_host_config(path, owner_home):

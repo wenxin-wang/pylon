@@ -1792,6 +1792,39 @@ class BoxManagerTest(unittest.TestCase):
                     [binary, "schedule", "update", "s1", "--model=deepseek/deepseek-flash"],
                 ]))
 
+        readers = (
+            config.HostReflectionReader("opencode", "build", "deepseek/deepseek-flash", "high"),
+            config.HostReflectionReader("codex", "full-access", "gpt-6-luna", "medium"),
+        )
+        reader_cfg = replace(pinned, readers=readers)
+        reader_prompt = paseo.reflection_prompt(reader_cfg)
+        self.assertEqual(reader_prompt, (
+            f"{paseo.REFLECTION_PROMPT}\nReader agents JSON: ["
+            '{"provider":"opencode","model":"deepseek/deepseek-flash","mode":"build","thinking":"high"},'
+            '{"provider":"codex","model":"gpt-6-luna","mode":"full-access","thinking":"medium"}]'
+        ))
+        reader_current = dict(paused, prompt=reader_prompt)
+        self.assertEqual(reconcile([named], reader_current, desired=reader_cfg),
+                         ("unchanged", [listing, inspect]))
+        self.assertEqual(reconcile([named], paused, current, desired=reader_cfg), ("updated", [
+            listing, inspect, [binary, "schedule", "update", "s1", f"--prompt={reader_prompt}"],
+        ]))
+        changed_readers = replace(reader_cfg, readers=(
+            replace(readers[0], model="gpt-6-luna"),
+            replace(readers[1], thinking=None),
+        ))
+        changed_prompt = paseo.reflection_prompt(changed_readers)
+        self.assertEqual(reconcile([named], reader_current, current, desired=changed_readers), ("updated", [
+            listing, inspect, [binary, "schedule", "update", "s1", f"--prompt={changed_prompt}"],
+        ]))
+        self.assertEqual(reconcile([named], reader_current, current, desired=pinned), ("updated", [
+            listing, inspect, [binary, "schedule", "update", "s1", f"--prompt={paseo.REFLECTION_PROMPT}"],
+        ]))
+        self.assertEqual(reconcile([], named, desired=reader_cfg), ("added", [
+            listing, [binary, "schedule", "create", reader_prompt, *timing,
+                      "--provider=opencode/deepseek/deepseek-flash", *options[1:], "--thinking=high"],
+        ]))
+
     def test_reflection_schedule_failures(self):
         cfg = config.HostReflection(provider="codex", mode="full-access", cwd=self.owner_home)
         sock, _ = self._reflection_socket()

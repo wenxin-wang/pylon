@@ -347,6 +347,43 @@ class HostBootTest(unittest.TestCase):
                 provider="codex", mode="full-access", cwd=self.base, model=model, thinking=None,
             ))
 
+    def test_reflection_readers_config(self):
+        cfg = self.layout.host_config
+        cfg.parent.mkdir(parents=True)
+        cfg.write_text(
+            '[reflection]\nprovider = "opencode"\nmode = "build"\n'
+            '[[reflection.readers]]\nprovider = "opencode"\nmodel = "deepseek/deepseek-flash"\n'
+            'mode = "build"\nthinking = "high"\n'
+            '[[reflection.readers]]\nprovider = "codex"\nmodel = "gpt-6-luna"\nmode = "full-access"\n',
+            encoding="utf-8",
+        )
+        readers = config.read_host_config(cfg, self.base).reflection.readers
+        self.assertEqual(readers, (
+            box.HostReflectionReader("opencode", "build", "deepseek/deepseek-flash", "high"),
+            box.HostReflectionReader("codex", "full-access", "gpt-6-luna", None),
+        ))
+        cfg.write_text('[reflection]\nprovider = "opencode"\nmode = "build"\nreaders = []\n', encoding="utf-8")
+        self.assertEqual(config.read_host_config(cfg, self.base).reflection.readers, ())
+
+    def test_invalid_reflection_readers_config(self):
+        cfg = self.layout.host_config
+        cfg.parent.mkdir(parents=True)
+        base = '[reflection]\nprovider = "opencode"\nmode = "build"\n'
+        for text in (
+            base + 'readers = "bad"\n',
+            base + 'readers = ["bad"]\n',
+            base + '[[reflection.readers]]\nprovider = "codex"\n',
+            base + '[[reflection.readers]]\nprovider = "codex"\nmode = "full-access"\nextra = 1\n',
+            base + '[[reflection.readers]]\nprovider = "codex/model"\nmode = "full-access"\n',
+            base + '[[reflection.readers]]\nprovider = "codex"\nmode = "full access"\n',
+            base + '[[reflection.readers]]\nprovider = "codex"\nmode = "full-access"\nmodel = "bad model"\n',
+            base + '[[reflection.readers]]\nprovider = "codex"\nmode = "full-access"\nmodel = "-bad"\n',
+            base + '[[reflection.readers]]\nprovider = "codex"\nmode = "full-access"\nthinking = "very high"\n',
+        ):
+            cfg.write_text(text, encoding="utf-8")
+            with self.subTest(text=text), self.assertRaisesRegex(box.BoxError, "reflection"):
+                config.read_host_config(cfg, self.base)
+
     def test_reflection_cron_ranges_and_sunday(self):
         cfg = self.layout.host_config
         cfg.parent.mkdir(parents=True)

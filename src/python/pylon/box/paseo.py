@@ -26,6 +26,18 @@ from pylon.box.config import (
 REFLECTION_PROMPT = "Use the reflection skill to run this box's scheduled reflection."
 
 
+def reflection_prompt(cfg):
+    if not cfg.readers:
+        return REFLECTION_PROMPT
+    readers = [
+        {"provider": reader.provider, "model": reader.model,
+         "mode": reader.mode, "thinking": reader.thinking}
+        for reader in cfg.readers
+    ]
+    return (f"{REFLECTION_PROMPT}\n"
+            f"Reader agents JSON: {json.dumps(readers, separators=(',', ':'), ensure_ascii=False)}")
+
+
 def ensure_paseo_config(home):
     """Create or update minimal per-box Paseo config without clobbering user settings."""
     paseo_dir = home / ".paseo"
@@ -371,7 +383,7 @@ def _reflection_matches(schedule, cfg):
         raise BoxError("Paseo reflection schedule has a model; set [reflection].model explicitly "
                        "or delete the schedule for recreation with automatic model selection by Paseo")
     return (
-        schedule["prompt"] == REFLECTION_PROMPT
+        schedule["prompt"] == reflection_prompt(cfg)
         and cadence.get("type") == "cron"
         and cadence.get("expression") == cfg.cron
         and cadence.get("timezone") == cfg.timezone
@@ -407,12 +419,13 @@ def ensure_reflection_schedule(layout, sock_path, cfg, *, paseo_bin=None, host_p
 
         timing = ["--name=reflection", f"--cron={cfg.cron}", f"--timezone={cfg.timezone}"]
         agent = [f"--mode={cfg.mode}", f"--cwd={cfg.cwd}", "--archive-on-finish"]
+        prompt = reflection_prompt(cfg)
         if not matches:
             # Create accepts a model only after the first slash in --provider.
             provider = cfg.provider if cfg.model is None else f"{cfg.provider}/{cfg.model}"
             if cfg.thinking is not None:
                 agent.append(f"--thinking={cfg.thinking}")
-            schedule("create", REFLECTION_PROMPT, *timing, f"--provider={provider}", *agent)
+            schedule("create", prompt, *timing, f"--provider={provider}", *agent)
             return "added"
 
         schedule_id = _schedule_id(matches[0])
@@ -428,8 +441,8 @@ def ensure_reflection_schedule(layout, sock_path, cfg, *, paseo_bin=None, host_p
         if (cadence.get("type") != "cron" or cadence.get("expression") != cfg.cron
                 or cadence.get("timezone") != cfg.timezone):
             changes.extend([f"--cron={cfg.cron}", f"--timezone={cfg.timezone}"])
-        if current.get("prompt") != REFLECTION_PROMPT:
-            changes.append(f"--prompt={REFLECTION_PROMPT}")
+        if current.get("prompt") != prompt:
+            changes.append(f"--prompt={prompt}")
         current_agent = current["target"]["config"]
         if current_agent.get("provider") != cfg.provider:
             changes.append(f"--provider={cfg.provider}")

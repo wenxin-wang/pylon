@@ -9,6 +9,7 @@ from pylon.box.config import (
     HostNetwork,
     HostPaseo,
     HostReflection,
+    HostReflectionReader,
     Layout,
 )
 from pylon.box.lifecycle import (
@@ -40,6 +41,7 @@ __all__ = [
     "HostNetwork",
     "HostPaseo",
     "HostReflection",
+    "HostReflectionReader",
     "Layout",
     "add_repo",
     "apply_network",
