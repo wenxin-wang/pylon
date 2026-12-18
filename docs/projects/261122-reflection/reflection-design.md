@@ -30,14 +30,18 @@ Claude Code 默认只留 30 天的会话记录（设置项 `cleanupPeriodDays`�
 `2026-12-18T02:00:00Z`，不进 git。盒子重建和恢复会保留它，删除盒子时随盒子进入回收站；
 它不放在所有盒子共用的 session 笔记目录，避免各盒互相覆盖。
 
-每轮开始前先记下当前 UTC 时间作为本轮上界 `until`，读取消息时间满足
-`since < timestamp <= until` 的记录；没有 `since` 时读取 `timestamp <= until` 的当前
-全部可用记录。一轮全部读完、PR 都提了，才把 `read_until` 推进到 `until`；中途失败，
-下一轮就重读。同一盒的定时运行和手动运行共用一把锁，在锁内串行完成读取当前值、比较和
-原子替换：只在 `until` 晚于当前 `read_until` 时推进，不能回退；写入通过同目录临时文件
-完成后原子改名替换，避免写到一半留下损坏文件，也避免两轮重叠时较旧的一轮覆盖较新值。
-文件不存在、为空或解析失败按没有有效记录处理，重读当前还能拿到的全部记录，不把损坏
-内容当成时间点。
+每轮开始前先记下当前 UTC 时间作为本轮请求上界 `until`。如果 OpenCode 在 `until` 之前
+还有正在写的 assistant 回复（它所在 session 仍忙碌，且回复创建于 `until` 前 24 小时内），
+过滤会先把本轮有效上界 `effective_until` 收窄到最早一条未完成回复的创建时间之前，只读取
+`since < timestamp <= effective_until` 的消息；这条回复和它之后的消息留到下一轮完成后再读。
+这样反思自己用 OpenCode 运行时，不会因为当前正在执行的回复还没写完而卡住。已空闲或超过
+24 小时的未完成回复视为遗留数据，过滤会告警并按已有文本处理，不阻塞水位推进。没有
+`since` 时读取 `timestamp <= effective_until` 的当前全部可用记录。一轮全部读完、PR 都
+提了，才把 `read_until` 推进到 `effective_until`；中途失败，下一轮就重读。同一盒的定时
+运行和手动运行共用一把锁，在锁内串行完成读取当前值、比较和原子替换：只在
+`effective_until` 晚于当前 `read_until` 时推进，不能回退；写入通过同目录临时文件完成后
+原子改名替换，避免写到一半留下损坏文件，也避免两轮重叠时较旧的一轮覆盖较新值。文件不存在、
+为空或解析失败按没有有效记录处理，重读当前还能拿到的全部记录，不把损坏内容当成时间点。
 Claude Code 通常只保留 30 天，Codex 归档可能更久，OpenCode 和 Google Antigravity CLI 的
 保留期限以各自工具为准，所以第一次或状态丢失时可能多花一轮全扫的钱（第一轮约 120 万
 token）。没选的两种：按 session 记读到哪一条，要存的东西多，
@@ -50,7 +54,10 @@ token）。没选的两种：按 session 记读到哪一条，要存的东西多
 会话只在适合所有 workshop 时归到策略仓库，否则跳过。Claude Code、Codex、OpenCode 和
 Google Antigravity CLI 的会话记录都留在本盒 HOME，重建盒子后继续存在；第一轮手工全扫
 时只读了宿主的 Claude Code 记录和选定的个人仓库会话，记录在
-[第一轮全扫](reflection-measure-20261123.md)。
+[第一轮全扫](reflection-measure-20261123.md)。OpenCode 跳过子会话和合成文本（例如自动
+插入的文件内容）；Antigravity 优先读 `transcript_full.jsonl`，缺失时才读
+`transcript.jsonl`，并跳过 `conversation_summaries` 记录为子对话的会话。被委派或子代理
+的会话不计作人的发言。
 
 ## 为什么不做线索
 
