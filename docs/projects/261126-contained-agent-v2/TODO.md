@@ -77,6 +77,17 @@
    - **挂载能力与 NFS：** 验证整目录挂载在默认 `.git` 递归检查遇到无权遍历子目录时的处理（不随意放宽 `allow_git`）；确定单文件、路径映射、符号链接和 NFS automount 的语义与实现，并实测 NFS 空闲卸载／重挂载、只读／读写及删盒清理。
    - **验收：** 按[共享路径与绑定挂载扩展设计](shared-mounts-design.md#待讨论)中的候选验收确认。
 
+7. 处理宿主 `gh` keyring 登录在非桌面进程中的误判与自动更新凭据问题。桌面会话把 `gh`
+   token 存在 gnome-keyring，而 Paseo 宿主 agent、`pylon-auto-update` 等非桌面进程缺少
+   `DBUS_SESSION_BUS_ADDRESS` / `XDG_RUNTIME_DIR` 时，`gh auth status` 会把读不到
+   keyring 报成 token invalid，`pylon skills update` 的来源批准也会失败。
+   - 让来源批准在 `gh` 失败时区分或提示 keyring/会话总线环境问题，并在
+     [skills](../../skills.md)和 [boxes](../../boxes.md)的宿主运行要求里写明 `gh` 的存储
+     方式和所需环境。
+   - 决定并实现宿主自动更新使用的凭据方式，例如宿主 `gh` 改用 `--insecure-storage`
+     明文存储，或通过 SOPS/环境提供独立 `GH_TOKEN`；在无桌面会话环境下验证
+     `pylon skills update` 和 `pylon auto-update` 能完成来源批准。
+
 ## 明确延后（初版日常可用后再加）
 
 - 宿主与远端 SSH＋sudo 及手机 passkey 审批通道

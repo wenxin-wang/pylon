@@ -1,11 +1,13 @@
-"""In-box Paseo daemon configuration, readiness checks and host connected-hosts registration."""
+"""In-box Paseo configuration, readiness checks, schedules and connected-hosts registration."""
 
 import base64
+from functools import partial
 import json
 import math
 import os
 from pathlib import Path
 import socket
+import stat
 import struct
 import subprocess
 import time
@@ -20,6 +22,8 @@ from pylon.box.config import (
     podman_env,
     resolve_tool,
 )
+
+REFLECTION_PROMPT = "Use the reflection skill to run this box's scheduled reflection."
 
 
 def ensure_paseo_config(home):
@@ -260,6 +264,189 @@ def register_paseo_host(layout, name, paseo_cfg, sock_path, *, paseo_bin=None, h
     return "unchanged"
 
 
+def _box_paseo_binary(layout, paseo_bin, host_profile, guest_profile, *, allow_path=True):
+    profile = Path(host_profile) if host_profile else (
+        layout.host_profile if layout.host_profile.exists() else None
+    )
+    return Path(paseo_bin) if paseo_bin else resolve_tool("paseo", guest_profile, profile, allow_path=allow_path)
+
+
+def _schedule_id(schedule):
+    value = schedule.get("id")
+    if (not isinstance(value, str) or not value or not value.isprintable()
+            or value != value.strip() or value.startswith("-")):
+        raise BoxError("invalid Paseo reflection schedule ID")
+    return value
+
+
+def _schedule_error_detail(result):
+    # Only relay the CLI's JSON message, never raw output, stack traces or details.
+    for output in (result.stderr, result.stdout):
+        try:
+            data = json.loads(output or "")
+        except ValueError:
+            continue
+        if not isinstance(data, dict):
+            continue
+        error = data.get("error")
+        if isinstance(error, dict):
+            error = error.get("message")
+        for message in (error, data.get("message")):
+            if isinstance(message, str):
+                clean = "".join(c if c.isprintable() else " " for c in message).strip()
+                if clean:
+                    return ": " + clean[:240]
+    return ""
+
+
+def _run_schedule(binary, env, fd, action, *args):
+    target = f"unix:///proc/self/fd/{fd}"
+    argv = [str(binary), "schedule", action, *args, "--json", "--host", target]
+    try:
+        result = subprocess.run(
+            argv, env=env, pass_fds=(fd,), capture_output=True, text=True, timeout=30,
+        )
+    except subprocess.TimeoutExpired:
+        raise BoxError(f"timed out running Paseo schedule {action}") from None
+    except OSError as error:
+        raise BoxError(f"cannot run Paseo schedule {action}: {error.strerror}") from None
+    except UnicodeError:
+        raise BoxError(f"invalid Paseo schedule {action} output") from None
+    if result.returncode:
+        detail = _schedule_error_detail(result)
+        raise BoxError(f"Paseo schedule {action} failed (exit code {result.returncode}){detail}")
+    if action == "ls":
+        return _parse_paseo_list(result.stdout, ("schedules", "items"))
+    try:
+        data = json.loads(result.stdout)
+    except ValueError:
+        raise BoxError(f"invalid Paseo schedule {action} JSON response") from None
+    if not isinstance(data, dict):
+        raise BoxError(f"invalid Paseo schedule {action} response")
+    returned_id = _schedule_id(data)
+    if action != "create" and returned_id != args[0]:
+        raise BoxError(f"unexpected Paseo schedule ID after {action}")
+    return data
+
+
+def _check_reflection_target(target):
+    # Paseo lists targets as "new-agent:provider" but inspect returns an object.
+    if isinstance(target, str):
+        kind = target.partition(":")[0]
+    elif isinstance(target, dict):
+        kind = target.get("type")
+    else:
+        raise BoxError("invalid Paseo reflection schedule target")
+    if kind != "new-agent":
+        raise BoxError("Paseo schedule 'reflection' conflicts with a non-new-agent target; "
+                       "rename or remove the conflicting schedule")
+
+
+def _reflection_matches(schedule, cfg):
+    if schedule.get("name") != "reflection":
+        raise BoxError("Paseo reflection schedule changed during inspection")
+    status = schedule.get("status")
+    if status == "completed":
+        raise BoxError("Paseo reflection schedule completed; inspect it, check cwd and delete it for recreation")
+    if status not in ("active", "paused"):
+        raise BoxError("invalid Paseo reflection schedule status; expected active or paused")
+    if schedule.get("maxRuns") is not None or schedule.get("expiresAt") is not None:
+        raise BoxError("Paseo reflection schedule has maxRuns or expiresAt; delete it for recreation")
+    cadence = schedule.get("cadence")
+    target = schedule.get("target")
+    if not isinstance(cadence, dict) or not isinstance(target, dict) or not isinstance(schedule.get("prompt"), str):
+        raise BoxError("invalid Paseo reflection schedule")
+    _check_reflection_target(target)
+    agent = target.get("config")
+    if not isinstance(agent, dict):
+        raise BoxError("invalid Paseo reflection target config")
+    if agent.keys() - {"provider", "model", "thinkingOptionId", "modeId", "cwd", "archiveOnFinish"}:
+        raise BoxError("Paseo reflection schedule has unmanaged target options; "
+                       "remove the extra options or delete it for recreation")
+    # Paseo 0.21.3's update CLI cannot change thinking or clear a pinned model.
+    if agent.get("thinkingOptionId") != cfg.thinking:
+        raise BoxError("Paseo reflection schedule thinkingOptionId differs from [reflection].thinking; "
+                       "delete the schedule for recreation to change thinking")
+    if cfg.model is None and agent.get("model") is not None:
+        raise BoxError("Paseo reflection schedule has a model; set [reflection].model explicitly "
+                       "or delete the schedule for recreation with automatic model selection by Paseo")
+    return (
+        schedule["prompt"] == REFLECTION_PROMPT
+        and cadence.get("type") == "cron"
+        and cadence.get("expression") == cfg.cron
+        and cadence.get("timezone") == cfg.timezone
+        and agent.get("provider") == cfg.provider
+        and agent.get("model") == cfg.model
+        and agent.get("modeId") == cfg.mode
+        and agent.get("cwd") == str(cfg.cwd)
+        and agent.get("archiveOnFinish") is True
+    )
+
+
+def ensure_reflection_schedule(layout, sock_path, cfg, *, paseo_bin=None, host_profile=None, guest_profile=None):
+    """Reconcile the named schedule on the box daemon without triggering a run."""
+    binary = _box_paseo_binary(layout, paseo_bin, host_profile, guest_profile, allow_path=host_profile is None)
+    env = podman_env(layout, host_profile=host_profile)
+    env.pop("PASEO_PASSWORD", None)
+
+    # The box can replace its socket path between CLI calls. Pin the same inode throughout.
+    try:
+        fd = os.open(sock_path, os.O_PATH | os.O_NOFOLLOW)
+    except OSError as error:
+        raise BoxError(f"cannot open Paseo schedule socket {sock_path}: {error.strerror}") from None
+    try:
+        if not stat.S_ISSOCK(os.fstat(fd).st_mode):
+            raise BoxError(f"expected a Unix socket, not a symlink or other file: {sock_path}")
+        schedule = partial(_run_schedule, binary, env, fd)
+        rows = schedule("ls", "--all")
+        if any("name" not in row or (row["name"] is not None and not isinstance(row["name"], str)) for row in rows):
+            raise BoxError("invalid Paseo schedule name")
+        matches = [row for row in rows if row["name"] == "reflection"]
+        if len(matches) > 1:
+            raise BoxError("multiple Paseo schedules named 'reflection'")
+
+        timing = ["--name=reflection", f"--cron={cfg.cron}", f"--timezone={cfg.timezone}"]
+        agent = [f"--mode={cfg.mode}", f"--cwd={cfg.cwd}", "--archive-on-finish"]
+        if not matches:
+            # Create accepts a model only after the first slash in --provider.
+            provider = cfg.provider if cfg.model is None else f"{cfg.provider}/{cfg.model}"
+            if cfg.thinking is not None:
+                agent.append(f"--thinking={cfg.thinking}")
+            schedule("create", REFLECTION_PROMPT, *timing, f"--provider={provider}", *agent)
+            return "added"
+
+        schedule_id = _schedule_id(matches[0])
+        if "target" in matches[0]:
+            _check_reflection_target(matches[0]["target"])
+        current = schedule("inspect", schedule_id)
+        if _reflection_matches(current, cfg):
+            return "unchanged"
+        # Paseo recomputes nextRunAt whenever cadence is resubmitted. Only send
+        # changed fields, and leave cron/timezone out for model-only updates.
+        changes = []
+        cadence = current["cadence"]
+        if (cadence.get("type") != "cron" or cadence.get("expression") != cfg.cron
+                or cadence.get("timezone") != cfg.timezone):
+            changes.extend([f"--cron={cfg.cron}", f"--timezone={cfg.timezone}"])
+        if current.get("prompt") != REFLECTION_PROMPT:
+            changes.append(f"--prompt={REFLECTION_PROMPT}")
+        current_agent = current["target"]["config"]
+        if current_agent.get("provider") != cfg.provider:
+            changes.append(f"--provider={cfg.provider}")
+        if cfg.model is not None and current_agent.get("model") != cfg.model:
+            changes.append(f"--model={cfg.model}")
+        if current_agent.get("modeId") != cfg.mode:
+            changes.append(f"--mode={cfg.mode}")
+        if current_agent.get("cwd") != str(cfg.cwd):
+            changes.append(f"--cwd={cfg.cwd}")
+        if current_agent.get("archiveOnFinish") is not True:
+            changes.append("--archive-on-finish")
+        schedule("update", schedule_id, *changes)
+        return "updated"
+    finally:
+        os.close(fd)
+
+
 def _parse_providers_json(raw):
     data = json.loads(raw) if raw.strip() else []
     if isinstance(data, list):
@@ -273,10 +460,7 @@ def _parse_providers_json(raw):
 
 def list_paseo_providers(layout, sock_path, *, paseo_bin=None, host_profile=None, guest_profile=None):
     """Query provider availability snapshot from an in-box Paseo daemon."""
-    profile = Path(host_profile) if host_profile else (
-        layout.host_profile if layout.host_profile.exists() else None
-    )
-    binary = Path(paseo_bin) if paseo_bin else resolve_tool("paseo", guest_profile, profile, allow_path=True)
+    binary = _box_paseo_binary(layout, paseo_bin, host_profile, guest_profile)
     target = f"unix://{sock_path.resolve()}"
     env = podman_env(layout, host_profile=host_profile)
     result = subprocess.run(
@@ -291,10 +475,7 @@ def list_paseo_providers(layout, sock_path, *, paseo_bin=None, host_profile=None
 
 def list_running_agents(layout, sock_path, *, paseo_bin=None, host_profile=None, guest_profile=None):
     """Return agents currently running or initializing on the in-box Paseo daemon."""
-    profile = Path(host_profile) if host_profile else (
-        layout.host_profile if layout.host_profile.exists() else None
-    )
-    binary = Path(paseo_bin) if paseo_bin else resolve_tool("paseo", guest_profile, profile, allow_path=True)
+    binary = _box_paseo_binary(layout, paseo_bin, host_profile, guest_profile)
     target = f"unix://{sock_path.resolve()}"
     env = podman_env(layout, host_profile=host_profile)
     try:
@@ -494,10 +675,7 @@ def refresh_paseo(
             guest_profile=guest_profile,
         )
 
-    profile = Path(host_profile) if host_profile else (
-        layout.host_profile if layout.host_profile.exists() else None
-    )
-    binary = Path(paseo_bin) if paseo_bin else resolve_tool("paseo", guest_profile, profile, allow_path=True)
+    binary = _box_paseo_binary(layout, paseo_bin, host_profile, guest_profile)
     target = f"unix://{sock_path.resolve()}"
     env = podman_env(layout, host_profile=host_profile)
 

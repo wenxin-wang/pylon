@@ -48,8 +48,9 @@ llm-wiki 项目（已结束）和反思有两处关系，见
 agent 写进常驻上下文的东西，相当于给以后所有 agent 下指令，所以产出要经人批准；工作相关
 的内容不能进个人的仓库。
 
-session 笔记的 hook 安装由 [skills](../../skills.md) 领域维护；定时反思仍在本项目
-验证，尚无独立领域。
+session 笔记的 hook 安装和全局 skill 分发由 [skills](../../skills.md) 领域维护。
+[boxes](../../boxes.md#定时反思) 按宿主 `[reflection]` 配置为每盒创建或更新 Paseo
+定时任务。真实定时触发和已读时间点的验收留在本项目。
 
 ## 待定
 

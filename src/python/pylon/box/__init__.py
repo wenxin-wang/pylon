@@ -8,6 +8,7 @@ from pylon.box.config import (
     HostGitHubApp,
     HostNetwork,
     HostPaseo,
+    HostReflection,
     Layout,
 )
 from pylon.box.lifecycle import (
@@ -38,6 +39,7 @@ __all__ = [
     "HostGitHubApp",
     "HostNetwork",
     "HostPaseo",
+    "HostReflection",
     "Layout",
     "add_repo",
     "apply_network",
