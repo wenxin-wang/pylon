@@ -94,6 +94,26 @@ OpenCode 的默认全局指令入口是 `~/.config/opencode/AGENTS.md`，Google 
 不回显策略内容。检查期间观察到本地文件或目录变化就停止；此检查不批准来源，也不替代
 `update` 对提交的检查。
 
+### 更新策略用的 GitHub 身份
+
+无人登录时，宿主也要能收到撤权变更。`auto-update once` 和 `run` 从
+`$XDG_CONFIG_HOME/pylon/host.toml`（默认 `~/.config/pylon/host.toml`）读取
+[`[github_app]`](boxes/github-credentials-guide.md) 的 `app_id` 和 `private_key`。
+App 的安装范围须包含策略来源仓库，且至少能读 Contents。宿主申请的 token 只读，
+不用调低同一 App 供盒子开发用的写权限，也无须再保存一份个人登录。缺少配置或签发
+失败时，本轮策略更新报错，保留旧版，下轮重新读取配置并申请凭据。公开的 pylon
+检出仍独立更新。
+
+App 拉取策略和查询变更记录时保留 CA 证书和标准代理环境变量（`HTTP_PROXY`、
+`HTTPS_PROXY`、`ALL_PROXY`、`NO_PROXY` 及小写形式），不依赖个人 Git 配置。
+各工具按自身规则使用这些变量。受管检出的 `origin` 在日常环境和实际拉取环境中都须
+匹配来源。若两者不同，核对原始地址和 Git 的 `insteadOf` 重写规则，避免从旧镜像更新。
+
+手动执行 `pylon skills update` 时，有 `[github_app]` 就用同一流程，失败时不会换
+个人身份重试。未配置 App 的独立 skills 安装仍可用个人 `gh` 登录和
+`gh auth setup-git`。如果桌面终端里能用，另一个进程却报 token 无效，先检查该进程
+是否能访问已解锁的 keyring 和会话总线，再决定是否需要重新登录。
+
 ### 定时更新
 
 `bin/pylon auto-update once` 执行一轮宿主更新，`bin/pylon auto-update run` 是前台常驻入口，
@@ -147,9 +167,9 @@ OpenCode 的默认全局指令入口是 `~/.config/opencode/AGENTS.md`，Google 
 链接成功时不输出，错误不含本地 hook 的完整配置。它**只更新宿主 pylon 检出并更新
 agent 策略分发**，不重新构建或切换 `~/.local/state/pylon/profiles/box-host`，也不重启
 `paseo-host-v2` 或任何盒子；这些软件 profile 的更新以后由 CI 扩展。宿主服务需要提供
-目标用户的 `HOME`、非交互认证的 `gh`、可用的 Git 凭据和 CA 证书。宿主上由 System
-Shepherd 的 `pylon-auto-update` 服务运行 `pylon auto-update run`，服务定义和启停由
-宿主配置负责（服务定义与实机验收待部署侧接入）；停止服务即可停止定时更新，不会收回
+目标用户的 `HOME`、可读的 App 私钥、CA 证书，且 `PATH` 中有 Git、`gh` 和 OpenSSL。
+宿主上由 System Shepherd 的 `pylon-auto-update` 服务运行 `pylon auto-update run`，服务定义和启停由
+宿主配置负责。停止服务即可停止定时更新，不会收回
 已经分发的偏好、skills、hook 或盒子策略。
 
 ### 来源批准与恢复
@@ -170,8 +190,8 @@ Shepherd 的 `pylon-auto-update` 服务运行 `pylon auto-update run`，服务�
 
 - **已有检出**：以宿主受管副本中已经接受的 `main` 版本为信任的基础，检查此后的新增
   变动。受管副本须无未提交改动，`origin` 须与配置来源一致，只允许快进；干净不代表
-  程序证明该版本安全。没有新提交时不请求 API，但仍检查盒子策略格式、跨来源盒子重名或
-  重复默认策略。
+  程序证明该版本安全。没有新提交时跳过 activity 查询，仍检查盒子策略格式、跨来源盒子
+  重名或重复默认策略。App 模式每轮仍要查询安装、签发和撤销 token。
 - **首次克隆**：先克隆到宿主临时目录，不检出文件；变动记录须一直查到 `main` 创建时。
   GitHub 用全零的 `before` 值表示此前没有这个分支，它不是一个真实提交。通过后才
   检出并发布到宿主受管路径。失败删除临时克隆，不创建工具链接或安装 hook。
@@ -179,7 +199,8 @@ Shepherd 的 `pylon-auto-update` 服务运行 `pylon auto-update run`，服务�
   人须在宿主核对具体提交并手动建立或快进受管 `main`，以这个已接受的版本为新的检查起点；agent
   不因报错自行放行。之后再运行 `update`，仍会执行盒子策略限制。
 - **宿主受管副本分叉、有改动或 origin 不符**：保留文件，由人核对和修复；命令不 reset 已有检出。
-  断网、权限不足或限流时，修复连接或 `gh` 登录后重跑即可。
+- **联网或认证失败**：检查网络和限流情况。使用 App 时核对私钥、安装范围和 Contents
+  权限。只有使用个人身份时才需检查 `gh` 登录。修复后重跑。
 
 测试：
 
@@ -239,10 +260,15 @@ PYTHONPATH=src/python python3 -m unittest discover -s test/python/pylon
   审批也是那一道：人合并来源仓库的 PR。Claude Code 文档说会自己发现配置文件变了，已经开着的
   session 应该也会用上新的 hook，没实测；这里换文件是改名替换 `settings.json` 链接指向的
   那个文件，文档没说文件监视会不会看到。
-- **网络**：`update` 用 `git` 和 `gh api` 通过 HTTPS 只读访问 GitHub。Git 沿用
-  `gh auth setup-git` 配好的凭据；activity API 沿用宿主 `gh` 的身份，私有来源要求
-  Contents 读权限。代码不读取或输出 token，API 错误不回显完整响应；本次 activity 的
-  全分页查询合计最多等待 60 秒；定时更新的 Git 网络操作另有 60 秒超时并禁用交互式提示。
+- **网络和凭据。** 每轮为每个来源单独申请一个仅限该仓库的只读 App token。宿主只把
+  它通过 `GH_TOKEN` 交给策略的 Git 克隆或拉取及 `gh api` 查询，使用临时家目录和
+  `gh auth git-credential`，不改个人登录，不交给盒子。读取 activity 的身份不影响
+  [谁能批准变更](#来源批准与恢复)。每次 Git 网络操作最多等 60 秒，activity 的全部
+  分页查询合计最多等 60 秒。
+- **撤销。** 每个来源更新成功或失败后都尝试撤销本次 App token。未确认撤销时
+  报错并给出已核实的到期时间，已批准的版本继续分发。若返回的权限或期限异常，宿主
+  拒绝使用，能安全取出 token 时仍尝试撤销。若进程被强制终止，已签发的 token
+  可能继续有效到过期（约一小时）。下一轮申请新 token。
 - **权限和秘密**：不用 sudo。会读、改上面那些配置文件，里面可能有 `env`（token 之类）；
   副本留在备份目录里，见上。
 - **坏了会怎样**：所有 agent 新开的 session 同时受影响；已经开着的 session 不受影响，

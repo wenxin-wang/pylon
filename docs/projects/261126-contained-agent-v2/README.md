@@ -174,7 +174,8 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
 - 12/18：宿主定时更新先用最小方式：每 5 分钟更新独立受管检出
   `~/.local/share/pylon/main` 并运行 `pylon skills update`，不改人自己的 `~/src/pylon`
   工作副本，不重建或切换 Guix profile，也不重启服务；受管 pylon 检出作为以后 CI 更新
-  profile 的代码来源。见 [skills 的定时更新](../../skills.md#定时更新)。
+  profile 的代码来源。各宿主保留 System Shepherd，更新策略时每轮用现有 GitHub App
+  申请短期只读凭据，个人登录留在 keyring。见 [skills 的定时更新](../../skills.md#定时更新)。
 - 12/07：新增系统开发盒子 `system-dev`，本轮 Bot review 也在该盒内验收；开发和
   审查可由同盒不同 session 完成。
 - 12/07：真实 GitHub App 签名使用 OpenSSL 命令，作为凭据入口的运行依赖，不新增

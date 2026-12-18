@@ -17,8 +17,9 @@ Skills used by one workshop only live in that repo's .claude/skills/, with
 these skills are not installed globally.
 """
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import fcntl
+from functools import partial
 import json
 import os
 import re
@@ -88,8 +89,8 @@ class Error(Exception):
     pass
 
 
-def _git_run(checkout, *args, git_bin, timeout, env, text):
-    run_env = git_environment(env)
+def _git_run(checkout, *args, git_bin, timeout, env, text, network_env=None):
+    run_env = git_environment(env) if network_env is None else network_env
     try:
         result = run_process(
             [git_bin, "-C", str(checkout), *args],
@@ -102,14 +103,18 @@ def _git_run(checkout, *args, git_bin, timeout, env, text):
     except OSError as error:
         raise Error(f"git {' '.join(args)}: {error}") from None
     if result.returncode != 0:
+        if network_env is not None:
+            # Git and its credential helper can echo credentials on stderr.
+            raise Error(f"git {args[0]} failed with GitHub App authentication "
+                        f"(exit {result.returncode}); check repository access and connectivity")
         stderr = result.stderr if text else result.stderr.decode("utf-8", "replace")
         raise Error(f"git {' '.join(args)}: {stderr.strip()}")
     return result.stdout
 
 
-def git(checkout, *args, git_bin="git", timeout=None, env=None):
+def git(checkout, *args, git_bin="git", timeout=None, env=None, network_env=None):
     return _git_run(checkout, *args, git_bin=git_bin, timeout=timeout, env=env,
-                    text=True).strip()
+                    text=True, network_env=network_env).strip()
 
 
 def git_bytes(checkout, *args, git_bin="git", timeout=None, env=None):
@@ -314,7 +319,7 @@ def _ref_exists(checkout, ref, *, git_bin, timeout, env):
 
 
 @contextmanager
-def fetched_main(checkout, remote, *, git_bin="git", timeout=None, env=None):
+def fetched_main(checkout, remote, *, git_bin="git", timeout=None, env=None, network_env=None):
     ref = f"refs/pylon-update/{os.getpid()}-{uuid.uuid4().hex}"
     created = False
     after = None
@@ -322,7 +327,8 @@ def fetched_main(checkout, remote, *, git_bin="git", timeout=None, env=None):
     try:
         try:
             git(checkout, "fetch", "--refmap=", "--no-tags", "origin",
-                f"+refs/heads/main:{ref}", git_bin=git_bin, timeout=timeout, env=env)
+                f"+refs/heads/main:{ref}", git_bin=git_bin, timeout=timeout, env=env,
+                network_env=network_env)
         except BaseException as error:
             detail = (f"temporary ref {ref} may remain after interrupted fetch; "
                       "check refs/pylon-update")
@@ -705,7 +711,7 @@ def fast_forward(checkout, before, after, *, git_bin="git", timeout=None, env=No
 
 
 def update_checkout(checkout, remote, *, approve=source_approval.check, other_checkouts=(),
-                    timeout=None, env=None, git_bin="git"):
+                    timeout=None, env=None, git_bin="git", network_env=None):
     """Verify the fixed fetched commit before checking it out or fast-forwarding.
 
     Existing clean main is the locally trusted baseline. A new checkout needs
@@ -714,7 +720,8 @@ def update_checkout(checkout, remote, *, approve=source_approval.check, other_ch
     checkout.parent.mkdir(parents=True, exist_ok=True)
     with (checkout.parent / f".{checkout.name}.update.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        run_env = git_environment(env)
+        if network_env is not None:
+            approve = partial(approve, env=network_env)
         if checkout.is_symlink():
             raise Error(f"{checkout}: managed checkout cannot be a symbolic link")
         if not checkout.exists():
@@ -722,19 +729,9 @@ def update_checkout(checkout, remote, *, approve=source_approval.check, other_ch
                 staging = Path(tmp) / "source"
                 reject_remote_rewrites(remote, cwd=checkout.parent, git_bin=git_bin,
                                        timeout=timeout, env=env)
-                try:
-                    result = run_process(
-                        [git_bin, "clone", "--origin", "origin", "--no-checkout",
-                         "--single-branch", "--branch", "main", remote, str(staging)],
-                        text=True, timeout=timeout, env=run_env)
-                except subprocess.TimeoutExpired:
-                    raise Error("git clone: timed out") from None
-                except UnicodeDecodeError:
-                    raise Error("git clone: output is not valid text") from None
-                except OSError as error:
-                    raise Error(f"git clone: {error}") from None
-                if result.returncode != 0:
-                    raise Error(f"git clone: {result.stderr.strip()}")
+                git(".", "clone", "--origin", "origin", "--no-checkout",
+                    "--single-branch", "--branch", "main", remote, str(staging),
+                    git_bin=git_bin, timeout=timeout, env=env, network_env=network_env)
                 require_standalone_checkout(staging, git_bin=git_bin,
                                             timeout=timeout, env=env)
                 origins = git(staging, "remote", "get-url", "--all", "origin",
@@ -766,8 +763,15 @@ def update_checkout(checkout, remote, *, approve=source_approval.check, other_ch
                                timeout=timeout, env=env)
         reject_symbolic_remote_ref(checkout, git_bin=git_bin,
                                    timeout=timeout, env=env)
+        if network_env is not None:
+            # A global insteadOf rule can disguise a stale mirror as the expected
+            # origin. Check again with fetch's Git config, before giving it a token.
+            config_env = {k: v for k, v in network_env.items() if k != "GH_TOKEN"}
+            if git(checkout, "remote", "get-url", "--all", "origin", git_bin=git_bin,
+                   timeout=timeout, network_env=config_env) != remote:
+                raise Error(f"{checkout}: origin differs in the GitHub App fetch environment")
         with fetched_main(checkout, remote, git_bin=git_bin,
-                          timeout=timeout, env=env) as after:
+                          timeout=timeout, env=env, network_env=network_env) as after:
             # A force push may be approved by the human, but never silently resets
             # this checkout. A divergent source needs manual recovery.
             try:
@@ -830,12 +834,13 @@ def host_install_lock():
         os.close(fd)
 
 
-def update_sources(root, sources, *, timeout=None, env=None, lock=True, git_bin="git"):
+def update_sources(root, sources, *, timeout=None, env=None, lock=True, git_bin="git",
+                   authenticate=None):
     """Serialize source updates so duplicate box checks see other installed sources."""
     if lock:
         with source_lock(root):
             return update_sources(root, sources, timeout=timeout, env=env, lock=False,
-                                  git_bin=git_bin)
+                                  git_bin=git_bin, authenticate=authenticate)
     checkouts = [root / name for name in sources]
     approved = {}
     for name, remote in sources.items():
@@ -847,7 +852,10 @@ def update_sources(root, sources, *, timeout=None, env=None, lock=True, git_bin=
             options["env"] = env
         if git_bin != "git":
             options["git_bin"] = git_bin
-        approved[name] = update_checkout(checkout, remote, **options)
+        with (authenticate(remote) if authenticate else nullcontext()) as network_env:
+            if network_env is not None:
+                options["network_env"] = network_env
+            approved[name] = update_checkout(checkout, remote, **options)
     return approved
 
 

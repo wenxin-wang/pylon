@@ -17,8 +17,8 @@
 - `update.py`：`pylon auto-update once/run` 按 5 分钟固定周期更新独立受管检出
   `~/.local/share/pylon/main`（不读写 `~/src/pylon`）并运行上述策略更新，带轮次/常驻/
   宿主安装锁、Git 超时、脱敏日志、完整工作树核对与不覆盖本地文件的保留现场处理；不
-  重建、切换 profile 或重启服务。宿主 `pylon-auto-update` 服务定义和实机验收仍待部署侧
-  接入。
+  重建、切换 profile 或重启服务。自动更新用[只读 App token](../../skills.md#更新策略用的-github-身份)
+  读取策略，宿主完整验收见第 7 项。
 - `credentials/{app,broker,client}.py`（#89）：`pylon github-credentials serve/acquire`，宿主用 OpenSSL 签 JWT 换 App token，经每盒 Unix socket 提供；盒内领取后直接用原生 `gh` 和 Git。
 - `box/codex_auth.py`、`box/agent_auth.py`、`box/secret_service.py`（#90、#102、#103）：建盒时默认从宿主按需复制 Codex / Claude Code / OpenCode / Google Antigravity CLI 认证（`copy-host`，Antigravity 支持宿主私有文件与已解锁 Secret Service 导出到盒内文件存储），支持显式 `login`、`pylon box sync-auth` 同步及自动刷新盒内 Paseo provider/模型快照。
 - `box/{config,snapshot,rootfs,paseo,network,publish,lifecycle}.py` + `env/guix/manifests/box-{host,guest}.scm`（#96、#97、#102、#103、#104、#105）：`pylon box` 单盒生命周期、每盒独立 Podman `--root`/`--runroot`、持久 HOME 与 Podman 存储、`agent-policy` 快照、GitHub 凭据自动启停、盒内 Paseo daemon（路线 C）+ `refresh-paseo`、多 Agent（Claude Code 2.1.287 + Codex 0.177.3 + OpenCode 2.5.1 + Google Antigravity CLI 1.5.30）、`[paseo]` connected hosts 幂等登记、嵌套 Podman、GPU render nodes、盒内 netns `nftables` 出网隔离（`apply-network` 与 `[network].allow_egress` 热更新），以及每盒按需服务发布（`pylon box-publish` / `pylon box publish|unpublish|ports`，支持 `lan`/`localhost` 与盒内 `127.0.0.1` 服务）。
@@ -70,16 +70,13 @@
    后续另做 [sudo 审批试点](privileged-box-design.md#试点还要决定什么)。
 6. 逐项盘点宿主服务的日志，集中存放后[验证 system-dev 只能读取日志](shared-mounts-design.md#怎样验证提议)。
    另和人确认[共享路径扩展范围](shared-mounts-design.md#还要支持哪些路径)，实测网络硬盘卸载后再访问和删盒的行为。
-7. 处理宿主 `gh` keyring 登录在非桌面进程中的误判与自动更新凭据问题。桌面会话把 `gh`
-   token 存在 gnome-keyring，而 Paseo 宿主 agent、`pylon-auto-update` 等非桌面进程缺少
-   `DBUS_SESSION_BUS_ADDRESS` / `XDG_RUNTIME_DIR` 时，`gh auth status` 会把读不到
-   keyring 报成 token invalid，`pylon skills update` 的来源批准也会失败。
-   - 让来源批准在 `gh` 失败时区分或提示 keyring/会话总线环境问题，并在
-     [skills](../../skills.md)和 [boxes](../../boxes.md)的宿主运行要求里写明 `gh` 的存储
-     方式和所需环境。
-   - 决定并实现宿主自动更新使用的凭据方式，例如宿主 `gh` 改用 `--insecure-storage`
-     明文存储，或通过 SOPS/环境提供独立 `GH_TOKEN`；在无桌面会话环境下验证
-     `pylon skills update` 和 `pylon auto-update` 能完成来源批准。
+7. 验收无人登录时的宿主自动更新。
+   - 12/18 宿主隔离实测已排除个人登录和桌面总线。无凭据时 Git 认证失败，现有 App
+     签发的单仓库只读 token 能克隆策略来源并通过有实际变更的 `source_approval.check`。
+     撤销返回 HTTP 204，已清理临时目录。
+   - 用新版 `box-host` 在无桌面会话时验收 `pylon skills update` 和 `pylon auto-update`。
+     确认人的新合并通过来源批准、宿主和盒子收到新版、上一轮凭据过期后仍能更新。
+     检查签发失败时保留旧策略，恢复后下一轮补上。
 
 ## 明确延后（初版日常可用后再加）
 

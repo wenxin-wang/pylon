@@ -473,7 +473,8 @@ def main():
     commands = parser.add_subparsers(dest="group", required=True)
 
     skill = commands.add_parser("skills", help="manage global skills, hooks and preferences")
-    skill.add_argument("command", choices=["update", "status", "remove"])
+    skill.add_argument("command", choices=["update", "status", "remove"],
+                       help="update uses [github_app] in host.toml when configured")
     skill.set_defaults(run=skills_command)
 
     policy = commands.add_parser("box-policy", help="check local box policy files")
@@ -521,6 +522,7 @@ def main():
 
     auto = commands.add_parser(
         "auto-update", help="periodically update the host pylon checkout and agent policy",
+        description="Agent policy updates require [github_app] in the host's pylon/host.toml.",
     )
     auto.set_defaults(run=auto_update_command)
     auto.add_argument("--pylon-checkout", type=Path, default=None,

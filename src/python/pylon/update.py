@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 from datetime import datetime
 import fcntl
+from functools import partial
 import math
 import os
 from pathlib import Path
@@ -12,8 +13,10 @@ import tempfile
 import time
 
 from pylon import box
-from pylon.box.config import ensure_private_dir
-from pylon.policy import skills
+from pylon.box.config import ensure_private_dir, host_config_path, read_host_config
+from pylon.credentials.app import AppIssuer, AppSigner, GitHubAPI
+from pylon.credentials.broker import CredentialError, Route
+from pylon.policy import skills, source_approval
 
 DEFAULT_INTERVAL = 300.0
 GIT_TIMEOUT = 60.0
@@ -154,7 +157,52 @@ def sync_box_policy_links(layout, names=(), *, host_profile=None,
     return messages, problems
 
 
-def update_agent_policy(*, sanitize=False):
+@contextmanager
+def _policy_auth(app, problems, remote):
+    """One short-lived credential for this source's clone/fetch and activity query."""
+    match = source_approval.REMOTE.fullmatch(remote)
+    if not match:
+        raise skills.Error("GitHub App updates require an HTTPS GitHub source")
+    route = Route("/".join(match.groups()), "policy-read", str(app.app_id),
+                  (("contents", "read"),))
+    api = GitHubAPI()
+    issue = AppIssuer(AppSigner(app.app_id, app.private_key), api=api)
+    with tempfile.TemporaryDirectory(prefix="pylon-policy-") as home:
+        try:
+            credential = issue(route)
+        except CredentialError as error:
+            raise skills.Error(f"cannot obtain read-only GitHub App token: {error}") from None
+        try:
+            # Keep all personal gh/git configuration and credential stores out of
+            # these children. Reset any checkout-local helpers before adding gh.
+            keep = ("PATH", "SSL_CERT_FILE", "SSL_CERT_DIR", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH",
+                    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+                    "http_proxy", "https_proxy", "all_proxy", "no_proxy")
+            yield {
+                **{key: os.environ[key] for key in keep if key in os.environ},
+                **GIT_ENV, "HOME": home, "GH_CONFIG_DIR": home, "GH_PROMPT_DISABLED": "1",
+                "GH_TOKEN": credential.token,
+                "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+                "GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": os.devnull,
+                "GIT_CONFIG_COUNT": "4",
+                "GIT_CONFIG_KEY_0": "credential.helper", "GIT_CONFIG_VALUE_0": "",
+                "GIT_CONFIG_KEY_1": "credential.https://github.com.helper",
+                "GIT_CONFIG_VALUE_1": "!gh auth git-credential",
+                "GIT_CONFIG_KEY_2": "core.hooksPath", "GIT_CONFIG_VALUE_2": os.devnull,
+                # A generic http.extraHeader reset loses to URL-specific headers.
+                "GIT_CONFIG_KEY_3": f"http.{remote}.extraHeader", "GIT_CONFIG_VALUE_3": "",
+            }
+        finally:
+            try:
+                api.revoke(credential.token)
+            except CredentialError as error:
+                # The accepted checkout may already have advanced. Still distribute it.
+                expiry = datetime.fromtimestamp(credential.expires_at).astimezone().isoformat()
+                problems.append(f"GitHub App token revocation unconfirmed ({error}); "
+                                f"expires at {expiry}")
+
+
+def update_agent_policy(*, sanitize=False, require_app=False):
     """Update installed agent-policy sources, host links/hooks and box links.
 
     Returns (messages, problems, sources_ok).  Host installation and box sync
@@ -169,9 +217,21 @@ def update_agent_policy(*, sanitize=False):
     problems = []
     sources_ok = False
     try:
+        home = Path.home()
+        try:
+            app = read_host_config(host_config_path(home), home).github_app
+        except (box.BoxError, OSError, ValueError) as error:
+            # Only the fixed schema messages are safe in unattended logs.
+            if isinstance(error, box.BoxError) and str(error).startswith("[github_app]"):
+                raise skills.Error(f"invalid pylon host.toml: {error}") from None
+            raise skills.Error("cannot read pylon host.toml; check path, permissions and syntax") from None
+        if require_app and app is None:
+            raise skills.Error("auto-update requires [github_app] in pylon host.toml")
+        authenticate = partial(_policy_auth, app, problems) if app else None
         with skills.source_lock(skills.CHECKOUTS):
             approved = skills.update_sources(skills.CHECKOUTS, skills.SOURCES,
-                                             timeout=GIT_TIMEOUT, env=GIT_ENV, lock=False)
+                                             timeout=GIT_TIMEOUT, env=GIT_ENV, lock=False,
+                                             authenticate=authenticate)
             sources_ok = True
             try:
                 with skills.host_install_lock():
@@ -241,7 +301,7 @@ def update_once(*, pylon_checkout=None, pylon_remote=PYLON_REMOTE, git_bin="git"
         report["problems"].append(f"pylon: {error}")
     policy_checkout = skills.CHECKOUTS / skills.POLICY
     before = _head(policy_checkout, git_bin=git_bin)
-    messages, problems, sources_ok = update_agent_policy(sanitize=True)
+    messages, problems, sources_ok = update_agent_policy(sanitize=True, require_app=True)
     after = _head(policy_checkout, git_bin=git_bin)
     report["agent_policy"] = {
         "before": before,

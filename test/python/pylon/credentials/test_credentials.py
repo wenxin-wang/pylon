@@ -2,6 +2,7 @@ import base64
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from datetime import datetime, timezone
+from http.client import BadStatusLine
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
@@ -182,6 +183,45 @@ class IssuerTest(unittest.TestCase):
                 with self.assertRaises(CredentialError) as error:
                     api("GET", "/app", "private-marker")
                 self.assertNotIn("private-marker", str(error.exception))
+
+
+class RevocationTest(unittest.TestCase):
+    def setUp(self):
+        self.api = GitHubAPI()
+        self.api.opener.open = self.open = mock.MagicMock()
+        self.response = self.open.return_value.__enter__.return_value
+
+    def test_delete_uses_installation_token_and_accepts_empty_204(self):
+        self.response.status = 204
+        self.response.read.return_value = b""
+        self.assertIsNone(self.api.revoke("synthetic"))
+        self.open.assert_called_once_with(mock.ANY, timeout=10)
+        request = self.open.call_args.args[0]
+        self.assertEqual(request.get_method(), "DELETE")
+        self.assertEqual(request.full_url, "https://api.github.com/installation/token")
+        self.assertEqual(request.get_header("Authorization"), "Bearer synthetic")
+        self.assertIsNone(request.data)
+
+    def test_rejects_other_status_or_nonempty_body(self):
+        for status, body in [(200, b"{}"), (202, b""), (204, b"unexpected")]:
+            with self.subTest(status=status):
+                self.response.status = status
+                self.response.read.return_value = body
+                with self.assertRaisesRegex(CredentialError, "^github_api_unavailable_or_invalid$"):
+                    self.api.revoke("synthetic")
+
+    def test_errors_expose_only_public_codes(self):
+        for failure, code in [
+                (HTTPError("https://api.github.com", 403, "synthetic", {},
+                           io.BytesIO(b"synthetic")), "github_api_403"),
+                (TimeoutError("synthetic"), "github_api_unavailable_or_invalid"),
+                (BadStatusLine("synthetic"), "github_api_unavailable_or_invalid")]:
+            with self.subTest(failure=type(failure).__name__):
+                self.open.side_effect = failure
+                with self.assertRaises(CredentialError) as error:
+                    self.api.revoke("synthetic")
+                self.assertEqual(str(error.exception), code)
+                self.assertTrue(error.exception.__suppress_context__)
 
 
 class PublishedPolicyNameTest(unittest.TestCase):

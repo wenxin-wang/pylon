@@ -1,4 +1,5 @@
 import contextlib
+from datetime import datetime, timezone
 import fcntl
 import io
 import json
@@ -1096,6 +1097,225 @@ class FastForwardSafetyTest(unittest.TestCase):
         self.assertEqual((checkout / "old.txt").read_text(), "leftover\n")
 
 
+class AppPolicyUpdateTest(unittest.TestCase):
+    remote = "https://github.com/human/policies.git"
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(mock.patch.dict(os.environ, {
+            "PATH": f"{self.root}:{os.environ['PATH']}", "HOME": str(self.root),
+            "XDG_CONFIG_HOME": str(self.root / "config"), "GH_TOKEN": "personal",
+            "GITHUB_TOKEN": "personal", "DBUS_SESSION_BUS_ADDRESS": "desktop",
+            "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+        }, clear=True))
+        self.config = self.root / "config/pylon/host.toml"
+        self.config.parent.mkdir(parents=True)
+        self.config.write_text('[github_app]\napp_id = 42\nprivate_key = "~/app.pem"\n')
+        self.origin = self.root / "origin"
+        self.origin.mkdir()
+        run_git(self.origin, "init", "-q", "-b", "main")
+        self.skill = self.origin / "skills/example/SKILL.md"
+        self.skill.parent.mkdir(parents=True)
+        self.link = self.root / "tools/example/SKILL.md"
+        self.checkout = self.root / "policies/agent-policy"
+        self.enterContext(mock.patch.multiple(
+            skills, CHECKOUTS=self.checkout.parent, SOURCES={"agent-policy": self.remote},
+            TOOL_DIRS=[self.root / "tools"], GLOBAL_FILES=[], HOOK_DIR=self.root / "tools",
+            CLAUDE_SETTINGS=self.root / "settings.json", BACKUPS=self.root / "backup",
+        ))
+        self.api = self.enterContext(mock.patch.object(update, "GitHubAPI")).return_value
+        self.api.side_effect = self.github
+        self.enterContext(mock.patch.object(update.AppSigner, "jwt", return_value="app"))
+        self.enterContext(mock.patch.object(skills, "run_process", self.git))
+        self.issued = []
+        self.downloads = []
+        self.homes = []
+        self.commit("first")
+
+    def github(self, method, path, jwt, body=None):
+        self.assertEqual(jwt, "app")
+        if method == "GET":
+            self.assertEqual(path, "/repos/human/policies/installation")
+            return {"id": 7, "app_id": 42, "account": {"login": "human"}}
+        self.assertEqual((method, path), ("POST", "/app/installations/7/access_tokens"))
+        self.assertEqual(body, {"repositories": ["policies"], "permissions": {"contents": "read"}})
+        self.issued.append(f"synthetic-{len(self.issued)}")
+        return {"token": self.issued[-1], "repository_selection": "selected",
+                "permissions": body["permissions"], "repositories": [{"full_name": "human/policies"}],
+                "expires_at": datetime.fromtimestamp(time.time() + 3600, timezone.utc).isoformat()}
+
+    def commit(self, text, actor="User"):
+        before = _head(self.origin) if self.skill.exists() else "0" * 40
+        self.skill.write_text(text)
+        run_git(self.origin, "add", ".")
+        run_git(self.origin, "commit", "-qm", text)
+        self.activity(before, _head(self.origin), actor)
+
+    def activity(self, before, after, actor):
+        event = {"id": 1, "ref": "refs/heads/main", "before": before, "after": after,
+                 "activity_type": "push", "actor": {"type": actor, "login": "human"}}
+        make_script(self.root / "gh", f"""
+case "$GH_TOKEN" in synthetic-*) ;; *) exit 1 ;; esac
+test -z "$GITHUB_TOKEN$DBUS_SESSION_BUS_ADDRESS" && test "$GH_CONFIG_DIR" = "$HOME" || exit 1
+case "$1" in
+    auth) printf 'username=fixture\\npassword=%s\\n' "$GH_TOKEN" ;;
+    api) echo '{json.dumps([[event]])}' ;;
+esac
+""")
+
+    def git(self, argv, **kwargs):
+        env = kwargs["env"]
+        if argv[3] in ("clone", "fetch"):
+            self.assertEqual(env["GH_TOKEN"], self.issued[-1])
+            self.assertNotIn(env["GH_TOKEN"], " ".join(argv))
+            self.assertNotIn("GITHUB_TOKEN", env)
+            self.assertNotIn("DBUS_SESSION_BUS_ADDRESS", env)
+            self.homes.append(Path(env["HOME"]))
+            self.assertNotEqual(self.homes[-1], self.root)
+            self.downloads.append(argv[3])
+            # Exercise Git's actual helper selection, then use local Git objects.
+            result = pylon_process.run_process(
+                ["git", "credential", "fill"], env=env, text=True,
+                input="protocol=https\nhost=github.com\n\n", timeout=5)
+            self.assertIn("password=" + self.issued[-1], result.stdout)
+            argv = [*argv[:3], "-c", f"url.{self.origin}.insteadOf={self.remote}", *argv[3:]]
+        else:
+            self.assertNotIn(env.get("GH_TOKEN"), self.issued)
+        return pylon_process.run_process(argv, **kwargs)
+
+    def test_clone_fetch_approval_and_renewal(self):
+        self.assertEqual(update.update_agent_policy(), ([], [], True))
+        self.assertEqual(self.link.read_text(), "first")
+        self.commit("second")
+        with mock.patch.object(update, "update_pylon_checkout", return_value={"changed": False}):
+            report = update.update_once()
+        self.assertEqual(report["problems"], [])
+        self.assertTrue(report["agent_policy"]["changed"])
+        self.assertEqual(self.link.read_text(), "second")
+        self.assertEqual(self.downloads, ["clone", "fetch"])
+        self.assertEqual(len(self.issued), 2)
+        self.assertEqual(self.api.revoke.call_args_list, [mock.call(t) for t in self.issued])
+        self.assertTrue(all(not path.exists() for path in self.homes))
+        self.assertEqual(os.environ["GH_TOKEN"], "personal")
+        self.assertNotIn("synthetic-", (self.checkout / ".git/config").read_text())
+
+    def test_global_rewrite_cannot_disguise_a_stale_mirror(self):
+        self.assertEqual(update.update_agent_policy(), ([], [], True))
+        mirror = (self.root / "mirror").as_uri()
+        run_git(self.checkout, "remote", "set-url", "origin", mirror)
+        config = self.root / "gitconfig"
+        run_git(self.root, "config", "--file", str(config), f"url.{self.remote}.insteadOf", mirror)
+        os.environ["GIT_CONFIG_GLOBAL"] = str(config)
+        self.assertEqual(skills.git(self.checkout, "remote", "get-url", "origin"), self.remote)
+        self.commit("revocation")
+        _, errors, accepted = update.update_agent_policy(require_app=True)
+        self.assertFalse(accepted)
+        self.assertIn("origin differs", errors[0])
+        self.assertEqual(self.downloads, ["clone"])
+        self.assertEqual(self.link.read_text(), "first")
+        self.api.revoke.assert_called_with(self.issued[-1])
+
+    def test_preserves_network_settings_but_resets_local_http_authorization(self):
+        run_git(self.origin, "config", "http.https://github.com/.extraHeader", "X-Test: stale")
+        run_git(self.origin, "config", f"http.{self.remote}.extraHeader", "X-Test: specific")
+        query = ["git", "config", "--get-urlmatch", "http.extraHeader", self.remote]
+        self.assertTrue(subprocess.check_output(query, cwd=self.origin).strip())
+        settings = {"HTTPS_PROXY": "http://proxy.invalid", "no_proxy": "example.invalid",
+                    "ALL_PROXY": "http://proxy.invalid", "SSL_CERT_FILE": "/test/cert"}
+        os.environ.update(settings)
+        app = update.read_host_config(self.config, self.root).github_app
+        with update._policy_auth(app, [], self.remote) as env:
+            self.assertEqual({key: env[key] for key in settings}, settings)
+            self.assertEqual(subprocess.check_output(query, cwd=self.origin, env=env).strip(), b"")
+
+    def test_unexpected_write_grant_is_revoked_and_never_used(self):
+        def overbroad(*args):
+            result = self.github(*args)
+            if args[0] == "POST":
+                result["permissions"] = {"contents": "write"}
+            return result
+        self.api.side_effect = overbroad
+        _, errors, accepted = update.update_agent_policy(require_app=True)
+        self.assertFalse(accepted)
+        self.assertIn("invalid_installation_token", errors[0])
+        self.assertNotIn(self.issued[0], str(errors))
+        self.api.revoke.assert_called_once_with(self.issued[0])
+        self.api.revoke.side_effect = update.CredentialError("github_api_503")
+        _, errors, accepted = update.update_agent_policy(require_app=True)
+        self.assertFalse(accepted)
+        self.assertIn("revocation_unconfirmed", errors[0])
+        self.assertNotIn(self.issued[-1], str(errors))
+        self.assertEqual(self.downloads, [])
+
+    def test_invalid_config_reports_schema_without_echoing_values(self):
+        self.config.write_text('[github_app]\napp_id = "sensitive"\n')
+        _, errors, accepted = update.update_agent_policy(require_app=True)
+        self.assertFalse(accepted)
+        self.assertIn("app_id", errors[0])
+        self.assertNotIn("sensitive", errors[0])
+        self.api.assert_not_called()
+
+    def test_rejection_keeps_baseline_and_revokes(self):
+        self.assertEqual(update.update_agent_policy(), ([], [], True))
+        before = _head(self.checkout)
+        self.commit("other", actor="Bot")
+        _, errors, accepted = update.update_agent_policy(require_app=True)
+        self.assertFalse(accepted)
+        self.assertIn("other than the source owner", errors[0])
+        self.assertEqual(_head(self.checkout), before)
+        self.assertEqual(self.link.read_text(), "first")
+        self.api.revoke.assert_called_with(self.issued[-1])
+
+    def test_service_retries_with_a_fresh_token_without_desktop_login(self):
+        for key in ("DBUS_SESSION_BUS_ADDRESS", "GH_TOKEN", "GITHUB_TOKEN"):
+            del os.environ[key]
+        self.api.side_effect = update.CredentialError("github_api_403")
+        with mock.patch.object(update, "update_pylon_checkout", return_value={"changed": False}):
+            report = update.run_cycle()
+            self.assertFalse(report["agent_policy"]["sources_ok"])
+            self.assertFalse(self.checkout.exists())
+            self.api.side_effect = self.github
+            self.assertEqual(update.run_cycle()["problems"], [])
+            make_script(self.root / "gh", 'test "$1" = auth || exit 1\n'
+                        "printf 'username=fixture\\npassword=%s\\n' \"$GH_TOKEN\"\n")
+            report = update.run_cycle()
+        self.assertEqual(report["problems"], [])
+        self.assertFalse(report["agent_policy"]["changed"])
+        self.assertEqual(len(self.issued), 2)
+        self.assertEqual(self.api.revoke.call_args_list, [mock.call(t) for t in self.issued])
+
+    def test_no_personal_fallback_on_failure_or_missing_service_config(self):
+        with mock.patch.object(skills, "update_checkout") as checkout:
+            self.api.side_effect = update.CredentialError("github_api_403")
+            for automatic in [False, True]:
+                _, errors, accepted = update.update_agent_policy(require_app=automatic)
+                self.assertFalse(accepted)
+                self.assertIn("github_api_403", errors[0])
+            self.config.unlink()
+            _, errors, accepted = update.update_agent_policy(require_app=True)
+            self.assertFalse(accepted)
+            self.assertIn("[github_app]", errors[0])
+            checkout.assert_not_called()
+            checkout.side_effect = skills.Error("manual")
+            self.assertEqual(update.update_agent_policy(), ([], ["manual"], False))
+            self.assertNotIn("network_env", checkout.call_args.kwargs)
+
+    def test_network_error_redacted_and_revocation_failure_reported(self):
+        with mock.patch.object(skills, "run_process", return_value=subprocess.CompletedProcess(
+                [], 1, "", "synthetic-sensitive-error")):
+            _, errors, accepted = update.update_agent_policy()
+        self.assertFalse(accepted)
+        self.assertIn("clone failed", errors[0])
+        self.assertNotIn("synthetic", str(errors))
+        self.api.revoke.assert_called_once_with(self.issued[0])
+        self.api.revoke.side_effect = update.CredentialError("github_api_503")
+        _, errors, accepted = update.update_agent_policy()
+        self.assertTrue(accepted)
+        self.assertIn("revocation unconfirmed", errors[0])
+        self.assertNotIn("synthetic", str(errors))
+        self.assertEqual(self.link.read_text(), "first")
+
+
 class UpdateCycleTest(unittest.TestCase):
     def report(self, *, pylon=None, policy=None, messages=None, problems=None):
         return {
@@ -1119,7 +1339,7 @@ class UpdateCycleTest(unittest.TestCase):
                                   return_value=policy_report) as policy, \
                 mock.patch.object(update, "_head", side_effect=["a" * 40, "b" * 40]):
             report = update.update_once(pylon_checkout=Path("/missing"))
-        policy.assert_called_once_with(sanitize=True)
+        policy.assert_called_once_with(sanitize=True, require_app=True)
         self.assertEqual(report["pylon"], {"error": "not on main"})
         self.assertEqual(report["agent_policy"]["changed"], True)
         self.assertEqual(report["messages"], ["dev: policy links synced"])
@@ -1297,6 +1517,7 @@ class SanitizedLogTest(unittest.TestCase):
         self.tmp = Path(tmp.name)
         self.enterContext(mock.patch.dict(os.environ, {
             "HOME": str(self.tmp / "home"),
+            "XDG_CONFIG_HOME": str(self.tmp / "config"),
             "XDG_STATE_HOME": str(self.tmp / "state"),
         }))
         self.enterContext(mock.patch.multiple(
