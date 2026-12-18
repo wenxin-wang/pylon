@@ -102,20 +102,22 @@ OpenCode 的默认全局指令入口是 `~/.config/opencode/AGENTS.md`，Google 
 `$XDG_STATE_HOME/pylon/auto-update.lock`（默认 `~/.local/state/pylon/auto-update.lock`），
 结束时释放；`run` 另持 `auto-update-daemon.lock` 防止重复常驻，但睡眠期间不持轮次锁，
 因此服务运行时可以手动执行 `once`。手动 `once` 若与下一周期重叠，常驻进程记录本轮
-跳过并继续后续周期。`skills update` 和 `skills remove` 修改宿主链接与 hook 时共用
+失败或跳过并继续后续周期。`skills update` 和 `skills remove` 修改宿主链接与 hook 时共用
 `skills-install.lock`，不会与定时更新重叠修改这些文件。常驻进程使用启动时加载的 pylon
 代码；刚快进的 pylon 检出不会在当前进程内重新加载，下次重启服务或手动运行新版本后生效。
 
 一轮更新依次做两件事，互不取消：
 
 1. 更新宿主受管 pylon 检出 `~/.local/share/pylon/main`（可用 `--pylon-checkout`
-   指定），**不改人自己的工作副本 `~/src/pylon`**。首次缺少检出时把它克隆到相邻临时
-   目录、核对后改名放入；已有检出须是仓库根、工作区干净、位于 `main`、不使用稀疏检出
-   （`core.sparseCheckout` 或 skip-worktree），且 `origin` 为
-   `https://github.com/wenxin-wang/pylon.git`。快进先用旧提交校验以 CAS 更新
-   `refs/heads/main`，再持有 Git 索引锁和 HEAD 锁，用 `git apply --index` 通过临时索引
+   指定），**不改人自己的工作副本 `~/src/pylon`**。受管检出不能是符号链接，`.git`
+   须是检出内的独立目录；受管 Git 操作不继承调用者的 `GIT_DIR`、`GIT_WORK_TREE`、
+   `GIT_INDEX_FILE` 等仓库定位变量。首次缺少检出时把它克隆到相邻临时目录，核对仓库根、
+   `origin` 和完整工作树后改名放入；已有检出须是仓库根、工作区干净、位于 `main`、不使用
+   稀疏检出（`core.sparseCheckout` 或 skip-worktree），且 `origin` 为
+   `https://github.com/wenxin-wang/pylon.git`。快进先持有 Git 索引锁，校验旧提交后以 CAS
+   更新 `refs/heads/main`，再持 HEAD 锁并核对分支，用 `git apply --index` 通过临时索引
    更新工作树和索引，不会移动其他分支，也不受仓库 squash/autoStash/diff/apply 配置
-   影响。更新前和写入时都会拒绝会覆盖未跟踪或被忽略本地文件的冲突；fetch 只采用命令
+   影响；配置了会影响来源 URL 的 `url.*.insteadOf` 改写时拒绝更新。更新前和写入时都会拒绝会覆盖未跟踪或被忽略本地文件的冲突；fetch 只采用命令
    指定的映射（`--refmap=`），不应用仓库配置的额外分支映射，`refs/remotes/origin/main`
    为符号引用时拒绝更新；已有 Git 操作（merge、cherry-pick、rebase 等）或相关锁存在时
    拒绝更新。更新后核对当前分支、`refs/heads/main`、`HEAD`、索引和工作树完整。有未

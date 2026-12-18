@@ -23,6 +23,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import tempfile
@@ -60,6 +61,23 @@ HOOK_OWNER = re.compile(r"~/\.agents/skills/([^/\s]+)/")
 GIT_NONINTERACTIVE_ENV = {
     "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "", "GCM_INTERACTIVE": "never",
 }
+GIT_REPO_ENV_VARS = (
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE",
+    "GIT_PREFIX", "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+    "GIT_QUARANTINE_PATH", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE",
+    "GIT_REPLACE_REF_BASE",
+)
+
+
+def git_environment(extra=None, *, index_file=None):
+    env = {key: value for key, value in os.environ.items()
+           if key not in GIT_REPO_ENV_VARS}
+    if extra:
+        env.update(extra)
+    if index_file is not None:
+        env["GIT_INDEX_FILE"] = str(index_file)
+    return env
 
 
 class Error(Exception):
@@ -67,7 +85,7 @@ class Error(Exception):
 
 
 def _git_run(checkout, *args, git_bin, timeout, env, text):
-    run_env = None if env is None else {**os.environ, **env}
+    run_env = git_environment(env)
     try:
         result = subprocess.run(
             [git_bin, "-C", str(checkout), *args],
@@ -225,11 +243,50 @@ def _main_ref(checkout, *, git_bin, timeout, env):
 
 
 def reject_symbolic_remote_ref(checkout, *, git_bin="git", timeout=None, env=None):
-    target = git(checkout, "for-each-ref", "--format=%(symref)",
-                 "refs/remotes/origin/main", git_bin=git_bin, timeout=timeout, env=env)
-    if target:
+    try:
+        result = subprocess.run(
+            [git_bin, "-C", str(checkout), "symbolic-ref", "-q", "--no-recurse",
+             "refs/remotes/origin/main"],
+            capture_output=True, text=True, timeout=timeout, env=git_environment(env),
+        )
+    except subprocess.TimeoutExpired:
+        raise Error("git symbolic-ref: timed out") from None
+    except UnicodeDecodeError:
+        raise Error("git symbolic-ref: output is not valid text") from None
+    except OSError as error:
+        raise Error(f"git symbolic-ref: {error}") from None
+    if result.returncode == 0:
+        target = result.stdout.strip()
         raise Error(f"{checkout}: refs/remotes/origin/main is a symbolic ref to {target}; "
                     "fix it by hand")
+    if result.returncode != 1:
+        raise Error(f"git symbolic-ref: {result.stderr.strip()}")
+
+def reject_remote_rewrites(remote, *, cwd, git_bin="git", timeout=None, env=None):
+    try:
+        result = subprocess.run(
+            [git_bin, "-C", str(cwd), "config", "--null", "--get-regexp",
+             r"^url\..*\.(insteadof|pushinsteadof)$"],
+            capture_output=True, timeout=timeout, env=git_environment(env),
+        )
+    except subprocess.TimeoutExpired:
+        raise Error("git config: timed out") from None
+    except OSError as error:
+        raise Error(f"git config: {error}") from None
+    if result.returncode == 1:
+        return
+    if result.returncode != 0:
+        stderr = result.stderr.decode("utf-8", "replace").strip()
+        raise Error(f"git config: {stderr}")
+    for item in result.stdout.split(b"\0"):
+        if not item or b"\n" not in item:
+            continue
+        _, value = item.split(b"\n", 1)
+        prefix = os.fsdecode(value)
+        if prefix and remote.startswith(prefix):
+            raise Error(f"{remote}: configured Git URL rewrite affects this remote; "
+                        "fix Git config by hand")
+
 
 
 def _fast_forward_complete(checkout, before, after, *, git_bin, timeout, env):
@@ -273,14 +330,23 @@ def _fast_forward_complete(checkout, before, after, *, git_bin, timeout, env):
         return False
 
 
-def _create_lock_file(path):
+def _create_lock_file(path, registry):
     try:
         fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     except FileExistsError:
         raise Error(f"{path} exists; another Git operation is running; retry later") from None
     try:
         info = os.fstat(fd)
-        return path, (info.st_dev, info.st_ino)
+        entry = (path, (info.st_dev, info.st_ino))
+        registry.append(entry)
+        return entry
+    except BaseException:
+        try:
+            info = os.fstat(fd)
+            _cleanup_lock_file((path, (info.st_dev, info.st_ino)))
+        except OSError:
+            pass
+        raise
     finally:
         os.close(fd)
 
@@ -306,7 +372,7 @@ def _cleanup_lock_file(entry):
 
 
 def _apply_patch(checkout, patch, temp_index, *, git_bin, timeout, env, check=False):
-    run_env = {**os.environ, **(env or {}), "GIT_INDEX_FILE": str(temp_index)}
+    run_env = git_environment(env, index_file=temp_index)
     args = [git_bin, "-C", str(checkout), "-c", "apply.ignoreWhitespace=no",
             "apply", "--index", "--binary", "--whitespace=nowarn"]
     if check:
@@ -323,6 +389,19 @@ def _apply_patch(checkout, patch, temp_index, *, git_bin, timeout, env, check=Fa
     if result.returncode != 0:
         stderr = result.stderr.decode("utf-8", "replace").strip()
         raise Error(f"git apply: {stderr}")
+
+
+@contextmanager
+def _defer_sigterm():
+    try:
+        previous = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+    except (AttributeError, OSError, ValueError):
+        yield
+        return
+    try:
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
 
 
 def fast_forward(checkout, before, after, *, git_bin="git", timeout=None, env=None):
@@ -362,8 +441,9 @@ def fast_forward(checkout, before, after, *, git_bin="git", timeout=None, env=No
     if conflict is not None:
         raise Error(f"{checkout}: local path {conflict!r} would be overwritten; "
                     "kept the current checkout")
-    patch = git_bytes(checkout, "-c", "diff.noprefix=false", "diff", "--no-color",
-                      "--no-ext-diff", "--no-textconv", "--no-renames",
+    patch = git_bytes(checkout, "-c", "diff.noprefix=false",
+                      "-c", "diff.interHunkContext=0", "diff", "--no-color",
+                      "--no-ext-diff", "--no-textconv", "--no-renames", "--unified=3",
                       "--src-prefix=a/", "--dst-prefix=b/", "--binary", "--full-index",
                       before, after, git_bin=git_bin, timeout=timeout, env=env)
     index_path = _git_path(checkout, "index", git_bin=git_bin, timeout=timeout, env=env)
@@ -374,83 +454,88 @@ def fast_forward(checkout, before, after, *, git_bin="git", timeout=None, env=No
     temp_index = None
     temp_identity = None
     active_error = None
-    try:
-        locks.append(_create_lock_file(index_lock))
-        if patch:
-            fd, name = tempfile.mkstemp(prefix=".pylon-index-", dir=index_path.parent)
-            os.close(fd)
-            temp_index = Path(name)
-            shutil.copy2(index_path, temp_index)
-            info = temp_index.stat()
-            temp_identity = (info.st_dev, info.st_ino)
+    with _defer_sigterm():
+        try:
+            _create_lock_file(index_lock, locks)
+            if patch:
+                fd, name = tempfile.mkstemp(prefix=".pylon-index-", dir=index_path.parent)
+                os.close(fd)
+                temp_index = Path(name)
+                shutil.copy2(index_path, temp_index)
+                info = temp_index.stat()
+                temp_identity = (info.st_dev, info.st_ino)
+                try:
+                    _apply_patch(checkout, patch, temp_index, check=True,
+                                 git_bin=git_bin, timeout=timeout, env=env)
+                except Error as error:
+                    raise Error(f"{error}; kept the current checkout") from None
             try:
-                _apply_patch(checkout, patch, temp_index, check=True,
-                             git_bin=git_bin, timeout=timeout, env=env)
+                run("update-ref", "refs/heads/main", after, before)
             except Error as error:
-                raise Error(f"{error}; kept the current checkout") from None
-        try:
-            run("update-ref", "refs/heads/main", after, before)
-        except Error as error:
+                try:
+                    current_ref = run("rev-parse", "refs/heads/main")
+                except Error:
+                    current_ref = None
+                if current_ref != after:
+                    ref_lock = _git_path(checkout, "refs/heads/main",
+                                         git_bin=git_bin, timeout=timeout, env=env)
+                    raise Error(f"{error}; kept the current checkout; if a hook timed out, "
+                                f"check for stale Git locks such as {ref_lock}.lock or "
+                                f"{head_lock}") from None
             try:
-                current_ref = run("rev-parse", "refs/heads/main")
-            except Error:
-                current_ref = None
-            if current_ref != after:
-                ref_lock = _git_path(checkout, "refs/heads/main",
-                                     git_bin=git_bin, timeout=timeout, env=env)
-                raise Error(f"{error}; kept the current checkout; if a hook timed out, "
-                            f"check for stale Git locks such as {ref_lock}.lock or "
-                            f"{head_lock}") from None
-        try:
-            locks.append(_create_lock_file(head_lock))
-        except Error as error:
-            raise Error(f"{error}; main is at {after} but worktree was not updated; "
-                        "repair by hand") from None
-        if not _main_ref(checkout, git_bin=git_bin, timeout=timeout, env=env) \
-                or run("rev-parse", "HEAD") != after:
-            raise Error(f"{checkout}: main is at {after} but HEAD moved to another branch; "
-                        "worktree was not updated; repair by hand")
-        if patch:
-            try:
-                assert temp_index is not None
-                _apply_patch(checkout, patch, temp_index,
-                             git_bin=git_bin, timeout=timeout, env=env)
-                temp_env = {**(env or {}), "GIT_INDEX_FILE": str(temp_index)}
-                index_tree = run("write-tree", use_env=temp_env)
-                if index_tree != run("rev-parse", f"{after}^{{tree}}"):
-                    raise Error("index tree does not match the target commit")
-                os.replace(temp_index, index_path)
-                temp_index = None
-                temp_identity = None
-            except (Error, OSError) as error:
-                raise Error(f"{error}; main is at {after} but worktree/index was not "
-                            "updated completely; repair by hand") from None
-    except BaseException as error:
-        active_error = error
-        raise
-    finally:
-        cleanup_errors = []
-        paths = []
-        if temp_index is not None:
-            paths.append((temp_index, temp_identity))
-            paths.append((temp_index.with_name(temp_index.name + ".lock"), None))
-        paths.extend(reversed(locks))
-        for path, identity in paths:
-            try:
-                if identity is None:
-                    path.unlink(missing_ok=True)
+                _create_lock_file(head_lock, locks)
+            except Error as error:
+                raise Error(f"{error}; main is at {after} but worktree was not updated; "
+                            "repair by hand") from None
+            if not _main_ref(checkout, git_bin=git_bin, timeout=timeout, env=env) \
+                    or run("rev-parse", "HEAD") != after:
+                raise Error(f"{checkout}: main is at {after} but HEAD moved to another branch; "
+                            "worktree was not updated; repair by hand")
+            if patch:
+                try:
+                    assert temp_index is not None
+                    _apply_patch(checkout, patch, temp_index,
+                                 git_bin=git_bin, timeout=timeout, env=env)
+                    info = temp_index.stat()
+                    temp_identity = (info.st_dev, info.st_ino)
+                    temp_env = {**(env or {}), "GIT_INDEX_FILE": str(temp_index)}
+                    index_tree = run("write-tree", use_env=temp_env)
+                    if index_tree != run("rev-parse", f"{after}^{{tree}}"):
+                        raise Error("index tree does not match the target commit")
+                    os.replace(temp_index, index_path)
+                    temp_index = None
+                    temp_identity = None
+                except (Error, OSError) as error:
+                    raise Error(f"{error}; main is at {after} but worktree/index was not "
+                                "updated completely; repair by hand") from None
+        except BaseException as error:
+            active_error = error
+            raise
+        finally:
+            cleanup_errors = []
+            paths = []
+            if temp_index is not None:
+                paths.append((temp_index, temp_identity))
+                paths.append((temp_index.with_name(temp_index.name + ".lock"), None))
+            paths.extend(reversed(locks))
+            for path, identity in paths:
+                try:
+                    if identity is None:
+                        path.unlink(missing_ok=True)
+                    else:
+                        result = _cleanup_lock_file((path, identity))
+                        if result:
+                            cleanup_errors.append(result)
+                except OSError as error:
+                    cleanup_errors.append(f"{path}: {error}")
+            if cleanup_errors:
+                detail = "; ".join(cleanup_errors)
+                if isinstance(active_error, Error):
+                    raise Error(f"{active_error}; cleanup failed: {detail}") from active_error
+                if active_error is not None:
+                    active_error.add_note(f"cleanup failed: {detail}")
                 else:
-                    result = _cleanup_lock_file((path, identity))
-                    if result:
-                        cleanup_errors.append(result)
-            except OSError as error:
-                cleanup_errors.append(f"{path}: {error}")
-        if cleanup_errors:
-            if active_error is not None:
-                for item in cleanup_errors:
-                    active_error.add_note(f"cleanup failed: {item}")
-            else:
-                raise Error("failed to clean up update files: " + "; ".join(cleanup_errors))
+                    raise Error("failed to clean up update files: " + detail)
     try:
         complete = _fast_forward_complete(
             checkout, before, after, git_bin=git_bin, timeout=timeout, env=env,
@@ -473,10 +558,12 @@ def update_checkout(checkout, remote, *, approve=source_approval.check, other_ch
     checkout.parent.mkdir(parents=True, exist_ok=True)
     with (checkout.parent / f".{checkout.name}.update.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        run_env = None if env is None else {**os.environ, **env}
+        run_env = git_environment(env)
         if not checkout.exists():
             with tempfile.TemporaryDirectory(prefix=f".{checkout.name}-", dir=checkout.parent) as tmp:
                 staging = Path(tmp) / "source"
+                reject_remote_rewrites(remote, cwd=checkout.parent, git_bin=git_bin,
+                                       timeout=timeout, env=env)
                 try:
                     result = subprocess.run(
                         [git_bin, "clone", "--no-checkout", "--single-branch", "--branch", "main",
@@ -507,6 +594,8 @@ def update_checkout(checkout, remote, *, approve=source_approval.check, other_ch
             raise Error(f"{checkout}: origin differs from the configured source; fix it by hand")
         before = git(checkout, "rev-parse", "HEAD", git_bin=git_bin,
                      timeout=timeout, env=env)
+        reject_remote_rewrites(remote, cwd=checkout, git_bin=git_bin,
+                               timeout=timeout, env=env)
         reject_symbolic_remote_ref(checkout, git_bin=git_bin,
                                    timeout=timeout, env=env)
         git(checkout, "fetch", "--refmap=", "--no-tags", "origin",

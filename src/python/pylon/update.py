@@ -56,18 +56,60 @@ def _require_clean_main(checkout, git_bin):
         raise Error(str(error)) from None
 
 
+def _verify_managed_checkout(checkout, remote, git_bin):
+    checkout = Path(checkout)
+    if checkout.is_symlink():
+        raise Error(f"{checkout}: managed pylon checkout cannot be a symbolic link")
+    if not checkout.is_dir():
+        raise Error(f"pylon checkout not found: {checkout}")
+    top = Path(_git(checkout, "rev-parse", "--show-toplevel", git_bin=git_bin)).resolve()
+    if top != checkout.resolve():
+        raise Error(f"{checkout}: not the Git checkout root ({top}); fix it by hand")
+    dot_git = checkout / ".git"
+    if dot_git.is_symlink() or not dot_git.is_dir():
+        raise Error(f"{checkout}: not a standalone managed Git checkout; fix it by hand")
+    git_dir = Path(_git(checkout, "rev-parse", "--path-format=absolute", "--git-dir",
+                        git_bin=git_bin)).resolve()
+    common_dir = Path(_git(checkout, "rev-parse", "--path-format=absolute",
+                           "--git-common-dir", git_bin=git_bin)).resolve()
+    expected = dot_git.resolve()
+    if git_dir != expected or common_dir != expected:
+        raise Error(f"{checkout}: Git directory is outside the managed checkout; "
+                    "fix it by hand")
+    origins = _git(checkout, "remote", "get-url", "--all", "origin",
+                   git_bin=git_bin).splitlines()
+    if origins != [remote]:
+        raise Error(f"{checkout}: origin differs from the configured source; fix it by hand")
+    try:
+        skills.require_full_checkout(checkout, git_bin=git_bin,
+                                     timeout=GIT_TIMEOUT, env=GIT_ENV)
+        skills.require_clean_main(checkout, git_bin=git_bin,
+                                  timeout=GIT_TIMEOUT, env=GIT_ENV)
+        skills.reject_symbolic_remote_ref(checkout, git_bin=git_bin,
+                                          timeout=GIT_TIMEOUT, env=GIT_ENV)
+    except skills.Error as error:
+        raise Error(str(error)) from None
+
+
 def update_pylon_checkout(checkout, remote=PYLON_REMOTE, *, git_bin="git"):
     """Fast-forward a clean pylon main checkout without touching profiles or services."""
     checkout = Path(checkout)
+    if checkout.is_symlink():
+        raise Error(f"{checkout}: managed pylon checkout cannot be a symbolic link")
     if not checkout.exists():
         checkout.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".pylon-main-", dir=checkout.parent) as tmp:
             staging = Path(tmp) / "checkout"
-            run_env = {**os.environ, **GIT_ENV}
+            run_env = skills.git_environment(GIT_ENV)
+            try:
+                skills.reject_remote_rewrites(remote, cwd=checkout.parent, git_bin=git_bin,
+                                              timeout=GIT_TIMEOUT, env=GIT_ENV)
+            except skills.Error as error:
+                raise Error(str(error)) from None
             try:
                 result = subprocess.run(
-                    [git_bin, "clone", "--single-branch", "--branch", "main",
-                     remote, str(staging)], capture_output=True, text=True,
+                    [git_bin, "clone", "--origin", "origin", "--single-branch",
+                     "--branch", "main", remote, str(staging)], capture_output=True, text=True,
                     timeout=GIT_TIMEOUT, env=run_env,
                 )
             except subprocess.TimeoutExpired:
@@ -78,36 +120,14 @@ def update_pylon_checkout(checkout, remote=PYLON_REMOTE, *, git_bin="git"):
                 raise Error(f"git clone: {error}") from None
             if result.returncode != 0:
                 raise Error(f"git clone: {result.stderr.strip()}")
-            top = Path(_git(staging, "rev-parse", "--show-toplevel", git_bin=git_bin)).resolve()
-            if top != staging.resolve():
-                raise Error(f"{staging}: not the Git checkout root ({top})")
-            _require_clean_main(staging, git_bin)
+            _verify_managed_checkout(staging, remote, git_bin)
             _head = _git(staging, "rev-parse", "HEAD", git_bin=git_bin)
             if checkout.exists():
                 raise Error(f"{checkout}: appeared during clone; retry")
             staging.rename(checkout)
             return {"before": None, "after": _head, "changed": True}
-    if not checkout.is_dir():
-        raise Error(f"pylon checkout not found: {checkout}")
-    top = Path(_git(checkout, "rev-parse", "--show-toplevel", git_bin=git_bin)).resolve()
-    if top != checkout.resolve():
-        raise Error(f"{checkout}: not the Git checkout root ({top}); fix it by hand")
-    try:
-        skills.require_full_checkout(checkout, git_bin=git_bin,
-                                     timeout=GIT_TIMEOUT, env=GIT_ENV)
-    except skills.Error as error:
-        raise Error(str(error)) from None
-    _require_clean_main(checkout, git_bin)
-    origins = _git(checkout, "remote", "get-url", "--all", "origin",
-                   git_bin=git_bin).splitlines()
-    if origins != [remote]:
-        raise Error(f"{checkout}: origin differs from the configured source; fix it by hand")
+    _verify_managed_checkout(checkout, remote, git_bin)
     before = _git(checkout, "rev-parse", "HEAD", git_bin=git_bin)
-    try:
-        skills.reject_symbolic_remote_ref(checkout, git_bin=git_bin,
-                                          timeout=GIT_TIMEOUT, env=GIT_ENV)
-    except skills.Error as error:
-        raise Error(str(error)) from None
     _git(checkout, "fetch", "--refmap=", "--no-tags", "origin",
           "+refs/heads/main:refs/remotes/origin/main", git_bin=git_bin)
     after = _git(checkout, "rev-parse", "refs/remotes/origin/main", git_bin=git_bin)
@@ -128,7 +148,6 @@ def update_pylon_checkout(checkout, remote=PYLON_REMOTE, *, git_bin="git"):
             raise Error(f"{checkout}: fast-forward did not advance HEAD to {after}; "
                         "repair by hand")
     return {"before": before, "after": after, "changed": before != after}
-
 
 def sync_box_policy_links(layout, names=(), *, host_profile=None,
                           expected_revisions=None, git_timeout=None, git_env=None):

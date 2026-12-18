@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import signal
 import subprocess
 import sys
 import tempfile
@@ -92,6 +93,108 @@ class PylonCheckoutTest(unittest.TestCase):
         self.assertEqual(self.head(self.checkout), self.first)
         self.assertEqual((self.checkout / "local.conf").read_text(), "local\n")
         self.assertEqual(self.status(self.checkout), "")
+
+    def test_isolates_repo_environment_from_caller(self):
+        human = self.tmp / "human"
+        human.mkdir()
+        run_git(human, "init", "-q", "-b", "main")
+        (human / "file.txt").write_text("base\n", encoding="utf-8")
+        run_git(human, "add", "file.txt")
+        run_git(human, "commit", "-qm", "base")
+        (human / "file.txt").write_text("staged\n", encoding="utf-8")
+        run_git(human, "add", "file.txt")
+        (human / "file.txt").write_text("modified\n", encoding="utf-8")
+        status_before = self.git_output(human, "status", "--porcelain")
+        managed = self.tmp / "managed/main"
+        with mock.patch.dict(os.environ, {
+            "GIT_DIR": str(human / ".git"),
+            "GIT_WORK_TREE": str(human),
+            "GIT_INDEX_FILE": str(human / ".git/index"),
+        }):
+            result = update.update_pylon_checkout(managed, str(self.remote))
+        self.assertTrue(result["changed"])
+        self.assertEqual((managed / "file.txt").read_text(), "first\n")
+        self.assertEqual(self.git_output(human, "status", "--porcelain"), status_before)
+
+    def git_output(self, repo, *args):
+        return subprocess.run(
+            ["git", "-C", str(repo), *args], check=True,
+            capture_output=True, text=True,
+        ).stdout
+
+    def test_rejects_symlink_checkout_and_git_alias(self):
+        self.advance()
+        link = self.tmp / "link"
+        link.symlink_to(self.checkout)
+        with self.assertRaisesRegex(update.Error, "symbolic link"):
+            update.update_pylon_checkout(link, str(self.remote))
+        self.assertEqual((self.checkout / "file.txt").read_text(), "first\n")
+        alias = self.tmp / "alias"
+        alias.mkdir()
+        (alias / ".git").symlink_to(self.checkout / ".git")
+        with self.assertRaisesRegex(update.Error, "standalone|checkout root|not a Git"):
+            update.update_pylon_checkout(alias, str(self.remote))
+        self.assertEqual((self.checkout / "file.txt").read_text(), "first\n")
+        self.assertEqual(
+            self.git_output(self.checkout, "rev-parse", "refs/heads/main").strip(),
+            self.first,
+        )
+
+    def test_ignores_diff_context_config(self):
+        (self.remote / "file.txt").write_text("a\nb\nc\nd\ne\n", encoding="utf-8")
+        run_git(self.remote, "add", "file.txt")
+        run_git(self.remote, "commit", "-qm", "five lines")
+        update.update_pylon_checkout(self.checkout, str(self.remote))
+        run_git(self.checkout, "config", "diff.context", "0")
+        (self.remote / "file.txt").write_text("a\nb\nC\nd\ne\n", encoding="utf-8")
+        run_git(self.remote, "add", "file.txt")
+        run_git(self.remote, "commit", "-qm", "change middle")
+        after = self.head(self.remote)
+        result = update.update_pylon_checkout(self.checkout, str(self.remote))
+        self.assertTrue(result["changed"])
+        self.assertEqual(self.head(self.checkout), after)
+        self.assertEqual((self.checkout / "file.txt").read_text(), "a\nb\nC\nd\ne\n")
+
+    def test_first_clone_enforces_origin_and_rewrite_checks(self):
+        config = self.tmp / "gitconfig"
+        config.write_text("[clone]\n\tdefaultRemoteName = upstream\n", encoding="utf-8")
+        managed = self.tmp / "clone-config/main"
+        with mock.patch.dict(os.environ, {
+            "GIT_CONFIG_GLOBAL": str(config), "GIT_CONFIG_NOSYSTEM": "1",
+        }):
+            result = update.update_pylon_checkout(managed, str(self.remote))
+        self.assertEqual(result["before"], None)
+        self.assertTrue((managed / "file.txt").is_file())
+        self.assertEqual(self.git_output(managed, "remote", "get-url", "origin").strip(),
+                         str(self.remote))
+        fake = self.tmp / "fake"
+        run_git(self.tmp, "init", "-q", "-b", "main", str(fake))
+        (fake / "other.txt").write_text("other\n", encoding="utf-8")
+        run_git(fake, "add", "other.txt")
+        run_git(fake, "commit", "-qm", "other")
+        rewrite = self.tmp / "rewrite-config"
+        rewrite.write_text(f"[url \"{fake}\"]\n\tinsteadOf = {self.remote}\n",
+                           encoding="utf-8")
+        blocked = self.tmp / "rewritten/main"
+        with mock.patch.dict(os.environ, {
+            "GIT_CONFIG_GLOBAL": str(rewrite), "GIT_CONFIG_NOSYSTEM": "1",
+        }):
+            with self.assertRaisesRegex(update.Error, "URL rewrite"):
+                update.update_pylon_checkout(blocked, str(self.remote))
+        self.assertFalse(blocked.exists())
+
+    def test_rejects_dangling_symbolic_remote_ref(self):
+        run_git(self.checkout, "update-ref", "-d", "refs/remotes/origin/main")
+        run_git(self.checkout, "symbolic-ref", "refs/remotes/origin/main",
+                "refs/heads/dangling")
+        self.advance()
+        with self.assertRaisesRegex(update.Error, "symbolic ref"):
+            update.update_pylon_checkout(self.checkout, str(self.remote))
+        result = subprocess.run(
+            ["git", "-C", str(self.checkout), "show-ref", "--verify", "refs/heads/dangling"],
+            capture_output=True, text=True,
+        )
+        self.assertNotEqual(result.returncode, 0)
 
     def test_ignores_configured_squash_and_verifies_head(self):
         run_git(self.checkout, "config", "branch.main.mergeOptions", "--squash")
@@ -563,6 +666,36 @@ class FastForwardSafetyTest(unittest.TestCase):
         self.assertEqual((checkout / "b/x").read_text(), "x\n")
         self.assertTrue((checkout / "a").is_symlink())
         self.assertEqual(self.status(checkout), "")
+
+    def test_sigterm_is_deferred_during_apply(self):
+        checkout, before, after, _ = self.make_case()
+        real_apply = skills._apply_patch
+        seen = []
+
+        def check_mask(*args, **options):
+            old = signal.pthread_sigmask(signal.SIG_BLOCK, set())
+            seen.append(signal.SIGTERM in old)
+            real_apply(*args, **options)
+
+        with mock.patch.object(skills, "_apply_patch", side_effect=check_mask):
+            skills.fast_forward(checkout, before, after)
+        self.assertEqual(seen, [True, True])
+
+    def test_failed_index_verification_cleans_temp_index_and_locks(self):
+        checkout, before, after, _ = self.make_case()
+        real_git = skills.git
+
+        def fail_write_tree(target, *args, **options):
+            if args[:1] == ("write-tree",):
+                raise skills.Error("simulated write-tree failure")
+            return real_git(target, *args, **options)
+
+        with mock.patch.object(skills, "git", side_effect=fail_write_tree):
+            with self.assertRaisesRegex(skills.Error, "write-tree failure"):
+                skills.fast_forward(checkout, before, after)
+        self.assertEqual(list((checkout / ".git").glob(".pylon-index-*")), [])
+        self.assertFalse((checkout / ".git/index.lock").exists())
+        self.assertFalse((checkout / ".git/HEAD.lock").exists())
 
     def test_failed_delete_reports_incomplete_update(self):
         checkout, before, after, _ = self.make_case()

@@ -256,8 +256,20 @@ def combine(sources, *, box=None):
     return policies
 
 
+GIT_REPO_ENV_VARS = (
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE",
+    "GIT_PREFIX", "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+    "GIT_QUARANTINE_PATH", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE",
+    "GIT_REPLACE_REF_BASE",
+)
+
+
 def git(checkout, source, *args, git_bin="git", timeout=None, env=None):
-    run_env = None if env is None else {**os.environ, **env}
+    run_env = {key: value for key, value in os.environ.items()
+               if key not in GIT_REPO_ENV_VARS}
+    if env:
+        run_env.update(env)
     try:
         result = subprocess.run([str(git_bin), "-C", str(checkout), *args],
                                 capture_output=True, timeout=timeout, env=run_env)
