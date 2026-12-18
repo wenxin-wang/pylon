@@ -7,7 +7,7 @@ sources:
   - https://github.com/containers/podman/blob/v6.1.4/cmd/podman/root.go
   - https://github.com/containers/podman/blob/v6.1.4/vendor/go.podman.io/storage/store.go
   - https://github.com/containers/podman/blob/v6.1.4/vendor/go.podman.io/storage/pkg/lockfile/lockfile.go
-checked: 2026-12-03
+checked: 2026-12-18
 ---
 
 # Podman
@@ -42,3 +42,13 @@ Checked against the official exec manual; not run in a live container.
   directory. Removing a live engine's storage from its child is therefore not a
   guarantee that it stays absent when the command exits. Wait for engine exit,
   then remove remaining caller-owned control files and check the final result.
+
+## Live observations on rootless boxes (2026-12-15)
+
+- After a host reboot cleared a tmpfs `runroot`, Podman's persistent database could
+  still report a container as `running`; `podman container inspect --format
+  '{{.State.Status}}'` alone is not proof. Check the container PID, `conmon` and
+  `rootfs` existence before treating it as running.
+- On Guix System, rootless Podman must resolve `newuidmap` to the privileged helper:
+  put `/run/privileged/bin` before `/run/current-system/profile/bin` in `PATH`.
+  Otherwise a system-profile `shadow/bin/newuidmap` shadows it.

@@ -71,7 +71,7 @@ sources:
   - https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/paseo/daemon-guide.md
   - https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/contained-agent/container-guide.md
   - https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/paseo-connected-hosts-review-20261115.md
-checked: 2026-12-17
+checked: 2026-12-18
 ---
 
 # Paseo
@@ -338,7 +338,7 @@ Rechecked source, docs and live behavior at v0.21.3 on 2026-12-16 (replacing ear
   `paseoTools.disabledTools: [...]` limits the catalog presented to an agent (not
   inherited across `extends`; upstream still warns this is not a security boundary for
   an agent with shell access).
-- **Live v0.21.3 observations (2026-12-16)**:
+- **Live v0.21.3 observations (2026-12-16 through 2026-12-18)**:
   - `create_workspace(isolation="worktree", background=true)` hides the worktree from
     default `list_workspaces` and the sidebar while linking `parentWorkspaceId`;
     `archive_workspace` archives owned agents and removes the worktree directory.
@@ -353,6 +353,22 @@ Rechecked source, docs and live behavior at v0.21.3 on 2026-12-16 (replacing ear
     clients (such as Antigravity) only load tool names (~185 tokens) upfront.
   - Claude Code provider on Paseo v0.21.3 requires Claude Code `>= 2.1.326` when MCP is
     injected (observed failure on `2.1.287`).
+  - In one 2026-12-17 incident, connections to an OpenCode service recorded in
+    `~/.local/state/opencode/service.json` repeatedly returned `ECONNREFUSED`;
+    removing or renaming the stale file and restarting Paseo recovered it. This
+    observation does not establish the internal reason Paseo kept using the stale
+    endpoint.
+  - On 2026-12-16–17, schedules and heartbeats persisted under `~/.paseo/schedules`
+    across box stop/start and rebuild. `paseo schedule ls` hides schedules and
+    heartbeats for existing-agent targets unless `--all` is given, while
+    `paseo schedule delete <id>` removed one. `paseo restart` interrupts running
+    turns and marks them `closed`; `agents.resumeOnStartup` defaults to false.
+  - Provider `extends` accepts the built-in providers (`claude`, `codex`, `copilot`,
+    `opencode`, `pi`, `omp`) and `"acp"`; `"antigravity"` is not accepted, and
+    registering it with `"acp"` drops the dedicated Antigravity adapter. OpenCode
+    model dropdown labels can be overridden in `opencode.json` under
+    `provider.<id>.models.<id>.name`; preserve the model's `variants`, since Paseo
+    builds `thinkingOptions` from them.
 
 ## Terminal activity hooks and Unix-socket listeners
 

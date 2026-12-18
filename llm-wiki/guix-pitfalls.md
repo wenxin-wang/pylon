@@ -57,7 +57,7 @@ sources:
   - https://github.com/Satty-org/Satty/pull/618
   - https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/env/dotfiles/desktop/niri/.config/satty/config.toml
   - https://github.com/adileo/squirreldisk/issues/84
-checked: 2026-12-04
+checked: 2026-12-18
 ---
 
 # Guix System and Shepherd pitfalls
@@ -135,6 +135,15 @@ permission denied`, and tools that copy `~/.cache/guix` fail with permission den
 - Keep private deployment records at 0700/0600 separately. For a prepared root
   activation stage, set umask 022 in the child that executes the stage; retaining
   077 for a normal user's application service is a different boundary.
+
+## Shepherd disables a service after repeated respawns
+
+Checked in Shepherd 1.0.9 source (`shepherd/service.scm`, `default-respawn-limit`
+and `respawn-limit-hit?`): the default `respawn-limit` is `(5 . 7)`; the predicate
+looks at the five most recent timestamps and treats the presence of a sixth as
+over-limit (for example at time 100, records `(100 99 98 97 96 1)` return true).
+On Guix System a service that keeps failing startup can end up disabled; fix the
+condition, then run `herd enable <service>` before `herd start <service>`.
 
 ## autofs/NFS and mount propagation
 
