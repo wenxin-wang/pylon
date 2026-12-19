@@ -12,6 +12,7 @@ import threading
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src/python"))
 
 from pylon import box, process as pylon_process, update as host_update  # noqa: E402
+from pylon.agent_connect import cli as agent_connect  # noqa: E402
 from pylon.box import BoxError, Layout, paseo_host, publish as box_publish  # noqa: E402
 from pylon.box.config import TRASH_RETENTION_DAYS  # noqa: E402
 from pylon.credentials import client  # noqa: E402
@@ -480,6 +481,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="group", required=True)
 
+    agent_connect.configure(commands)
     skill = commands.add_parser("skills", help="manage global skills, hooks and preferences")
     skill.add_argument("command", choices=["update", "status", "remove"],
                        help="update uses [github_app] in host.toml when configured")

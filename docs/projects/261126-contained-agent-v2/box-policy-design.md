@@ -13,11 +13,13 @@
 
 ## 当前支持什么
 
-当前支持 `version`、`github.repositories`、`shared_paths`、`network.allow_egress` 与 `ssh.host`。`github.repositories` 用于声明本盒
+当前支持 `version`、`github.repositories`、`shared_paths`、`network.allow_egress`、`ssh.host` 与
+`agent_connect.weixin`。`github.repositories` 用于声明本盒
 可向宿主领取哪些开发仓库的 installation access token（下文简称 App token）；`shared_paths`
 用于声明本盒启动时可将哪些宿主目录 bind-mount 到盒内同路径。`network.allow_egress`
 列出本盒可主动连接的额外端点，不授予登录凭据。`ssh.host` 单独授权[特权盒子登录宿主](../../boxes/host-ssh-guide.md)，
-连接走专用 Unix socket，无需放行网络端点。其他 SSH 目标和额外设备的字段与执行按需逐项增加，
+连接走专用 Unix socket，无需放行网络端点。`agent_connect.weixin` 控制本盒的微信文字接入。
+其他 SSH 目标和额外设备的字段与执行按需逐项增加，
 未支持的字段一律报错。
 
 这只是实现顺序。Podman、GPU render nodes、公网访问等已定基础边界仍按
@@ -30,7 +32,7 @@
 文件里。共用策略的多台宿主按同一个盒子名匹配授权。盒子名用小写字母、数字和单个连字符连接，最长 63 个字符，如 `example-box`；
 不接受路径分隔符、空段、前后连字符、重复连字符或大小写不同但指向同一盒子的别名。
 
-所有盒子都要有的授权可以写在可选的 `boxes/_default.toml`，其中不能声明 `ssh.host`。
+所有盒子都要有的授权可以写在可选的 `boxes/_default.toml`，其中不能声明 `ssh.host`，也不能开启微信文字接入。
 默认策略对每个盒子生效：没有自己文件的盒子也取得默认授权，有 `boxes/<盒子名>.toml`
 的盒子在默认授权基础上追加。默认策略与逐盒文件之间重复的仓库、重复的网络规则、重复或嵌套的共享
 路径都报冲突，不覆盖也不去重；也不能逐盒排除默认授权。因此默认策略只放确实所有
@@ -51,6 +53,19 @@ path = "~/src/example-box"
 mode = "rw"
 allow_git = true
 ```
+
+要让某个盒子通过宿主收发微信文字，在它的逐盒文件中加入以下表：
+
+```toml
+[agent_connect]
+weixin = true
+```
+
+获准盒子启动时，若同时启动 Paseo，就把宿主为本盒准备的目录只读挂到
+`/run/agent-connect`。盒内普通用户运行的 `pylon agent-connect listen` 通过其中的
+`connect.sock` 连接宿主。同盒其他进程也能连接这个 socket。宿主保管微信登录和收件进度，
+禁止通过 `shared_paths` 共享宿主的 `~/.local/state/agent-connect`。
+修改策略不会改变运行中的挂载。要增加或移除挂载和接入进程，须重新启动盒子。
 
 所有盒子共用的共享路径也可以只写在默认策略里：
 
@@ -80,6 +95,7 @@ repositories = []
 | 字段 | 类型与省略行为 | 含义与检查 |
 |---|---|---|
 | `version` | 必填整数 `1` | 拒绝布尔、浮点、字符串和其他版本；以后扩展时由代码明确处理兼容范围 |
+| `agent_connect.weixin` | 布尔，省略为 `false` | 仅逐盒文件允许设为 `true`，在 `_default.toml` 中开启会报错 |
 | `github.repositories` | 字符串数组，省略为 `[]` | 每项是 `owner/repo` 全名；不接受 URL、通配符、空段或 `.git` 后缀；转成小写后匹配，转换后重复报错 |
 | `network.allow_egress` | 字符串数组，省略为 `[]` | 每项为 `IPv4:端口` 或 `[IPv6]:端口`，可加 `/tcp`（默认）或 `/udp`。端口为 1–65535 的十进制整数，不带前导零 |
 | `ssh.host` | 布尔，省略为 `false` | 仅 `boxes/privileged.toml` 可声明，其他文件即使写 `false` 也报错。设为 `true` 允许登录宿主，不改变 `network.allow_egress` |

@@ -1,7 +1,8 @@
 ---
-description: Paseo pairing secrets, workspaces, session forks, connected hosts, auth and runtime needs
+description: Paseo terminal QR login, pairing secrets, workspaces, session forks, connected hosts and auth
 category: agents
 sources:
+  - https://github.com/chenhg5/cc-connect/blob/v1.5.5/cmd/cc-connect/weixin.go#L254-L389
   - https://github.com/getpaseo/paseo/blob/v0.19.1/SECURITY.md#trust-model
   - https://github.com/getpaseo/paseo/blob/v0.19.1/packages/server/src/server/daemon-keypair.ts
   - https://github.com/getpaseo/paseo/blob/v0.19.1/packages/server/src/server/server-id.ts
@@ -71,7 +72,7 @@ sources:
   - https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/paseo/daemon-guide.md
   - https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/contained-agent/container-guide.md
   - https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/paseo-connected-hosts-review-20261115.md
-checked: 2026-12-18
+checked: 2026-12-19
 ---
 
 # Paseo
@@ -110,6 +111,27 @@ and identity-generation source on 2026-12-04.
   rejection without printing either identity or the new pairing material.
 - Clients may show a host-identity-change warning after a reset; a daemon password,
   when configured, remains an additional admission check.
+
+## Show a login QR code in a named Paseo terminal
+
+Verified with Paseo 0.21.3 and [cc-connect 1.5.5 Weixin login](https://github.com/chenhg5/cc-connect/blob/v1.5.5/cmd/cc-connect/weixin.go#L254-L389)
+on 2026-12-19. The human scanned the code in the workspace terminal and the
+login process confirmed the binding. This also works when the human has no SSH
+session open on the machine running the login.
+
+1. In a trusted workspace, use Paseo MCP `create_terminal` with a recognizable
+   name such as `微信扫码`. Use `send_terminal_keys` to run a local display
+   script, then send `Enter`. Tell the human which terminal to open.
+2. Keep the login process running separately. Read its output through a pipe.
+   For cc-connect, each `URL: ` line supplies a new QR payload. Feed the payload
+   via stdin to `qrencode -t ANSIUTF8 -m 2`. Redraw in the terminal's alternate
+   screen on each refresh so the human sees only the current code.
+3. Keep payloads out of command arguments, chat, logs and terminal captures.
+   If the display reads a file, replace it atomically with mode 0600 inside a
+   private 0700 directory. Anyone with terminal access may see the code.
+4. Check the login result separately from the scan. On confirmation, timeout
+   or cancellation, clear the display and remove temporary QR files. Report
+   only the status. Verify message delivery separately.
 
 ## New worktrees from the app start from origin, not local main
 

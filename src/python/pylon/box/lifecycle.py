@@ -30,6 +30,7 @@ from pylon.box import (
     snapshot as box_snapshot,
 )
 from pylon.box.config import (
+    AGENT_CONNECT_MOUNT,
     BOX_HELPERS_MOUNT,
     BOX_RUN_MOUNT,
     BoxError,
@@ -975,7 +976,7 @@ def _start_box_locked(
                 raise BoxError("host SSH requires a fresh box created with 'pylon box create --privileged'")
             resolve_tool("ssh", guest_profile)
         resolved_shared = box_shared_paths.resolve_shared_paths(layout, policy, host_cfg=host_cfg)
-        extra_shared_dirs = box_shared_paths.prepare_box_mount_points(
+        extra_mount_dirs = box_shared_paths.prepare_box_mount_points(
             layout, home, resolved_shared, repositories=metadata.get("repositories", ()),
         )
         snapshot = box_snapshot.sync_agent_policy_snapshot(
@@ -991,10 +992,19 @@ def _start_box_locked(
     paseo_sock.unlink(missing_ok=True)
     network_ready = run_dir / NETWORK_READY_NAME
     network_ready.unlink(missing_ok=True)
+    connect_dir = connect_bin = None
+    if paseo and policy.weixin:
+        connect_bin = resolve_tool("pylon", guest_profile)
+        connect_dir = layout.agent_connect_dir / name
+        for directory in (layout.agent_connect_dir, connect_dir):
+            ensure_private_dir(directory, layout.uid, strict_existing_mode=True)
+            if stat.S_IMODE(directory.lstat().st_mode) != 0o700:
+                raise BoxError(f"unsafe runtime directory {directory}: expected mode 0700")
+        extra_mount_dirs.append(AGENT_CONNECT_MOUNT)
     rootfs = runtime / "rootfs"
 
     if policy.host_ssh:
-        extra_shared_dirs.extend((host_ssh.MOUNT, host_ssh.LOGIN, host_ssh.ENDPOINT, "/etc/ssh"))
+        extra_mount_dirs.extend((host_ssh.MOUNT, host_ssh.LOGIN, host_ssh.ENDPOINT, "/etc/ssh"))
     gpu_devices, gpu_sysfs_mounts = box_rootfs.discover_gpu_mounts() if gpu else ([], [])
     ca_bundle = box_rootfs.find_ca_bundle(guest_profile) if network else None
     init_script = box_rootfs.render_box_init_script(
@@ -1007,6 +1017,7 @@ def _start_box_locked(
         newgidmap_bin=newgidmap_bin,
         setcap_bin=setcap_bin,
         paseo_bin=paseo_guest_bin,
+        agent_connect_bin=connect_bin,
         sleep_bin=sleep_bin,
     )
     box_rootfs.build_rootfs(
@@ -1019,7 +1030,7 @@ def _start_box_locked(
         nested_podman=nested_podman,
         fuse_overlayfs_bin=fuse_overlayfs_bin,
         init_script=init_script,
-        extra_mount_dirs=[*[dst for _, dst, _ in gpu_sysfs_mounts], *extra_shared_dirs],
+        extra_mount_dirs=[*[dst for _, dst, _ in gpu_sysfs_mounts], *extra_mount_dirs],
         chown_root_files=nested_podman,
     )
 
@@ -1065,6 +1076,8 @@ def _start_box_locked(
         mounts.append((layout.policy_snapshot_dir.resolve(), str(POLICY_MOUNT), True))
         if cred_dir is not None:
             mounts.append((cred_dir.resolve(), str(CREDENTIALS_MOUNT), True))
+        if connect_dir is not None:
+            mounts.append((connect_dir.resolve(), str(AGENT_CONNECT_MOUNT), True))
         if publish_dir is not None:
             mounts.append((publish_dir.resolve(), str(PUBLISH_MOUNT), True))
         if ca_bundle is not None:

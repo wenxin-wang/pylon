@@ -32,6 +32,14 @@ class PolicyTest(unittest.TestCase):
             with self.subTest(text=text), self.assertRaises(box_policy.Error):
                 self.parse(text)
 
+    def test_weixin_requires_an_explicit_per_box_boolean(self):
+        for fields in ("", "[agent_connect]", "[agent_connect]\nweixin = false"):
+            self.assertIs(self.parse("version = 1\n" + fields).weixin, False)
+        for fields in ("agent_connect = true", "agent_connect.other = true",
+                       "agent_connect.weixin = 1", 'agent_connect.weixin = "true"'):
+            with self.subTest(fields=fields), self.assertRaisesRegex(box_policy.Error, "agent_connect"):
+                self.parse("version = 1\n" + fields)
+
     def test_repositories_reject_urls_paths_wildcards_suffixes_and_duplicates(self):
         for name in ["owner/*", "https://github.com/owner/repo", "/tmp/repo", "owner/",
                      "/repo", "owner/repo.git", "owner/Repo.GIT", "owner/.", "owner/..",
@@ -273,6 +281,7 @@ class PolicyTest(unittest.TestCase):
             'version = 1\n[[shared_paths]]\npath = "~/.local/share/agent-policies"\nmode = "ro"',
             'version = 1\n[[shared_paths]]\npath = "~/.local/share/containers/storage"\nmode = "ro"',
             'version = 1\n[[shared_paths]]\npath = "~/.local/state/agents"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/.local/state/agent-connect"\nmode = "ro"',
             'version = 1\n[[shared_paths]]\npath = "~/.paseo"\nmode = "ro"',
             (
                 'version = 1\n'
@@ -327,6 +336,8 @@ class PolicyTest(unittest.TestCase):
         })
 
     def test_default_policy_conflicts_and_duplicates_are_rejected(self):
+        with self.assertRaisesRegex(box_policy.Error, "agent_connect.weixin"):
+            box_policy.combine([("one", {"_default": box_policy.Policy(weixin=True)})], box="task")
         default = box_policy.Policy(("owner/shared",), (
             box_policy.SharedPath("~/src/public", "rw"),
         ))
@@ -373,6 +384,22 @@ class ReaderTest(unittest.TestCase):
 
     def test_local_and_committed_readers_return_the_same_canonical_policy(self):
         self.assertEqual(self.read_both(), ({"task": box_policy.Policy(("owner/repo",))},) * 2)
+
+    def test_weixin_grant_survives_default_merge_only_for_named_box(self):
+        (self.boxes / "_default.toml").write_text("version = 1\n[agent_connect]\nweixin = false\n")
+        self.policy.write_text("version = 1\n[agent_connect]\nweixin = true\n")
+        for found in self.read_both():
+            policies = box_policy.combine([("source", found)], box="other")
+            self.assertIs(policies["task"].weixin, True)
+            self.assertIs(policies["other"].weixin, False)
+
+    def test_default_cannot_enable_weixin(self):
+        (self.boxes / "_default.toml").write_text("version = 1\n[agent_connect]\nweixin = true\n")
+        commit = self.commit()
+        for read in [lambda: box_policy.from_directory(self.source),
+                     lambda: box_policy.from_git(self.source, commit, only="other")]:
+            with self.assertRaisesRegex(box_policy.Error, r"_default\.toml: agent_connect\.weixin"):
+                read()
 
     def test_privileged_host_ssh_survives_default_merge_in_both_readers(self):
         (self.boxes / "_default.toml").write_text(
