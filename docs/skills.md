@@ -24,7 +24,7 @@ Antigravity CLI 加载会话笔记 hook。
   各自只认指定的入口文件，来源是同一份只读策略快照。
   宿主 Codex 的配置保持不变。
 - **偏好**：策略仓库里的 `preferences.md`，链接成各工具的全局说明文件，每个 session
-  都会加载。见 [agent-policy](projects/261120-agent-policy/README.md)。
+  都会加载。所有盒子共用这份偏好，只写工作要求，不写个人或组织的隐私。
 - **项目 skill** 不归这个模块管：只在一个仓库里用的 skill 放在那个仓库的
   `.claude/skills/<name>/`，`.agents/skills` 是指向 `.claude/skills` 的符号链接。
   工具直接从当前检出的分支读取，随仓库分支变化。
@@ -364,7 +364,6 @@ PYTHONPATH=src/python python3 -m unittest discover -s test/python/pylon
 
 - [contained-agent-v2](projects/261126-contained-agent-v2/README.md)：盒子策略生效前检查、
   全局 agent 策略分发及与运行授权的衔接。
-- [agent-policy](projects/261120-agent-policy/README.md)：来源策略与权限格式，权限接入随 v2 推进。
 
 ## 为什么不经 Guix
 

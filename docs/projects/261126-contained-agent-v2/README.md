@@ -32,8 +32,8 @@ v2 做好之前，uraj 里的 contained-agent（v1）照常用，不为 v2 改�
   额度用完由人去加。先验证两个 key 同时在时 Claude Code 用哪个，再定变量名；Codex 若走
   同一个网关，一起处理。agent-policy 同时加一句：额度用完就报告花费并停下，不找别的 key
   绕过去。起因：11/24 的重放脚本从环境变量拿到了 Claude Code 自己那个不限额的 key。
-- 权限策略放进 agent-policy，agent 用 GitHub App 的身份，同步时校验批准
-  （[agent-policy](../261120-agent-policy/README.md) 第 2 步）。
+- ~~权限策略放进 agent-policy，agent 用 GitHub App 的身份，同步时校验批准。~~
+  见[策略接入与验收](../../archive/projects/261120-agent-policy/TODO.md)。
 - 让盒内新会话能找到飞书消息检索和事件订阅的配套说明，重建后仍可用。见
   [盒内飞书 skills](TODO.md#盒内飞书-skills)。账号共享、收件和选择会话由
   [agent-connect 的飞书设想](https://github.com/wenxin-wang/pylon/blob/0b04afbcd17a346bc9e53245fff7c52158da373b/docs/projects/261216-agent-connect/README.md#飞书设想)
@@ -107,6 +107,12 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   和[本盒可写的 skill 目录](home-init-design.md#盒内添加-skill-与临时软件)已由正式入口提供。
   专用 SSH agent 的身份和信任刷新、公开贡献 PAT 的启用清单与浏览器登录按实际任务确定，
   见[盒子边界](box-boundary-design.md#已定的处理方式)和[正式接入提议](home-init-design.md#正式接入提议)。
+- **盒内是否需要列出本盒的全部授权？** 目前 agent 能按目标仓库
+  [领取 GitHub 凭据](../../boxes/github-credentials-guide.md#盒内调用)，被拒后可申请补授权。
+  逐个确认无需额外接口，但每次领取都会影响同盒任务共用的登录。成功会替换登录，
+  被拒或上游失败会清除上次受管登录。
+  只读清单能帮助排查，但要区分策略允许的范围和运行中实际生效的权限。建议先沿用
+  按目标确认的方式，遇到需要核对整份授权的任务时再定范围。
 - **已有 CI 使用 secrets 时怎样隔离。** 已定暂不支持 CI 编辑，App 不给 Workflows 权限，
   公开贡献的 PAT 不给 `workflow` scope。不过已有 CI 若拿着 secrets 执行 agent 可改的脚本，
   仍可能泄漏。接入实际仓库时检查这一点；没有 secrets 的仓库不受影响。需要秘密的仓库，

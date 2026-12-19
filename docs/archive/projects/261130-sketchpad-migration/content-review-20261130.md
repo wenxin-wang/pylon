@@ -22,7 +22,7 @@
 | 文件 | 内容与建议 |
 |---|---|
 | `20261104T000000-spaces.org` | PARA、Org ID、入口、暴露范围。space 的组织方式保留为旧稿；pylon 已有 workshop 约定，不整份套用 |
-| `20261111T161635-spaces-and-agents.org` | 协作设想和待办。信箱、courier、简报/回报机制已在 11/19 作废，见 #4 和 pylon 的 [workshop-design](../../archive/projects/261120-workshop-design/README.md)。人工选择摘录再交给 agent、工具承担权限边界的原则可讨论；Orgzly 源码核对可作为旧版本资料，不能直接当作当前行为 |
+| `20261111T161635-spaces-and-agents.org` | 协作设想和待办。信箱、courier、简报/回报机制已在 11/19 作废，见 #4 和 pylon 的 [workshop-design](../261120-workshop-design/README.md)。人工选择摘录再交给 agent、工具承担权限边界的原则可讨论；Orgzly 源码核对可作为旧版本资料，不能直接当作当前行为 |
 | `topics/20261106T154855-tagging.org` | 尚无对应页面，最值得先审阅的新材料，见下一节 |
 | `current.org` | Emacs、电脑/手机备份、llm-wiki 等兴趣入口，没有方案或实现；不据此新开项目 |
 | `inbox/20261106T160000-phone.org` | 手机随手记的占位说明，无实质内容 |
@@ -46,13 +46,13 @@ session ID 和历史交接留在旧分支。
 
 ## 四个 PR
 
-**#1 模型调研：已有归宿。** [model-agency](../../../llm-wiki/model-agency.md) 已保存
-主要内容，来自 pylon PR #14，见[原项目进度](../../archive/projects/261121-llm-wiki/TODO.md)。
+**#1 模型调研：已有归宿。** pylon PR #14 已保存模型能动性调研的
+主要内容，见[原项目进度](../261121-llm-wiki/TODO.md)。
 建议不重复搬。模型价格、产品能力和社区评价仍是旧稿当时的记录，本次没有重新验证。
 
 **#2 常驻 agent：已有归宿，但三份详细报告缺失。**
-[resident-agent](../../../llm-wiki/resident-agent.md) 保存了候选和问题；它也明确写了详细
-调研报告没有保存下来。PR 只跟踪 topic，不含引用的三份 `.llm-wiki` 报告。
+常驻 agent 选型页列出了候选和问题，也注明详细调研报告未保存。
+PR 只跟踪 topic，不含引用的三份 `.llm-wiki` 报告。
 本次看到的原本地 `.llm-wiki` 也只有 README 和 sudo 摘录，不能靠合并这个 PR 恢复报告。
 建议保留现有页面，以后确有选型需求时再研究。
 
@@ -60,7 +60,7 @@ session ID 和历史交接留在旧分支。
 
 | 文件 | 现有归宿与需要看的差别 |
 |---|---|
-| `20261114T192747-agent_权限控制.org` | 目标是能自行诊断、按目的授权、PR 批准、运行中增撤。大部分已在 [agent-policy](../261120-agent-policy/README.md) 和 [contained-agent-v2](../261126-contained-agent-v2/README.md) 接着做；NFS 挂载问题、减少 Guix 绑定、kata/gVisor 等只作为未验证的旧问题和方向，等人决定是否继续 |
+| `20261114T192747-agent_权限控制.org` | 目标是能自行诊断、按目的授权、PR 批准、运行中增撤。大部分已在 [agent-policy](../261120-agent-policy/README.md) 和 [contained-agent-v2](../../../projects/261126-contained-agent-v2/README.md) 接着做；NFS 挂载问题、减少 Guix 绑定、kata/gVisor 等只作为未验证的旧问题和方向，等人决定是否继续 |
 | `outbox/20261114T135056-brief-agent-policy-repo.org` | 运行时读策略、批准后生效、失败留旧版已有设计；机器人账号已被 11/26 的 GitHub App 决定取代，给 v1 加第四个策略来源也不再做 |
 | `outbox/20261114T145847-brief-sudo-phone-approval.org` | 原方案是自托管 ntfy + PAM、显示命令、拒绝失败、故障回退。uraj 的 sudo-tiers 已改为两级、passkey 签名和 ntfy.sh，并做了原型；不能把旧通道设计重新写成决定 |
 | `outbox/20261114T145848-brief-agent-privileged-executor.org` | 请求快照、批准绑定内容 hash、验签后执行、审计值得核对。sudo-tiers 已列出执行器和快照覆盖范围的待定问题；旧稿的 GitHub 审批仓库、Paseo plugin 只是当时方案，先确认还缺哪些验收条件 |
@@ -79,7 +79,14 @@ sudo-tiers 的核对依据：uraj 的 `docs/projects/261116-sudo-tiers/README.md
 这两份不在新 clone 的远端历史中，本次只读盘点：
 
 - `.llm-wiki/raw/20261114-phone-sudo-approval-research.md`：早期 sudo 调研摘录，
-  主要内容已在 [sudo-approval](../../../llm-wiki/sudo-approval.md)，该页已注明过时。
+  主要内容当时已整理到 sudo 审批调研页。
 - 未跟踪的 `20261117T214400-ideas.org`：两轮 agent 审查后交人看、限制委派层数、
   文档/书籍/代码陪读、飞书消息转发。它们是想法，尚不是已采纳的流程或要实施的项目。
-  飞书方向已有 [feishu-coding-agent](../../../llm-wiki/feishu-coding-agent.md) 调研可用。
+  飞书方向已有调研可用。
+
+## 参考
+
+- [模型能动性](../../../../llm-wiki/model-agency.md)
+- [常驻 agent 选型](../../../../llm-wiki/resident-agent.md)
+- [sudo 审批](../../../../llm-wiki/sudo-approval.md)
+- [飞书里的 coding agent](../../../../llm-wiki/feishu-coding-agent.md)

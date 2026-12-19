@@ -30,7 +30,7 @@ uraj-migration 先挂起：迁过来的模块要放进这里定下的约定里�
 - 约定做成 workshop skill，内容和「决定」的写法：workshop skill 本身；pylon 的
   `AGENTS.md` 要求先读它。
 - 全局 skill 的来源、装法、不经 Guix 的理由：[docs/skills.md](../../../skills.md)。
-- 人的偏好和策略仓库：[agent-policy](../../../projects/261120-agent-policy/README.md)。
+- 人的偏好和策略仓库：[agent-policy](../261120-agent-policy/README.md)。
 
 ## 文档
 
