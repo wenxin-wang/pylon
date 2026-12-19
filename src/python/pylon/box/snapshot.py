@@ -23,47 +23,9 @@ def hook_links(staging):
     """Find global adapters declared by reserved filenames in accepted skills."""
     links = []
     for directory in sorted((staging / "skills").iterdir()):
-        if (directory / OPENCODE_PLUGIN).is_file():
-            if not re.fullmatch(r"[\w-]+", directory.name, re.ASCII):
-                raise BoxError(f"invalid OpenCode plugin skill name: {directory.name!r}")
+        if re.fullmatch(r"[\w-]+", directory.name, re.ASCII) and (directory / OPENCODE_PLUGIN).is_file():
             links.append(f"{OPENCODE_SLOT}{directory.name}.js")
     return links
-
-
-def codex_hooks(staging):
-    """Translate only simple skill-owned Python SessionStart commands.
-
-    A system hook runs without a Codex trust prompt. Never copy a shell
-    command, a user-writable skill link or a PATH lookup into this file.
-    """
-    handlers = []
-    for directory in sorted((staging / "skills").iterdir()):
-        source = directory / skills.HOOKS_FILE
-        if not source.is_file():
-            continue
-        try:
-            events = json.loads(source.read_bytes())
-        except ValueError:
-            raise BoxError(f"invalid hooks for skill {directory.name}") from None
-        if not isinstance(events, dict) or not isinstance(events.get("SessionStart", []), list):
-            raise BoxError(f"invalid hooks for skill {directory.name}")
-        for group in events.get("SessionStart", []):
-            if not isinstance(group, dict) or set(group) != {"hooks"} or not isinstance(group["hooks"], list):
-                raise BoxError(f"unsupported SessionStart group for skill {directory.name}")
-            for handler in group["hooks"]:
-                if (not isinstance(handler, dict) or set(handler) != {"type", "command"}
-                        or handler["type"] != "command" or not isinstance(handler["command"], str)):
-                    raise BoxError(f"unsupported SessionStart handler for skill {directory.name}")
-                match = re.fullmatch(
-                    r"python3 ~/\.agents/skills/([\w-]+)/scripts/([\w-]+\.py)",
-                    handler["command"], re.ASCII,
-                )
-                if not match or match[1] != directory.name or not (directory / "scripts" / match[2]).is_file():
-                    raise BoxError(f"invalid SessionStart script for skill {directory.name}")
-                script = POLICY_MOUNT / "current/skills" / directory.name / "scripts" / match[2]
-                handlers.append({"type": "command",
-                                 "command": f"PYLON_HOOK_HARNESS=codex /usr/bin/python3 -I {script}"})
-    return {"hooks": {"SessionStart": [{"hooks": handlers}]} if handlers else {}}
 
 
 def _stage_policy(checkout, revision, git, staging, *, git_timeout=None, git_env=None):
@@ -208,12 +170,6 @@ def _publish_snapshot(layout, revisions, git, *, git_timeout=None, git_env=None)
                         }
 
                 links = hook_links(staging)
-                config = staging / "codex-hooks.json"
-                data = (json.dumps(codex_hooks(staging), indent=2) + "\n").encode()
-                config.write_bytes(data)
-                config.chmod(0o644)
-                files[config.name] = {"sha256": hashlib.sha256(data).hexdigest(), "mode": 0o644}
-
                 current_link = snapshot_dir / "current"
                 if current_link.is_symlink():
                     current_manifest = current_link / "manifest.json"
@@ -315,6 +271,16 @@ PREFERENCE_LINKS = (
     ".gemini/AGENTS.md",
     ".qoder/AGENTS.md",
 )
+
+
+def managed_links(metadata):
+    """Earlier policy writers replace the skill list, but preserve unknown fields."""
+    return sorted(metadata.get("managed_policy_links", []) + metadata.get("managed_hook_links", []))
+
+
+def record_links(metadata, links):
+    metadata["managed_policy_links"] = [p for p in links if not p.startswith(OPENCODE_SLOT)]
+    metadata["managed_hook_links"] = [p for p in links if p.startswith(OPENCODE_SLOT)]
 
 
 def _expected_policy_target(rel):

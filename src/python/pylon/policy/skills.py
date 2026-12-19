@@ -9,8 +9,8 @@ The preferences come from the policy repo; each tool's global instruction
 file is a symlink to its preferences.md.
 
 A skill that needs hooks declares them in its hooks.json; they are merged
-into Claude Code's user settings, every variant of them. The box snapshot
-separately prepares system SessionStart hooks for Codex.
+into Claude Code's user settings, every variant of them. Boxed Codex and
+OpenCode have separate entry points in the read-only policy snapshot.
 
 Skills used by one workshop only live in that repo's .claude/skills/, with
 .agents/skills symlinked to it. Tools read the checked-out branch directly;

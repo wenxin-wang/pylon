@@ -590,14 +590,14 @@ def _prepare_restore(layout, directory, metadata, box_profile, host_profile):
         pid.unlink()
 
     def save(managed, guest_links):
-        if managed != metadata.get("managed_policy_links", []):
-            updated["managed_policy_links"] = managed
+        if managed != box_snapshot.managed_links(metadata):
+            box_snapshot.record_links(updated, managed)
         if updated != metadata:
             atomic_write_json(directory / "box.json", updated)
 
     snapshot = box_snapshot.sync_agent_policy_snapshot(layout, host_profile=host_profile)
     box_snapshot.sync_box_policy_links(
-        home, metadata.get("managed_policy_links", []), *(snapshot or (None, False)),
+        home, box_snapshot.managed_links(metadata), *(snapshot or (None, False)),
         previous_guest_links=metadata.get("managed_guest_skill_links", {}), save=save,
     )
     return updated["box_profile"]

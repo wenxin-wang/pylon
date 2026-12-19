@@ -3,7 +3,7 @@
 领域：skills（[领域表](../README.md#areas)）。
 
 把全局 skill 装给 Claude Code、Codex 和 Qoder CLI，声明的 hook 装进宿主 Claude Code，
-盒内 Codex 接收其中的 Python SessionStart hook，OpenCode 加载全局插件。
+盒内 Codex 和 OpenCode 分别加载专用的启动脚本和插件。
 人的偏好同时提供给 Claude Code、Codex、OpenCode、Google Antigravity CLI 和 Qoder CLI。
 
 维护标准：获准来源的 `main` 上的全局 skill 和偏好在预定工具中可用，声明的 hook 装入
@@ -17,10 +17,10 @@
   每个来源有一份只跟 `main` 的检出，所以人在自己的工作副本里切分支，不会改变 agent
   读到的 skill。来源都是策略仓库，现在只有一个：agent-policy；来源列表在
   `src/python/pylon/policy/skills.py` 的 `SOURCES`。
-- **hook**：全局 skill 要工具在开工、压缩等时候跑它的脚本，就在自己目录里放一个
-  `hooks.json`，格式和 Claude Code 配置里的 `"hooks"` 一样，Codex 的 `hooks.json` 也是这个
-  格式。宿主把它合并进 `~/.claude/settings.json`，盒内 Codex 从只读策略快照加载
-  [系统级 SessionStart hook](#盒内-codex-的系统级-hook)。宿主 Codex 的配置保持不变。
+- **全局 hook** 由各工具分别加载。宿主 Claude Code 读取合并进 `~/.claude/settings.json`
+  的 skill `hooks.json` 声明。盒内 [Codex](#盒内-codex-的系统级-hook) 和
+  [OpenCode](#盒内-opencode-插件) 各自只认指定的入口文件，来源是同一份只读策略快照。
+  宿主 Codex 的配置保持不变。
 - **偏好**：策略仓库里的 `preferences.md`，链接成各工具的全局说明文件，每个 session
   都会加载。见 [agent-policy](projects/261120-agent-policy/README.md)。
 - **项目 skill** 不归这个模块管：只在一个仓库里用的 skill 放在那个仓库的
@@ -97,23 +97,23 @@ OpenCode 的默认全局指令入口是 `~/.config/opencode/AGENTS.md`，Google 
 
 ### 盒内 Codex 的系统级 hook
 
-盒子启动时，`/etc/codex/hooks.json` 链接到共享只读快照的 `current/codex-hooks.json`。
-Codex 把它当作系统配置。人合并来源改动后，获准的脚本会在盒内以当前用户身份运行，
-包括未信任项目中的会话。每盒无需再确认这些 hook。项目和插件仍走 Codex 原有的信任
-流程。没有放开项目权限，也不改用户的 `config.toml`。
+盒子启动时，pylon 在只读根文件系统写入 `/etc/codex/hooks.json`。只有获准的全局
+skill 提供 `scripts/pylon-codex.py` 时，才会注册为系统级 SessionStart hook。
+文件可以是指向同一 skill 内脚本的相对链接。单独为 Claude Code 写的 `hooks.json`
+不会注册到 Codex，也不会因事件格式不同阻止盒子启动。
 
-- 快照只转换没有 matcher 的 `SessionStart`，组内仅有 `hooks`，每个处理项只有
-  `type`（`command`）和 `command`（`python3 ~/.agents/skills/<本 skill>/scripts/<文件名>.py`）。
-  名称只接受 ASCII 字母、数字、下划线和连字符。命令使用盒内 profile 的
-  `/usr/bin/python3 -I` 和快照里的脚本绝对路径，并设置 `PYLON_HOOK_HARNESS=codex`。
-  其他事件仍按原规则供宿主 Claude Code 使用。
-- 声明无法解析、SessionStart 格式不支持或缺少脚本时，快照发布失败，盒子继续用
-  上一版。宿主检出可能已经更新。修复来源后重跑 `pylon skills update`。
-- 已运行的旧盒子要在下次启动或重建时取得系统入口。此后更新或删除声明会随快照
-  切换，新开 Codex 进程检查 `/hooks` 中的系统项。旧进程可能仍保留旧声明。
-  要撤销系统 hook，删除来源声明并同步，再退出旧进程。`skills remove` 只清理宿主。
-- 开工、恢复和压缩后可得到新的上下文。历史消息可能还有旧副本，待办以当前文件为准。
-  hook 能把内容交给模型，写入新待办仍靠 agent 执行。不要把秘密写入待办或索引。
+- 入口和 OpenCode 插件的 skill 名只匹配 ASCII 字母、数字、下划线和连字符。命令使用
+  盒内 profile 的 `/usr/bin/python3 -I` 和只读快照的脚本绝对路径，并设置
+  `PYLON_HOOK_HARNESS=codex`。在开工、恢复和压缩后，Codex 会在盒内以当前用户身份
+  执行这些命令，包括在未信任项目中。项目 hook 仍走原有信任流程。
+- 首次升级时，先让运行中的宿主更新服务和手动命令都使用新版，运行
+  `pylon skills update`，再停下并启动或重建盒子。新开 Codex 进程在 `/hooks` 看系统项。
+  旧版常驻进程能更新脚本，不能安装新入口。若先启动了盒子，待来源同步后再启动一次。
+- 新增入口要重新启动盒子。已注册的脚本随快照切换，删除入口并同步后，下次触发
+  会跳过已消失的文件，重启盒子后移除登记。退回旧版来源时也按此处理。
+  回退 pylon 前先用新版撤销入口，防止旧进程继续使用。`skills remove` 只清理宿主。
+- 历史消息可能还有旧副本，待办以当前文件为准。hook 能把内容交给模型，写入新待办
+  仍靠 agent 执行。不要把秘密写入待办或索引。
 
 ### 盒内 OpenCode 插件
 
@@ -122,9 +122,11 @@ Codex 把它当作系统配置。人合并来源改动后，获准的脚本会�
 会在构建模型请求和压缩摘要时调用插件。每次按原生会话 ID 读取待办，用当前项目
 目录生成 wiki 索引。没有 `llm-wiki/` 时只送待办。自动起标题不带这些内容。
 
-链接位置被本地文件占用时报告冲突，保留文件。人处理冲突后重跑 `pylon skills update`。
+插件的受管记录单独保存在 `box.json` 的 `managed_hook_links`。旧版定时更新只会
+重写自己认识的 skill 和偏好记录。链接位置被本地文件或未登记链接占用时会保留并报错。
+核对路径和目标，备份并移走冲突项后重跑 `pylon skills update`。
 来源删除插件时同步会移除受管链接。切换版本后要让 OpenCode 服务重新加载插件。
-旧盒子下次启动才有脚本使用的 `/usr/bin/python3`。
+旧版运行中的盒子缺少 `/usr/bin/python3`，定时更新暂不添加插件，下次启动盒子时安装。
 
 ### 更新策略用的 GitHub 身份
 

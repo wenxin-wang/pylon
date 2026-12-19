@@ -760,6 +760,8 @@ class BoxManagerTest(unittest.TestCase):
         skill = repo / "skills/example"
         skill.mkdir(parents=True)
         (skill / "SKILL.md").write_text("example")
+        (skill / "scripts").mkdir()
+        (skill / snapshot.OPENCODE_PLUGIN).write_text("export default {}")
         _run_git(repo, "add", ".")
         _run_git(repo, "commit", "-m", "add policy")
 
@@ -774,6 +776,10 @@ class BoxManagerTest(unittest.TestCase):
         self.assertEqual((current / "preferences.md").read_text(), "first")
         live = self.layout.box_home("live")
         idle = self.layout.box_home("idle")
+        plugin = ".config/opencode/plugins/pylon-example.js"
+        self.assertTrue((live / plugin).is_symlink())
+        self.assertFalse((idle / plugin).is_symlink())
+        self.assertEqual(config.load_meta(self.layout, "live")["managed_hook_links"], [plugin])
         for home in (live, idle):
             self.assertTrue((home / ".codex/AGENTS.md").is_symlink())
             self.assertEqual((home / ".agents/skills/lark-doc").readlink(), bundled)
@@ -786,6 +792,7 @@ class BoxManagerTest(unittest.TestCase):
         box.sync_policy(self.layout, ["live"])
         self.assertNotEqual(current.readlink(), first)
         self.assertEqual((current / "preferences.md").read_text(), "second")
+        self.assertFalse((live / plugin).is_symlink())
         self.assertFalse((live / ".agents/skills/example").is_symlink())
         self.assertTrue((idle / ".agents/skills/example").is_symlink())
         meta = config.load_meta(self.layout, "live")
@@ -1070,54 +1077,62 @@ class BoxManagerTest(unittest.TestCase):
                          "/run/box-agent-policy/current/skills/demo/scripts/pylon-opencode.js")
         self.assertEqual(snapshot.sync_box_policy_links(home, managed, *published)[0], managed)
 
+        # Older updaters only replace managed_policy_links. They do not know
+        # about plugins, but must leave enough state to update them again.
+        metadata = {}
+        snapshot.record_links(metadata, managed)
+        previous = metadata["managed_policy_links"]
+        self.assertNotIn(str(slot.relative_to(home)), previous)
+        metadata["managed_policy_links"], _ = snapshot.sync_box_policy_links(
+            home, previous, *published[:2])
+        self.assertEqual(snapshot.managed_links(metadata), managed)
+        snapshot.sync_box_policy_links(home, snapshot.managed_links(metadata), *published)
         plugin.unlink()
         snapshot.sync_box_policy_links(home, managed, *publish())
         self.assertFalse(slot.is_symlink())
         self.assertTrue((home / ".agents/skills/demo").is_symlink())
 
-    def test_codex_hooks_follow_published_skills_only(self):
+    def test_codex_uses_only_explicit_entry_points(self):
         repo = self.layout.sources_root / skills.POLICY
         _make_git_repo(repo, remote=skills.SOURCES[skills.POLICY])
         skill = repo / "skills/example"
-        (skill / "scripts").mkdir(parents=True)
+        scripts = skill / "scripts"
+        scripts.mkdir(parents=True)
         (skill / "SKILL.md").write_text("# Example")
-        (skill / "scripts/start.py").write_text("print('example')")
-        source = skill / "hooks.json"
+        (scripts / "start.py").write_text("print('example')")
         current = self.layout.policy_snapshot_dir / "current"
-        target = current / "codex-hooks.json"
 
-        def commit(message):
+        def publish():
             _run_git(repo, "add", ".")
-            _run_git(repo, "commit", "-m", message)
+            _run_git(repo, "commit", "-m", "change skill")
+            snapshot.sync_agent_policy_snapshot(self.layout)
+            return box_rootfs.codex_hooks(current)["hooks"]
 
+        # A Claude-only source can update and boxes can boot with it.
         command = "python3 ~/.agents/skills/example/scripts/start.py"
         group = [{"hooks": [{"type": "command", "command": command}]}]
-        source.write_text(json.dumps({"SessionStart": group, "PreCompact": group}))
-        commit("add hook")
-        snapshot.sync_agent_policy_snapshot(self.layout)
-        original = os.readlink(current)
-        installed = json.loads(target.read_text())["hooks"]
+        source = skill / "hooks.json"
+        source.write_text(json.dumps({"SessionStart": group}))
+        self.assertEqual(publish(), {})
+        group[0]["matcher"] = "resume"
+        source.write_text(json.dumps({"SessionStart": group}))
+        (scripts / "pylon-codex.py").symlink_to("start.py")
+        installed = publish()
         self.assertEqual(list(installed), ["SessionStart"])
+        path = "/run/box-agent-policy/current/skills/example/scripts/pylon-codex.py"
         self.assertEqual(installed["SessionStart"][0]["hooks"], [{
-            "type": "command", "command": "PYLON_HOOK_HARNESS=codex /usr/bin/python3 -I "
-            "/run/box-agent-policy/current/skills/example/scripts/start.py"}])
-        manifest = json.loads((current / "manifest.json").read_text())
-        self.assertIn(target.name, manifest["files"])
+            "type": "command", "command":
+                f"if [ -f {path} ]; then PYLON_HOOK_HARNESS=codex /usr/bin/python3 -I {path}; fi"}])
+        self.assertFalse((current / "codex-hooks.json").exists())
+        (scripts / "pylon-codex.py").unlink()
+        self.assertEqual(publish(), {})
 
-        for bad in (command + " && echo extra", command.replace("example", "other"),
-                    command.replace("start.py", "missing.py"), command.replace("start.py", "../start.py")):
-            with self.subTest(bad=bad):
-                group[0]["hooks"][0]["command"] = bad
-                source.write_text(json.dumps({"SessionStart": group}))
-                commit("invalid hook")
-                with self.assertRaisesRegex(config.BoxError, "SessionStart"):
-                    snapshot.sync_agent_policy_snapshot(self.layout)
-                self.assertEqual(os.readlink(current), original)
-
-        source.unlink()
-        commit("remove hook")
-        snapshot.sync_agent_policy_snapshot(self.layout)
-        self.assertEqual(json.loads(target.read_text()), {"hooks": {}})
+    def test_codex_ignores_non_command_names(self):
+        current = self.tmp / "unsafe"
+        scripts = current / "skills/oops; echo more/scripts"
+        scripts.mkdir(parents=True)
+        (scripts / "pylon-codex.py").touch()
+        self.assertEqual(box_rootfs.codex_hooks(current), {"hooks": {}})
 
     def test_policy_snapshot_and_box_links(self):
         policy_repo = self.layout.sources_root / "agent-policy"
@@ -1635,8 +1650,9 @@ class BoxManagerTest(unittest.TestCase):
             os.umask(old_umask)
 
         self.assertEqual(stat.S_IMODE(runtime.stat().st_mode), 0o700)
-        self.assertEqual((rootfs / "etc/codex/hooks.json").readlink(),
-                         config.POLICY_MOUNT / "current/codex-hooks.json")
+        hooks = rootfs / "etc/codex/hooks.json"
+        self.assertEqual(json.loads(hooks.read_text()), {"hooks": {}})
+        self.assertEqual(stat.S_IMODE(hooks.stat().st_mode), 0o644)
         self.assertEqual((rootfs / "usr/bin/python3").readlink(),
                          (self.layout.guest_profile / "bin/python3").resolve())
         self.assertEqual(
