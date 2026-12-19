@@ -36,6 +36,10 @@
 
 ## 用法与接入
 
+[微信通知和引用追问](boxes/agent-connect-guide.md)由 `pylon agent-connect` 提供。
+默认关闭。人按盒子授权后，盒内会话可主动发文字通知，绑定者可以引用通知或回答接着聊。
+[设计与验证](projects/261216-agent-connect/weixin-design.md)说明定时任务的恢复限制。
+
 `pylon box`（实现位于 `src/python/pylon/box/`，宿/盒双 profile 见
 `env/guix/manifests/box-host.scm` 与 `env/guix/manifests/box-guest.scm`）提供盒子管理命令：
 `create`、`start`、`autostart`、`enter`、`rebuild`、`stop`、`delete`、`trash`、`restore`、`list`、`status`、`add-repo`、`sync-auth`、
@@ -433,6 +437,13 @@ autostart = ["system-dev", "web"]
 只记在其 [TODO](projects/261126-contained-agent-v2/TODO.md)。
 
 ## 影响范围
+
+- **微信接入。** 宿主以普通用户身份向微信服务收发文字，保管绑定凭据、收件进度和待处理问题。
+  盒内只挂载本盒的接入目录，盒内接收进程能使用本盒 Paseo 的全部权限。
+  授权单位是整个盒子，同盒程序都能调用发送工具、查看或修改本盒的消息关联。
+  绑定者的追问会以原会话权限执行，能够使用该会话可用的工具和数据。只授权可信盒子。
+  停止宿主接收程序可停止收发。撤销逐盒授权后，新请求会被拒绝，
+  已投递的问题仍可能执行，已发送的消息和微信端凭据不会自动撤回。
 
 - **权限与主机。** 管理服务以宿主普通用户运行，操作该用户的盒子容器、获准挂载、
   网络、设备和每盒凭据 socket。宿主 Paseo 的 `bwrap` 容器保留宿主网络供回环监听与 relay
