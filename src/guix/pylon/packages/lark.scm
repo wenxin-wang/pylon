@@ -44,6 +44,8 @@
             ("skills/lark-base" "share/lark-cli/skills/")
             ("skills/lark-sheets" "share/lark-cli/skills/")
             ("skills/lark-wiki" "share/lark-cli/skills/")
+            ("skills/lark-im" "share/lark-cli/skills/")
+            ("skills/lark-event" "share/lark-cli/skills/")
             ("skills/lark-shared" "share/lark-cli/skills/"))
         #:phases
         #~(modify-phases %standard-phases
@@ -70,5 +72,6 @@ exec ~a \"$@\"~%"
     (synopsis "Command-line client for Lark and Feishu")
     (description
      "This package installs the official static lark-cli executable and
-matching agent skills for documents, bases, spreadsheets and wikis.")
+matching agent skills for documents, bases, spreadsheets, wikis, messaging
+and event subscriptions.")
     (license license:expat)))
