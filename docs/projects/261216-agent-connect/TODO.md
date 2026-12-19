@@ -44,7 +44,8 @@
 
   [实验文件](../../../exp/261216-agent-connect/lark-sidecar/)保留两种试法。构建命令见脚本开头，
   在上游 `v1.0.101` 的独立检出中构建，再到实验目录运行脚本。两者都需要 Guix 盒内的
-  Python 3、Bubblewrap 和已有的有效飞书个人登录，会读取当前用户信息和一页知识库列表。
+  Python 3 和 Bubblewrap。脚本会先检查飞书个人登录是否有效、令牌类型是否为 `DPoP`，
+  以及用于证明令牌持有者身份的密钥是否可用。检查通过后会读取当前用户信息和一页知识库列表。
   - [probe.py](../../../exp/261216-agent-connect/lark-sidecar/probe.py) 使用未修改的上游源码，
     用 Python 在回环地址和 Unix socket 之间转发请求，按账号别名模拟授权和撤销。
   - [unix_probe.py](../../../exp/261216-agent-connect/lark-sidecar/unix_probe.py) 需要先应用
