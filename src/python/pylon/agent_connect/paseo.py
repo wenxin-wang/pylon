@@ -247,6 +247,16 @@ class Paseo:
         return turn.answer
 
 
+def projected_prompt(item):
+    # Paseo's agent-messages/envelope projects peer messages, notifications,
+    # heartbeats and change updates into the timeline as completed tool calls.
+    return item.get("type") == "tool_call" and (
+        "agentMessage" in item or item.get("callId", "").startswith(
+            ("paseo-agent-message:", "paseo-system:", "paseo-change-request:")
+        )
+    )
+
+
 class Turn:
     """Forward only the last assistant text from one unambiguous, completed turn."""
 
@@ -254,8 +264,8 @@ class Turn:
         self.mid = mid
         self.prompt = prompt
         self.turn = None
-        self.fragments = []
-        self.message = None
+        self.fragments = {}
+        self.candidate = None
         self.answer = None
         self.finished = False
         self.other_prompts = set()
@@ -264,11 +274,13 @@ class Turn:
         kind = event["type"]
         item = event.get("item", {})
         tid = event.get("turnId")
-        if kind == "timeline" and item.get("type") == "user_message":
+        user = item.get("type") == "user_message"
+        if kind == "timeline" and (user or projected_prompt(item)):
             if self.turn and (not tid or tid == self.turn):
                 raise Unavailable("这轮还有其他提问，请去 Paseo 查看。")
-            if item.get("clientMessageId") == self.mid or item.get("messageId") == self.mid:
-                if (not tid or self.turn or tid in self.other_prompts or item["text"] != self.prompt
+            if user and self.mid in (item.get("clientMessageId"), item.get("messageId")):
+                if (not tid or self.turn or tid in self.other_prompts or None in self.other_prompts
+                        or item["text"] != self.prompt
                         or item.get("clientMessageId", self.mid) != self.mid):
                     raise Unavailable("无法区分这次追问，请去 Paseo 查看。")
                 self.turn = tid
@@ -284,16 +296,16 @@ class Turn:
                 # Paseo coalesces deltas for a short interval, not for the
                 # whole turn. Boundaries may fall on whitespace or negation.
                 message = item.get("messageId")
-                if self.fragments and (not message or not self.message):
+                if self.fragments and (not message or None in self.fragments):
                     raise Unavailable("无法区分多段回答，请到 Paseo 查看。")
-                if self.message != message:
-                    self.fragments.clear()
-                self.message = message
-                self.fragments.append(item["text"])
+                self.candidate = self.fragments.setdefault(message or None, [])
+                self.candidate.append(item["text"])
             elif item.get("type") in ("tool_call", "reasoning"):
-                self.fragments.clear()
+                # Pre-tool progress alone is not an answer. A later delta
+                # with the same ID can still finish the interrupted sentence.
+                self.candidate = None
         if kind == "turn_completed":
-            self.answer = "".join(self.fragments).strip()
+            self.answer = "".join(self.candidate or ()).strip()
             if not self.answer:
                 raise Unavailable("本轮没有文字回答，请去 Paseo 查看。")
             self.finished = True

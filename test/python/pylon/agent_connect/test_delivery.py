@@ -223,6 +223,32 @@ class PaseoTests(unittest.TestCase):
         self.turn.observe(dict(type="turn_completed", turnId="one"))
         self.assertEqual(self.turn.answer, "不建议 上线。")
 
+    def test_async_tool_updates_do_not_split_one_message(self):
+        for item in (dict(type="tool_call", callId="job", status="running"),
+                     dict(type="assistant_message", messageId="a", text="不"),
+                     dict(type="tool_call", callId="job", status="completed"),
+                     dict(type="assistant_message", messageId="a", text="建议"),
+                     dict(type="reasoning", text="…"),
+                     dict(type="assistant_message", messageId="b", text="进度"),
+                     dict(type="assistant_message", messageId="a", text="上线。")):
+            self.turn.observe(dict(self.question, item=item))
+        self.turn.observe(dict(type="turn_completed", turnId="one"))
+        self.assertEqual(self.turn.answer, "不建议上线。")
+
+    def test_projected_prompts_in_either_order_refused_only_in_same_turn(self):
+        for fields in (dict(agentMessage={"event": "message"}),
+                       dict(callId="paseo-agent-message:notification"),
+                       dict(callId="paseo-system:heartbeat"),
+                       dict(callId="paseo-change-request:update")):
+            with self.subTest(fields=fields):
+                other = dict(self.question, item=dict(type="tool_call", **fields))
+                for sequence in ((self.question, other), (other, self.question)):
+                    turn = Turn("mid", "追问")
+                    with self.assertRaises(Unavailable):
+                        for event in sequence:
+                            turn.observe(event)
+                self.turn.observe(dict(other, turnId="two"))
+
     def test_long_notices_refused_and_answer_redirected(self):
         with self.assertRaisesRegex(Unavailable, "3800"):
             bridge.notice("简报", "文"*3800)
