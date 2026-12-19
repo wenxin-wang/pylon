@@ -860,7 +860,6 @@ def _start_box_locked(
         )
         _sync_box_links(layout, name, metadata, snapshot, guest_profile=guest_profile)
 
-    layout.session_notes_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     runtime = layout.box_runtime(name)
     runtime.mkdir(mode=0o700, parents=True, exist_ok=True)
     ensure_private_dir(layout.paseo_sockets_dir, layout.uid)
@@ -926,7 +925,6 @@ def _start_box_locked(
             (home.resolve(), str(layout.owner_home), False),
             (layout.box_podman_dir(name).resolve(),
              str(layout.owner_home / ".local/share/containers/storage"), False),
-            (layout.session_notes_dir.resolve(), str(layout.owner_home / ".local/state/agents"), False),
             (run_dir.resolve(), str(BOX_RUN_MOUNT), False),
         ]
         # Even the first policy update must be visible without restarting the box.

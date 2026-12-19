@@ -1384,9 +1384,13 @@ class BoxManagerTest(unittest.TestCase):
             42,
         )
 
-        # Rebuild switches profile and preserves persistent HOME marker.
-        marker = self.layout.box_home("system-dev") / "keep.txt"
-        marker.write_text("persist\n", encoding="utf-8")
+        # Session notes must stay visible in this box's HOME across rebuilds.
+        home = self.layout.box_home("system-dev")
+        notes = Path(".local/state/agents")
+        self.assertTrue((home / notes).is_dir())
+        note = home / notes / "sessions/one/todo.md"
+        note.parent.mkdir(parents=True)
+        note.write_text("persist\n", encoding="utf-8")
         new_profile = _make_fake_guest_profile(self.tmp / "new-guest-profile")
         rebuilt = box.rebuild_box(
             self.layout, "system-dev", box_profile=str(new_profile),
@@ -1395,7 +1399,14 @@ class BoxManagerTest(unittest.TestCase):
         )
         self.assertEqual(rebuilt["box_profile"], str(new_profile))
         self.assertEqual(rebuilt["network"], "none")
-        self.assertEqual(marker.read_text(encoding="utf-8"), "persist\n")
+        self.assertEqual(note.read_text(encoding="utf-8"), "persist\n")
+        self.assertFalse(self.layout.session_notes_dir.exists())
+        calls = [json.loads(line) for line in self.podman_log.read_text().splitlines()]
+        runs = [call for call in calls if "run" in call]
+        self.assertEqual(len(runs), 2)
+        for run in runs:
+            self.assertIn(f"type=bind,source={home.resolve()},destination={self.owner_home}", run)
+            self.assertFalse(any(str(self.owner_home / notes) in arg for arg in run))
 
         # Status and list reflect running state.
         st = box.box_status(self.layout, "system-dev", podman_bin=self.fake_podman)
@@ -1405,7 +1416,7 @@ class BoxManagerTest(unittest.TestCase):
         # Stop removes container and cleans volatile rootfs, preserving HOME.
         box.stop_box(self.layout, "system-dev", podman_bin=self.fake_podman)
         self.assertFalse((self.layout.box_runtime("system-dev") / "rootfs").exists())
-        self.assertTrue(marker.is_file())
+        self.assertTrue(note.is_file())
         self.assertEqual(
             box.box_status(self.layout, "system-dev", podman_bin=self.fake_podman)["state"],
             "absent",

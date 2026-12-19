@@ -27,8 +27,7 @@ Claude Code 默认只留 30 天的会话记录（设置项 `cleanupPeriodDays`�
 读过的不再读：每个盒子记一个时间点，按消息的时间算，不按 session 算：一个 session
 可能隔几天又接着用，接着用的那部分下一轮照样读。时间点放在本盒私有 HOME 的
 `~/.local/state/reflection/read.json`，格式为 `{"read_until": "<UTC ISO8601>"}`，例如
-`2026-12-18T02:00:00Z`，不进 git。盒子重建和恢复会保留它，删除盒子时随盒子进入回收站；
-它不放在所有盒子共用的 session 笔记目录，避免各盒互相覆盖。
+`2026-12-18T02:00:00Z`，不进 git。盒子重建和恢复会保留它，删除盒子时随盒子进入回收站。
 
 每轮开始前先记下当前 UTC 时间作为本轮请求上界 `until`。如果 OpenCode 在 `until` 之前
 还有正在写的 assistant 回复（它所在 session 仍忙碌，且回复创建于 `until` 前 24 小时内），
@@ -88,11 +87,10 @@ agent 自己判断，pylon 下几天里只记了 4 条），而是靠 hook：人
 为什么不放 worktree 的 `tmp/`：压缩后要靠 agent 自己记得去读，worktree 删掉就没了。
 
 每个 session 在 `~/.local/state/agents/sessions/<id>/` 下写笔记。会话可能跨仓库，
-所以笔记放在各 workshop 之外。反思的已读时间点另存于本盒私有 HOME。
+所以笔记放在各 workshop 之外。反思的已读时间点另存于本盒的 `~/.local/state/reflection/read.json`。
 
-v1 的笔记随临时家目录一起消失，11/26 决定不再补。v2 目前把宿主同一个目录
-[可读写地挂进各盒](../261126-contained-agent-v2/home-init-design.md#首次提供什么)。
-12/18 决定改为[每盒单独保存](../261126-contained-agent-v2/privileged-box-design.md#防止普通盒子给特权会话写指令)，
+v1 的笔记随临时家目录一起消失，11/26 决定不再补。v2 把笔记保存在本盒持久 HOME 中，
+[旧版共享的笔记不自动迁移](../../boxes.md#用法与接入)。
 实现和重建验证见 [v2 TODO](../261126-contained-agent-v2/TODO.md) 第 2 项。
 
 不进 git：笔记是零碎的草稿，session 结束就没人再读，进 git 只会多出提交和冲突。

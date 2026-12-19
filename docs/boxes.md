@@ -57,6 +57,13 @@
 共享路径变更在下次启动或重建时生效。仅更新策略不会撤销正在运行的挂载。
 `pylon box status` 列出当前生效的共享路径。启动时若策略版本在读取授权、生成快照或启动容器前变化，启动会中止，请在更新完成后重试。
 
+每盒的 session 笔记保存在本盒 HOME 的 `~/.local/state/agents/sessions/`，重建和从回收站恢复后仍在。
+升级时已停止的盒子下次启动就会切换。仍在运行的旧盒子继续共用宿主的
+`$XDG_STATE_HOME/agents`（默认 `~/.local/state/agents`），须停下再启动或重建才会切换。
+`pylon box start` 和 `pylon box rebuild` 都不会沿用上次的启动选项。
+如果原先用 `--no-network` 禁止联网，这次也要显式加上，否则会恢复默认联网。
+旧笔记可能被其他盒子改过，程序不会迁移或删除它们。切换后恢复旧会话时，钩子读不到原来的待办。
+
 启动后在盒内拉起监听
 `unix:///run/box/paseo.sock` 的 Paseo daemon。Paseo v0.21.3 使用这个 Unix socket 作主监听时，
 还会在本盒回环地址 `127.0.0.1:0` 自动分配一个端口，供 `/mcp/agents` 和
@@ -301,7 +308,7 @@ Codex 认证记为 `absent` 后继续同步模型配置。如果复制认证后�
   stash、可能未推送的提交、非空 Podman 卷或正在启动和运行的 Paseo agent。
   Git 只比较本地已有的远端跟踪引用，不联网核实。扫描覆盖已登记仓库、盒内 HOME
   下带 `.git` 的目录及 Git 列出的关联 worktree，跳过符号链接、Git 内部目录、
-  共享笔记、Podman 存储目录及共享路径。主仓库在共享目录、关联 worktree 在盒内时，仍检查
+  session 笔记、Podman 存储目录及共享路径。主仓库在共享目录、关联 worktree 在盒内时，仍检查
   盒内工作文件，跳过共享的分支和 stash；主仓库在盒内、关联 worktree 在共享目录时，仍检查
   盒内 Git 元数据中的未推送提交和暂存区改动。卷单独检查。
 - `incomplete` 表示有项目无法核实，例如盒子已停、疑似裸仓库、卷不可读或 Paseo
@@ -342,7 +349,7 @@ pylon paseo-host --listen 127.0.0.1:6768 check --json
 
 `--host-profile` 和 `--paseo-home` 可在 `check` 或 `run` 前指定。默认宿主 profile 是
 `~/.local/state/pylon/profiles/box-host`。Paseo 数据目录须与盒子、Podman、策略快照、
-profile、策略来源、session 笔记和运行目录分开。`check` 检查程序和 CA 证书，确认
+profile、策略来源、宿主的 session 笔记和运行目录分开。`check` 检查程序和 CA 证书，确认
 `config.json` 是 JSON 对象，准备运行目录与容器内的账号、名称解析文件，保留 `paseo.pid`。
 `run` 取得独占锁后登记 GC root、移除旧 PID 文件，以前台方式执行 `bwrap`。
 两个入口都不改写 `config.json`。同一运行目录已有实例时拒绝重复启动。

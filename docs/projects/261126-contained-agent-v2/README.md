@@ -24,7 +24,7 @@ v2 做好之前，uraj 里的 contained-agent（v1）照常用，不为 v2 改�
   llm-wiki 索引。~~ 临时入口已完成原型验收，正式接入的进度见 [TODO](TODO.md)。
 - 能由定时器启动盒子里的 session，每个盒子独立跑反思（[reflection](../261122-reflection/README.md)
   第 4 步）。
-- 每盒单独保存 [session 笔记](../261122-reflection/README.md)，重建后仍能接着用。
+- ~~每盒单独保存 [session 笔记](../261122-reflection/README.md)，重建后仍能接着用。~~ 见 [TODO](TODO.md) 第 2 项。
 - 调研怎样让 agent 的环境只拿到它该用的秘密。把某一个秘密单独移出环境，一次能做到；
   但秘密不都天然分出级别，要找通用的办法。
 - 让 agent 写的脚本默认用一个有额度的 API key（也可以在 v2 做完之后）：Claude Code
