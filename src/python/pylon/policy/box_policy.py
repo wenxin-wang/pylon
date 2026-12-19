@@ -102,6 +102,7 @@ class Policy:
     repositories: tuple[str, ...] = ()
     shared_paths: tuple[SharedPath, ...] = ()
     allow_egress: tuple[EgressRule, ...] = ()
+    host_ssh: bool = False
     weixin: bool = False
 
 
@@ -223,6 +224,19 @@ def _parse_network(network, *, source, path):
     return tuple(rules)
 
 
+def _parse_host_ssh(ssh, *, source, path):
+    if not isinstance(ssh, dict):
+        fail(source, path, "ssh", "expected a table")
+    if ssh.keys() - {"host"}:
+        fail(source, path, "ssh", "unknown field")
+    if "host" in ssh and path != "boxes/privileged.toml":
+        fail(source, path, "ssh.host", "only allowed in boxes/privileged.toml")
+    enabled = ssh.get("host", False)
+    if type(enabled) is not bool:
+        fail(source, path, "ssh.host", "expected a boolean")
+    return enabled
+
+
 def box_name(filename, source):
     if filename == f"{DEFAULT_POLICY_NAME}.toml":
         return DEFAULT_POLICY_NAME
@@ -249,7 +263,7 @@ def parse(data, *, source, path):
     except ValueError:
         # Includes TOMLDecodeError and integers exceeding Python's digit limit.
         fail(source, path, "document", "invalid TOML")
-    if document.keys() - {"version", "github", "shared_paths", "network", "agent_connect"}:
+    if document.keys() - {"version", "github", "shared_paths", "network", "ssh", "agent_connect"}:
         fail(source, path, "document", "unknown field")
     if type(document.get("version")) is not int or document["version"] != 1:
         fail(source, path, "version", "expected integer 1")
@@ -309,7 +323,8 @@ def parse(data, *, source, path):
         fail(source, path, "agent_connect.weixin", "expected a boolean")
     if weixin and Path(path).name == f"{DEFAULT_POLICY_NAME}.toml":
         fail(source, path, "agent_connect.weixin", "can only be enabled per box")
-    return Policy(tuple(canonical), tuple(shared_paths), allow_egress, weixin=weixin)
+    host_ssh = _parse_host_ssh(document.get("ssh", {}), source=source, path=path)
+    return Policy(tuple(canonical), tuple(shared_paths), allow_egress, host_ssh=host_ssh, weixin=weixin)
 
 
 def _merge_default(default, default_owner, name, policy, owner):
@@ -329,6 +344,7 @@ def _merge_default(default, default_owner, name, policy, owner):
     return Policy(default.repositories + policy.repositories,
                   default.shared_paths + policy.shared_paths,
                   default.allow_egress + policy.allow_egress,
+                  host_ssh=policy.host_ssh,
                   weixin=policy.weixin)
 
 

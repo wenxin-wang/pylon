@@ -1,7 +1,9 @@
 """Generate disposable box rootfs, in-box init script, nested Podman config and GPU mounts."""
 
+import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import subprocess
@@ -73,8 +75,10 @@ def render_box_init_script(
     """Generate the in-box init script that sets up nested Podman helpers, drops privileges, and execs."""
     network_ready_expr = f"Path({str(BOX_RUN_MOUNT / NETWORK_READY_NAME)!r})" if wait_for_network else "None"
     return f"""#!/usr/bin/env python3
+import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import time
@@ -199,6 +203,21 @@ def _write_rootfs_file(path, content, *, mode=0o644):
     path.chmod(mode)
 
 
+def codex_hooks(current):
+    """Select explicit entry points at boot. Updates still replace the scripts."""
+    handlers = []
+    for path in sorted((current / "skills").glob("*/scripts/pylon-codex.py")):
+        name = path.parents[1].name
+        if not re.fullmatch(r"[\w-]+", name, re.ASCII) or not path.is_file():
+            continue
+        script = POLICY_MOUNT / "current" / path.relative_to(current)
+        # A skill can disappear between box starts. Never copy a shell command
+        # from a skill or look up a user-writable executable on PATH.
+        command = f"if [ -f {script} ]; then PYLON_HOOK_HARNESS=codex /usr/bin/python3 -I {script}; fi"
+        handlers.append({"type": "command", "command": command})
+    return {"hooks": {"SessionStart": [{"hooks": handlers}]} if handlers else {}}
+
+
 def build_rootfs(
     rootfs,
     guest_profile,
@@ -218,6 +237,7 @@ def build_rootfs(
     rootfs.chmod(0o755)
     dirs = [
         "etc",
+        "etc/codex",
         "etc/containers",
         "etc/ssl/certs",
         "bin",
@@ -247,6 +267,12 @@ def build_rootfs(
         raise BoxError(f"guest profile {guest_profile} is missing bin/bash and bin/sh")
     shell_resolved = shell.resolve()
     (rootfs / "bin/sh").symlink_to(shell_resolved)
+
+    # Keep system registration out of the shared snapshot. Older policy writers
+    # publish the same skill files but know nothing about Codex.
+    hooks = codex_hooks(layout.policy_snapshot_dir / "current")
+    _write_rootfs_file(rootfs / "etc/codex/hooks.json", json.dumps(hooks, indent=2) + "\n")
+    (rootfs / "usr/bin/python3").symlink_to((guest_profile / "bin/python3").resolve())
 
     env_bin = guest_profile / "bin/env"
     if env_bin.exists():

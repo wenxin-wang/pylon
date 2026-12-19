@@ -696,9 +696,10 @@ def load_meta(layout, name):
     if (not isinstance(data, dict) or data.get("format") != 1 or data.get("name") != name
             or not isinstance(data.get("box_profile"), str) or not data["box_profile"].strip()):
         raise BoxError(f"unsupported metadata format for box {name!r}")
-    managed = data.get("managed_policy_links", [])
-    if not isinstance(managed, list) or not all(isinstance(link, str) for link in managed):
-        raise BoxError(f"invalid managed_policy_links for box {name!r}")
+    for field in ("managed_policy_links", "managed_hook_links"):
+        managed = data.get(field, [])
+        if not isinstance(managed, list) or not all(isinstance(link, str) for link in managed):
+            raise BoxError(f"invalid {field} for box {name!r}")
     guest_links = data.get("managed_guest_skill_links", {})
     if not isinstance(guest_links, dict) or not all(isinstance(target, str) for target in guest_links.values()):
         raise BoxError(f"invalid managed_guest_skill_links for box {name!r}")

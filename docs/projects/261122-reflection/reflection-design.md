@@ -95,11 +95,12 @@ v1 的笔记随临时家目录一起消失，11/26 决定不再补。v2 把笔�
 
 不进 git：笔记是零碎的草稿，session 结束就没人再读，进 git 只会多出提交和冲突。
 
-清理不用人做：开工的 hook 顺手删掉 30 天没动过的笔记目录。会话记录也只留 30 天（见
-[读什么](#读什么)），30 天内恢复的 session 还找得到自己的待办。
+开工时，hook 会自动清理超过 30 天没有修改的笔记。读取笔记不会延长保留期。
 
-hook 要拿到 session id 才能找到笔记，Claude Code 的 hook 输入里有。Codex 等
-contained-agent-v2 再接。
+Claude Code 和盒内 Codex 的 SessionStart 事件都提供 session id。盒内 Codex 通过
+[只读快照加载系统级 hook](../../skills.md#盒内-codex-的系统级-hook)。OpenCode 的全局插件在
+构建模型请求和压缩摘要时按会话 ID 读取。只有 Claude Code 用 PreCompact 的输出提醒
+摘要保留未记录的待办。
 
 代码放在策略仓库里，做成全局 skill `session-notes`：`SKILL.md` 写 agent 怎么用笔记，hook
 脚本放在它的 `scripts/` 下，和 llm-wiki 的索引脚本一样。skills 模块会把它装好，路径固定、

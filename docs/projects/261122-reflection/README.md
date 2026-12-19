@@ -43,7 +43,7 @@ llm-wiki 项目（已结束）和反思有两处关系，见
 - 调研时查到的外部知识，当时就写进 llm-wiki；当时漏写的，llm-wiki 项目定了交给反思去补。
   所以补 llm-wiki 是反思一定要做的事。
 - session 笔记沿用了早期 llm-wiki 的做法，由 SessionStart hook 将内容送入上下文。
-  pylon 的索引现在由 agent 按 workshop skill 的指示加载。
+  盒内 Codex 可用[全局 hook](../../skills.md#盒内-codex-的系统级-hook)加载索引，缺失时由 agent 按 workshop skill 的指示读取。
 
 agent 写进常驻上下文的东西，相当于给以后所有 agent 下指令，所以产出要经人批准；工作相关
 的内容不能进个人的仓库。

@@ -10,8 +10,8 @@ from pylon.policy import box_policy, skills
 
 
 class PolicyTest(unittest.TestCase):
-    def parse(self, text):
-        return box_policy.parse(text.encode(), source="example", path="boxes/task.toml")
+    def parse(self, text, path="boxes/task.toml"):
+        return box_policy.parse(text.encode(), source="example", path=path)
 
     def test_empty_development_and_canonical_repositories(self):
         for text in ["version = 1", "version = 1\n[github]",
@@ -162,6 +162,51 @@ class PolicyTest(unittest.TestCase):
         self.assertIn("two: boxes/task.toml: network.allow_egress:", str(error.exception))
         self.assertIn("duplicates boxes/_default.toml from one", str(error.exception))
         self.assertNotIn("fd00", str(error.exception))
+
+    def test_ssh_host_is_optional_and_strictly_boolean(self):
+        path = "boxes/privileged.toml"
+        for document in ["", "[ssh]", "[ssh]\nhost = false"]:
+            self.assertIs(self.parse("version = 1\n" + document, path).host_ssh, False)
+        enabled = self.parse("version = 1\n[ssh]\nhost = true", path)
+        self.assertIs(enabled.host_ssh, True)
+        self.assertEqual(enabled.allow_egress, ())
+        for document, field in [
+            ("ssh = false", "ssh"),
+            ("[[ssh]]", "ssh"),
+            ("[ssh]\nprivate-value = true", "ssh"),
+            ("[ssh]\nhost = 0", "ssh.host"),
+            ("[ssh]\nhost = 1", "ssh.host"),
+            ('[ssh]\nhost = "private-value"', "ssh.host"),
+        ]:
+            with self.subTest(document=document), self.assertRaises(box_policy.Error) as error:
+                self.parse("version = 1\n" + document, path)
+            self.assertIn(f"example: {path}: {field}:", str(error.exception))
+            self.assertNotIn("private-value", str(error.exception))
+
+    def test_only_privileged_can_declare_ssh_host(self):
+        for path in ["boxes/_default.toml", "boxes/task.toml"]:
+            for value in ["false", "true"]:
+                with self.subTest(path=path, value=value), self.assertRaisesRegex(
+                        box_policy.Error, r"ssh\.host: only allowed in boxes/privileged\.toml"):
+                    self.parse(f"version = 1\n[ssh]\nhost = {value}", path)
+
+    def test_ssh_host_and_network_rules_are_independent(self):
+        network = '[network]\nallow_egress = ["169.254.1.3:2222", "169.254.1.3:2222/udp"]'
+        rules = (box_policy.EgressRule("169.254.1.3", 4, 2222),
+                 box_policy.EgressRule("169.254.1.3", 4, 2222, "udp"))
+        for path, ssh, enabled in [
+            ("boxes/_default.toml", "", False),
+            ("boxes/task.toml", "", False),
+            ("boxes/privileged.toml", "[ssh]\nhost = false", False),
+            ("boxes/privileged.toml", "[ssh]\nhost = true", True),
+        ]:
+            with self.subTest(path=path, ssh=ssh):
+                policy = self.parse(f"version = 1\n{ssh}\n{network}", path)
+                self.assertIs(policy.host_ssh, enabled)
+                self.assertEqual(policy.allow_egress, rules)
+        with self.assertRaisesRegex(box_policy.Error, r"network\.allow_egress\[0\]"):
+            self.parse('version = 1\n[ssh]\nhost = true\n[network]\nallow_egress = ["127.0.0.1:22"]',
+                       "boxes/privileged.toml")
 
     def test_valid_shared_paths_and_defaults(self):
         parsed = self.parse(
@@ -355,6 +400,19 @@ class ReaderTest(unittest.TestCase):
                      lambda: box_policy.from_git(self.source, commit, only="other")]:
             with self.assertRaisesRegex(box_policy.Error, r"_default\.toml: agent_connect\.weixin"):
                 read()
+
+    def test_privileged_host_ssh_survives_default_merge_in_both_readers(self):
+        (self.boxes / "_default.toml").write_text(
+            'version = 1\n[network]\nallow_egress = ["192.168.1.5:22"]'
+        )
+        (self.boxes / "privileged.toml").write_text("version = 1\n[ssh]\nhost = true")
+        for found in self.read_both():
+            combined = box_policy.combine([("source", found)])
+            self.assertIs(combined["task"].host_ssh, False)
+            self.assertIs(combined["privileged"].host_ssh, True)
+            self.assertEqual(combined["privileged"].allow_egress, (
+                box_policy.EgressRule("192.168.1.5", 4, 22),
+            ))
 
     def test_default_policy_is_read_and_applied_to_each_box(self):
         default_text = (

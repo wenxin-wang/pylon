@@ -7,9 +7,11 @@ import errno
 import io
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import signal
+import socket
 import stat
 import subprocess
 import sys
@@ -19,6 +21,7 @@ import time
 from pylon.box import (
     agent_auth,
     codex_auth,
+    host_ssh,
     network as box_network,
     paseo as box_paseo,
     publish as box_publish,
@@ -223,10 +226,12 @@ def proc_starttime(pid):
     return int(fields[19])
 
 
+def _helper_record(pid):
+    return {"pid": pid, "starttime": proc_starttime(pid), "boot_id": current_boot_id()}
+
+
 def record_helper(pid_path, pid):
-    atomic_write_json(pid_path, {
-        "pid": pid, "starttime": proc_starttime(pid), "boot_id": current_boot_id(),
-    })
+    atomic_write_json(pid_path, _helper_record(pid))
 
 
 def _record_child(pid_path, process):
@@ -249,13 +254,18 @@ def _helper_alive(record):
         return False
 
 
+def _valid_record(record):
+    return (isinstance(record, dict) and type(record.get("pid")) is int and 0 < record["pid"] < 2**31
+            and type(record.get("starttime")) is int and record["starttime"] >= 0
+            and isinstance(record.get("boot_id"), str)
+            and re.fullmatch(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", record["boot_id"]) is not None)
+
+
 def _live_helper(pid_path, *, cleanup=True):
     try:
         with pid_path.open(encoding="utf-8") as stream:
             record = json.load(stream)
-        if (isinstance(record, dict) and type(record.get("pid")) is int and 0 < record["pid"] < 2**31
-                and type(record.get("starttime")) is int and record.get("boot_id")
-                and _helper_alive(record)):
+        if _valid_record(record) and _helper_alive(record):
             return record
     except FileNotFoundError:
         return None
@@ -371,6 +381,106 @@ def _stop_helper(pid_path, sock_path):
     sock_path.unlink(missing_ok=True)
 
 
+def _ssh_sessions(private):
+    try:
+        records = json.loads((private / "sessions.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise BoxError("cannot read host SSH session records") from None
+    if not isinstance(records, list) or not all(map(_valid_record, records)):
+        raise BoxError("invalid host SSH session records")
+    return [record for record in records if _helper_alive(record)]
+
+
+def ssh_session(layout, *, host_profile=None):
+    """System Shepherd hands one accepted stream to this unprivileged process."""
+    if not layout.uid or layout.uid != os.getuid():
+        raise BoxError("host SSH requires the non-root box owner")
+    if os.getpid() != os.getsid(0):
+        raise BoxError("host SSH requires a dedicated Shepherd session")
+    with socket.socket(fileno=os.dup(0)) as conn:
+        if conn.family != socket.AF_UNIX or conn.type != socket.SOCK_STREAM:
+            raise BoxError("host SSH requires a Unix stream socket")
+        conn.getpeername()
+    private = layout.box_runtime("privileged") / "ssh-private"
+    with host_ssh.session_lock(private):
+        if not (private / "authorized_keys").is_file():
+            raise BoxError("host SSH disabled")
+        command = host_ssh.server_command(layout, host_profile)
+        # exec preserves the recorded PID and start time. The lock is
+        # close-on-exec, so stop sees this connection or denies admission.
+        sessions = _ssh_sessions(private)
+        sessions.append(_helper_record(os.getpid()))
+        atomic_write_json(private / "sessions.json", sessions)
+        os.execve(command[0], [*command, "-i"], {})
+
+
+def _check_host_ssh_runtime(layout, name, metadata):
+    saved = metadata.get("host_ssh_runtime")
+    if saved is None:
+        return
+    if not isinstance(saved, str) or not Path(saved).is_absolute():
+        raise BoxError("invalid host SSH runtime in box metadata")
+    # After a host reboot the old runtime may have disappeared altogether.
+    if saved != str(layout.box_runtime(name).resolve()) and Path(saved).exists():
+        raise BoxError("host SSH uses a different runtime; check PYLON_RUNTIME_DIR")
+
+
+def _close_ssh_sessions(runtime):
+    private = runtime / "ssh-private"
+    with host_ssh.session_lock(private):
+        (private / "authorized_keys").unlink(missing_ok=True)
+        (private / "host").unlink(missing_ok=True)
+        sessions = _ssh_sessions(private)
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            for record in sessions:
+                # sshd-auth also holds the connection during authentication.
+                # Each Shepherd child leads its own process group.
+                pid = record["pid"]
+                try:
+                    if os.getpgid(pid) == pid and _helper_alive(record):
+                        os.killpg(pid, sig)
+                except ProcessLookupError:
+                    pass
+            deadline = time.monotonic() + 5
+            while sessions and time.monotonic() < deadline:
+                sessions = [record for record in sessions if _helper_alive(record)]
+                if sessions:
+                    time.sleep(0.05)
+            if not sessions:
+                return
+        raise BoxError("could not stop all host SSH sessions")
+
+
+def _ssh_agent_state(runtime):
+    if _live_helper(runtime / "ssh.pid", cleanup=False):
+        return "running"
+    agent = runtime / "ssh/agent.sock"
+    if not agent.exists():
+        return "stopped"
+    # A stale socket may outlive the agent. A reachable socket alone
+    # cannot identify the process we would have to stop.
+    with socket.socket(socket.AF_UNIX) as probe:
+        probe.settimeout(1)
+        try:
+            probe.connect(str(agent))
+        except (ConnectionRefusedError, FileNotFoundError):
+            return "stopped"
+        except OSError:
+            return "unknown"
+    return "unknown"
+
+
+def _stop_host_ssh(runtime):
+    try:
+        if (runtime / "ssh-private").exists():
+            _close_ssh_sessions(runtime)
+    finally:
+        if _ssh_agent_state(runtime) == "unknown":
+            raise BoxError("cannot confirm SSH agent stopped without a valid process record")
+        _stop_helper(runtime / "ssh.pid", runtime / "ssh/agent.sock")
+    host_ssh.cleanup(runtime)
+
+
 def _stop_credentials_server(layout, name):
     runtime = layout.box_runtime(name)
     _stop_helper(runtime / "credentials.pid", runtime / "credentials/credentials.sock")
@@ -471,6 +581,7 @@ def create_box(
     name,
     *,
     repos=(),
+    privileged=False,
     codex_auth_mode=None,
     codex_config=None,
     claude_auth_mode=None,
@@ -482,6 +593,10 @@ def create_box(
     git_bin=None,
 ):
     validate_box_name(name)
+    if privileged != (name == "privileged"):
+        raise BoxError("the name 'privileged' is reserved for --privileged, which cannot use another name")
+    if privileged and repos:
+        raise BoxError("create privileged with an empty HOME before adding repositories")
     auth_mode = codex_auth_mode if codex_auth_mode is not None else "copy-host"
     if auth_mode not in codex_auth.MODES:
         raise BoxError(f"invalid codex auth mode {auth_mode!r}; expected one of {codex_auth.MODES}")
@@ -609,15 +724,16 @@ def create_box(
             "antigravity_auth_result": antigravity_result,
             "models_result": models_result,
             "repositories": repo_records,
+            "privileged": privileged,
         }
         with skills.source_lock(layout.sources_root, shared=True):
-            skill_names, has_preferences = box_snapshot.sync_agent_policy_snapshot(
+            snapshot = box_snapshot.sync_agent_policy_snapshot(
                 layout, host_profile=host_profile
             ) or (None, False)
             managed_links, guest_links = box_snapshot.sync_box_policy_links(
-                home, (), skill_names, has_preferences, guest_profile=profile_path
+                home, (), *snapshot, guest_profile=profile_path
             )
-            metadata["managed_policy_links"] = managed_links
+            box_snapshot.record_links(metadata, managed_links)
             metadata["managed_guest_skill_links"] = guest_links
             atomic_write_json(layout.box_meta(name), metadata)
         return metadata
@@ -666,7 +782,7 @@ def add_repo(layout, name, source, *, target=None, host_profile=None, git_bin=No
 
 
 def _configure_box_paseo(layout, name, host_cfg, sock, *, paseo_bin, host_profile, guest_profile):
-    if host_cfg.reflection is not None:
+    if name != "privileged" and host_cfg.reflection is not None:
         box_paseo.ensure_reflection_schedule(
             layout, sock, host_cfg.reflection,
             paseo_bin=paseo_bin, host_profile=host_profile, guest_profile=guest_profile,
@@ -810,6 +926,7 @@ def _start_box_locked(
     nft_bin=None,
     nsenter_bin=None,
 ):
+    _check_host_ssh_runtime(layout, name, metadata)
     if state == "running":
         raise BoxError(f"box {name!r} is already running")
     if host_profile is None and layout.host_profile.exists():
@@ -818,6 +935,8 @@ def _start_box_locked(
         host_profile = Path(host_profile).resolve(strict=True)
     _stop_publish_server(layout, name)
     _stop_credentials_server(layout, name)
+    if name == "privileged":
+        _stop_host_ssh(layout.box_runtime(name))
     if state == "stopped":
         if not _remove_container(layout, name, state, podman_bin=podman_bin, host_profile=host_profile):
             _discard_container_db(layout, name, podman_bin=podman_bin, host_profile=host_profile)
@@ -852,6 +971,10 @@ def _start_box_locked(
     with skills.source_lock(layout.sources_root, shared=True):
         host_cfg = read_host_config(layout.host_config, layout.owner_home)
         policy, revisions = box_shared_paths.load_box_policy(layout, name, host_profile=host_profile)
+        if policy.host_ssh:
+            if name != "privileged" or metadata.get("privileged") is not True:
+                raise BoxError("host SSH requires a fresh box created with 'pylon box create --privileged'")
+            resolve_tool("ssh", guest_profile)
         resolved_shared = box_shared_paths.resolve_shared_paths(layout, policy, host_cfg=host_cfg)
         extra_mount_dirs = box_shared_paths.prepare_box_mount_points(
             layout, home, resolved_shared, repositories=metadata.get("repositories", ()),
@@ -880,6 +1003,8 @@ def _start_box_locked(
         extra_mount_dirs.append(AGENT_CONNECT_MOUNT)
     rootfs = runtime / "rootfs"
 
+    if policy.host_ssh:
+        extra_mount_dirs.extend((host_ssh.MOUNT, host_ssh.LOGIN, host_ssh.ENDPOINT, "/etc/ssh"))
     gpu_devices, gpu_sysfs_mounts = box_rootfs.discover_gpu_mounts() if gpu else ([], [])
     ca_bundle = box_rootfs.find_ca_bundle(guest_profile) if network else None
     init_script = box_rootfs.render_box_init_script(
@@ -887,7 +1012,7 @@ def _start_box_locked(
         gid=layout.gid,
         owner_home=layout.owner_home,
         nested_podman=nested_podman,
-        wait_for_network=network,
+        wait_for_network=network or policy.host_ssh,
         newuidmap_bin=newuidmap_bin,
         newgidmap_bin=newgidmap_bin,
         setcap_bin=setcap_bin,
@@ -938,6 +1063,14 @@ def _start_box_locked(
              str(layout.owner_home / ".local/share/containers/storage"), False),
             (run_dir.resolve(), str(BOX_RUN_MOUNT), False),
         ]
+        if policy.host_ssh:
+            process = host_ssh.launch(runtime, layout.uid, host_profile)
+            _record_child(runtime / "ssh.pid", process)
+            host_ssh.prepare(layout, runtime, host_profile, process, python_bin)
+            mounts.append(((runtime / "ssh").resolve(), str(host_ssh.MOUNT), True))
+            mounts.append(((runtime / "ssh-login").resolve(), str(host_ssh.LOGIN), True))
+            mounts.append((host_ssh.socket_dir(layout.uid), str(host_ssh.ENDPOINT), True))
+            (rootfs / "etc/ssh/ssh_config").symlink_to(host_ssh.LOGIN / "config")
         # Even the first policy update must be visible without restarting the box.
         layout.policy_snapshot_dir.mkdir(mode=0o755, exist_ok=True)
         mounts.append((layout.policy_snapshot_dir.resolve(), str(POLICY_MOUNT), True))
@@ -966,17 +1099,20 @@ def _start_box_locked(
             "PASEO_LISTEN": PASEO_LISTEN_URI,
             "TERM": os.environ.get("TERM", "xterm-256color"),
         }
+        if policy.host_ssh:
+            box_env["SSH_AUTH_SOCK"] = str(host_ssh.MOUNT / "agent.sock")
         if ca_bundle is not None:
             box_env["SSL_CERT_FILE"] = "/etc/ssl/certs/ca-certificates.crt"
             box_env["GIT_SSL_CAINFO"] = "/etc/ssl/certs/ca-certificates.crt"
 
         cmd = podman_base_cmd(layout, name, podman_bin=podman_bin, host_profile=host_profile)
+        network_mode = "pasta" if network else "none"
         argv = [
             "-d", "--init",
             "--name", container_name(name),
             "--userns=keep-id",
             "--group-add=keep-groups",
-            f"--network={'pasta' if network else 'none'}",
+            f"--network={network_mode}",
             "--cgroups=disabled",
             "--read-only",
             "--tmpfs=/tmp:rw,mode=1777",
@@ -1023,8 +1159,14 @@ def _start_box_locked(
             str(python_bin), "/etc/pylon-box-init.py",
         ]
         shared_meta = [item.to_metadata() for item in resolved_shared]
-        if metadata.get("shared_paths", []) != shared_meta:
+        ssh_runtime = str(runtime.resolve()) if policy.host_ssh else None
+        if (metadata.get("shared_paths", []) != shared_meta
+                or metadata.get("host_ssh_runtime") != ssh_runtime):
             metadata["shared_paths"] = shared_meta
+            if ssh_runtime:
+                metadata["host_ssh_runtime"] = ssh_runtime
+            else:
+                metadata.pop("host_ssh_runtime", None)
             atomic_write_json(layout.box_meta(name), metadata)
         with skills.source_lock(layout.sources_root, shared=True):
             _, current = box_snapshot.accepted_revisions(layout, host_profile=host_profile)
@@ -1048,8 +1190,10 @@ def _start_box_locked(
                     nft_bin=resolved_nft,
                     nsenter_bin=resolved_nsenter,
                 )
-        if network:
-            if publish:
+            if policy.host_ssh:
+                host_ssh.enable(layout, runtime)
+        if network or policy.host_ssh:
+            if network and publish:
                 publish_attempted = True
                 publish_sock = _start_publish_server(
                     layout,
@@ -1076,7 +1220,8 @@ def _start_box_locked(
         return {
             "name": name,
             "container": container_name(name),
-            "network": "pasta" if network else "none",
+            "network": network_mode,
+            "host_ssh": policy.host_ssh,
             "network_isolated": network_result is not None,
             "allow_egress": network_result["allow_egress"] if network_result is not None else [],
             "publish": publish_sock is not None,
@@ -1092,6 +1237,12 @@ def _start_box_locked(
         }
     except BaseException as start_error:
         processes_stopped = True
+        if policy.host_ssh:
+            try:
+                _stop_host_ssh(runtime)
+            except BaseException as error:
+                processes_stopped = False
+                start_error.add_note(f"failed to stop host SSH: {error}")
         if publish_attempted:
             try:
                 _stop_publish_server(layout, name)
@@ -1120,7 +1271,8 @@ def _start_box_locked(
             start_error.add_note(f"failed to clear network readiness: {error}")
         if processes_stopped:
             try:
-                if metadata.get("shared_paths"):
+                if metadata.get("shared_paths") or "host_ssh_runtime" in metadata:
+                    metadata.pop("host_ssh_runtime", None)
                     metadata["shared_paths"] = []
                     atomic_write_json(layout.box_meta(name), metadata)
             except BaseException as error:
@@ -1135,11 +1287,14 @@ def _start_box_locked(
 def stop_box(layout, name, *, host_profile=None, podman_bin=None):
     validate_box_name(name)
     with box_lock(layout, name):
-        load_meta(layout, name)
         return _stop_box_locked(layout, name, host_profile=host_profile, podman_bin=podman_bin)
 
 
 def _stop_box_locked(layout, name, *, host_profile=None, podman_bin=None):
+    metadata = load_meta(layout, name)
+    _check_host_ssh_runtime(layout, name, metadata)
+    if name == "privileged":
+        _stop_host_ssh(layout.box_runtime(name))
     state = container_state(layout, name, podman_bin=podman_bin, host_profile=host_profile)
     _stop_publish_server(layout, name)
     _remove_container(layout, name, state, podman_bin=podman_bin, host_profile=host_profile)
@@ -1154,11 +1309,10 @@ def _stop_box_locked(layout, name, *, host_profile=None, podman_bin=None):
     box_rootfs.remove_tree(
         layout.box_runtime(name) / "rootfs", layout, podman_bin=podman_bin, host_profile=host_profile
     )
-    if layout.box_meta(name).is_file():
-        metadata = load_meta(layout, name)
-        if metadata.get("shared_paths"):
-            metadata["shared_paths"] = []
-            atomic_write_json(layout.box_meta(name), metadata)
+    if metadata.get("shared_paths") or "host_ssh_runtime" in metadata:
+        metadata.pop("host_ssh_runtime", None)
+        metadata["shared_paths"] = []
+        atomic_write_json(layout.box_meta(name), metadata)
     return {"name": name, "stopped": state != "absent"}
 
 
@@ -1181,29 +1335,20 @@ def rebuild_box(
     nsenter_bin=None,
 ):
     validate_box_name(name)
-    if box_profile is not None:
-        resolved_profile = expand_owner_path(box_profile, layout.owner_home)
-        with box_lock(layout, name):
-            metadata = load_meta(layout, name)
+    resolved_profile = expand_owner_path(box_profile, layout.owner_home) if box_profile is not None else None
+    with box_lock(layout, name):
+        _stop_box_locked(layout, name, host_profile=host_profile, podman_bin=podman_bin)
+        metadata = load_meta(layout, name)
+        if resolved_profile is not None:
             metadata["box_profile"] = str(resolved_profile)
             atomic_write_json(layout.box_meta(name), metadata)
-    stop_box(layout, name, host_profile=host_profile, podman_bin=podman_bin)
-    return start_box(
-        layout,
-        name,
-        network=network,
-        publish=publish,
-        github_credentials=github_credentials,
-        paseo=paseo,
-        nested_podman=nested_podman,
-        gpu=gpu,
-        host_profile=host_profile,
-        podman_bin=podman_bin,
-        pylon_bin=pylon_bin,
-        paseo_bin=paseo_bin,
-        nft_bin=nft_bin,
-        nsenter_bin=nsenter_bin,
-    )
+        state = container_state(layout, name, podman_bin=podman_bin, host_profile=host_profile)
+        return _start_box_locked(
+            layout, name, metadata, state, network=network, publish=publish,
+            github_credentials=github_credentials, paseo=paseo, nested_podman=nested_podman, gpu=gpu,
+            host_profile=host_profile, podman_bin=podman_bin, pylon_bin=pylon_bin,
+            paseo_bin=paseo_bin, nft_bin=nft_bin, nsenter_bin=nsenter_bin,
+        )
 
 
 def enter_box(
@@ -1318,6 +1463,7 @@ def box_status(
 ):
     validate_box_name(name)
     metadata = load_meta(layout, name)
+    _check_host_ssh_runtime(layout, name, metadata)
     try:
         state = container_state(layout, name, podman_bin=podman_bin, host_profile=host_profile)
     except BoxError:
@@ -1358,6 +1504,8 @@ def box_status(
         "opencode_auth": metadata.get("opencode_auth"),
         "antigravity_auth": metadata.get("antigravity_auth"),
         "github_credentials_running": cred_running,
+        "host_ssh_enabled": (runtime / "ssh-private/authorized_keys").is_file(),
+        "host_ssh_agent": _ssh_agent_state(runtime) if name == "privileged" else "stopped",
         "publish_running": pub_running and pub_sock.exists(),
         "published_ports": published_ports,
         "paseo_ready": state == "running" and paseo_sock.exists(),
@@ -1576,12 +1724,18 @@ def list_boxes(layout, *, host_profile=None, podman_bin=None):
 
 
 def _sync_box_links(layout, name, metadata, snapshot, *, guest_profile=None):
-    previous = metadata.get("managed_policy_links", [])
+    # A pre-upgrade box has no fixed interpreter for global hooks. Install them
+    # when the next start builds the new rootfs, never via a guest PATH.
+    if guest_profile is None and snapshot and not (
+        layout.box_runtime(name) / "rootfs/usr/bin/python3"
+    ).is_symlink():
+        snapshot = snapshot[:2]
+    previous = box_snapshot.managed_links(metadata)
     previous_guest = metadata.get("managed_guest_skill_links", {})
 
     def save(managed, guest_links):
         if managed != previous or guest_links != previous_guest:
-            metadata["managed_policy_links"] = managed
+            box_snapshot.record_links(metadata, managed)
             metadata["managed_guest_skill_links"] = guest_links
             atomic_write_json(layout.box_meta(name), metadata)
 

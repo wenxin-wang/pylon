@@ -237,6 +237,8 @@ def box_command(args):
     host_profile = args.host_profile
     try:
         layout = Layout.default()
+        if args.action == "ssh-session":
+            box.ssh_session(layout, host_profile=host_profile)
         if args.action == "sync-policy":
             problems = sync_policy_links(layout, args.names, host_profile=host_profile)
             for problem in problems:
@@ -257,6 +259,7 @@ def box_command(args):
                 layout,
                 args.name,
                 repos=args.repo,
+                privileged=args.privileged,
                 codex_auth_mode=args.codex_auth,
                 codex_config=args.codex_config,
                 claude_auth_mode=args.claude_auth,
@@ -377,6 +380,8 @@ def box_command(args):
             print(f"publish: {'running' if item['publish_running'] else 'stopped'}")
             for fwd in item.get("published_ports", ()):
                 print(f"published: {fwd['guest_port']} ({fwd['scope']}) -> {fwd['url']}")
+            print(f"host_ssh: {'enabled' if item['host_ssh_enabled'] else 'disabled'}")
+            print(f"host_ssh_agent: {item['host_ssh_agent']}")
             print(f"github_credentials: {'running' if item['github_credentials_running'] else 'stopped'}")
             for shared in item.get("shared_paths", ()):
                 flag = ", allow_git" if shared.get("allow_git") else ""
@@ -462,6 +467,9 @@ def box_command(args):
             for entry in forwards:
                 print(f"{entry['guest_port']}\t{entry['scope']}\t{entry['url']}")
     except (BoxError, OSError, ValueError) as error:
+        if args.action == "ssh-session":
+            # Shepherd connects stderr to the peer, too.
+            return 1
         print(f"box {args.action} failed: {error}", file=sys.stderr)
         for note in getattr(error, "__notes__", ()):
             print(note, file=sys.stderr)
@@ -550,8 +558,10 @@ def main():
     box.add_argument("--host-profile", type=Path, help="override host Guix profile path")
     box_actions = box.add_subparsers(dest="action", required=True)
 
-    b_create = box_actions.add_parser("create", help="initialize a new box with persistent HOME")
-    b_create.add_argument("name")
+    b_create = box_actions.add_parser("create", allow_abbrev=False, help="initialize a new box with persistent HOME")
+    b_create.add_argument("name", nargs="?", help="box name (required unless --privileged is set)")
+    b_create.add_argument("--privileged", action="store_true",
+                          help="create the box named 'privileged' for policy-controlled host SSH")
     b_create.add_argument("--repo", action="append", default=[], help="<source>[=<target>] (repeatable)")
     b_create.add_argument("--codex-auth", choices=("copy-host", "login"), default="copy-host")
     b_create.add_argument("--codex-config", type=Path)
@@ -566,7 +576,8 @@ def main():
     autostart.add_argument("--wait-paseo", type=float, default=20.0, metavar="SECONDS")
 
     startup = argparse.ArgumentParser(add_help=False)
-    startup.add_argument("--no-network", action="store_true", help="disable pasta networking")
+    startup.add_argument("--no-network", action="store_true",
+                         help="disable pasta networking (does not disable authorized host SSH)")
     startup.add_argument("--no-github-credentials", action="store_true",
                          help="do not start the per-box GitHub credentials service")
     startup.add_argument("--no-paseo", action="store_true",
@@ -646,6 +657,8 @@ def main():
                            help="restart Paseo even if agents are currently running (interrupts active turns)")
     b_refresh.add_argument("--timeout", type=float, default=30.0)
 
+    box_actions.add_parser("ssh-session", help="serve one host login from System Shepherd")
+
     b_apply_net = box_actions.add_parser(
         "apply-network",
         help="apply egress rules from the accepted box policy to a running box",
@@ -668,6 +681,10 @@ def main():
     b_ports.add_argument("name")
 
     args = parser.parse_args()
+    if args.group == "box" and args.action == "create" and args.name is None:
+        if not args.privileged:
+            b_create.error("a box name is required unless --privileged is set")
+        args.name = "privileged"
     return args.run(args)
 
 
