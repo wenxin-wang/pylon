@@ -24,8 +24,8 @@ class CodexProbe(Probe):
         self.report["scope"] = "real Codex client; deterministic loopback model fixture; disposable HOME"
         self.report["codex"] = self.command([binary, "--version"]).stdout.strip()
         self.report["runtime"] = self.command([self.runtime, "--version"]).stdout.strip()
-        self.report["inputs"] = {"project_config_sha256": hashlib.sha256(
-            (Path(__file__).resolve().parents[2] / ".codex/config.toml").read_bytes()).hexdigest(),
+        project_config = Path(__file__).with_name("project-config.toml")
+        self.report["inputs"] = {"project_config_sha256": hashlib.sha256(project_config.read_bytes()).hexdigest(),
             "index_script_sha256": hashlib.sha256(index_script.read_bytes()).hexdigest()}
         self.env["PATH"] += os.pathsep + str(Path(shutil.which("git")).resolve().parent)
         if shutil.which("bwrap"):
@@ -55,8 +55,7 @@ class CodexProbe(Probe):
             project = home / "project"
             (project / ".codex").mkdir(parents=True)
             self.command([shutil.which("git"), "init", "--quiet", str(project)])
-            shutil.copyfile(Path(__file__).resolve().parents[2] / ".codex/config.toml",
-                            project / ".codex/config.toml")
+            shutil.copyfile(project_config, project / ".codex/config.toml")
             (project / "llm-wiki").mkdir()
             for page in (Path(__file__).resolve().parents[2] / "llm-wiki").glob("*.md"):
                 shutil.copyfile(page, project / "llm-wiki" / page.name)
