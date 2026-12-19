@@ -99,7 +99,7 @@ v1 的笔记随临时家目录一起消失，11/26 决定不再补。v2 把笔�
 [读什么](#读什么)），30 天内恢复的 session 还找得到自己的待办。
 
 hook 要拿到 session id 才能找到笔记，Claude Code 的 hook 输入里有。Codex 等
-contained-agent-v2 再接，和 llm-wiki 的 hook 一样。
+contained-agent-v2 再接。
 
 代码放在策略仓库里，做成全局 skill `session-notes`：`SKILL.md` 写 agent 怎么用笔记，hook
 脚本放在它的 `scripts/` 下，和 llm-wiki 的索引脚本一样。skills 模块会把它装好，路径固定、

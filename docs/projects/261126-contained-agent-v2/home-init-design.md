@@ -618,7 +618,9 @@ python3 exp/261126-contained-agent-v2/home_init.py \
    可走 `login --with-api-key` 的 stdin 路径，key 不作为命令参数或测试日志内容。
 3. 同样加 `--network`、不传 Codex 子命令进入 TUI。先从 sketchpad 开始，再用
    `--directory "$HOME/src/pylon"` 进入 pylon；人分别确认实际项目路径的信任。
-   在 pylon 的 `/hooks` 审阅并信任索引 hook，然后新开 session 检查 hook 生效。
+   当时人在 pylon 的 `/hooks` 审阅并信任索引 hook，然后新开 session 检查 hook 生效。
+   复跑时用[实验保留的配置](../../../exp/codex-home_20261203/project-config.toml)作为临时项目的
+   `.codex/config.toml`。pylon 已移除项目级 hook。
 4. 做一项小任务，退出后再进入：先 `-- login status`，再新开 session 和
    `-- resume --last`，核对登录、信任和记录保留。每次进入已经替换了 rootfs。
    自动压缩另留真实上下文触发的证据，不用手动压缩代替。
