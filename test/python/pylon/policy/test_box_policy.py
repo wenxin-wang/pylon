@@ -158,7 +158,10 @@ class PolicyTest(unittest.TestCase):
     def test_ssh_host_is_optional_and_strictly_boolean(self):
         path = "boxes/privileged.toml"
         for document in ["", "[ssh]", "[ssh]\nhost = false"]:
-            self.assertIsNone(self.parse("version = 1\n" + document, path).host_ssh_port)
+            self.assertIs(self.parse("version = 1\n" + document, path).host_ssh, False)
+        enabled = self.parse("version = 1\n[ssh]\nhost = true", path)
+        self.assertIs(enabled.host_ssh, True)
+        self.assertEqual(enabled.allow_egress, ())
         for document, field in [
             ("ssh = false", "ssh"),
             ("[[ssh]]", "ssh"),
@@ -172,33 +175,30 @@ class PolicyTest(unittest.TestCase):
             self.assertIn(f"example: {path}: {field}:", str(error.exception))
             self.assertNotIn("private-value", str(error.exception))
 
-    def test_only_privileged_can_declare_ssh_host_or_grant_host_loopback(self):
-        network = '[network]\nallow_egress = ["169.254.1.3:2222"]'
+    def test_only_privileged_can_declare_ssh_host(self):
         for path in ["boxes/_default.toml", "boxes/task.toml"]:
-            for document in ["[ssh]\nhost = false", "[ssh]\nhost = true\n" + network]:
-                with self.subTest(path=path, document=document), self.assertRaisesRegex(
-                        box_policy.Error, "ssh.host:"):
-                    self.parse("version = 1\n" + document, path)
-            with self.subTest(path=path), self.assertRaisesRegex(box_policy.Error, "network.allow_egress:"):
-                self.parse("version = 1\n" + network, path)
-        for document in ["", "[ssh]\nhost = false\n"]:
-            with self.assertRaisesRegex(box_policy.Error, "network.allow_egress:"):
-                self.parse("version = 1\n" + document + network, "boxes/privileged.toml")
+            for value in ["false", "true"]:
+                with self.subTest(path=path, value=value), self.assertRaisesRegex(
+                        box_policy.Error, r"ssh\.host: only allowed in boxes/privileged\.toml"):
+                    self.parse(f"version = 1\n[ssh]\nhost = {value}", path)
 
-    def test_ssh_host_requires_one_tcp_rule_for_host_loopback(self):
-        text = "version = 1\n[ssh]\nhost = true\n"
-        for network in [
-            "",
-            '[network]\nallow_egress = ["169.254.1.4:2222"]',
-            '[network]\nallow_egress = ["169.254.1.3:2222/udp"]',
-            '[network]\nallow_egress = ["169.254.1.3:2222", "169.254.1.3:2223"]',
-            '[network]\nallow_egress = ["169.254.1.3:2222", "169.254.1.3:2222/udp"]',
+    def test_ssh_host_and_network_rules_are_independent(self):
+        network = '[network]\nallow_egress = ["169.254.1.3:2222", "169.254.1.3:2222/udp"]'
+        rules = (box_policy.EgressRule("169.254.1.3", 4, 2222),
+                 box_policy.EgressRule("169.254.1.3", 4, 2222, "udp"))
+        for path, ssh, enabled in [
+            ("boxes/_default.toml", "", False),
+            ("boxes/task.toml", "", False),
+            ("boxes/privileged.toml", "[ssh]\nhost = false", False),
+            ("boxes/privileged.toml", "[ssh]\nhost = true", True),
         ]:
-            with self.subTest(network=network), self.assertRaises(box_policy.Error) as error:
-                self.parse(text + network, "boxes/privileged.toml")
-            self.assertIn("network.allow_egress:", str(error.exception))
-            self.assertNotIn("169.254", str(error.exception))
-            self.assertNotIn("2222", str(error.exception))
+            with self.subTest(path=path, ssh=ssh):
+                policy = self.parse(f"version = 1\n{ssh}\n{network}", path)
+                self.assertIs(policy.host_ssh, enabled)
+                self.assertEqual(policy.allow_egress, rules)
+        with self.assertRaisesRegex(box_policy.Error, r"network\.allow_egress\[0\]"):
+            self.parse('version = 1\n[ssh]\nhost = true\n[network]\nallow_egress = ["127.0.0.1:22"]',
+                       "boxes/privileged.toml")
 
     def test_valid_shared_paths_and_defaults(self):
         parsed = self.parse(
@@ -374,25 +374,18 @@ class ReaderTest(unittest.TestCase):
     def test_local_and_committed_readers_return_the_same_canonical_policy(self):
         self.assertEqual(self.read_both(), ({"task": box_policy.Policy(("owner/repo",))},) * 2)
 
-    def test_privileged_ssh_port_survives_default_merge_in_both_readers(self):
+    def test_privileged_host_ssh_survives_default_merge_in_both_readers(self):
         (self.boxes / "_default.toml").write_text(
             'version = 1\n[network]\nallow_egress = ["192.168.1.5:22"]'
         )
-        for port, suffix in [(22, ""), (2222, "/tcp")]:
-            (self.boxes / "privileged.toml").write_text(
-                'version = 1\n[ssh]\nhost = true\n[network]\n'
-                f'allow_egress = ["169.254.1.4:443", "169.254.1.3:{port}{suffix}"]'
-            )
-            for found in self.read_both():
-                self.assertEqual(found["privileged"].host_ssh_port, port)
-                combined = box_policy.combine([("source", found)])
-                self.assertIsNone(combined["task"].host_ssh_port)
-                self.assertEqual(combined["privileged"].host_ssh_port, port)
-                self.assertEqual(combined["privileged"].allow_egress, (
-                    box_policy.EgressRule("192.168.1.5", 4, 22),
-                    box_policy.EgressRule("169.254.1.4", 4, 443),
-                    box_policy.EgressRule(box_policy.HOST_LOOPBACK, 4, port),
-                ))
+        (self.boxes / "privileged.toml").write_text("version = 1\n[ssh]\nhost = true")
+        for found in self.read_both():
+            combined = box_policy.combine([("source", found)])
+            self.assertIs(combined["task"].host_ssh, False)
+            self.assertIs(combined["privileged"].host_ssh, True)
+            self.assertEqual(combined["privileged"].allow_egress, (
+                box_policy.EgressRule("192.168.1.5", 4, 22),
+            ))
 
     def test_default_policy_is_read_and_applied_to_each_box(self):
         default_text = (

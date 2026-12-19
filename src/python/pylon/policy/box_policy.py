@@ -22,7 +22,6 @@ REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}")
 OID = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 SHARED_PATH_MODES = frozenset(("ro", "rw"))
 DEFAULT_POLICY_NAME = "_default"
-HOST_LOOPBACK = "169.254.1.3"
 
 # Home-relative subtrees that hold host secrets, agent auth/config, pylon state or box-reserved mounts.
 RESERVED_HOME_PATHS = (
@@ -102,7 +101,7 @@ class Policy:
     repositories: tuple[str, ...] = ()
     shared_paths: tuple[SharedPath, ...] = ()
     allow_egress: tuple[EgressRule, ...] = ()
-    host_ssh_port: int | None = None
+    host_ssh: bool = False
 
 
 def fail(source, path, field, reason):
@@ -223,7 +222,7 @@ def _parse_network(network, *, source, path):
     return tuple(rules)
 
 
-def _host_ssh_port(ssh, allow_egress, *, source, path):
+def _parse_host_ssh(ssh, *, source, path):
     if not isinstance(ssh, dict):
         fail(source, path, "ssh", "expected a table")
     if ssh.keys() - {"host"}:
@@ -233,16 +232,7 @@ def _host_ssh_port(ssh, allow_egress, *, source, path):
     enabled = ssh.get("host", False)
     if type(enabled) is not bool:
         fail(source, path, "ssh.host", "expected a boolean")
-
-    rules = [rule for rule in allow_egress if rule.address == HOST_LOOPBACK]
-    if not enabled:
-        if rules:
-            fail(source, path, "network.allow_egress", "host loopback requires ssh.host = true")
-        return None
-    if len(rules) != 1 or rules[0].protocol != "tcp":
-        fail(source, path, "network.allow_egress",
-             "ssh.host requires exactly one host loopback rule and it must use TCP")
-    return rules[0].port
+    return enabled
 
 
 def box_name(filename, source):
@@ -321,8 +311,8 @@ def parse(data, *, source, path):
         seen_paths.append(canonical_path)
         shared_paths.append(SharedPath(path=canonical_path, mode=mode, allow_git=allow_git))
     allow_egress = _parse_network(document.get("network", {}), source=source, path=path)
-    host_ssh_port = _host_ssh_port(document.get("ssh", {}), allow_egress, source=source, path=path)
-    return Policy(tuple(canonical), tuple(shared_paths), allow_egress, host_ssh_port)
+    host_ssh = _parse_host_ssh(document.get("ssh", {}), source=source, path=path)
+    return Policy(tuple(canonical), tuple(shared_paths), allow_egress, host_ssh)
 
 
 def _merge_default(default, default_owner, name, policy, owner):
@@ -342,7 +332,7 @@ def _merge_default(default, default_owner, name, policy, owner):
     return Policy(default.repositories + policy.repositories,
                   default.shared_paths + policy.shared_paths,
                   default.allow_egress + policy.allow_egress,
-                  policy.host_ssh_port)
+                  policy.host_ssh)
 
 
 def combine(sources, *, box=None):

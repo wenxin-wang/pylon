@@ -39,7 +39,7 @@
 `pylon box`（实现位于 `src/python/pylon/box/`，宿/盒双 profile 见
 `env/guix/manifests/box-host.scm` 与 `env/guix/manifests/box-guest.scm`）提供盒子管理命令：
 `create`、`start`、`autostart`、`enter`、`rebuild`、`stop`、`delete`、`trash`、`restore`、`list`、`status`、`add-repo`、`sync-auth`、
-`sync-policy`、`refresh-paseo`、`apply-network`、`publish`、`unpublish`、`ports`。
+`sync-policy`、`refresh-paseo`、`apply-network`、`revoke-ssh`、`publish`、`unpublish`、`ports`。
 盒子名和策略文件名共用同一规则：1-63 个小写字母或数字，连字符只能出现在字母数字之间
 且不能连续。旧版盒子名还允许末尾或连续连字符，旧版策略文件名也未限制 63 字符；升级前
 须先处理带有这些名称的已有盒子、回收站记录、`[boxes].autostart` 条目和 `agent-policy`
@@ -113,7 +113,7 @@ allow_egress = ["192.168.10.8:4000", "[fd00::1]:53/udp"]
 ```
 
 省略协议表示 TCP。逐盒规则追加到 `boxes/_default.toml` 的共用规则上，空数组不会取消共用规则。
-两处都不填就没有额外放行。`--no-network` 仍禁用联网。
+两处都不填就没有额外放行。`--no-network` 禁用盒子联网，仍允许已获准的特权盒子通过 Unix socket 登录宿主。
 
 首次使用 `network` 或 [`ssh.host`](boxes/host-ssh-guide.md) 前，确保所有共用策略的宿主及其常驻更新进程、受影响盒子的 GitHub 凭据服务
 都支持该字段。不认识该字段的进程会拒绝同步策略或签发凭据。仅更新代码不会让常驻进程重新加载。
@@ -352,7 +352,7 @@ Codex 认证记为 `absent` 后继续同步模型配置。如果复制认证后�
 受管 pylon 检出并同步 agent-policy，不读写 `~/src/pylon`，不重建或切换 profile，也不重启服务，见
 [skills 的定时更新](skills.md#定时更新)。服务定义和开机创建目录由宿主配置负责；
 `pylon-auto-update` 需要目标用户的 `HOME`、`[github_app]` 配置和可读的私钥。
-`box-host` profile 提供 Git、`gh`、OpenSSL 和 CA 证书。宿主直接申请
+`box-host` profile 提供 OpenSSH、Git、`gh`、OpenSSL 和 CA 证书。宿主直接申请
 [只读 App token](skills.md#更新策略用的-github-身份)，无须先启动盒子或登录桌面。
 这个用途不增加盒内可领取的仓库或权限。
 安装 profile 不会启动服务。Guix Home 的用户
@@ -450,9 +450,10 @@ autostart = ["system-dev", "web"]
   `allow_git` 只控制启动前的检查；挂载固定检查过的目录身份，不冻结其内容，其他写入者之后添加的文件会对盒子可见。
   只共享写入者可信的目录。允许读写 Git 仓库时，其他盒子也能更改其配置与钩子。
   应用数据与秘密不能写入公开 store。
-- **宿主登录。** [特权盒子](boxes/host-ssh-guide.md)的专用密钥只在本机接受回环来源。
+- **宿主登录。** [特权盒子](boxes/host-ssh-guide.md)通过专用 Unix socket 和每次启动生成的临时密钥登录。
   登录后能以人的身份读写宿主文件、使用凭据和修改其他盒子。停盒或撤权不会撤销已执行的操作，
-  也不会自动清理宿主任务或其他登录入口。普通盒子没有这项回环映射或专用凭据。
+  也不会自动清理宿主任务或其他登录入口。普通盒子没有这两个专用 socket。
+  立即关闭本次入口用 `pylon box revoke-ssh privileged`。还须移除并同步策略授权，避免下次启动重新开放。
 - **秘密。** App 私钥与公开贡献 PAT 留在宿主，SSH key 由每盒专用 agent 提供签名。
   `github.repositories` 同样合并 `boxes/_default.toml`：默认策略里的开发仓库授权自动覆盖
   所有现有和以后新建的盒子，删除或清空逐盒文件不会撤销默认授权。

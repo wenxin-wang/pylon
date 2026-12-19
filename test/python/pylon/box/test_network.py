@@ -1,10 +1,12 @@
 """Unit tests for pylon.box.network and [network] host configuration."""
 
+from dataclasses import replace
 import ipaddress
 import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import socket
 import subprocess
 import tempfile
@@ -432,13 +434,12 @@ class NetworkIsolationTest(unittest.TestCase):
         (repo / "boxes").mkdir()
         policy = repo / "boxes/privileged.toml"
 
-        def grant(port):
-            policy.write_text('version = 1\n' + (
-                f'[ssh]\nhost = true\n[network]\nallow_egress = ["169.254.1.3:{port}"]\n' if port else ""))
+        def grant(enabled):
+            policy.write_text('version = 1\n' + ('[ssh]\nhost = true\n' if enabled else ""))
             _run_git(repo, "add", "-A")
             _run_git(repo, "commit", "-m", "change host login")
 
-        grant(2222)
+        grant(True)
         box.create_box(self.layout, "privileged", privileged=True, codex_auth_mode="login",
                        host_home=self.owner_home)
         (self.layout.guest_profile / "bin/ssh").symlink_to("bash")
@@ -448,94 +449,146 @@ class NetworkIsolationTest(unittest.TestCase):
         return grant, tools, dict(tools, publish=False, github_credentials=False, paseo=False,
                                   nested_podman=False, gpu=False)
 
-    def test_privileged_offline_and_legacy_restore_never_get_host_ssh(self):
+    def test_privileged_legacy_restore_never_gets_host_ssh(self):
         name = "privileged"
         grant, tools, start = self._prepare_privileged()
         with mock.patch("pylon.box.host_ssh.launch") as launch:
-            started = box.start_box(self.layout, name, network=False, **start)
-            self.assertIsNone(started["host_ssh_port"])
-            self.assertNotIn("SSH_AUTH_SOCK", (self.tmp / "calls").read_text())
             record = box.delete_box(self.layout, name, podman_bin=tools["podman_bin"], preflight={})
             meta = self.layout.trash_entry_dir(record["trash_id"]) / "box/box.json"
             old = json.loads(meta.read_text())
             del old["privileged"]
             meta.write_text(json.dumps(old))
             with self.assertRaisesRegex(box.BoxError, "fresh box"):
-                box.restore_box(self.layout, record["trash_id"], start=True, **start)
-            grant(None)
-            box.start_box(self.layout, name, **start)
-            grant(2222)
-            with self.assertRaisesRegex(box.BoxError, "fresh box"):
-                box.apply_network(self.layout, name, **tools)
+                box.restore_box(self.layout, record["trash_id"], start=True, network=False, **start)
+            grant(False)
+            started = box.start_box(self.layout, name, network=False, **start)
+            self.assertFalse(started["host_ssh"])
+            self.assertNotIn("SSH_AUTH_SOCK", (self.tmp / "calls").read_text())
             launch.assert_not_called()
 
-    @unittest.skipUnless(all(shutil.which(cmd) for cmd in ("ssh-agent", "ssh-keygen", "ssh-add")),
-                         "OpenSSH tools unavailable")
-    def test_privileged_agent_cleanup_and_revocation(self):
+    def test_ssh_rejects_untrusted_runtime_ancestor(self):
+        from pylon.box import host_ssh
+
+        parent = self.tmp / "untrusted"
+        (parent / "private").mkdir(parents=True, mode=0o700)
+        parent.chmod(0o777)
+        with self.assertRaisesRegex(box.BoxError, "PYLON_RUNTIME_DIR"):
+            host_ssh._check_runtime(parent / "private", os.getuid())
+
+    @unittest.skipUnless(os.getuid() and all(shutil.which(cmd) for cmd in ("ssh-agent", "ssh-keygen", "ssh-add")),
+                         "requires OpenSSH tools and a non-root user")
+    @mock.patch("pylon.box.host_ssh._check_runtime", return_value=None)
+    def test_privileged_agent_cleanup_and_revocation(self, _check_runtime):
+        # The fake container runs under /tmp. Skip the StrictModes preflight
+        # but use real OpenSSH keys, agent and sshd (often in the same Guix output).
+        sbin = Path(shutil.which("ssh-keygen")).resolve().parents[1] / "sbin"
+        self.enterContext(mock.patch.dict(os.environ, PATH=os.environ["PATH"] + os.pathsep + str(sbin)))
+        if not shutil.which("sshd"):
+            self.skipTest("OpenSSH server unavailable")
         name = "privileged"
         grant, tools, start = self._prepare_privileged()
         runtime = self.layout.box_runtime(name)
-        source = self.layout.host_config.parent / "privileged-ssh"
-        source.mkdir(mode=0o700, parents=True)
-        key = source / "id_ed25519"
-        for path in (key, source / "host"):
-            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", path],
-                           capture_output=True, check=True)
-        key.chmod(0o644)
-        with self.assertRaisesRegex(box.BoxError, "private regular"):
-            box.start_box(self.layout, name, **start)
-        self.assertFalse((runtime / "ssh/agent.sock").exists())
-        self.assertFalse((runtime / "ssh.pid").exists())
-        key.chmod(0o600)
+        private = runtime / "ssh-private"
+        login = runtime / "ssh-login"
+        agent = runtime / "ssh/agent.sock"
         fail = _make_fake_nft(self.tmp / "fail", self.tmp / "rules", fail=True)
         with self.assertRaises(box.BoxError):
             box.start_box(self.layout, name, **dict(start, nft_bin=fail))
-        self.assertFalse((runtime / "ssh/agent.sock").exists())
+        self.assertFalse(private.exists())
+        self.assertFalse(agent.exists())
         self.assertFalse((runtime / "ssh.pid").exists())
 
-        box.start_box(self.layout, name, **start)
+        previous = os.umask(0o002)
         try:
+            started = box.start_box(self.layout, name, network=False, **start)
+        finally:
+            os.umask(previous)
+        try:
+            self.assertEqual((private / "authorized_keys").stat().st_mode & 0o777, 0o600)
+            self.assertTrue(started["host_ssh"])
+            other = replace(self.layout, runtime_root=self.tmp / "other/boxes")
+            with self.assertRaisesRegex(box.BoxError, "PYLON_RUNTIME_DIR"):
+                box.revoke_ssh(other, name)
             calls = (self.tmp / "calls").read_text()
-            self.assertIn("--network=pasta:--map-host-loopback,169.254.1.3", calls)
+            self.assertIn("--network=none", calls)
+            self.assertNotIn("--map-host-loopback", calls)
             self.assertIn("SSH_AUTH_SOCK=/run/box-agent/agent.sock", calls)
-            self.assertIn("destination=/run/box-agent,readonly=true", calls)
-            self.assertNotIn(str(source), calls)
-            self.assertEqual({p.name for p in (runtime / "ssh").iterdir()}, {"agent.sock", "config", "known_hosts", "login.pub"})
-            client = (runtime / "ssh/config").read_text()
+            for dst in ("box-agent", "box-ssh"):
+                self.assertIn(f"destination=/run/{dst},readonly=true", calls)
+            self.assertNotIn(str(private), calls)
+            self.assertFalse((private / "login").exists())
+            self.assertEqual((private / "host").stat().st_mode & 0o077, 0)
+            self.assertEqual({p.name for p in agent.parent.iterdir()}, {"agent.sock"})
+            self.assertEqual({p.name for p in login.iterdir()},
+                             {"host.sock", "config", "known_hosts", "login.pub", "connect.py"})
+            self.assertTrue((login / "host.sock").is_socket())
+            self.assertEqual((login / "host.sock").stat().st_mode & 0o777, 0o600)
+            client = (login / "config").read_text()
             self.assertIn("StrictHostKeyChecking yes", client)
-            self.assertIn("Port 2222", client)
+            self.assertIn("ProxyUseFdpass yes", client)
             self.assertIn("IdentitiesOnly yes", client)
-            self.assertIn("IdentityFile /run/box-agent/login.pub", client)
-            public = (runtime / "ssh/login.pub").read_bytes()
-            self.assertTrue(public.split()[:2] == key.with_suffix(".pub").read_bytes().split()[:2])
-            agent_env = {"PATH": os.environ["PATH"], "SSH_AUTH_SOCK": str(runtime / "ssh/agent.sock")}
-            subprocess.run(["ssh-add", source / "host"], env=agent_env, capture_output=True, check=True)
-            box.apply_network(self.layout, name, **tools)
-            key.unlink()
-            grant(None)
-            for _ in range(2):
-                box.apply_network(self.layout, name, **tools)
-                identities = subprocess.run(["ssh-add", "-L"], env=agent_env, capture_output=True, check=True)
-                self.assertTrue(identities.stdout.split() == (source / "host.pub").read_bytes().split())
-            grant(2222)
-            with self.assertRaisesRegex(box.BoxError, "rebuild"):
-                box.apply_network(self.layout, name, **tools)
-            self.assertNotIn("169.254.1.3", (self.tmp / "rules").read_text())
-            # A locked agent also reports no identities, without removing anything.
+            self.assertIn("IdentityFile /run/box-ssh/login.pub", client)
+            keys = [(login / f).read_bytes() for f in ("login.pub", "known_hosts")]
+            self.assertTrue((private / "authorized_keys").read_bytes() == b"restrict " + keys[0])
+            key = self.tmp / "extra"
             subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key],
                            capture_output=True, check=True)
+            agent_env = {"PATH": os.environ["PATH"], "SSH_AUTH_SOCK": str(agent)}
+            subprocess.run(["ssh-add", key], env=agent_env, capture_output=True, check=True)
+            # Revocation also disconnects clients still authenticating.
+            conn = self.enterContext(socket.socket(socket.AF_UNIX))
+            conn.settimeout(5)
+            conn.connect(str(login / "host.sock"))
+            self.assertEqual(conn.recv(4, socket.MSG_WAITALL), b"SSH-")
+            grant(False)
+            for _ in range(2):
+                box.revoke_ssh(self.layout, name)
+                while conn.recv(4096):
+                    pass
+                identities = subprocess.run(["ssh-add", "-L"], env=agent_env, capture_output=True, check=True)
+                self.assertTrue(identities.stdout.split() == key.with_suffix(".pub").read_bytes().split())
+                self.assertFalse((login / "host.sock").exists())
+                self.assertFalse((private / "host").exists())
+                self.assertFalse((private / "authorized_keys").exists())
+                self.assertFalse((runtime / "ssh-listener.pid").exists())
+            grant(True)
             box.rebuild_box(self.layout, name, **start)
+            for previous, filename in zip(keys, ("login.pub", "known_hosts")):
+                self.assertTrue(previous != (login / filename).read_bytes())
+            # A dead listener cannot acknowledge shutdown of already accepted connections.
+            from pylon.box import lifecycle
+            listener = lifecycle._live_helper(runtime / "ssh-listener.pid")
+            lifecycle._signal_helper(listener, signal.SIGKILL)
+            os.waitpid(listener["pid"], 0)
+            for _ in range(2):
+                with self.assertRaisesRegex(box.BoxError, "sessions may still be connected"):
+                    box.revoke_ssh(self.layout, name)
+            self.assertFalse((login / "host.sock").exists())
+            self.assertFalse((private / "host").exists())
+            box.rebuild_box(self.layout, name, **start)
+            grant(False)
+            box.apply_network(self.layout, name, **tools)
+            self.assertTrue((login / "host.sock").is_socket())
+            # A locked agent also reports no identities, without removing anything.
             password = os.urandom(16).hex().encode() + b"\n"
             subprocess.run(["ssh-add", "-x"], env=dict(agent_env, SSH_ASKPASS_REQUIRE="never"),
                            input=password * 2, capture_output=True, check=True, start_new_session=True, timeout=5)
-            grant(None)
+            record = runtime / "ssh.pid"
+            original = record.read_bytes()
+            try:
+                record.write_text("corrupt")
+                with self.assertRaisesRegex(box.BoxError, "missing agent process record"):
+                    box.revoke_ssh(self.layout, name)
+            finally:
+                record.write_bytes(original)
             with self.assertRaisesRegex(box.BoxError, "stopped the dedicated SSH agent"):
-                box.apply_network(self.layout, name, **tools)
-            self.assertFalse((runtime / "ssh/agent.sock").exists())
+                box.revoke_ssh(self.layout, name)
+            self.assertFalse(agent.exists())
+            self.assertFalse((login / "host.sock").exists())
         finally:
             box.stop_box(self.layout, name, podman_bin=tools["podman_bin"])
-        self.assertFalse((runtime / "ssh/agent.sock").exists())
-        self.assertFalse((runtime / "ssh.pid").exists())
+        for path in (private, login, agent.parent, runtime / "ssh.pid", runtime / "ssh-listener.pid"):
+            self.assertFalse(path.exists())
 
     def test_check_box_egress_rules_states(self):
         state_file = self.tmp / "podman-state.json"

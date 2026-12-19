@@ -377,6 +377,7 @@ def box_command(args):
             print(f"publish: {'running' if item['publish_running'] else 'stopped'}")
             for fwd in item.get("published_ports", ()):
                 print(f"published: {fwd['guest_port']} ({fwd['scope']}) -> {fwd['url']}")
+            print(f"host_ssh: {'running' if item['host_ssh_running'] else 'stopped'}")
             print(f"host_ssh_agent: {'running' if item['host_ssh_agent_running'] else 'stopped'}")
             print(f"github_credentials: {'running' if item['github_credentials_running'] else 'stopped'}")
             for shared in item.get("shared_paths", ()):
@@ -433,6 +434,9 @@ def box_command(args):
                 if isinstance(p, dict)
             )
             print(f"refreshed Paseo for {refreshed['name']} ({refreshed['mode']}; {providers or 'ready'})")
+        elif args.action == "revoke-ssh":
+            box.revoke_ssh(layout, args.name, host_profile=host_profile)
+            print(f"disabled host SSH for this run of {args.name}")
         elif args.action == "apply-network":
             applied = box.apply_network(layout, args.name, host_profile=host_profile)
             allowed = ", ".join(applied["allow_egress"]) if applied["allow_egress"] else "none"
@@ -568,7 +572,8 @@ def main():
     autostart.add_argument("--wait-paseo", type=float, default=20.0, metavar="SECONDS")
 
     startup = argparse.ArgumentParser(add_help=False)
-    startup.add_argument("--no-network", action="store_true", help="disable pasta networking")
+    startup.add_argument("--no-network", action="store_true",
+                         help="disable pasta networking (does not disable authorized host SSH)")
     startup.add_argument("--no-github-credentials", action="store_true",
                          help="do not start the per-box GitHub credentials service")
     startup.add_argument("--no-paseo", action="store_true",
@@ -647,6 +652,9 @@ def main():
     b_refresh.add_argument("--force", action="store_true",
                            help="restart Paseo even if agents are currently running (interrupts active turns)")
     b_refresh.add_argument("--timeout", type=float, default=30.0)
+
+    b_revoke = box_actions.add_parser("revoke-ssh", help="disable host SSH for the current run")
+    b_revoke.add_argument("name", choices=("privileged",))
 
     b_apply_net = box_actions.add_parser(
         "apply-network",

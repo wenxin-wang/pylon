@@ -16,8 +16,9 @@
 当前支持 `version`、`github.repositories`、`shared_paths`、`network.allow_egress` 与 `ssh.host`。`github.repositories` 用于声明本盒
 可向宿主领取哪些开发仓库的 installation access token（下文简称 App token）；`shared_paths`
 用于声明本盒启动时可将哪些宿主目录 bind-mount 到盒内同路径。`network.allow_egress`
-列出本盒可主动连接的额外端点，不授予登录凭据。`ssh.host` 单独授权[特权盒子登录宿主](../../boxes/host-ssh-guide.md)。其他 SSH 目标和额外设备的字段与执行
-按需逐项增加，未支持的字段一律报错。
+列出本盒可主动连接的额外端点，不授予登录凭据。`ssh.host` 单独授权[特权盒子登录宿主](../../boxes/host-ssh-guide.md)，
+连接走专用 Unix socket，无需放行网络端点。其他 SSH 目标和额外设备的字段与执行按需逐项增加，
+未支持的字段一律报错。
 
 这只是实现顺序。Podman、GPU render nodes、公网访问等已定基础边界仍按
 [box-design](box-design.md)接入，session 笔记按[初始化清单](home-init-design.md#首次提供什么)
@@ -29,7 +30,7 @@
 文件里。共用策略的多台宿主按同一个盒子名匹配授权。盒子名用小写字母、数字和单个连字符连接，最长 63 个字符，如 `example-box`；
 不接受路径分隔符、空段、前后连字符、重复连字符或大小写不同但指向同一盒子的别名。
 
-所有盒子都要有的授权可以写在可选的 `boxes/_default.toml`，其中不能声明 `ssh.host` 或放行宿主回环映射。
+所有盒子都要有的授权可以写在可选的 `boxes/_default.toml`，其中不能声明 `ssh.host`。
 默认策略对每个盒子生效：没有自己文件的盒子也取得默认授权，有 `boxes/<盒子名>.toml`
 的盒子在默认授权基础上追加。默认策略与逐盒文件之间重复的仓库、重复的网络规则、重复或嵌套的共享
 路径都报冲突，不覆盖也不去重；也不能逐盒排除默认授权。因此默认策略只放确实所有
@@ -81,7 +82,7 @@ repositories = []
 | `version` | 必填整数 `1` | 拒绝布尔、浮点、字符串和其他版本；以后扩展时由代码明确处理兼容范围 |
 | `github.repositories` | 字符串数组，省略为 `[]` | 每项是 `owner/repo` 全名；不接受 URL、通配符、空段或 `.git` 后缀；转成小写后匹配，转换后重复报错 |
 | `network.allow_egress` | 字符串数组，省略为 `[]` | 每项为 `IPv4:端口` 或 `[IPv6]:端口`，可加 `/tcp`（默认）或 `/udp`。端口为 1–65535 的十进制整数，不带前导零 |
-| `ssh.host` | 布尔，省略为 `false` | 仅 `boxes/privileged.toml` 可声明。启用时须在同一文件为 `169.254.1.3` 放行且只放行一个 TCP 端口，其他情况下禁止放行此地址 |
+| `ssh.host` | 布尔，省略为 `false` | 仅 `boxes/privileged.toml` 可声明，其他文件即使写 `false` 也报错。设为 `true` 允许登录宿主，不改变 `network.allow_egress` |
 | `shared_paths` | 表数组，省略为 `[]` | 每项支持 `path`（必填规范化 `~/...` 或 `/...` 路径）、`mode`（必填 `"ro"` 或 `"rw"`）和 `allow_git`（可选布尔，默认 `false`）。拒绝未知键、相对路径、`..`、`~` 形式的敏感目录、系统与盒内保留路径及重复或嵌套重叠路径；绝对路径的宿主 HOME 敏感目录在启动解析时按实际 HOME 拒绝 |
 
 网络规则只接受单个数字 IP 地址，拒绝域名、网段、区域标识、回环、未指定、多播、IPv4 映射的 IPv6 地址
