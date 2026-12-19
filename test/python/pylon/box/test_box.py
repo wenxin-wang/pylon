@@ -1048,6 +1048,45 @@ class BoxManagerTest(unittest.TestCase):
         self.assertEqual(cli["main"](), 1)
         self.assertTrue(link.is_symlink())
 
+    def test_antigravity_only_links_session_notes_and_respects_local_file(self):
+        repo = self.layout.sources_root / skills.POLICY
+        _make_git_repo(repo, remote=skills.SOURCES[skills.POLICY])
+        home = self.tmp / "antigravity-home"
+        slot = home / ".gemini/config/hooks.json"
+        slot.parent.mkdir(parents=True)
+        slot.write_text("local")
+
+        def publish():
+            _run_git(repo, "add", ".")
+            _run_git(repo, "commit", "-m", "change hooks")
+            return snapshot.sync_agent_policy_snapshot(self.layout)
+
+        def add_hooks(name):
+            skill = repo / "skills" / name
+            skill.mkdir(parents=True)
+            (skill / "SKILL.md").write_text("# example")
+            path = skill / "antigravity-hooks.json"
+            path.write_text("{}")
+            return path
+
+        add_hooks("unrelated")
+        self.assertEqual(publish()[2], [])
+        config_file = add_hooks("session-notes")
+        published = publish()
+        with self.assertRaisesRegex(config.BoxError, "occupied"):
+            snapshot.sync_box_policy_links(home, [], *published)
+        self.assertEqual(slot.read_text(), "local")
+        slot.unlink()
+        links, _ = snapshot.sync_box_policy_links(home, [], *published)
+        self.assertEqual(slot.readlink(), config.POLICY_MOUNT / "current" / snapshot.ANTIGRAVITY_CONFIG)
+        metadata = {}
+        snapshot.record_links(metadata, links)
+        self.assertEqual(metadata["managed_hook_links"], [snapshot.ANTIGRAVITY_SLOT])
+        self.assertEqual(snapshot.managed_links(metadata), links)
+        config_file.unlink()
+        snapshot.sync_box_policy_links(home, links, *publish())
+        self.assertFalse(slot.is_symlink())
+
     def test_hook_slots_track_snapshot_without_overwriting_home(self):
         repo = self.layout.sources_root / skills.POLICY
         _make_git_repo(repo, remote=skills.SOURCES[skills.POLICY])

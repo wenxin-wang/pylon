@@ -17,6 +17,10 @@ from pylon.policy import box_policy, skills
 
 OPENCODE_PLUGIN = "scripts/pylon-opencode.js"
 OPENCODE_SLOT = ".config/opencode/plugins/pylon-"
+# Antigravity has a single user hook file. Only the approved session-notes
+# integration owns this slot. Never merge or replace a user's existing file.
+ANTIGRAVITY_SLOT = ".gemini/config/hooks.json"
+ANTIGRAVITY_CONFIG = "skills/session-notes/antigravity-hooks.json"
 
 
 def hook_links(staging):
@@ -25,6 +29,8 @@ def hook_links(staging):
     for directory in sorted((staging / "skills").iterdir()):
         if re.fullmatch(r"[\w-]+", directory.name, re.ASCII) and (directory / OPENCODE_PLUGIN).is_file():
             links.append(f"{OPENCODE_SLOT}{directory.name}.js")
+    if (staging / ANTIGRAVITY_CONFIG).is_file():
+        links.append(ANTIGRAVITY_SLOT)
     return links
 
 
@@ -279,12 +285,15 @@ def managed_links(metadata):
 
 
 def record_links(metadata, links):
-    metadata["managed_policy_links"] = [p for p in links if not p.startswith(OPENCODE_SLOT)]
-    metadata["managed_hook_links"] = [p for p in links if p.startswith(OPENCODE_SLOT)]
+    hooks = [p for p in links if p == ANTIGRAVITY_SLOT or p.startswith(OPENCODE_SLOT)]
+    metadata["managed_policy_links"] = [p for p in links if p not in hooks]
+    metadata["managed_hook_links"] = hooks
 
 
 def _expected_policy_target(rel):
     """Return the snapshot target for a managed slot, or None for other paths."""
+    if rel == ANTIGRAVITY_SLOT:
+        return str(POLICY_MOUNT / "current" / ANTIGRAVITY_CONFIG)
     if rel.startswith(OPENCODE_SLOT) and rel.endswith(".js"):
         name = rel[len(OPENCODE_SLOT):-3]
         if re.fullmatch(r"[\w-]+", name, re.ASCII):

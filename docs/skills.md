@@ -3,11 +3,12 @@
 领域：skills（[领域表](../README.md#areas)）。
 
 把全局 skill 装给 Claude Code、Codex 和 Qoder CLI，声明的 hook 装进宿主 Claude Code，
-盒内 Codex 和 OpenCode 分别加载专用的启动脚本和插件。
+盒内 Codex、OpenCode 和 Antigravity CLI 各自加载全局 hook。
 人的偏好同时提供给 Claude Code、Codex、OpenCode、Google Antigravity CLI 和 Qoder CLI。
 
 维护标准：获准来源的 `main` 上的全局 skill 和偏好在预定工具中可用，声明的 hook 装入
-宿主 Claude Code，盒内 Codex 启动时加载受支持的 SessionStart hook，OpenCode 加载获准的全局插件。
+宿主 Claude Code，盒内 Codex 启动时加载受支持的 SessionStart hook，OpenCode 加载获准的插件，
+Antigravity CLI 加载会话笔记 hook。
 来源更新经过批准与盒子策略格式检查，所有盒子能取得相同的获准 agent 策略。
 更新只改本程序创建的链接、安装的 hook、策略快照及其当前版本记录，已有的其他配置保持完整。
 范围包括来源同步、生效前检查、链接和 hook 安装、向盒子分发全局偏好和 skills；
@@ -18,8 +19,9 @@
   读到的 skill。来源都是策略仓库，现在只有一个：agent-policy；来源列表在
   `src/python/pylon/policy/skills.py` 的 `SOURCES`。
 - **全局 hook** 由各工具分别加载。宿主 Claude Code 读取合并进 `~/.claude/settings.json`
-  的 skill `hooks.json` 声明。盒内 [Codex](#盒内-codex-的系统级-hook) 和
-  [OpenCode](#盒内-opencode-插件) 各自只认指定的入口文件，来源是同一份只读策略快照。
+  的 skill `hooks.json` 声明。盒内 [Codex](#盒内-codex-的系统级-hook)、
+  [OpenCode](#盒内-opencode-插件) 和 [Antigravity CLI](#盒内-antigravity-cli)
+  各自只认指定的入口文件，来源是同一份只读策略快照。
   宿主 Codex 的配置保持不变。
 - **偏好**：策略仓库里的 `preferences.md`，链接成各工具的全局说明文件，每个 session
   都会加载。见 [agent-policy](projects/261120-agent-policy/README.md)。
@@ -127,6 +129,22 @@ skill 提供 `scripts/pylon-codex.py` 时，才会注册为系统级 SessionStar
 核对路径和目标，备份并移走冲突项后重跑 `pylon skills update`。
 来源删除插件时同步会移除受管链接。切换版本后要让 OpenCode 服务重新加载插件。
 旧版运行中的盒子缺少 `/usr/bin/python3`，定时更新暂不添加插件，下次启动盒子时安装。
+
+### 盒内 Antigravity CLI
+
+在盒内，`~/.gemini/config/hooks.json` 只链接到只读快照中
+`skills/session-notes/antigravity-hooks.json` 这一份配置。其他 skill 放同名文件无效。
+有本地文件或未登记链接时，同步或启动会报冲突。保留原文件，核对内容并移走冲突项后
+重跑 `pylon skills update`。从来源删除入口再同步即可撤销链接，旧进程需要重新加载。
+它和 OpenCode 插件共用受管记录。停机后根文件系统已清理的盒子也会在下次启动时补装。
+
+Antigravity CLI 1.5.30 恢复会话时没有新的 SessionStart。会话笔记 hook 在模型调用前
+分别检查待办和 wiki 索引。首次加载、内容变化或压缩后补发需要的部分。没有 wiki 就跳过。
+例如只改待办不会再发一份索引，只改页面正文也不会触发索引更新。
+
+仅此 hook 获准在本机检查当前会话记录末尾至多 256 KiB，寻找上次注入的内容标记和
+之后的压缩记录。不会保存或转发聊天原文。旧标记超出范围、记录不可读或格式变化时，
+可能重复发送待办或索引。旧副本仍可能留在模型历史里，以最新一份为准。
 
 ### 更新策略用的 GitHub 身份
 
@@ -324,6 +342,7 @@ PYTHONPATH=src/python python3 -m unittest discover -s test/python/pylon
 
 - **全局 hook。** 获准的系统 hook 和插件以盒内用户身份在各项目中执行。它们读取本盒的
   待办和当前仓库的索引，工具会把输出交给选定的模型。项目文件仍按不可信输入处理。
+  [Antigravity CLI 的笔记 hook](#盒内-antigravity-cli) 还会在本机检查当前会话末尾的标记。
   Codex 项目 hook 的审批独立于全局配置。配置来源、冲突和撤销见[全局 hook](#盒内-codex-的系统级-hook)。
 - **网络与身份。** 来源批准已使用上面的 GitHub API 读取与判定；身份只用于读取检查
   所需信息，不因同步或准备策略文件取得目标机 root 权限。
@@ -354,6 +373,7 @@ reconfigure 慢，skill 和偏好要合并后马上生效，所以直接用只�
 
 ## 参考
 
+- [Antigravity CLI hooks](https://antigravity.google/docs/hooks/?tab=cli) 说明新会话、模型调用和注入消息的保留方式。
 - [Codex hooks](https://developers.openai.com/codex/hooks/)：系统和项目来源、信任与 SessionStart 的触发时机。
 
 - [GitHub repository activity API](https://docs.github.com/en/rest/repos/repos#list-repository-activities)：

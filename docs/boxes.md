@@ -436,7 +436,8 @@ autostart = ["system-dev", "web"]
 
 - **全局 hook。** 新启动的盒子提供 [Codex 系统级 hook](skills.md#盒内-codex-的系统级-hook)
   和 [OpenCode 插件](skills.md#盒内-opencode-插件)，可自动读取工作目录和本盒待办。
-  输出会进入模型上下文。Codex 项目 hook 仍需另行信任。升级、停用和恢复见上述说明。
+  [Antigravity CLI 的笔记 hook](skills.md#盒内-antigravity-cli) 还会在本机检查本次会话末尾，
+  避免重复注入。待办和索引会进入模型上下文。Codex 项目 hook 仍需另行信任。升级、停用和恢复见上述说明。
 - **权限与主机。** 管理服务以宿主普通用户运行，操作该用户的盒子容器、获准挂载、
   网络、设备和每盒凭据 socket。宿主 Paseo 的 `bwrap` 容器保留宿主网络供回环监听与 relay
   使用，能访问宿主回环服务。它有独立的临时 HOME，只读访问 store、证书、名称解析文件

@@ -543,7 +543,8 @@ Paseo v0.21.3 以 Unix socket 为主监听时，会[自动绑定内部 HTTP 端�
 所有 workshop 统一沿用 pylon 的 llm-wiki 索引规则。开工、恢复会话和压缩后，
 若仓库根目录有 `llm-wiki/`，就提供索引。没有该目录就静默跳过。
 仓库无需另设开关。盒内 Codex 通过[系统级 hook](../../skills.md#盒内-codex-的系统级-hook)加载，
-OpenCode 通过[全局插件](../../skills.md#盒内-opencode-插件)加载。
+OpenCode 通过[全局插件](../../skills.md#盒内-opencode-插件)加载，
+[Antigravity CLI](../../skills.md#盒内-antigravity-cli) 在模型调用前检查是否需要补发。
 若索引未送达，agent 仍按 workshop skill 的指示读取。
 
 > **待议：在 Paseo 里审阅 Codex 项目 hook。** 人不用另开终端。对已信任的项目，

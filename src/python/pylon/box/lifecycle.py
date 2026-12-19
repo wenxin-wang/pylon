@@ -1563,7 +1563,7 @@ def list_boxes(layout, *, host_profile=None, podman_bin=None):
 
 
 def _sync_box_links(layout, name, metadata, snapshot, *, guest_profile=None):
-    # A pre-upgrade box has no fixed interpreter for the plugin. Install it
+    # A pre-upgrade box has no fixed interpreter for global hooks. Install them
     # when the next start builds the new rootfs, never via a guest PATH.
     if guest_profile is None and snapshot and not (
         layout.box_runtime(name) / "rootfs/usr/bin/python3"
