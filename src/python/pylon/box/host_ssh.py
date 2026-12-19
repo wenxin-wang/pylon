@@ -45,23 +45,6 @@ def client_config(python_bin):
 """
 
 
-def _ssh_add(directory, profile, *args, stdin=subprocess.DEVNULL):
-    binary = resolve_tool("ssh-add", profile, allow_path=profile is None)
-    try:
-        result = subprocess.run(
-            [binary, *args], stdin=stdin, capture_output=True, timeout=5,
-            env={"SSH_AUTH_SOCK": str(directory / "agent.sock"), "SSH_ASKPASS_REQUIRE": "never"},
-            start_new_session=True,
-        )
-    except subprocess.TimeoutExpired:
-        raise BoxError("timed out contacting the dedicated SSH agent") from None
-    if args == ("-L",) and result.returncode == 1 and result.stdout.strip() == b"The agent has no identities.":
-        return b""
-    if result.returncode:
-        raise BoxError("ssh-add failed for the dedicated host identity")
-    return result.stdout
-
-
 def launch(runtime, uid, profile):
     directory = ensure_private_dir(runtime / "ssh", uid, strict_existing_mode=True)
     binary = resolve_tool("ssh-agent", profile, allow_path=profile is None)
@@ -72,9 +55,11 @@ def launch(runtime, uid, profile):
     )
 
 
-def _run(command):
+def _run(command, *, stdin=subprocess.DEVNULL, env=None):
     try:
-        result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=5, env={})
+        result = subprocess.run(
+            command, stdin=stdin, capture_output=True, timeout=5, env=env or {}, start_new_session=True,
+        )
     except subprocess.TimeoutExpired:
         raise BoxError(f"timed out running {command[0].name} for host SSH") from None
     if result.returncode:
@@ -121,8 +106,11 @@ def prepare(layout, runtime, profile, process, python_bin):
     _check_runtime(runtime, layout.uid)
     private = runtime / "ssh-private"
     public = runtime / "ssh-login"
-    private.mkdir(mode=0o700)
-    atomic_write_json(private / "sessions.json", [])
+    # Only expose a session directory once it has a readable registry.
+    staging = runtime / "ssh-private.init"
+    staging.mkdir(mode=0o700)
+    atomic_write_json(staging / "sessions.json", [])
+    staging.rename(private)
     public.mkdir(mode=0o700)
     keygen = resolve_tool("ssh-keygen", profile, allow_path=profile is None)
     for name in ("host", "login"):
@@ -136,8 +124,12 @@ def prepare(layout, runtime, profile, process, python_bin):
     authorized.chmod(0o600)
     (private / "login.pub").rename(public / "login.pub")
     wait_ready(process, runtime / "ssh/agent.sock", "SSH agent")
+    ssh_add = resolve_tool("ssh-add", profile, allow_path=profile is None)
     with (private / "login").open("rb") as key:
-        _ssh_add(runtime / "ssh", profile, "-H", known, "-h", f"{layout.owner_name}@pylon-host", "-", stdin=key)
+        _run(
+            [ssh_add, "-H", known, "-h", f"{layout.owner_name}@pylon-host", "-"], stdin=key,
+            env={"SSH_AUTH_SOCK": str(runtime / "ssh/agent.sock"), "SSH_ASKPASS_REQUIRE": "never"},
+        )
     (private / "login").unlink()
 
     _run([*server_command(layout, profile), "-t"])
@@ -204,26 +196,7 @@ def wait_ready(process, path, description):
 
 
 def cleanup(runtime):
-    for name in ("ssh-private", "ssh-login", "ssh"):
+    for name in ("ssh-private.init", "ssh-private", "ssh-login", "ssh"):
         directory = runtime / name
         if directory.exists():
             shutil.rmtree(directory)
-
-
-def revoke(runtime, profile):
-    """Remove only the host identity from this run's agent."""
-    saved = runtime / "ssh-login/login.pub"
-    identity = saved.read_bytes()
-    if identity == b"revoked\n":
-        return
-    if not identity.startswith(b"ssh-ed25519 ") or len(identity.splitlines()) != 1:
-        raise BoxError("invalid host SSH identity record")
-
-    # A locked agent also reports an empty list. Require acknowledgement
-    # of deletion before accepting a negative inventory check.
-    with saved.open("rb") as public:
-        _ssh_add(runtime / "ssh", profile, "-d", "-", stdin=public)
-    keys = _ssh_add(runtime / "ssh", profile, "-L").splitlines()
-    if any(key.split()[:2] == identity.split()[:2] for key in keys):
-        raise BoxError("could not confirm removal of host SSH identity")
-    saved.write_bytes(b"revoked\n")

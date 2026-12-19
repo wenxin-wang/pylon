@@ -39,7 +39,7 @@
 `pylon box`（实现位于 `src/python/pylon/box/`，宿/盒双 profile 见
 `env/guix/manifests/box-host.scm` 与 `env/guix/manifests/box-guest.scm`）提供盒子管理命令：
 `create`、`start`、`autostart`、`enter`、`rebuild`、`stop`、`delete`、`trash`、`restore`、`list`、`status`、`add-repo`、`sync-auth`、
-`sync-policy`、`refresh-paseo`、`apply-network`、`revoke-ssh`、`publish`、`unpublish`、`ports`。
+`sync-policy`、`refresh-paseo`、`apply-network`、`publish`、`unpublish`、`ports`。
 盒子名和策略文件名共用同一规则：1-63 个小写字母或数字，连字符只能出现在字母数字之间
 且不能连续。旧版盒子名还允许末尾或连续连字符，旧版策略文件名也未限制 63 字符；升级前
 须先处理带有这些名称的已有盒子、回收站记录、`[boxes].autostart` 条目和 `agent-policy`
@@ -452,10 +452,10 @@ autostart = ["system-dev", "web"]
   只共享写入者可信的目录。允许读写 Git 仓库时，其他盒子也能更改其配置与钩子。
   应用数据与秘密不能写入公开 store。
 - **宿主登录。** [特权盒子](boxes/host-ssh-guide.md)通过专用 Unix socket 和每次启动生成的临时密钥登录。
-  登录后能以人的身份读写宿主文件、使用凭据和修改其他盒子。停盒或撤权不会撤销已执行的操作，
-  也不会自动清理宿主任务或其他登录入口。普通盒子没有这两个专用 socket。
-  容器异常退出后，宿主可能仍保有临时密钥和 agent，执行 `pylon box stop privileged` 清理。
-  立即撤销本次登录权用 `pylon box revoke-ssh privileged`。还须移除并同步策略授权，避免下次启动重新开放。
+  登录后能以人的身份读写宿主文件、使用凭据和修改其他盒子。普通盒子没有这两个专用 socket。
+  在宿主执行 `pylon box stop privileged` 断开连接并清理临时密钥和专用 agent，容器异常退出后也用这条命令清理。
+  已经启动的宿主任务可能继续运行，其他登录入口也会保留。
+  要防止下次启动重新开放登录，还须移除并同步 `ssh.host` 授权。
 - **秘密。** App 私钥与公开贡献 PAT 留在宿主，SSH key 由每盒专用 agent 提供签名。
   `github.repositories` 同样合并 `boxes/_default.toml`：默认策略里的开发仓库授权自动覆盖
   所有现有和以后新建的盒子，删除或清空逐盒文件不会撤销默认授权。

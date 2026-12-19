@@ -436,9 +436,6 @@ def box_command(args):
                 if isinstance(p, dict)
             )
             print(f"refreshed Paseo for {refreshed['name']} ({refreshed['mode']}; {providers or 'ready'})")
-        elif args.action == "revoke-ssh":
-            box.revoke_ssh(layout, args.name, host_profile=host_profile)
-            print(f"disabled host SSH for this run of {args.name}")
         elif args.action == "apply-network":
             applied = box.apply_network(layout, args.name, host_profile=host_profile)
             allowed = ", ".join(applied["allow_egress"]) if applied["allow_egress"] else "none"
@@ -659,8 +656,6 @@ def main():
     b_refresh.add_argument("--timeout", type=float, default=30.0)
 
     box_actions.add_parser("ssh-session", help="serve one host login from System Shepherd")
-    b_revoke = box_actions.add_parser("revoke-ssh", help="disable host SSH for the current run")
-    b_revoke.add_argument("name", choices=("privileged",))
 
     b_apply_net = box_actions.add_parser(
         "apply-network",

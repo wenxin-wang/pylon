@@ -467,6 +467,30 @@ class NetworkIsolationTest(unittest.TestCase):
             self.assertNotIn("SSH_AUTH_SOCK", (self.tmp / "calls").read_text())
             launch.assert_not_called()
 
+    def test_host_ssh_runtime_mismatch_with_no_container(self):
+        name = "privileged"
+        _, tools, start = self._prepare_privileged()
+        podman = tools["podman_bin"]
+        original = self.layout.box_runtime(name)
+        original.mkdir(parents=True, exist_ok=True)
+        metadata = config.load_meta(self.layout, name)
+        metadata["host_ssh_runtime"] = str(original.resolve())
+        config.atomic_write_json(self.layout.box_meta(name), metadata)
+        other = replace(self.layout, runtime_root=self.tmp / "other/boxes")
+        for operation, kwargs in (
+            (box.stop_box, {"podman_bin": podman}),
+            (box.start_box, dict(start, network=False)),
+            (box.box_status, {"podman_bin": podman}),
+            (box.delete_box, {"podman_bin": podman, "preflight": {}}),
+        ):
+            with self.subTest(operation=operation.__name__), self.assertRaisesRegex(box.BoxError, "PYLON_RUNTIME_DIR"):
+                operation(other, name, **kwargs)
+            self.assertEqual(config.load_meta(self.layout, name), metadata)
+        # After reboot there may be no old runtime left to clean up.
+        shutil.rmtree(original)
+        box.stop_box(other, name, podman_bin=podman)
+        self.assertNotIn("host_ssh_runtime", config.load_meta(other, name))
+
     def test_ssh_rejects_untrusted_runtime_ancestor(self):
         from pylon.box import host_ssh
 
@@ -523,7 +547,7 @@ class NetworkIsolationTest(unittest.TestCase):
     @unittest.skipUnless(os.getuid() and all(shutil.which(cmd) for cmd in ("ssh-agent", "ssh-keygen", "ssh-add")),
                          "requires OpenSSH tools and a non-root user")
     @mock.patch("pylon.box.host_ssh._check_runtime", return_value=None)
-    def test_privileged_agent_cleanup_and_revocation(self, _check_runtime):
+    def test_privileged_ssh_stop_rebuild_and_delete(self, _check_runtime):
         # A handshake can exchange banners under /tmp. Actual authorization
         # requires a secure runtime directory (tested separately).
         sbin = Path(shutil.which("ssh-keygen")).resolve().parents[1] / "sbin"
@@ -551,6 +575,9 @@ class NetworkIsolationTest(unittest.TestCase):
         self.assertFalse(agent.exists())
         self.assertFalse((runtime / "ssh.pid").exists())
 
+        # Interrupted initialization cannot leave a live registry half-written.
+        staging = runtime / "ssh-private.init"
+        staging.mkdir()
         previous = os.umask(0o002)
         try:
             started = box.start_box(self.layout, name, network=False, **start)
@@ -567,9 +594,6 @@ class NetworkIsolationTest(unittest.TestCase):
             (wrong / "sessions.json").write_text("[]")
             with self.assertRaisesRegex(box.BoxError, "different runtime"):
                 host_ssh.enable(self.layout, wrong.parent)
-            other = replace(self.layout, runtime_root=self.tmp / "other/boxes")
-            with self.assertRaisesRegex(box.BoxError, "PYLON_RUNTIME_DIR"):
-                box.revoke_ssh(other, name)
             calls = (self.tmp / "calls").read_text()
             self.assertIn("--network=none", calls)
             self.assertNotIn("--map-host-loopback", calls)
@@ -591,71 +615,71 @@ class NetworkIsolationTest(unittest.TestCase):
             self.assertIn("IdentityFile /run/box-ssh/login.pub", client)
             keys = [(login / f).read_bytes() for f in ("login.pub", "known_hosts")]
             self.assertTrue((private / "authorized_keys").read_bytes() == b"restrict " + keys[0])
-            key = self.tmp / "extra"
-            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key],
-                           capture_output=True, check=True)
-            agent_env = {"PATH": os.environ["PATH"], "SSH_AUTH_SOCK": str(agent)}
-            subprocess.run(["ssh-add", key], env=agent_env, capture_output=True, check=True)
-            # Revocation also disconnects clients still authenticating.
-            conn = self.enterContext(socket.socket(socket.AF_UNIX))
-            conn.settimeout(5)
-            conn.connect(str(endpoint))
-            self.assertEqual(conn.recv(4, socket.MSG_WAITALL), b"SSH-")
-            grant(False)
-            for _ in range(2):
-                box.revoke_ssh(self.layout, name)
+            self.assertFalse(staging.exists())
+            # Stop closes even clients that have not completed authentication.
+            with socket.socket(socket.AF_UNIX) as conn:
+                conn.settimeout(5)
+                conn.connect(str(endpoint))
+                self.assertEqual(conn.recv(4, socket.MSG_WAITALL), b"SSH-")
+                box.stop_box(self.layout, name, podman_bin=tools["podman_bin"])
                 while conn.recv(4096):
                     pass
-                identities = subprocess.run(["ssh-add", "-L"], env=agent_env, capture_output=True, check=True)
-                self.assertTrue(identities.stdout.split() == key.with_suffix(".pub").read_bytes().split())
-                self.assertTrue(endpoint.is_socket())
-                self.assertFalse((private / "host").exists())
-                self.assertFalse((private / "authorized_keys").exists())
-                with socket.socket(socket.AF_UNIX) as refused:
-                    refused.settimeout(5)
-                    refused.connect(str(endpoint))
-                    self.assertEqual(refused.recv(1), b"")
-            grant(True)
-            box.rebuild_box(self.layout, name, **start)
+            for path in (private, login, agent.parent, runtime / "ssh.pid"):
+                self.assertFalse(path.exists())
+            self.assertTrue(endpoint.is_socket())
+            with socket.socket(socket.AF_UNIX) as refused:
+                refused.settimeout(5)
+                refused.connect(str(endpoint))
+                self.assertEqual(refused.recv(1), b"")
+
+            box.start_box(self.layout, name, **start)
             for previous, filename in zip(keys, ("login.pub", "known_hosts")):
                 self.assertTrue(previous != (login / filename).read_bytes())
-            # A damaged registry cannot establish that no live sessions remain.
-            sessions = private / "sessions.json"
-            original_sessions = sessions.read_bytes()
-            try:
-                sessions.write_text("corrupt")
-                with self.assertRaisesRegex(box.BoxError, "sessions may still be connected"):
-                    box.revoke_ssh(self.layout, name)
-                self.assertFalse((private / "authorized_keys").exists())
-                self.assertTrue(endpoint.is_socket())
-            finally:
-                sessions.write_bytes(original_sessions)
-            box.revoke_ssh(self.layout, name)
-            box.rebuild_box(self.layout, name, **start)
+            # A policy edit and a network refresh do not change a running login.
             grant(False)
             box.apply_network(self.layout, name, **tools)
-            self.assertTrue(endpoint.is_socket())
-            # A locked agent also reports no identities, without removing anything.
-            password = os.urandom(16).hex().encode() + b"\n"
-            subprocess.run(["ssh-add", "-x"], env=dict(agent_env, SSH_ASKPASS_REQUIRE="never"),
-                           input=password * 2, capture_output=True, check=True, start_new_session=True, timeout=5)
+            self.assertTrue((private / "authorized_keys").exists())
+            self.assertTrue(agent.is_socket())
+            rebuilt = box.rebuild_box(self.layout, name, **start)
+            self.assertFalse(rebuilt["host_ssh"])
+            self.assertFalse(agent.exists())
+            self.assertFalse(private.exists())
+
+            grant(True)
+            box.rebuild_box(self.layout, name, **start)
+            # Do not report success or discard a live agent with a damaged PID record.
             record = runtime / "ssh.pid"
             original = record.read_bytes()
             try:
                 record.write_text("corrupt")
-                with self.assertRaisesRegex(box.BoxError, "missing agent process record"):
-                    box.revoke_ssh(self.layout, name)
+                with self.assertRaisesRegex(box.BoxError, "valid process record"):
+                    box.stop_box(self.layout, name, podman_bin=tools["podman_bin"])
+                self.assertTrue(agent.is_socket())
+                self.assertFalse((private / "authorized_keys").exists())
             finally:
                 record.write_bytes(original)
-            with self.assertRaisesRegex(box.BoxError, "stopped the dedicated SSH agent"):
-                box.revoke_ssh(self.layout, name)
-            self.assertFalse(agent.exists())
-            self.assertTrue(endpoint.is_socket())
+            # A damaged registry cannot establish that no live sessions remain.
+            sessions = private / "sessions.json"
+            original = sessions.read_bytes()
+            try:
+                entry = json.loads(original)[0]
+                for data in ("corrupt", json.dumps([dict(entry, starttime=-1)]),
+                             json.dumps([dict(entry, boot_id="invalid")])):
+                    sessions.write_text(data)
+                    with self.assertRaisesRegex(box.BoxError, "SSH session records"):
+                        box.stop_box(self.layout, name, podman_bin=tools["podman_bin"])
+                    self.assertFalse(agent.exists())
+                    self.assertTrue(endpoint.is_socket())
+            finally:
+                sessions.write_bytes(original)
+            box.rebuild_box(self.layout, name, **start)
+            self.assertTrue(agent.is_socket())
+            box.delete_box(self.layout, name, podman_bin=tools["podman_bin"], preflight={})
         finally:
-            box.stop_box(self.layout, name, podman_bin=tools["podman_bin"])
+            if self.layout.box_meta(name).exists():
+                box.stop_box(self.layout, name, podman_bin=tools["podman_bin"])
         self.assertTrue(endpoint.is_socket())
-        for path in (private, login, agent.parent, runtime / "ssh.pid"):
-            self.assertFalse(path.exists())
+        self.assertFalse(runtime.exists())
 
     def test_check_box_egress_rules_states(self):
         state_file = self.tmp / "podman-state.json"

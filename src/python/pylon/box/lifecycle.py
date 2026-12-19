@@ -7,6 +7,7 @@ import errno
 import io
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import signal
@@ -254,8 +255,9 @@ def _helper_alive(record):
 
 def _valid_record(record):
     return (isinstance(record, dict) and type(record.get("pid")) is int and 0 < record["pid"] < 2**31
-            and type(record.get("starttime")) is int and isinstance(record.get("boot_id"), str)
-            and bool(record["boot_id"]))
+            and type(record.get("starttime")) is int and record["starttime"] >= 0
+            and isinstance(record.get("boot_id"), str)
+            and re.fullmatch(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", record["boot_id"]) is not None)
 
 
 def _live_helper(pid_path, *, cleanup=True):
@@ -404,14 +406,25 @@ def ssh_session(layout, *, host_profile=None):
             raise BoxError("host SSH disabled")
         command = host_ssh.server_command(layout, host_profile)
         # exec preserves the recorded PID and start time. The lock is
-        # close-on-exec, so revoke sees this connection or denies admission.
+        # close-on-exec, so stop sees this connection or denies admission.
         sessions = _ssh_sessions(private)
         sessions.append(_helper_record(os.getpid()))
         atomic_write_json(private / "sessions.json", sessions)
         os.execve(command[0], [*command, "-i"], {})
 
 
-def _disable_host_ssh(runtime):
+def _check_host_ssh_runtime(layout, name, metadata):
+    saved = metadata.get("host_ssh_runtime")
+    if saved is None:
+        return
+    if not isinstance(saved, str) or not Path(saved).is_absolute():
+        raise BoxError("invalid host SSH runtime in box metadata")
+    # After a host reboot the old runtime may have disappeared altogether.
+    if saved != str(layout.box_runtime(name).resolve()) and Path(saved).exists():
+        raise BoxError("host SSH uses a different runtime; check PYLON_RUNTIME_DIR")
+
+
+def _close_ssh_sessions(runtime):
     private = runtime / "ssh-private"
     with host_ssh.session_lock(private):
         (private / "authorized_keys").unlink(missing_ok=True)
@@ -440,38 +453,23 @@ def _disable_host_ssh(runtime):
 def _stop_host_ssh(runtime):
     try:
         if (runtime / "ssh-private").exists():
-            _disable_host_ssh(runtime)
+            _close_ssh_sessions(runtime)
     finally:
-        _stop_helper(runtime / "ssh.pid", runtime / "ssh/agent.sock")
+        pid_path = runtime / "ssh.pid"
+        agent = runtime / "ssh/agent.sock"
+        if agent.exists() and not _live_helper(pid_path, cleanup=False):
+            # A dead agent can leave a stale socket. Do not unlink a live
+            # agent's only endpoint if we cannot identify its process.
+            with socket.socket(socket.AF_UNIX) as probe:
+                probe.settimeout(1)
+                try:
+                    probe.connect(str(agent))
+                except (ConnectionRefusedError, FileNotFoundError):
+                    pass
+                else:
+                    raise BoxError("cannot stop live SSH agent without a valid process record")
+        _stop_helper(pid_path, agent)
     host_ssh.cleanup(runtime)
-
-
-def revoke_ssh(layout, name, *, host_profile=None):
-    """Disable this run's host login without touching TCP rules or unrelated identities."""
-    if name != "privileged":
-        raise BoxError("only privileged can have a host SSH login")
-    with box_lock(layout, name):
-        metadata = load_meta(layout, name)
-        runtime = layout.box_runtime(name)
-        if metadata.get("host_ssh_runtime") != str(runtime.resolve()):
-            raise BoxError("no matching host SSH run; check PYLON_RUNTIME_DIR before revoking")
-        session_error = None
-        try:
-            _disable_host_ssh(runtime)
-        except (BoxError, OSError) as error:
-            session_error = error
-        profile = host_profile or (layout.host_profile if layout.host_profile.exists() else None)
-        try:
-            host_ssh.revoke(runtime, profile)
-        except (OSError, BoxError) as error:
-            if not _live_helper(runtime / "ssh.pid", cleanup=False):
-                raise BoxError("cannot confirm host SSH cleanup: missing agent process record; "
-                               "check agent and existing sessions") from error
-            _stop_helper(runtime / "ssh.pid", runtime / "ssh/agent.sock")
-            detail = "; check existing SSH sessions" if session_error else ""
-            raise BoxError("individual key removal failed; stopped the dedicated SSH agent" + detail) from error
-        if session_error:
-            raise BoxError(f"host SSH sessions may still be connected: {session_error}") from session_error
 
 
 def _stop_credentials_server(layout, name):
@@ -919,6 +917,7 @@ def _start_box_locked(
     nft_bin=None,
     nsenter_bin=None,
 ):
+    _check_host_ssh_runtime(layout, name, metadata)
     if state == "running":
         raise BoxError(f"box {name!r} is already running")
     if host_profile is None and layout.host_profile.exists():
@@ -1267,11 +1266,12 @@ def _start_box_locked(
 def stop_box(layout, name, *, host_profile=None, podman_bin=None):
     validate_box_name(name)
     with box_lock(layout, name):
-        load_meta(layout, name)
         return _stop_box_locked(layout, name, host_profile=host_profile, podman_bin=podman_bin)
 
 
 def _stop_box_locked(layout, name, *, host_profile=None, podman_bin=None):
+    metadata = load_meta(layout, name)
+    _check_host_ssh_runtime(layout, name, metadata)
     state = container_state(layout, name, podman_bin=podman_bin, host_profile=host_profile)
     if name == "privileged":
         _stop_host_ssh(layout.box_runtime(name))
@@ -1288,12 +1288,10 @@ def _stop_box_locked(layout, name, *, host_profile=None, podman_bin=None):
     box_rootfs.remove_tree(
         layout.box_runtime(name) / "rootfs", layout, podman_bin=podman_bin, host_profile=host_profile
     )
-    if layout.box_meta(name).is_file():
-        metadata = load_meta(layout, name)
-        if metadata.get("shared_paths") or "host_ssh_runtime" in metadata:
-            metadata.pop("host_ssh_runtime", None)
-            metadata["shared_paths"] = []
-            atomic_write_json(layout.box_meta(name), metadata)
+    if metadata.get("shared_paths") or "host_ssh_runtime" in metadata:
+        metadata.pop("host_ssh_runtime", None)
+        metadata["shared_paths"] = []
+        atomic_write_json(layout.box_meta(name), metadata)
     return {"name": name, "stopped": state != "absent"}
 
 
@@ -1453,6 +1451,7 @@ def box_status(
 ):
     validate_box_name(name)
     metadata = load_meta(layout, name)
+    _check_host_ssh_runtime(layout, name, metadata)
     try:
         state = container_state(layout, name, podman_bin=podman_bin, host_profile=host_profile)
     except BoxError:

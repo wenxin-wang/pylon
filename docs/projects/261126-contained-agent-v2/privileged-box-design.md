@@ -57,9 +57,9 @@
 
 只有 `boxes/privileged.toml` 可以用 `ssh.host = true` 授权登录宿主。System Shepherd 常驻监听专用 Unix socket，
 每次连接以普通用户身份启动 `sshd -i`。获准的盒子启动时生成两对临时密钥，并挂载登录和签名用的
-两个 socket。主动撤权关闭本次会话，停盒清理临时密钥，Shepherd 继续监听。
+两个 socket。停盒断开本次 SSH 连接、停止专用 agent 并清理临时密钥，Shepherd 继续监听。
 容器被强制终止后允许保留本次凭据，下次停盒或启动时清理。同一宿主账号能使用这些凭据，
-普通盒子拿不到它们。具体接入和撤权见[宿主登录指南](../../boxes/host-ssh-guide.md)。
+普通盒子拿不到它们。具体接入和停盒清理见[宿主登录指南](../../boxes/host-ssh-guide.md)。
 
 这条通道无需启用或修改宿主的全局 SSH 服务，也无需长期密钥或桌面钥匙串。
 它不映射宿主回环地址，和 `network.allow_egress` 相互独立。
