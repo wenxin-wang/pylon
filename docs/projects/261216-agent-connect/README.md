@@ -66,3 +66,4 @@
 - [使用、恢复与撤权](../../boxes/agent-connect-guide.md)
 - [每日调研的查找和微信追问](weixin-design.md)
 - [验收进度](TODO.md)
+- [飞书认证代理实验](../../../exp/261216-agent-connect/lark-sidecar/)比较本地转发和原生 Unix socket 两种接入方式。

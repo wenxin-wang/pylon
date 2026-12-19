@@ -41,6 +41,16 @@
   同一盒子里，两个 Bubblewrap 沙箱各用独立的家目录和套接字，查到了同一账号身份，
   其中一个还读到了知识库列表。盒内安装的 1.0.101 发布版没有启用认证代理。
   真实跨盒续期和撤权待验。
+
+  [实验文件](../../../exp/261216-agent-connect/lark-sidecar/)保留两种试法。构建命令见脚本开头，
+  在上游 `v1.0.101` 的独立检出中构建，再到实验目录运行脚本。两者都需要 Guix 盒内的
+  Python 3、Bubblewrap 和已有的有效飞书个人登录，会读取当前用户信息和一页知识库列表。
+  - [probe.py](../../../exp/261216-agent-connect/lark-sidecar/probe.py) 使用未修改的上游源码，
+    用 Python 在回环地址和 Unix socket 之间转发请求，按账号别名模拟授权和撤销。
+  - [unix_probe.py](../../../exp/261216-agent-connect/lark-sidecar/unix_probe.py) 需要先应用
+    [unix.patch](../../../exp/261216-agent-connect/lark-sidecar/unix.patch)，再重新构建客户端和示例服务端。
+    它检查直接使用 Unix socket 时，停止一个代理是否影响另一个，以及重启后旧密钥是否失效。
+    这些检查只模拟同盒内的两个客户端，不会加载或更改盒子策略。
 - 同盒两个事件订阅者曾同时就绪，尚未验证真实收件。
 
 下面是候选试法，收件方式、账号接口和部署位置都待验证。

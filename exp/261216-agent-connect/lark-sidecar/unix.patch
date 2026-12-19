@@ -1,0 +1,157 @@
+diff --git a/extension/transport/sidecar/interceptor.go b/extension/transport/sidecar/interceptor.go
+--- a/extension/transport/sidecar/interceptor.go
++++ b/extension/transport/sidecar/interceptor.go
+@@ -4,11 +4,10 @@
+ //go:build authsidecar
+ 
+ // Package sidecar provides a transport interceptor for the auth sidecar
+-// proxy mode. When LARKSUITE_CLI_AUTH_PROXY is set (an HTTP URL), all
++// proxy mode. When LARKSUITE_CLI_AUTH_PROXY is set, authenticated
+ // outgoing requests are rewritten to the sidecar address. The interceptor
+ // strips placeholder credentials, injects proxy headers, and signs each
+-// request with HMAC-SHA256. No custom DialContext is needed — Go's
+-// standard http.Transport connects to the sidecar via plain HTTP.
++// request with HMAC-SHA256. HTTP runs over TCP or a Unix socket.
+ package sidecar
+ 
+ import (
+@@ -16,6 +15,7 @@
+ 	"context"
+ 	"fmt"
+ 	"io"
++	"net"
+ 	"net/http"
+ 	"os"
+ 	"strings"
+@@ -49,11 +49,13 @@
+ 	return &Interceptor{
+ 		key:         []byte(key),
+ 		sidecarHost: sidecar.ProxyHost(proxyAddr),
++		unix:        sidecar.UnixPath(proxyAddr) != "",
+ 	}
+ }
+ 
+ // Interceptor rewrites requests for the sidecar proxy.
+ type Interceptor struct {
++	unix        bool
+ 	key         []byte // HMAC signing key
+ 	sidecarHost string // sidecar host:port for URL rewriting
+ }
+@@ -138,6 +140,9 @@
+ 	// 5. Rewrite URL to route through sidecar
+ 	req.URL.Scheme = "http"
+ 	req.URL.Host = i.sidecarHost
++	if i.unix {
++		req.URL.Scheme, req.URL.Host, req.Host = "lark-unix", "localhost", "localhost"
++	}
+ 
+ 	return nil // no post-hook needed
+ }
+@@ -170,6 +175,15 @@
+ 	return "", ""
+ }
+ 
++// Use a distinct scheme so an unconfigured transport cannot fall back to TCP.
++type unixTransport struct{ *http.Transport }
++
++func (t unixTransport) RoundTrip(req *http.Request) (*http.Response, error) {
++	r := req.Clone(req.Context())
++	r.URL.Scheme = "http"
++	return t.Transport.RoundTrip(r)
++}
++
+ func init() {
+ 	proxyAddr := os.Getenv(envvars.CliAuthProxy)
+ 	if proxyAddr == "" {
+@@ -179,5 +193,11 @@
+ 		fmt.Fprintf(os.Stderr, "WARNING: ignoring invalid %s: %v\n", envvars.CliAuthProxy, err)
+ 		return
+ 	}
++	if path := sidecar.UnixPath(proxyAddr); path != "" {
++		local := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
++			return (&net.Dialer{}).DialContext(ctx, "unix", path)
++		}}
++		http.DefaultTransport.(*http.Transport).RegisterProtocol("lark-unix", unixTransport{local})
++	}
+ 	transport.Register(&Provider{})
+ }
+diff --git a/sidecar/protocol.go b/sidecar/protocol.go
+--- a/sidecar/protocol.go
++++ b/sidecar/protocol.go
+@@ -115,6 +115,15 @@
+ 		"cross-machine deployment is not a sidecar and is not supported", addr)
+ }
+ 
++// UnixPath accepts only absolute filesystem socket addresses.
++func UnixPath(addr string) string {
++	path, ok := strings.CutPrefix(addr, "unix://")
++	if !ok || !strings.HasPrefix(path, "/") || path == "/" || strings.ContainsAny(path, "?#\x00") {
++		return ""
++	}
++	return path
++}
++
+ // ValidateProxyAddr validates the LARKSUITE_CLI_AUTH_PROXY value.
+ // Accepted formats:
+ //   - http://host:port
+@@ -136,6 +145,9 @@
+ //
+ // Returns an error if the value is not a valid proxy address.
+ func ValidateProxyAddr(addr string) error {
++	if UnixPath(addr) != "" {
++		return nil
++	}
+ 	if addr == "" {
+ 		return fmt.Errorf("proxy address is empty")
+ 	}
+diff --git a/sidecar/server-demo/main.go b/sidecar/server-demo/main.go
+--- a/sidecar/server-demo/main.go
++++ b/sidecar/server-demo/main.go
+@@ -36,7 +36,7 @@
+ )
+ 
+ func main() {
+-	listen := flag.String("listen", sidecar.DefaultListenAddr, "listen address (host:port)")
++	listen := flag.String("listen", sidecar.DefaultListenAddr, "listen address (host:port or unix:///path)")
+ 	keyFile := flag.String("key-file", defaultKeyFile(), "path to write the HMAC key")
+ 	logFile := flag.String("log-file", "", "audit log file (stderr if empty)")
+ 	profile := flag.String("profile", "", "lark-cli profile name (empty = active profile)")
+@@ -105,11 +105,20 @@
+ 		return fmt.Errorf("failed to load config: %v", err)
+ 	}
+ 
+-	listener, err := net.Listen("tcp", listen)
++	network, address := "tcp", listen
++	if path := sidecar.UnixPath(listen); path != "" {
++		network, address = "unix", path
++	}
++	listener, err := net.Listen(network, address)
+ 	if err != nil {
+ 		return fmt.Errorf("failed to listen on %s: %v", listen, err)
+ 	}
+ 	defer listener.Close()
++	if network == "unix" {
++		if err := os.Chmod(address, 0600); err != nil {
++			return err
++		}
++	}
+ 
+ 	allowedHosts := buildAllowedHosts(
+ 		core.ResolveEndpoints(core.BrandFeishu),
+@@ -146,13 +155,11 @@
+ 		}
+ 	}()
+ 
+-	keyPrefix := keyHex
+-	if len(keyPrefix) > 8 {
+-		keyPrefix = keyPrefix[:8]
++	proxyURL := listen
++	if network == "tcp" {
++		proxyURL = "http://" + listen
+ 	}
+-	proxyURL := "http://" + listen
+ 	fmt.Fprintf(os.Stderr, "Auth sidecar listening on %s\n", proxyURL)
+-	fmt.Fprintf(os.Stderr, "HMAC key prefix: %s\n", keyPrefix)
+ 	fmt.Fprintf(os.Stderr, "Full key written to %s (mode 0600)\n", keyFile)
+ 	fmt.Fprintf(os.Stderr, "\nSet in sandbox:\n")
+ 	fmt.Fprintf(os.Stderr, "  export %s=%q\n", envvars.CliAuthProxy, proxyURL)
