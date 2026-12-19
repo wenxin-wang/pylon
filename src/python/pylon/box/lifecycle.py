@@ -610,13 +610,13 @@ def create_box(
             "repositories": repo_records,
         }
         with skills.source_lock(layout.sources_root, shared=True):
-            skill_names, has_preferences = box_snapshot.sync_agent_policy_snapshot(
+            snapshot = box_snapshot.sync_agent_policy_snapshot(
                 layout, host_profile=host_profile
             ) or (None, False)
             managed_links, guest_links = box_snapshot.sync_box_policy_links(
-                home, (), skill_names, has_preferences, guest_profile=profile_path
+                home, (), *snapshot, guest_profile=profile_path
             )
-            metadata["managed_policy_links"] = managed_links
+            box_snapshot.record_links(metadata, managed_links)
             metadata["managed_guest_skill_links"] = guest_links
             atomic_write_json(layout.box_meta(name), metadata)
         return metadata
@@ -1563,12 +1563,18 @@ def list_boxes(layout, *, host_profile=None, podman_bin=None):
 
 
 def _sync_box_links(layout, name, metadata, snapshot, *, guest_profile=None):
-    previous = metadata.get("managed_policy_links", [])
+    # A pre-upgrade box has no fixed interpreter for global hooks. Install them
+    # when the next start builds the new rootfs, never via a guest PATH.
+    if guest_profile is None and snapshot and not (
+        layout.box_runtime(name) / "rootfs/usr/bin/python3"
+    ).is_symlink():
+        snapshot = snapshot[:2]
+    previous = box_snapshot.managed_links(metadata)
     previous_guest = metadata.get("managed_guest_skill_links", {})
 
     def save(managed, guest_links):
         if managed != previous or guest_links != previous_guest:
-            metadata["managed_policy_links"] = managed
+            box_snapshot.record_links(metadata, managed)
             metadata["managed_guest_skill_links"] = guest_links
             atomic_write_json(layout.box_meta(name), metadata)
 
