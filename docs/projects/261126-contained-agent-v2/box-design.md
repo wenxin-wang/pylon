@@ -124,11 +124,11 @@ System Shepherd 以盒子所属用户运行入口，宿主 daemon 由 `bwrap` �
 由宿主通过 `nsenter` + `nft` 在盒内 netns 原子写入
 `table inet pylon_box_egress`（覆盖 `output` 与 `forward` 链）后再放行启动 Paseo 等业务进程；
 规则放行 `lo`、`ct state established,related ct direction reply`（仅放行入站/转发连接的回包）、
-pasta DNS（`169.254.1.1:53`）、IPv6 邻居发现与 `~/.config/pylon/host.toml` `[network].allow_egress`
-（当前为宿主级白名单，对该宿主所有联网盒子生效）显式列出的 `<ip>:<port>[/tcp|/udp]` 端点；
+pasta DNS（`169.254.1.1:53`）、IPv6 邻居发现与[盒子策略](box-policy-design.md)中
+默认和逐盒 `[network].allow_egress` 列出的端点；
 对私网、链路本地（含 `169.254.1.2`）、IPv6 过渡前缀（`::ffff:0:0/96`、`2002::/16`、`64:ff9b:1::/48`、`64:ff9b::/96`）
 及同链路全局前缀的 TCP 返回 `reject with tcp reset`（非 TCP 返回 `admin-prohibited`），失败回滚停盒，运行中可通过
-`pylon box apply-network <name>` 热更新，撤销端点后已建立的出站连接在下一次发包时立刻被拒（TCP 收到 `tcp reset`，其他协议收到 ICMP `admin-prohibited`）。
+`pylon box apply-network <name>` 热更新。收回原本受限端点的放行后，已有的出站连接在下一次发包时立刻被拒（TCP 收到 `tcp reset`，其他协议收到 ICMP `admin-prohibited`）。
 已实测：盒内与嵌套 Podman 容器经 pasta 出网均受同一规则约束，私网与宿主端口立刻收到 `ECONNREFUSED`，
 撤销白名单后存量长连接立即断开、入站 `pasta -t` 转发回包正常，公网与白名单端点正常，盒内普通用户无法修改规则。
 
@@ -292,8 +292,7 @@ v0.18.1 的 `routed_unsupported` 限制已过时。仍保留局域网发布，�
   本身没有额外授权；所有盒子共用的授权可以放在可选的 `boxes/_default.toml`，默认策略对每个
   盒子生效，逐盒文件在它基础上追加。默认策略与逐盒文件之间重复或重叠的授权按冲突拒绝。
 - 写的是这个盒子的授权：SSH 目标、GitHub 凭据的范围、设备、网络放行、共享路径等，具体
-  的键迁到各节时定（当前阶段网络放行先使用 `~/.config/pylon/host.toml` 的宿主级 `[network].allow_egress`
-  白名单，后续按需在每盒策略中叠加或迁入）。设备只写 `kvm` 这类名字，实际路径由 `box-manager` 在主机上查。
+  字段见[盒子策略格式](box-policy-design.md)。设备只写 `kvm` 这类名字，实际路径由 `box-manager` 在主机上查。
 - 它采用声明式配置：写明希望允许哪些访问，由盒子管理服务计算并执行所需调整；
   实际权限已经符合配置时不重复修改。全局偏好和 skills 属于所有盒子共用的 agent 策略，
   不在盒子策略里逐盒选择。能加载同一 skill，不代表各盒取得相同的资源权限。

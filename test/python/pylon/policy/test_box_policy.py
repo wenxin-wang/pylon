@@ -2,6 +2,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import traceback
 import unittest
 from unittest import mock
 
@@ -49,6 +50,110 @@ class PolicyTest(unittest.TestCase):
                 box_policy.parse(data, source="example", path="boxes/task.toml")
             self.assertIn("example: boxes/task.toml:", str(error.exception))
             self.assertNotIn("private-value", str(error.exception))
+
+    def test_parse_egress_rule_valid_and_invalid(self):
+        policy = self.parse(
+            'version = 1\n[network]\nallow_egress = ['
+            '"192.168.10.8:4000", "192.168.1.5:53/udp", '
+            '"[fd00:0000::1]:443/tcp", "[2001:db8::2]:8080/udp"]'
+        )
+        self.assertEqual(policy.allow_egress, (
+            box_policy.EgressRule("192.168.10.8", 4, 4000, "tcp"),
+            box_policy.EgressRule("192.168.1.5", 4, 53, "udp"),
+            box_policy.EgressRule("fd00::1", 6, 443, "tcp"),
+            box_policy.EgressRule("2001:db8::2", 6, 8080, "udp"),
+        ))
+        self.assertEqual([rule.format_spec() for rule in policy.allow_egress], [
+            "192.168.10.8:4000", "192.168.1.5:53/udp",
+            "[fd00::1]:443", "[2001:db8::2]:8080/udp",
+        ])
+
+        invalid_entries = [
+            "",
+            " 192.168.10.8:4000",
+            "relay.local:4000",
+            "192.168.10.0/24:4000",
+            "127.0.0.1:8080",
+            "[::1]:8080",
+            "0.0.0.0:80",
+            "[::]:80",
+            "224.0.0.1:5353/udp",
+            "255.255.255.255:67/udp",
+            "[::ffff:192.168.10.8]:4000",
+            "[fe80::1%eth0]:4000",
+            "192.168.10.8:0",
+            "192.168.10.8:65536",
+            "192.168.10.8:080",
+            "192.168.10.8:²",
+            "192.168.10.8:８０",
+            "192.168.10.8:4000/icmp",
+            "192.168.10.8:4000/TCP",
+            "fd00::1:4000",
+            "[192.168.10.8]:4000",
+            12345,
+        ]
+        for bad in invalid_entries:
+            with self.subTest(bad=bad):
+                with self.assertRaises(box_policy.Error) as error:
+                    self.parse(f"version = 1\n[network]\nallow_egress = [{bad!r}]")
+                self.assertIn("example: boxes/task.toml: network.allow_egress[0]:", str(error.exception))
+
+    def test_network_types_unknown_fields_and_redacted_errors(self):
+        for document, field in [
+            ("allow_egress = []", "document"),
+            ("network = false", "network"),
+            ("[[network]]", "network"),
+            ('[network]\nprivate-value = true', "network"),
+            ('[network]\nlan_address = "private-value"', "network"),
+            ('[network]\nallow_egress = "private-value"', "network.allow_egress"),
+            ('[network]\nallow_egress = [false]', "network.allow_egress[0]"),
+            ('[[network.allow_egress]]', "network.allow_egress[0]"),
+            ('[network]\nallow_egress = ["private-value:80"]', "network.allow_egress[0]"),
+            ('[network]\nallow_egress = ["192.168.10.8:' + '9' * 5000 + '"]', "network.allow_egress[0]"),
+        ]:
+            with self.subTest(field=field):
+                with self.assertRaises(box_policy.Error) as error:
+                    self.parse("version = 1\n" + document)
+                self.assertIn(f"example: boxes/task.toml: {field}:", str(error.exception))
+                message = "".join(traceback.format_exception(error.exception))
+                for value in ("private-value", "192.168.10.8", "999999"):
+                    self.assertNotIn(value, message)
+        with self.assertRaises(box_policy.Error):
+            self.parse("version = 1\n[network]\nallow_egress = [" + "9" * 5000 + "]")
+
+    def test_duplicate_egress_rules_after_normalization(self):
+        for first, second in [
+            ("192.168.10.8:4000", "192.168.10.8:4000/tcp"),
+            ("[fd00:0000::1]:53/udp", "[fd00::1]:53/udp"),
+        ]:
+            with self.subTest(first=first):
+                with self.assertRaises(box_policy.Error) as error:
+                    self.parse(f'version = 1\n[network]\nallow_egress = ["{first}", "{second}"]')
+                self.assertIn("network.allow_egress[1]: duplicate", str(error.exception))
+                self.assertNotIn(second, str(error.exception))
+
+    def test_default_egress_rules_are_inherited_and_extended_per_box(self):
+        default = self.parse('version = 1\n[network]\nallow_egress = ["[fd00::1]:65535"]')
+        task = self.parse('version = 1\n[network]\nallow_egress = ["[fd00::1]:65535/udp"]')
+        empty = self.parse("version = 1\n[network]\nallow_egress = []")
+        self.assertEqual(empty, box_policy.Policy())
+        self.assertEqual(self.parse("version = 1\n[network]"), empty)
+        combined = box_policy.combine([
+            ("one", {"_default": default}),
+            ("two", {"task": task, "empty": empty}),
+        ], box="undeclared")
+        self.assertEqual(combined, {
+            "task": box_policy.Policy(allow_egress=default.allow_egress + task.allow_egress),
+            "empty": default,
+            "undeclared": default,
+        })
+
+        duplicate = self.parse('version = 1\n[network]\nallow_egress = ["[fd00:0::1]:65535/tcp"]')
+        with self.assertRaises(box_policy.Error) as error:
+            box_policy.combine([("one", {"_default": default}), ("two", {"task": duplicate})])
+        self.assertIn("two: boxes/task.toml: network.allow_egress:", str(error.exception))
+        self.assertIn("duplicates boxes/_default.toml from one", str(error.exception))
+        self.assertNotIn("fd00", str(error.exception))
 
     def test_valid_shared_paths_and_defaults(self):
         parsed = self.parse(

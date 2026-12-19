@@ -2,7 +2,6 @@
 
 from pylon.box.config import (
     BoxError,
-    EgressRule,
     HostBoxes,
     HostConfig,
     HostGitHubApp,
@@ -30,6 +29,7 @@ from pylon.box.lifecycle import (
     unpublish_box_port,
 )
 from pylon.box.trash import delete_box, inspect_box_for_delete, list_trashed_boxes, restore_box
+from pylon.policy.box_policy import EgressRule
 
 __all__ = [
     "BoxError",

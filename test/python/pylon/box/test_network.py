@@ -14,6 +14,9 @@ from unittest import mock
 
 from pylon import box
 from pylon.box import config, network, rootfs
+from pylon.policy import skills
+
+from .test_box import _make_git_repo, _run_git
 
 
 def _ipv4_proc_hex(addr):
@@ -162,82 +165,6 @@ class NetworkIsolationTest(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def test_parse_egress_rule_valid_and_invalid(self):
-        r1 = config.parse_egress_rule("192.168.10.8:4000")
-        self.assertEqual(r1, config.EgressRule("192.168.10.8", 4, 4000, "tcp"))
-        self.assertEqual(r1.format_spec(), "192.168.10.8:4000")
-
-        r2 = config.parse_egress_rule("192.168.1.5:53/udp")
-        self.assertEqual(r2, config.EgressRule("192.168.1.5", 4, 53, "udp"))
-        self.assertEqual(r2.format_spec(), "192.168.1.5:53/udp")
-
-        r3 = config.parse_egress_rule("[fd00:0000::1]:443/tcp")
-        self.assertEqual(r3, config.EgressRule("fd00::1", 6, 443, "tcp"))
-        self.assertEqual(r3.format_spec(), "[fd00::1]:443")
-
-        r4 = config.parse_egress_rule("[2001:db8::2]:8080/udp")
-        self.assertEqual(r4, config.EgressRule("2001:db8::2", 6, 8080, "udp"))
-        self.assertEqual(r4.format_spec(), "[2001:db8::2]:8080/udp")
-
-        invalid_entries = [
-            "",
-            " 192.168.10.8:4000",
-            "relay.local:4000",
-            "192.168.10.0/24:4000",
-            "127.0.0.1:8080",
-            "[::1]:8080",
-            "0.0.0.0:80",
-            "[::]:80",
-            "224.0.0.1:5353/udp",
-            "255.255.255.255:67/udp",
-            "[::ffff:192.168.10.8]:4000",
-            "[fe80::1%eth0]:4000",
-            "192.168.10.8:0",
-            "192.168.10.8:65536",
-            "192.168.10.8:080",
-            "192.168.10.8:²",
-            "192.168.10.8:８０",
-            "192.168.10.8:4000/icmp",
-            "192.168.10.8:4000/TCP",
-            "fd00::1:4000",
-            "[192.168.10.8]:4000",
-            12345,
-        ]
-        for bad in invalid_entries:
-            with self.subTest(bad=bad):
-                with self.assertRaises(config.BoxError):
-                    config.parse_egress_rule(bad)
-
-    def test_read_host_config_network_section(self):
-        self.layout.host_config.parent.mkdir(parents=True)
-        self.layout.host_config.write_text(
-            '[network]\nallow_egress = ["192.168.10.8:4000", "192.168.10.8:4000/tcp", "[fd00::1]:3000/udp"]\n',
-            encoding="utf-8",
-        )
-        cfg = config.read_host_config(self.layout.host_config, self.owner_home)
-        self.assertIsNotNone(cfg.network)
-        self.assertEqual(
-            cfg.network.allow_egress,
-            (
-                config.EgressRule("192.168.10.8", 4, 4000, "tcp"),
-                config.EgressRule("fd00::1", 6, 3000, "udp"),
-            ),
-        )
-
-        # Empty [network] table is valid.
-        self.layout.host_config.write_text("[network]\n", encoding="utf-8")
-        cfg = config.read_host_config(self.layout.host_config, self.owner_home)
-        self.assertEqual(cfg.network.allow_egress, ())
-
-        # Unknown keys or non-list allow_egress are rejected.
-        self.layout.host_config.write_text("[network]\nextra = true\n", encoding="utf-8")
-        with self.assertRaises(config.BoxError):
-            config.read_host_config(self.layout.host_config, self.owner_home)
-
-        self.layout.host_config.write_text('[network]\nallow_egress = "192.168.10.8:4000"\n', encoding="utf-8")
-        with self.assertRaises(config.BoxError):
-            config.read_host_config(self.layout.host_config, self.owner_home)
-
     def test_discover_on_link_prefixes(self):
         proc_root = self.tmp / "proc"
         net_dir = proc_root / "4242/net"
@@ -277,8 +204,8 @@ class NetworkIsolationTest(unittest.TestCase):
 
     def test_render_nftables_ruleset_ordering_and_collapsing(self):
         rules = (
-            config.EgressRule("192.168.10.8", 4, 4000, "tcp"),
-            config.EgressRule("fd00::1", 6, 3000, "udp"),
+            box.EgressRule("192.168.10.8", 4, 4000, "tcp"),
+            box.EgressRule("fd00::1", 6, 3000, "udp"),
         )
         # Pass overlapping ranges (172.20.0.0/24 inside 172.16.0.0/12; fe80::/64 inside fe80::/10)
         # plus non-overlapping global prefixes.
@@ -312,7 +239,7 @@ class NetworkIsolationTest(unittest.TestCase):
         idx_lo = output_section.index('oifname "lo" accept')
         idx_ct = output_section.index("ct state established,related ct direction reply accept")
         idx_dns = output_section.index("ip daddr 169.254.1.1 udp dport 53 accept")
-        idx_ndp = output_section.index("nd-neighbor-solicit")
+        idx_ndp = output_section.index("meta l4proto 58 icmpv6 type")
         idx_allow4 = output_section.index("ip daddr 192.168.10.8 tcp dport 4000 accept")
         idx_allow6 = output_section.index("ip6 daddr fd00::1 udp dport 3000 accept")
         idx_rej4_tcp = output_section.index("ip daddr @blocked_v4 meta l4proto tcp reject with tcp reset")
@@ -343,11 +270,21 @@ class NetworkIsolationTest(unittest.TestCase):
         marker_path = self.layout.box_run_dir("net-box") / config.NETWORK_READY_NAME
         fake_nft = _make_fake_nft(self.tmp / "fake-nft", ruleset_out, marker_check=marker_path)
 
-        self.layout.host_config.parent.mkdir(parents=True)
-        self.layout.host_config.write_text(
-            '[network]\nallow_egress = ["192.168.10.8:4000"]\n',
-            encoding="utf-8",
-        )
+        repo = self.layout.sources_root / skills.POLICY
+        _make_git_repo(repo, remote=skills.SOURCES[skills.POLICY])
+        policies = repo / "boxes"
+        policies.mkdir()
+        default = policies / "_default.toml"
+        own = policies / "net-box.toml"
+
+        def commit_policy():
+            _run_git(repo, "add", "-A")
+            _run_git(repo, "commit", "-m", "update egress")
+
+        default.write_text('version = 1\n[network]\nallow_egress = ["[fd00::1]:53/udp"]\n')
+        own.write_text('version = 1\n[network]\nallow_egress = ["192.168.10.8:4000"]\n')
+        (policies / "other.toml").write_text('version = 1\n[network]\nallow_egress = ["169.254.1.2:22"]\n')
+        commit_policy()
         box.create_box(self.layout, "net-box", codex_auth_mode="login", host_home=self.owner_home)
 
         # Seed a stale marker to verify start_box clears it before running nft and creates it after.
@@ -355,7 +292,7 @@ class NetworkIsolationTest(unittest.TestCase):
         marker_path.parent.mkdir(mode=0o700)
         marker_path.write_text("stale\n", encoding="utf-8")
 
-        # Start applies nftables rules with allow_egress from host.toml.
+        # Only the default and this box's grants reach nftables.
         started = box.start_box(
             self.layout,
             "net-box",
@@ -369,7 +306,9 @@ class NetworkIsolationTest(unittest.TestCase):
             nsenter_bin=fake_nsenter,
         )
         self.assertTrue(started["network_isolated"])
-        self.assertEqual(started["allow_egress"], ["192.168.10.8:4000"])
+        self.assertEqual(started["allow_egress"], ["[fd00::1]:53/udp", "192.168.10.8:4000"])
+        self.assertIn("ip6 daddr fd00::1 udp dport 53 accept", ruleset_out.read_text())
+        self.assertNotIn("169.254.1.2 tcp dport 22", ruleset_out.read_text())
         self.assertIn("ip daddr 192.168.10.8 tcp dport 4000 accept", ruleset_out.read_text(encoding="utf-8"))
         self.assertTrue(marker_path.is_file())
         init_script = (self.layout.box_runtime("net-box") / "rootfs/etc/pylon-box-init.py").read_text(
@@ -383,20 +322,35 @@ class NetworkIsolationTest(unittest.TestCase):
         )
         self.assertEqual(st["network_isolation"], "active")
 
-        # Updating host.toml and calling apply_network refreshes rules without restart.
-        self.layout.host_config.write_text(
-            '[network]\nallow_egress = ["192.168.10.9:3000"]\n',
-            encoding="utf-8",
-        )
-        refreshed = box.apply_network(
-            self.layout, "net-box", podman_bin=fake_podman,
-            nft_bin=_make_fake_nft(self.tmp / "fake-nft-refresh", ruleset_out),
-            nsenter_bin=fake_nsenter,
-        )
-        self.assertEqual(refreshed["allow_egress"], ["192.168.10.9:3000"])
-        applied_text = ruleset_out.read_text(encoding="utf-8")
+        def refresh():
+            return box.apply_network(
+                self.layout, "net-box", podman_bin=fake_podman,
+                nft_bin=_make_fake_nft(self.tmp / "fake-nft-refresh", ruleset_out),
+                nsenter_bin=fake_nsenter,
+            )["allow_egress"]
+
+        # Neither uncommitted changes nor invalid policy may replace active rules.
+        before = ruleset_out.read_text()
+        own.write_text('version = 1\n[network]\nallow_egress = ["invalid"]\n')
+        with self.assertRaisesRegex(box.BoxError, "invalid agent-policy source"):
+            refresh()
+        commit_policy()
+        with self.assertRaisesRegex(box.BoxError, "invalid box policy"):
+            refresh()
+        self.assertEqual(ruleset_out.read_text(), before)
+
+        own.unlink()
+        default.write_text('version = 1\n[network]\nallow_egress = ["192.168.10.9:3000"]\n')
+        commit_policy()
+        self.assertEqual(refresh(), ["192.168.10.9:3000"])
+        applied_text = ruleset_out.read_text()
         self.assertIn("ip daddr 192.168.10.9 tcp dport 3000 accept", applied_text)
         self.assertNotIn("192.168.10.8", applied_text)
+        self.assertNotIn("fd00::1", applied_text)
+        default.unlink()
+        commit_policy()
+        self.assertEqual(refresh(), [])
+        self.assertNotIn("192.168.10.9", ruleset_out.read_text())
 
         box.stop_box(self.layout, "net-box", podman_bin=fake_podman)
         self.assertFalse(marker_path.exists())
