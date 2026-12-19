@@ -97,7 +97,10 @@ def run(args):
         elif args.action == "listen":
             bridge.listen(args)
         elif args.action == "send":
-            bridge.send(args, sys.stdin.read(bridge.FRAME_LIMIT + 1))
+            text = sys.stdin.read(bridge.FRAME_LIMIT + 1)
+            if len(text) > bridge.FRAME_LIMIT:
+                raise Unavailable("通知输入过长，未发送。请缩短内容。")
+            bridge.send(args, text)
             print("微信已接受通知。")
         elif args.action == "revisit":
             with connect(args.paseo) as client:

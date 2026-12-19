@@ -249,6 +249,37 @@ class PaseoTests(unittest.TestCase):
                             turn.observe(event)
                 self.turn.observe(dict(other, turnId="two"))
 
+    def test_completed_turn_with_failed_history_is_not_forwarded(self):
+        # The daemon may still send turn_completed after a history write
+        # fails. Here the missing middle delta was "不".
+        client = Mock()
+        target = Mock(agent="a", workspace="w")
+        client.call.return_value = {"agentIds": ["a"]}
+        client.request.return_value = "req"
+        client.identify.return_value = (target, {"status": "error"}, {})
+
+        def stream(item):
+            return "agent_stream", dict(agentId="a", event=dict(self.question, item=item))
+
+        client.receive.side_effect = [
+            ("send_agent_message_response", dict(requestId="req", agentId="a", messageId="mid",
+                                                 accepted=True, activeTurnBehavior="queue")),
+            stream(dict(self.question["item"], text="【微信追问】追问")),
+            stream(dict(type="assistant_message", messageId="m", text="我")),
+            stream(dict(type="assistant_message", messageId="m", text="建议上线。")),
+            ("agent_stream", dict(agentId="a", event=dict(type="turn_completed", turnId="one"))),
+        ]
+        with patch.object(paseo.uuid, "uuid4", return_value="mid"), self.assertRaises(Unavailable):
+            paseo.Paseo.ask(client, target, "追问")
+
+    def test_notice_tail_is_never_silently_dropped(self):
+        raw = "建议发布。" + " " * bridge.FRAME_LIMIT + "更正，暂缓发布。"
+        with (patch.object(cli.os, "umask"), patch.object(cli.sys, "stdin", io.StringIO(raw)),
+              patch.object(cli.sys, "stderr", io.StringIO()), redirect_stdout(io.StringIO()),
+              patch.object(bridge, "send") as send):
+            self.assertEqual(cli.run(Mock(action="send")), 1)
+            send.assert_not_called()
+
     def test_long_notices_refused_and_answer_redirected(self):
         with self.assertRaisesRegex(Unavailable, "3800"):
             bridge.notice("简报", "文"*3800)

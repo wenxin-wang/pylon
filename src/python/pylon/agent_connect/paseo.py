@@ -244,6 +244,12 @@ class Paseo:
                 accepted = True
             if kind == "agent_stream" and data.get("agentId") == agent:
                 turn.observe(data["event"])
+        # A failed history write can drop a delta while Paseo still emits
+        # turn_completed. Require a clean finish before quoting any text.
+        current, row, _ = self.identify(agent, target.workspace)
+        if (current != target or row.get("status") != "idle" or row.get("lastError")
+                or row.get("activeTurn") or row.get("archivedAt")):
+            raise Unavailable("无法确认回答完整，请到 Paseo 查看。")
         return turn.answer
 
 
