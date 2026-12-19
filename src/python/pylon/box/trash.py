@@ -371,7 +371,15 @@ def inspect_box_for_delete(layout, name, *, host_profile=None, podman_bin=None, 
 
 def _inspect_locked(layout, name, *, host_profile, podman_bin, paseo_bin):
     metadata = load_meta(layout, name)
-    state = container_state(layout, name, host_profile=host_profile, podman_bin=podman_bin)
+    try:
+        state = container_state(layout, name, host_profile=host_profile, podman_bin=podman_bin)
+    except (BoxError, OSError) as error:
+        if name == "privileged":
+            raise BoxError(
+                f"{error}. Pre-delete checks did not stop host SSH. "
+                "Run 'pylon box stop privileged' to close SSH before retrying deletion."
+            ) from error
+        raise
     skip = (*_SKIP, *box_shared_paths.shared_home_skip_paths(layout, metadata))
     shared_destinations = list(box_shared_paths.shared_destinations_from_metadata(metadata))
     report = {

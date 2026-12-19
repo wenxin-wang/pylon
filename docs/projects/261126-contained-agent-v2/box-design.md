@@ -52,7 +52,7 @@ UID 的镜像，盒子里访问发布的端口是透明的。
 |---|---|
 | 主机上的 v2 软件 | pylon 提供 `box-manager` 及所需软件的包定义和 manifest，装到独立 profile；Podman、passt 和辅助程序使用明确的版本与路径，不依赖主机登录 shell 的 PATH |
 | 盒子里的软件 | 沿用前节的 Guix rootfs 和盒内 profile；与主机管理程序的 profile 分开，保留盒内按需装包的能力 |
-| 用户服务 | 宿主接入 System Shepherd，常驻的 `paseo-host-v2` 运行 `pylon paseo-host run`，一次性的 `pylon-boxes-autostart` 运行 `pylon box autostart`，常驻的 `pylon-auto-update` 运行 `pylon auto-update run`（只更新受管 pylon 检出和策略分发，不读写 `~/src/pylon`，不重建或重启 profile） |
+| 用户服务 | 宿主接入 System Shepherd，常驻的 `paseo-host-v2` 运行 `pylon paseo-host run`，可选的 `pylon-host-ssh` 监听专用 Unix socket，一次性的 `pylon-boxes-autostart` 运行 `pylon box autostart`，常驻的 `pylon-auto-update` 运行 `pylon auto-update run`（只更新受管 pylon 检出和策略分发，不读写 `~/src/pylon`，不重建或重启 profile） |
 | 宿主条件 | 主机 Guix daemon、subordinate ID、主机上具备特权的 `newuidmap/newgidmap`、cgroup 委托、设备访问及防火墙配置，由宿主配置提供；profile 不能授予这些权限 |
 
 profile 固定所用的 channel 与包定义提交，可独立于主机系统选择包版本。
@@ -572,7 +572,7 @@ OpenCode 通过[全局插件](../../skills.md#盒内-opencode-插件)加载，
   即使设密码，同用户进程也能读取 daemon 的本地凭据。Paseo 权限弹窗不能代替盒外批准。
   加授权走盒子策略 PR，主机特权操作走[盒外审批通道](#审批通道和-sudo)。
 - 每个普通盒子只拿到自己的 socket，连不到主机上只监听回环地址的服务和其他盒子的 daemon，
-  也不登记其他 host。[按盒子限制 SSH 连接](privileged-box-design.md#只让专用盒子连上宿主)尚待实现。
+  也不登记其他 host。只有[特权盒子](../../boxes/host-ssh-guide.md)可获准通过专用 Unix socket 登录宿主。
   登记 connected hosts 不授予反向访问权。上游的[一跳限制][connected-hosts]只能补充这些文件和网络限制。
 - 宿主汇集 daemon（`paseo-host-v2`）不跑本地 agent、不配 provider、不放项目。
   可按需在宿主配置中显式设置 `daemon.tools.enabled = false` 作为纵深防御。
@@ -872,8 +872,8 @@ hooks，发布进程就可能执行盒子写入的命令。接收进程与持有
 ```
 
 普通盒子可以登录获准的远端机器。只有[特权盒子](privileged-box-design.md#只让专用盒子连上宿主)
-可以登录宿主。盒内 `localhost` 指盒子自己，须明确配置宿主管理地址、端口和凭据，
-不能为此开放整个内网。
+可以登录宿主。System Shepherd 常驻监听专用 Unix socket。特权盒子启动时取得挂载和临时身份，
+停盒时断开 SSH 连接并清理本次密钥。无需映射宿主回环地址或放行网络端口。
 SSH 登录本身不授予 root，sudo 继续检查目标机器的规则和操作授权。OpenSSH 的
 [服务端文档][openssh-sshd]说明，命令由服务端通过登录用户的 shell 执行。
 
@@ -946,7 +946,7 @@ SSH＋sudo 路径完成已授权工作。Guix store 打包保留为独立实验�
 后续 sudo 审批接入时，首个原型至少验证：
 
 - 在一台测试机上[核实请求来源](privileged-box-design.md#人怎么知道是谁在申请)，确认人和 agent 不能互用授权。
-- 复验特权盒子能登录宿主，普通盒子在网络层就被拒绝，但仍能登录获准的远端。
+- 复验特权盒子能登录宿主，普通盒子拿不到宿主登录 socket 和临时密钥，但仍能登录获准的远端。
   命令在目标机器执行，其他内网限制继续有效。
 - 手机批准后，授权有效期内连续 sudo 无须反复确认；换目标、身份或超出实际授权范围
   时重新申请。禁用 sudo 时间戳缓存且不配置 `NOPASSWD` 后，每次提权仍核对有效授权，
