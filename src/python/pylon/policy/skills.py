@@ -9,8 +9,8 @@ The preferences come from the policy repo; each tool's global instruction
 file is a symlink to its preferences.md.
 
 A skill that needs hooks declares them in its hooks.json; they are merged
-into Claude Code's user settings, every variant of them. Codex is not served
-yet.
+into Claude Code's user settings, every variant of them. The box snapshot
+separately prepares system SessionStart hooks for Codex.
 
 Skills used by one workshop only live in that repo's .claude/skills/, with
 .agents/skills symlinked to it. Tools read the checked-out branch directly;
@@ -56,8 +56,7 @@ BACKUPS = Path.home() / ".local/state/pylon/settings-backup"
 # A skill's hooks, in the shape of the settings' "hooks": event -> groups.
 # Codex's hooks.json has the same shape under its "hooks" key.
 HOOKS_FILE = "hooks.json"
-# Hook commands run code through this tool dir, which both tools have, so a
-# skill's hooks need not change when Codex is served too.
+# Host Claude Code runs the command through this tool directory.
 HOOK_DIR = TOOL_DIRS[1]
 # A hook command that runs code from ~/.agents/skills/<name>/ belongs to that skill.
 HOOK_OWNER = re.compile(r"~/\.agents/skills/([^/\s]+)/")

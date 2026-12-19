@@ -5,6 +5,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import uuid
@@ -12,6 +13,57 @@ from pathlib import Path
 
 from pylon.box.config import BoxError, POLICY_MOUNT, resolve_tool
 from pylon.policy import box_policy, skills
+
+
+OPENCODE_PLUGIN = "scripts/pylon-opencode.js"
+OPENCODE_SLOT = ".config/opencode/plugins/pylon-"
+
+
+def hook_links(staging):
+    """Find global adapters declared by reserved filenames in accepted skills."""
+    links = []
+    for directory in sorted((staging / "skills").iterdir()):
+        if (directory / OPENCODE_PLUGIN).is_file():
+            if not re.fullmatch(r"[\w-]+", directory.name, re.ASCII):
+                raise BoxError(f"invalid OpenCode plugin skill name: {directory.name!r}")
+            links.append(f"{OPENCODE_SLOT}{directory.name}.js")
+    return links
+
+
+def codex_hooks(staging):
+    """Translate only simple skill-owned Python SessionStart commands.
+
+    A system hook runs without a Codex trust prompt. Never copy a shell
+    command, a user-writable skill link or a PATH lookup into this file.
+    """
+    handlers = []
+    for directory in sorted((staging / "skills").iterdir()):
+        source = directory / skills.HOOKS_FILE
+        if not source.is_file():
+            continue
+        try:
+            events = json.loads(source.read_bytes())
+        except ValueError:
+            raise BoxError(f"invalid hooks for skill {directory.name}") from None
+        if not isinstance(events, dict) or not isinstance(events.get("SessionStart", []), list):
+            raise BoxError(f"invalid hooks for skill {directory.name}")
+        for group in events.get("SessionStart", []):
+            if not isinstance(group, dict) or set(group) != {"hooks"} or not isinstance(group["hooks"], list):
+                raise BoxError(f"unsupported SessionStart group for skill {directory.name}")
+            for handler in group["hooks"]:
+                if (not isinstance(handler, dict) or set(handler) != {"type", "command"}
+                        or handler["type"] != "command" or not isinstance(handler["command"], str)):
+                    raise BoxError(f"unsupported SessionStart handler for skill {directory.name}")
+                match = re.fullmatch(
+                    r"python3 ~/\.agents/skills/([\w-]+)/scripts/([\w-]+\.py)",
+                    handler["command"], re.ASCII,
+                )
+                if not match or match[1] != directory.name or not (directory / "scripts" / match[2]).is_file():
+                    raise BoxError(f"invalid SessionStart script for skill {directory.name}")
+                script = POLICY_MOUNT / "current/skills" / directory.name / "scripts" / match[2]
+                handlers.append({"type": "command",
+                                 "command": f"PYLON_HOOK_HARNESS=codex /usr/bin/python3 -I {script}"})
+    return {"hooks": {"SessionStart": [{"hooks": handlers}]} if handlers else {}}
 
 
 def _stage_policy(checkout, revision, git, staging, *, git_timeout=None, git_env=None):
@@ -96,7 +148,7 @@ def sync_agent_policy_snapshot(layout, *, sources=None, host_profile=None,
                                expected_revisions=None, git_timeout=None, git_env=None):
     """Build or reuse the shared read-only agent-policy snapshot from accepted checkouts.
 
-    Returns (skill_names, has_preferences) or None if no accepted sources exist yet.
+    Returns (skill_names, has_preferences, hook_paths) or None if no accepted sources exist yet.
     """
     with skills.source_lock(layout.sources_root, shared=True):
         git, revisions = accepted_revisions(layout, host_profile=host_profile, sources=sources,
@@ -155,6 +207,13 @@ def _publish_snapshot(layout, revisions, git, *, git_timeout=None, git_env=None)
                             "mode": path.stat().st_mode & 0o777,
                         }
 
+                links = hook_links(staging)
+                config = staging / "codex-hooks.json"
+                data = (json.dumps(codex_hooks(staging), indent=2) + "\n").encode()
+                config.write_bytes(data)
+                config.chmod(0o644)
+                files[config.name] = {"sha256": hashlib.sha256(data).hexdigest(), "mode": 0o644}
+
                 current_link = snapshot_dir / "current"
                 if current_link.is_symlink():
                     current_manifest = current_link / "manifest.json"
@@ -164,7 +223,7 @@ def _publish_snapshot(layout, revisions, git, *, git_timeout=None, git_env=None)
                             if (existing.get("source_revisions") == revisions
                                     and existing.get("files") == files):
                                 shutil.rmtree(staging)
-                                return names, has_preferences
+                                return names, has_preferences, links
                         except ValueError:
                             pass
 
@@ -188,7 +247,7 @@ def _publish_snapshot(layout, revisions, git, *, git_timeout=None, git_env=None)
                 os.replace(tmp_link, snapshot_dir / "current")
             finally:
                 tmp_link.unlink(missing_ok=True)
-            return names, has_preferences
+            return names, has_preferences, links
         finally:
             fcntl.flock(lock_file, fcntl.LOCK_UN)
 
@@ -260,6 +319,10 @@ PREFERENCE_LINKS = (
 
 def _expected_policy_target(rel):
     """Return the snapshot target for a managed slot, or None for other paths."""
+    if rel.startswith(OPENCODE_SLOT) and rel.endswith(".js"):
+        name = rel[len(OPENCODE_SLOT):-3]
+        if re.fullmatch(r"[\w-]+", name, re.ASCII):
+            return str(POLICY_MOUNT / "current/skills" / name / OPENCODE_PLUGIN)
     if rel in PREFERENCE_LINKS:
         return str(POLICY_MOUNT / "current/preferences.md")
     parts = Path(rel).parts
@@ -323,7 +386,7 @@ def _remove_managed_link(home, home_fd, parts, target):
         os.close(parent_fd)
 
 
-def sync_box_policy_links(home, previous_managed, skill_names, has_preferences, *,
+def sync_box_policy_links(home, previous_managed, skill_names, has_preferences, hook_paths=(), *,
                           guest_profile=None, previous_guest_links=None, save=None):
     """Sync policy links and, only when given a profile, its bundled skills."""
     previous_guest_links = previous_guest_links or {}
@@ -335,6 +398,7 @@ def sync_box_policy_links(home, previous_managed, skill_names, has_preferences, 
     else:
         policy_paths = {f"{root}/skills/{name}" for name in skill_names
                         for root in (".agents", ".claude", ".qoder")}
+        policy_paths.update(hook_paths)
         if has_preferences:
             policy_paths.update(PREFERENCE_LINKS)
         previous.update((rel, _expected_policy_target(rel)) for rel in previous_managed)

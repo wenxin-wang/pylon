@@ -610,11 +610,11 @@ def create_box(
             "repositories": repo_records,
         }
         with skills.source_lock(layout.sources_root, shared=True):
-            skill_names, has_preferences = box_snapshot.sync_agent_policy_snapshot(
+            snapshot = box_snapshot.sync_agent_policy_snapshot(
                 layout, host_profile=host_profile
             ) or (None, False)
             managed_links, guest_links = box_snapshot.sync_box_policy_links(
-                home, (), skill_names, has_preferences, guest_profile=profile_path
+                home, (), *snapshot, guest_profile=profile_path
             )
             metadata["managed_policy_links"] = managed_links
             metadata["managed_guest_skill_links"] = guest_links

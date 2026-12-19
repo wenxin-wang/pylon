@@ -211,6 +211,7 @@ def build_rootfs(
     rootfs.chmod(0o755)
     dirs = [
         "etc",
+        "etc/codex",
         "etc/containers",
         "etc/ssl/certs",
         "bin",
@@ -240,6 +241,11 @@ def build_rootfs(
         raise BoxError(f"guest profile {guest_profile} is missing bin/bash and bin/sh")
     shell_resolved = shell.resolve()
     (rootfs / "bin/sh").symlink_to(shell_resolved)
+
+    # The entire policy directory is mounted read-only, including its atomic
+    # current link. A bind mount of just the file would pin the old generation.
+    (rootfs / "etc/codex/hooks.json").symlink_to(POLICY_MOUNT / "current/codex-hooks.json")
+    (rootfs / "usr/bin/python3").symlink_to((guest_profile / "bin/python3").resolve())
 
     env_bin = guest_profile / "bin/env"
     if env_bin.exists():
