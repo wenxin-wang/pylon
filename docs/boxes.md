@@ -99,10 +99,29 @@
 `nsenter` 与 `nft` 在盒内 netns 写入 `table inet pylon_box_egress` 规则（失败则回滚停盒），
 规则落地后才释放 `/run/box/.network-ready` 允许盒内初始化脚本拉起 Paseo 等业务进程：
 放行本盒回环、已建立连接的回包（`ct direction reply`）、pasta DNS（`169.254.1.1:53`）、IPv6 邻居发现、公网以及
-`~/.config/pylon/host.toml` 中 `[network].allow_egress` 显式列出的 `<ip>:<port>[/tcp|/udp]`
-端点；其余宿主映射地址（`169.254.1.2`）、私网/链路本地/特殊与 IPv6 过渡网段及本机同链路的全局前缀均被拒绝
-（TCP 返回 `tcp reset`，其他协议返回 ICMP `admin-prohibited`）。修改 `[network].allow_egress` 后可通过 `pylon box apply-network <name>`
-热更新运行中盒子的规则而不中断会话，已撤销端点的存量出站连接在下一次发包时立刻被拒（TCP 收到 `tcp reset`，其他协议收到 ICMP `admin-prohibited`）。
+[盒子策略](projects/261126-contained-agent-v2/box-policy-design.md#字段默认值与拒绝条件)中 `[network].allow_egress` 列出的端点。
+其余宿主映射地址（`169.254.1.2`）、私网、链路本地、特殊与 IPv6 过渡网段及本机同链路的全局前缀均被拒绝。
+
+在 `agent-policy` 的 `boxes/<name>.toml` 按盒名放行。**共用这份策略的各台宿主上，同名盒子都会取得授权。**
+批准前要逐台核对同名盒子和目标地址，同一个内网地址在不同宿主上可能指向不同机器。例如：
+
+```toml
+version = 1
+
+[network]
+allow_egress = ["192.168.10.8:4000", "[fd00::1]:53/udp"]
+```
+
+省略协议表示 TCP。逐盒规则追加到 `boxes/_default.toml` 的共用规则上，空数组不会取消共用规则。
+两处都不填就没有额外放行。`--no-network` 仍禁用联网。
+
+首次使用 `network` 前，确保所有共用策略的宿主及其常驻更新进程、受影响盒子的 GitHub 凭据服务
+都支持该字段。不认识该字段的进程会拒绝同步策略或签发凭据。仅更新代码不会让常驻进程重新加载。
+
+宿主用 `pylon skills update` 接受策略后，新启动的盒子使用新规则。运行中的盒子保留旧规则，
+须逐盒执行 `pylon box apply-network <name>`，核对输出的放行清单。修改默认策略时要覆盖所有联网盒子。
+更新失败时不要假定旧授权已撤销。撤销成功后，原本受限的端点在下一次发包时就会被拒绝
+（TCP 返回 `tcp reset`，其他协议返回 ICMP `admin-prohibited`）。
 
 启用网络的盒子同时启动每盒宿主侧服务发布代理（`pylon.box.publish`），向盒内只读挂载
 `/run/box-publish/publish.sock`。盒内 agent 可通过 `pylon box-publish publish <port> [--scope lan|localhost] [--scheme http|https] [--path /...]`、
@@ -448,8 +467,8 @@ autostart = ["system-dev", "web"]
   不传入宿主的 provider 环境变量。数据路径不允许符号链接。写入凭据时，管理程序将盒内数据目录
   权限设为 `0700`，导入数据库时将其权限设为 `0600`。提前返回 `retained` 时不会调整这些权限。
 - **网络。** 限制盒子可以主动连接哪些地址，管理 Paseo socket 与已批准的服务发布；
-  `~/.config/pylon/host.toml` 中的 `[network].allow_egress` 当前为宿主级白名单，对该宿主上
-  所有联网盒子统一生效；执行 `pylon box apply-network <name>` 撤销端点后，已建立的出站连接
+  共用同一策略的宿主上，逐盒规则覆盖所有同名盒子，默认规则覆盖所有盒子，包括今后新建的盒子。
+  执行 `pylon box apply-network <name>` 收回内网放行后，已建立的出站连接
   在下一次发包时立刻被拒（TCP 收到 `tcp reset`，其他协议收到 ICMP `admin-prohibited`）。
   默认同时拦截 IPv6 过渡前缀（`::ffff:0:0/96`、`2002::/16`、`64:ff9b:1::/48` 与 `64:ff9b::/96`）：
   拦截 `64:ff9b::/96` 可防止经公用 NAT64 绕过私网限制，代价是纯 IPv6 宿主无法经 NAT64 访问公网。

@@ -646,7 +646,7 @@ def main():
 
     b_apply_net = box_actions.add_parser(
         "apply-network",
-        help="apply or refresh nftables egress isolation rules for a running box",
+        help="apply egress rules from the accepted box policy to a running box",
     )
     b_apply_net.add_argument("name")
 

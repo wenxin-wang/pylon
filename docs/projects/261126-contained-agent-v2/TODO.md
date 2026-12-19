@@ -10,7 +10,7 @@
 以下模块已合入 `main` 并有单元测试，直接供 `box-manager` 复用：
 
 - `policy/source_approval.py`（#82）：检查 `agent-policy` 的 GitHub activity，确认 `main` 变更均由人批准。
-- `policy/box_policy.py`（#88）：解析并校验 `boxes/<name>.toml` 与可选的共用 `boxes/_default.toml`（当前支持 `version = 1`、`github.repositories` 与 `shared_paths`；默认策略合并进每个盒子并检查冲突）。
+- `policy/box_policy.py`（#88）：解析并校验 `boxes/<name>.toml` 与可选的共用 `boxes/_default.toml`（当前支持 `version = 1`、`github.repositories`、`shared_paths` 与 `network.allow_egress`；默认策略合并进每个盒子并检查冲突）。
 - `policy/skills.py`（#82、#88、#94）：`pylon skills update` 串联来源批准、盒子策略校验与全局偏好/skills 同步。
 - `pylon skills update` 会刷新共享快照并逐盒同步链接，支持[按盒重试](../../boxes.md#用法与接入)。
   单元测试覆盖运行中和已停止的盒子、冲突与恢复。真实盒子中新开会话读取新版仍待宿主验证。
@@ -41,7 +41,7 @@
    - 将 Claude Code（2.1.287）、OpenCode（1.17.14）与 Google Antigravity CLI（1.5.30）补进 `src/guix/pylon/packages/llm.scm` 与 `box-guest.scm`，升级 Paseo 至 `0.21.3`，新增 `agent_auth.py`、`secret_service.py`、`sync-auth` 与 `refresh-paseo`。
    - 宿主以独立 `paseo-host-v2`（Shepherd 托管）接入 `system-dev`，已在桌面与手机 Paseo 实机验证连接状态、workspace、多 Agent（含 Antigravity 模型刷新）与完成通知。
 3. **已完成：局域网网页预览转发与基本网络隔离**（#104、#105）
-   - **基本网络隔离（#104）：** 盒子启动时自动在盒内 netns 写入 `nftables` 规则（`box-host.scm` 补入 `nftables` 与 `util-linux`），禁止主动访问宿主映射、私网、IPv4-mapped IPv6 与同链路全局 IPv6 前缀（TCP 返回 `tcp reset`），放行公网、pasta DNS、已建立连接回包及 `host.toml` `[network].allow_egress` 白名单，支持 `pylon box apply-network` 热更新；已在隔离盒子与正式 `system-dev` 实测通过。
+   - **基本网络隔离（#104）：** 盒子启动时自动在盒内 netns 写入 `nftables` 规则（`box-host.scm` 补入 `nftables` 与 `util-linux`），禁止主动访问宿主映射、私网、IPv4-mapped IPv6 与同链路全局 IPv6 前缀（TCP 返回 `tcp reset`），放行公网、pasta DNS、已建立连接回包和获准端点，支持 `pylon box apply-network` 热更新；已在隔离盒子与正式 `system-dev` 实测通过。
    - **按需服务发布（#105）：** 采用宿主侧 `asyncio` 转发服务 + `nsenter` netns `SCM_RIGHTS` dialer（`pylon.box.publish`），提供盒内 `pylon box-publish` 与宿主 `pylon box publish/unpublish/ports`，并改为每盒独立 Podman `--root`/`--runroot`；已在双盒隔离实测与正式 `system-dev` 手机局域网浏览器实机复核通过（仅监听 `127.0.0.1` 的页面经局域网地址实时往返正常，停盒与取消发布后监听清理）。
 4. **已完成：真实使用与 Bot review 验收**（#107）
    - **首次真实 Bot review：** 在 `system-dev` 盒内以真实 GitHub App 身份（`wwx-boxer[bot]`）领取 `development` 凭据并复用原生 `gh`，对公开 [PR #93](https://github.com/wenxin-wang/pylon/pull/93#pullrequestreview-6343820084) 完成正式 review（与人的审阅区分）。
@@ -68,9 +68,13 @@
    - 创建定时任务和 heartbeat，分别重启和重建测试盒，核对任务、启用状态和后续触发情况，显式删除后确认不再运行。
 4. 和人确认[后续范围](README.md#待定)，包括 sudo 审批和宿主部署接口。
    [定时反思](../../boxes.md#定时反思)已有宿主配置入口，实机验收见 [reflection 第 4 步](../261122-reflection/TODO.md)。
-5. 实现[特权盒子](privileged-box-design.md)。先检查共享目录，按盒子分别限制网络访问。
-   再验证宿主登录、跨盒转交和旧盒恢复，按[初版验收提议](privileged-box-design.md#初版怎样验收提议)核对结果。
-   后续另做 [sudo 审批试点](privileged-box-design.md#试点还要决定什么)。
+5. 实现[特权盒子](privileged-box-design.md)。
+   - **已完成逐盒网络放行（#140）。** 用临时 Git 策略仓库和两个 Podman 盒子实测。两盒都能访问默认放行的测试端口，
+     只有指定盒子能访问专属端口。移除逐盒规则并热更新后，已有 TCP 连接收到重置，新连接被拒，共用端口仍可访问。
+     再移除默认放行并逐盒热更新，两盒都被拒。改给另一盒授权后重建，只有它能访问专属端口。
+     单独放行 UDP 时，同端口的 TCP 连接仍被拒绝。
+   - 下一步验证宿主登录、跨盒转交和旧盒恢复，
+     按[初版验收提议](privileged-box-design.md#初版怎样验收提议)核对结果。后续另做 [sudo 审批试点](privileged-box-design.md#试点还要决定什么)。
 6. 逐项盘点宿主服务的日志，集中存放后[验证 system-dev 只能读取日志](shared-mounts-design.md#怎样验证提议)。
    另和人确认[共享路径扩展范围](shared-mounts-design.md#还要支持哪些路径)，实测网络硬盘卸载后再访问和删盒的行为。
 7. 验收无人登录时的宿主自动更新。

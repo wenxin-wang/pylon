@@ -98,21 +98,7 @@ class HostReflection:
 
 
 @dataclass(frozen=True)
-class EgressRule:
-    address: str
-    version: int
-    port: int
-    protocol: str = "tcp"
-
-    def format_spec(self):
-        host = f"[{self.address}]" if self.version == 6 else self.address
-        suffix = "" if self.protocol == "tcp" else f"/{self.protocol}"
-        return f"{host}:{self.port}{suffix}"
-
-
-@dataclass(frozen=True)
 class HostNetwork:
-    allow_egress: tuple[EgressRule, ...] = ()
     lan_address: str = "auto"
     publish_port_range: tuple[int, int] = DEFAULT_PUBLISH_PORT_RANGE
 
@@ -424,55 +410,6 @@ def validate_codex_seed(path=None):
     return text
 
 
-def parse_egress_rule(raw):
-    """Parse '<ipv4>:<port>[/<proto>]' or '[<ipv6>]:<port>[/<proto>]'."""
-    if not isinstance(raw, str) or not raw or raw != raw.strip():
-        raise BoxError(f"invalid allow_egress entry {raw!r}: expected '<ip>:<port>[/tcp|/udp]'")
-
-    if "/" in raw:
-        endpoint, proto = raw.rsplit("/", 1)
-        if proto not in ("tcp", "udp"):
-            raise BoxError(f"invalid allow_egress protocol in {raw!r}: expected 'tcp' or 'udp'")
-    else:
-        endpoint, proto = raw, "tcp"
-
-    if endpoint.startswith("["):
-        closing = endpoint.find("]:")
-        if closing < 0:
-            raise BoxError(f"invalid IPv6 allow_egress entry {raw!r}: expected '[<ipv6>]:<port>[/<proto>]'")
-        addr_text = endpoint[1:closing]
-        port_text = endpoint[closing + 2:]
-        expected_version = 6
-    else:
-        if endpoint.count(":") != 1:
-            raise BoxError(f"invalid allow_egress entry {raw!r}: expected '<ipv4>:<port>' or '[<ipv6>]:<port>'")
-        addr_text, port_text = endpoint.split(":", 1)
-        expected_version = 4
-
-    if "%" in addr_text:
-        raise BoxError(f"zone IDs are not supported in allow_egress entry {raw!r}")
-    try:
-        addr = ipaddress.ip_address(addr_text)
-    except ValueError:
-        raise BoxError(f"invalid IP address in allow_egress entry {raw!r}: numeric IP literal required") from None
-    if addr.version != expected_version:
-        raise BoxError(f"address format mismatch in allow_egress entry {raw!r}")
-    if addr.is_loopback or addr.is_unspecified or addr.is_multicast or addr.is_reserved:
-        raise BoxError(
-            f"disallowed address in allow_egress entry {raw!r}: loopback, unspecified, multicast and reserved are rejected"
-        )
-    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
-        raise BoxError(f"IPv4-mapped IPv6 address is not allowed in allow_egress entry {raw!r}; use IPv4 syntax")
-
-    if not port_text.isascii() or not port_text.isdigit() or str(int(port_text)) != port_text:
-        raise BoxError(f"invalid port in allow_egress entry {raw!r}")
-    port = int(port_text)
-    if not (1 <= port <= 65535):
-        raise BoxError(f"port out of range in allow_egress entry {raw!r}: expected 1-65535")
-
-    return EgressRule(address=str(addr), version=addr.version, port=port, protocol=proto)
-
-
 def is_rfc1918_ipv4(addr):
     return isinstance(addr, ipaddress.IPv4Address) and any(
         addr in net for net in RFC1918_IPV4_NETWORKS
@@ -674,20 +611,9 @@ def read_host_config(path, owner_home):
     if raw_network is not None:
         if not isinstance(raw_network, dict):
             raise BoxError(f"[network] in {path} must be a table")
-        unknown_net = set(raw_network) - {"allow_egress", "lan_address", "publish_port_range"}
+        unknown_net = set(raw_network) - {"lan_address", "publish_port_range"}
         if unknown_net:
             raise BoxError(f"unknown keys in [network]: {', '.join(sorted(unknown_net))}")
-        raw_allow = raw_network.get("allow_egress", [])
-        if not isinstance(raw_allow, list):
-            raise BoxError("[network].allow_egress must be an array of '<ip>:<port>[/tcp|/udp]' strings")
-        seen = set()
-        rules = []
-        for entry in raw_allow:
-            rule = parse_egress_rule(entry)
-            if rule not in seen:
-                seen.add(rule)
-                rules.append(rule)
-
         raw_lan = raw_network.get("lan_address", "auto")
         lan_address = validate_lan_address(raw_lan, allow_auto=True)
 
@@ -700,7 +626,6 @@ def read_host_config(path, owner_home):
             port_range = validate_publish_port_range(raw_range)
 
         network_cfg = HostNetwork(
-            allow_egress=tuple(rules),
             lan_address=lan_address,
             publish_port_range=port_range,
         )

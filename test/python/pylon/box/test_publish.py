@@ -134,7 +134,6 @@ class PublishTest(unittest.TestCase):
         self.layout.host_config.parent.mkdir(parents=True)
         self.layout.host_config.write_text(
             '[network]\n'
-            'allow_egress = ["192.168.10.8:4000"]\n'
             'lan_address = "192.168.10.50"\n'
             'publish_port_range = [42000, 42100]\n',
             encoding="utf-8",
@@ -158,8 +157,9 @@ class PublishTest(unittest.TestCase):
                 cfg = config.read_host_config(self.layout.host_config, self.owner_home)
                 self.assertEqual(cfg.network.lan_address, good_ip)
 
-        # Invalid lan_address (public, link-local, benchmark, loopback, etc.) / port ranges rejected
+        # Reject unknown fields, invalid LAN addresses and invalid port ranges.
         for bad_toml in (
+            '[network]\nextra = true\n',
             '[network]\nlan_address = "8.8.8.8"\n',
             '[network]\nlan_address = "169.254.1.5"\n',
             '[network]\nlan_address = "198.18.0.1"\n',

@@ -161,6 +161,7 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
 
 ## 决定
 
+- 12/19：出网放行统一写入[盒子策略](box-policy-design.md)，共享目录由人批准策略时[把关](privileged-box-design.md#防止普通盒子给特权会话写指令)。
 - 12/18：用[特权盒子](privileged-box-design.md)登录宿主，接受与人共用账号的风险。
 - 12/18：每盒单独保存[session 笔记](privileged-box-design.md#防止普通盒子给特权会话写指令)。
 - 12/18：宿主日志与凭据分开存放，供 [system-dev 只读查看](shared-mounts-design.md)。

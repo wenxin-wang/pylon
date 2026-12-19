@@ -6,6 +6,7 @@ Both readers call the same field validation; neither executes source code.
 """
 
 from dataclasses import dataclass
+import ipaddress
 import os
 from pathlib import Path
 import re
@@ -83,14 +84,28 @@ class SharedPath:
 
 
 @dataclass(frozen=True)
+class EgressRule:
+    address: str
+    version: int
+    port: int
+    protocol: str = "tcp"
+
+    def format_spec(self):
+        host = f"[{self.address}]" if self.version == 6 else self.address
+        suffix = "" if self.protocol == "tcp" else f"/{self.protocol}"
+        return f"{host}:{self.port}{suffix}"
+
+
+@dataclass(frozen=True)
 class Policy:
     repositories: tuple[str, ...] = ()
     shared_paths: tuple[SharedPath, ...] = ()
+    allow_egress: tuple[EgressRule, ...] = ()
 
 
 def fail(source, path, field, reason):
     # Do not include source file contents or TOML parser error messages.
-    raise Error(f"{source}: {path}: {field}: {reason}")
+    raise Error(f"{source}: {path}: {field}: {reason}") from None
 
 
 def paths_overlap(left, right):
@@ -140,6 +155,72 @@ def _validate_shared_path(raw, *, source, path, field):
     fail(source, path, field, "expected a path starting with '~/' or '/'")
 
 
+def _parse_egress_rule(raw, *, source, path, field):
+    """Parse '<ipv4>:<port>[/<proto>]' or '[<ipv6>]:<port>[/<proto>]'."""
+    if not isinstance(raw, str) or not raw or raw != raw.strip():
+        fail(source, path, field, "expected '<ip>:<port>[/tcp|/udp]'")
+
+    if "/" in raw:
+        endpoint, proto = raw.rsplit("/", 1)
+        if proto not in ("tcp", "udp"):
+            fail(source, path, field, "expected protocol 'tcp' or 'udp'")
+    else:
+        endpoint, proto = raw, "tcp"
+
+    if endpoint.startswith("["):
+        closing = endpoint.find("]:")
+        if closing < 0:
+            fail(source, path, field, "expected '[<ipv6>]:<port>'")
+        addr_text = endpoint[1:closing]
+        port_text = endpoint[closing + 2:]
+        expected_version = 6
+    else:
+        if endpoint.count(":") != 1:
+            fail(source, path, field, "expected '<ipv4>:<port>' or '[<ipv6>]:<port>'")
+        addr_text, port_text = endpoint.split(":", 1)
+        expected_version = 4
+
+    if "%" in addr_text:
+        fail(source, path, field, "zone IDs are not supported")
+    try:
+        addr = ipaddress.ip_address(addr_text)
+    except ValueError:
+        fail(source, path, field, "numeric IP literal required")
+    if addr.version != expected_version:
+        fail(source, path, field, "address format mismatch")
+    if addr.is_loopback or addr.is_unspecified or addr.is_multicast or addr.is_reserved:
+        fail(source, path, field, "loopback, unspecified, multicast and reserved addresses are rejected")
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        fail(source, path, field, "IPv4-mapped IPv6 addresses are not allowed")
+
+    if not re.fullmatch(r"[1-9][0-9]{0,4}", port_text):
+        fail(source, path, field, "expected port 1-65535 without leading zeros")
+    port = int(port_text)
+    if port > 65535:
+        fail(source, path, field, "port out of range, expected 1-65535")
+    return EgressRule(address=str(addr), version=addr.version, port=port, protocol=proto)
+
+
+def _parse_network(network, *, source, path):
+    if not isinstance(network, dict):
+        fail(source, path, "network", "expected a table")
+    if network.keys() - {"allow_egress"}:
+        fail(source, path, "network", "unknown field")
+    raw_rules = network.get("allow_egress", [])
+    if not isinstance(raw_rules, list):
+        fail(source, path, "network.allow_egress", "expected an array")
+    seen = set()
+    rules = []
+    for index, raw in enumerate(raw_rules):
+        field = f"network.allow_egress[{index}]"
+        rule = _parse_egress_rule(raw, source=source, path=path, field=field)
+        if rule in seen:
+            fail(source, path, field, "duplicate egress rule after normalization")
+        seen.add(rule)
+        rules.append(rule)
+    return tuple(rules)
+
+
 def box_name(filename, source):
     if filename == f"{DEFAULT_POLICY_NAME}.toml":
         return DEFAULT_POLICY_NAME
@@ -163,9 +244,10 @@ def parse(data, *, source, path):
         document = tomllib.loads(data.decode("utf-8"))
     except UnicodeDecodeError:
         fail(source, path, "document", "expected UTF-8")
-    except tomllib.TOMLDecodeError:
+    except ValueError:
+        # Includes TOMLDecodeError and integers exceeding Python's digit limit.
         fail(source, path, "document", "invalid TOML")
-    if document.keys() - {"version", "github", "shared_paths"}:
+    if document.keys() - {"version", "github", "shared_paths", "network"}:
         fail(source, path, "document", "unknown field")
     if type(document.get("version")) is not int or document["version"] != 1:
         fail(source, path, "version", "expected integer 1")
@@ -214,7 +296,8 @@ def parse(data, *, source, path):
                 fail(source, path, f"{prefix}.path", "duplicate or overlapping shared path")
         seen_paths.append(canonical_path)
         shared_paths.append(SharedPath(path=canonical_path, mode=mode, allow_git=allow_git))
-    return Policy(tuple(canonical), tuple(shared_paths))
+    allow_egress = _parse_network(document.get("network", {}), source=source, path=path)
+    return Policy(tuple(canonical), tuple(shared_paths), allow_egress)
 
 
 def _merge_default(default, default_owner, name, policy, owner):
@@ -228,8 +311,12 @@ def _merge_default(default, default_owner, name, policy, owner):
         if any(paths_overlap(entry.path, other.path) for other in default.shared_paths):
             fail(owner, f"boxes/{name}.toml", "shared_paths",
                  f"shared path duplicates or overlaps {reference}")
+    if set(default.allow_egress) & set(policy.allow_egress):
+        fail(owner, f"boxes/{name}.toml", "network.allow_egress",
+             f"egress rule duplicates {reference}")
     return Policy(default.repositories + policy.repositories,
-                  default.shared_paths + policy.shared_paths)
+                  default.shared_paths + policy.shared_paths,
+                  default.allow_egress + policy.allow_egress)
 
 
 def combine(sources, *, box=None):
@@ -254,7 +341,7 @@ def combine(sources, *, box=None):
             policies[name] = _merge_default(default_policy, default_owner, name,
                                              policy, owners[name])
         if box is not None and box not in policies:
-            policies[box] = Policy(default_policy.repositories, default_policy.shared_paths)
+            policies[box] = default_policy
     return policies
 
 

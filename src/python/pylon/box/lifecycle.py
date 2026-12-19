@@ -1021,21 +1021,21 @@ def _start_box_locked(
             result = box_shared_paths.run_container(
                 cmd, argv, resolved_shared, podman_env(layout, host_profile=host_profile)
             )
-        if result.returncode != 0:
-            raise BoxError(f"podman run failed: {result.stderr.strip()}")
+            if result.returncode != 0:
+                raise BoxError(f"podman run failed: {result.stderr.strip()}")
 
-        network_result = None
+            network_result = None
+            if network:
+                network_result = box_network.apply_box_egress_rules(
+                    layout,
+                    name,
+                    allow_egress=policy.allow_egress,
+                    podman_bin=podman_bin,
+                    host_profile=host_profile,
+                    nft_bin=resolved_nft,
+                    nsenter_bin=resolved_nsenter,
+                )
         if network:
-            allow_egress = host_cfg.network.allow_egress if host_cfg.network is not None else ()
-            network_result = box_network.apply_box_egress_rules(
-                layout,
-                name,
-                allow_egress=allow_egress,
-                podman_bin=podman_bin,
-                host_profile=host_profile,
-                nft_bin=resolved_nft,
-                nsenter_bin=resolved_nsenter,
-            )
             if publish:
                 publish_attempted = True
                 publish_sock = _start_publish_server(
@@ -1248,17 +1248,17 @@ def apply_network(
         state = container_state(layout, name, podman_bin=podman_bin, host_profile=host_profile)
         if state != "running":
             raise BoxError(f"box {name!r} is not running; start it before applying network rules")
-        host_cfg = read_host_config(layout.host_config, layout.owner_home)
-        allow_egress = host_cfg.network.allow_egress if host_cfg.network is not None else ()
-        applied = box_network.apply_box_egress_rules(
-            layout,
-            name,
-            allow_egress=allow_egress,
-            podman_bin=podman_bin,
-            host_profile=host_profile,
-            nft_bin=nft_bin,
-            nsenter_bin=nsenter_bin,
-        )
+        with skills.source_lock(layout.sources_root, shared=True):
+            policy, _ = box_shared_paths.load_box_policy(layout, name, host_profile=host_profile)
+            applied = box_network.apply_box_egress_rules(
+                layout,
+                name,
+                allow_egress=policy.allow_egress,
+                podman_bin=podman_bin,
+                host_profile=host_profile,
+                nft_bin=nft_bin,
+                nsenter_bin=nsenter_bin,
+            )
         return {"name": name, **applied}
 
 
