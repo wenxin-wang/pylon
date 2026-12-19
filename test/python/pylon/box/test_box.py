@@ -239,6 +239,37 @@ class BoxManagerTest(unittest.TestCase):
             nested_podman=False, gpu=False, podman_bin=self.fake_podman,
         )
 
+    def test_create_cli_only_infers_name_for_privileged_box(self):
+        entry = Path(__file__).resolve().parents[4] / "bin/pylon"
+        main = runpy.run_path(str(entry))["main"]
+
+        def create(*args):
+            with mock.patch.object(sys, "argv", [str(entry), "box", "create", *args]):
+                return main()
+
+        with (
+            mock.patch.object(config.Layout, "default", return_value=self.layout),
+            mock.patch.object(box, "create_box") as initialize,
+            mock.patch.object(box, "start_box") as start,
+            mock.patch.object(sys, "stdout"), mock.patch.object(sys, "stderr"),
+        ):
+            with self.assertRaises(SystemExit) as error:
+                create("--start")
+            self.assertEqual(error.exception.code, 2)
+            initialize.assert_not_called()
+            start.assert_not_called()
+
+            self.assertEqual(create("--privileged", "--start"), 0)
+            self.assertEqual(initialize.call_args.args, (self.layout, "privileged"))
+            self.assertTrue(initialize.call_args.kwargs["privileged"])
+            start.assert_called_once_with(self.layout, "privileged", host_profile=None)
+
+            for name, flags in (("dev", ()), ("privileged", ("--privileged",))):
+                self.assertEqual(create(name, *flags), 0)
+                self.assertEqual(initialize.call_args.args, (self.layout, name))
+                self.assertEqual(initialize.call_args.kwargs["privileged"], bool(flags))
+            self.assertEqual(start.call_count, 1)
+
     def test_models_config_is_per_box_and_only_replaced_on_explicit_force(self):
         rel = Path(".config/agent-collaboration/models.toml")
         source = self.owner_home / rel

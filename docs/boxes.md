@@ -32,7 +32,7 @@
 - [guix-packages](guix-packages.md)负责包定义和软件本身的运行依赖；boxes 负责选择包、
   组合 profile、管理服务与持久数据，复用[环境组合约定](resources/guix-environment-composition.md)。
 - 正式实现放在 `src/`，命令入口放在 `bin/`，运行配置放在 `env/`，不能依赖实验目录。
-  宿主登录和管理员操作的后续方案见[特权盒子设计](projects/261126-contained-agent-v2/privileged-box-design.md)。
+  [特权盒子登录宿主](boxes/host-ssh-guide.md)已提供 SSH 入口，跨盒转交和管理员操作见[特权盒子设计](projects/261126-contained-agent-v2/privileged-box-design.md)。
 
 ## 用法与接入
 
@@ -113,9 +113,9 @@ allow_egress = ["192.168.10.8:4000", "[fd00::1]:53/udp"]
 ```
 
 省略协议表示 TCP。逐盒规则追加到 `boxes/_default.toml` 的共用规则上，空数组不会取消共用规则。
-两处都不填就没有额外放行。`--no-network` 仍禁用联网。
+两处都不填就没有额外放行。`--no-network` 禁用盒子联网，仍允许已获准的特权盒子通过 Unix socket 登录宿主。
 
-首次使用 `network` 前，确保所有共用策略的宿主及其常驻更新进程、受影响盒子的 GitHub 凭据服务
+首次使用 `network` 或 [`ssh.host`](boxes/host-ssh-guide.md) 前，确保所有共用策略的宿主及其常驻更新进程、受影响盒子的 GitHub 凭据服务
 都支持该字段。不认识该字段的进程会拒绝同步策略或签发凭据。仅更新代码不会让常驻进程重新加载。
 
 宿主用 `pylon skills update` 接受策略后，新启动的盒子使用新规则。运行中的盒子保留旧规则，
@@ -133,7 +133,7 @@ allow_egress = ["192.168.10.8:4000", "[fd00::1]:53/udp"]
 宿主端口优先尝试与盒内同端口（`1024-65535`），冲突时在 `[network].publish_port_range`（默认 `40000-49999`）
 内自动分配空闲主机端口且不覆盖主机或其他盒子的已有监听；支持 HTTP、重定向与 WebSocket，
 重复发布幂等复用原端口，单盒默认限制最多 32 个已发布端口与 256 条并发转发连接，取消发布、容器退出或停盒时立即释放本盒监听。
-修改 `[network].lan_address` 或 `[network].publish_port_range` 需重启盒子生效（`pylon box apply-network` 仅热更新 `allow_egress`）。
+修改 `[network].lan_address` 或 `[network].publish_port_range` 需重启盒子生效（`pylon box apply-network` 不改变发布配置）。
 宿主还可在 `~/.config/pylon/host.toml` 中配置
 `[github_app]`（自动启停每盒凭据服务，也供宿主更新策略）与 `[paseo]`（通过 `paseo host add` 幂等登记 connected
 hosts）。配置 `[paseo]` 时，`host`（宿主 daemon 地址）与 `home`（宿主 Paseo 数据目录）
@@ -159,7 +159,7 @@ Paseo v0.21.3 的 [app 会保留已保存的名字](https://github.com/getpaseo/
 ### 定时反思
 
 先把全局 skill `reflection` [同步到各盒](skills.md#用法)，再在宿主
-`~/.config/pylon/host.toml` 加入顶层的 `[reflection]`。这项配置适用于本机所有盒子，
+`~/.config/pylon/host.toml` 加入顶层的 `[reflection]`。这项配置跳过 `privileged`，适用于其他盒子，
 不要求配置用于登记 connected hosts 的 `[paseo]`。
 
 ```toml
@@ -352,10 +352,11 @@ Codex 认证记为 `absent` 后继续同步模型配置。如果复制认证后�
 受管 pylon 检出并同步 agent-policy，不读写 `~/src/pylon`，不重建或切换 profile，也不重启服务，见
 [skills 的定时更新](skills.md#定时更新)。服务定义和开机创建目录由宿主配置负责；
 `pylon-auto-update` 需要目标用户的 `HOME`、`[github_app]` 配置和可读的私钥。
-`box-host` profile 提供 Git、`gh`、OpenSSL 和 CA 证书。宿主直接申请
+`box-host` profile 提供 OpenSSH、Git、`gh`、OpenSSL 和 CA 证书。宿主直接申请
 [只读 App token](skills.md#更新策略用的-github-身份)，无须先启动盒子或登录桌面。
 这个用途不增加盒内可领取的仓库或权限。
-安装 profile 不会启动服务。Guix Home 的用户
+启用[特权盒子登录宿主](boxes/host-ssh-guide.md)时，另由 `pylon-host-ssh` 服务常驻监听专用 Unix socket，
+每次连接以目标普通用户运行一次 `pylon box ssh-session`。安装 profile 不会启动服务。Guix Home 的用户
 Shepherd 只管跟桌面会话一起起停的服务。首次从 Secret Service 导出 Google Antigravity CLI
 认证仍须在已解锁的桌面会话里建盒或同步。以后开机沿用盒内家目录中权限为 `0600` 的文件。
 
@@ -450,6 +451,11 @@ autostart = ["system-dev", "web"]
   `allow_git` 只控制启动前的检查；挂载固定检查过的目录身份，不冻结其内容，其他写入者之后添加的文件会对盒子可见。
   只共享写入者可信的目录。允许读写 Git 仓库时，其他盒子也能更改其配置与钩子。
   应用数据与秘密不能写入公开 store。
+- **宿主登录。** [特权盒子](boxes/host-ssh-guide.md)通过专用 Unix socket 和每次启动生成的临时密钥登录。
+  登录后能以人的身份读写宿主文件、使用凭据和修改其他盒子。普通盒子没有这两个专用 socket。
+  在宿主执行 `pylon box stop privileged` 断开连接并清理临时密钥和专用 agent，容器异常退出后也用这条命令清理。
+  已经启动的宿主任务可能继续运行，其他登录入口也会保留。
+  要防止下次启动重新开放登录，还须移除并同步 `ssh.host` 授权。
 - **秘密。** App 私钥与公开贡献 PAT 留在宿主，SSH key 由每盒专用 agent 提供签名。
   `github.repositories` 同样合并 `boxes/_default.toml`：默认策略里的开发仓库授权自动覆盖
   所有现有和以后新建的盒子，删除或清空逐盒文件不会撤销默认授权。

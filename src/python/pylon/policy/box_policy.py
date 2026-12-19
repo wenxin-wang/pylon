@@ -101,6 +101,7 @@ class Policy:
     repositories: tuple[str, ...] = ()
     shared_paths: tuple[SharedPath, ...] = ()
     allow_egress: tuple[EgressRule, ...] = ()
+    host_ssh: bool = False
 
 
 def fail(source, path, field, reason):
@@ -221,6 +222,19 @@ def _parse_network(network, *, source, path):
     return tuple(rules)
 
 
+def _parse_host_ssh(ssh, *, source, path):
+    if not isinstance(ssh, dict):
+        fail(source, path, "ssh", "expected a table")
+    if ssh.keys() - {"host"}:
+        fail(source, path, "ssh", "unknown field")
+    if "host" in ssh and path != "boxes/privileged.toml":
+        fail(source, path, "ssh.host", "only allowed in boxes/privileged.toml")
+    enabled = ssh.get("host", False)
+    if type(enabled) is not bool:
+        fail(source, path, "ssh.host", "expected a boolean")
+    return enabled
+
+
 def box_name(filename, source):
     if filename == f"{DEFAULT_POLICY_NAME}.toml":
         return DEFAULT_POLICY_NAME
@@ -247,7 +261,7 @@ def parse(data, *, source, path):
     except ValueError:
         # Includes TOMLDecodeError and integers exceeding Python's digit limit.
         fail(source, path, "document", "invalid TOML")
-    if document.keys() - {"version", "github", "shared_paths", "network"}:
+    if document.keys() - {"version", "github", "shared_paths", "network", "ssh"}:
         fail(source, path, "document", "unknown field")
     if type(document.get("version")) is not int or document["version"] != 1:
         fail(source, path, "version", "expected integer 1")
@@ -297,7 +311,8 @@ def parse(data, *, source, path):
         seen_paths.append(canonical_path)
         shared_paths.append(SharedPath(path=canonical_path, mode=mode, allow_git=allow_git))
     allow_egress = _parse_network(document.get("network", {}), source=source, path=path)
-    return Policy(tuple(canonical), tuple(shared_paths), allow_egress)
+    host_ssh = _parse_host_ssh(document.get("ssh", {}), source=source, path=path)
+    return Policy(tuple(canonical), tuple(shared_paths), allow_egress, host_ssh)
 
 
 def _merge_default(default, default_owner, name, policy, owner):
@@ -316,7 +331,8 @@ def _merge_default(default, default_owner, name, policy, owner):
              f"egress rule duplicates {reference}")
     return Policy(default.repositories + policy.repositories,
                   default.shared_paths + policy.shared_paths,
-                  default.allow_egress + policy.allow_egress)
+                  default.allow_egress + policy.allow_egress,
+                  policy.host_ssh)
 
 
 def combine(sources, *, box=None):

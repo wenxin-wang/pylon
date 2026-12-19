@@ -54,7 +54,7 @@ Claude Code；来源更新经过批准与盒子策略格式检查，所有盒子
 
 当前正式命令提供来源批准、盒子策略格式检查、快进与宿主链接、hook 安装。来源可包含
 `boxes/<盒子名>.toml` 和可选的共用 `boxes/_default.toml`，当前支持 `version = 1`、
-`github.repositories`、`shared_paths` 与 `network.allow_egress`，规则见
+`github.repositories`、`shared_paths`、`network.allow_egress` 与 `ssh.host`，规则见
 [盒子策略格式](projects/261126-contained-agent-v2/box-policy-design.md)。批准与格式
 检查读取同一个固定提交，通过后才更新宿主受管副本。格式错误、与其他已安装来源的盒子
 重名或重复默认策略时，拒绝本来源的候选提交，保留其上一版及现有链接、hook；不会部分
@@ -63,6 +63,7 @@ Claude Code；来源更新经过批准与盒子策略格式检查，所有盒子
 来源检查通过后执行。格式检查不签发凭据或应用授权。宿主上有盒子时，`update` 还会
 调用 [boxes 的同步入口](boxes.md#用法与接入)，刷新共享只读快照并逐盒维护偏好和 skill 链接。
 运行中的网络规则要[逐盒应用](boxes.md#用法与接入)，仅同步策略不会撤销旧的放行。
+同步策略不会断开已有的[宿主 SSH 连接](boxes/host-ssh-guide.md#停盒和清理)。要立即断开，在宿主执行 `pylon box stop privileged`。
 通过来源检查后，宿主安装和盒子分发分别报告错误，宿主链接冲突不会阻止盒子接收新版。
 即便来源提交没变，重跑也能修复缺失的链接。宿主和盒子都可以新开会话使用新版。
 
