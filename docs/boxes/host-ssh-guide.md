@@ -32,7 +32,11 @@ pylon box create --privileged --start
     (list (pylon-host-ssh-shepherd-service "alice" 1000 "users" "/home/alice"))))
 ```
 
-服务名为 `pylon-host-ssh`，每台宿主配置一个目标账号。使用该账号的
+服务名为 `pylon-host-ssh`，每台宿主配置一个目标账号。服务启动时核对 UID 和主组，从宿主组数据库
+读取该账号所属的补充组。修改组成员后，须重启专用服务才能刷新权限。用盒内的 `ssh pylon-host id`
+对照宿主的 `id alice`（换成实际用户名），确认包含所需的组，例如 `log-readers`。
+
+服务使用该账号的
 `~/.local/state/pylon/profiles/box-host` 和[宿主运行目录](../boxes.md#运行目录与-generation)
 `/run/pylon/<uid>`。手动运行时也要用同一目录。OpenSSH 会检查授权文件上级目录的属主和写权限，
 `/tmp` 回退目录不适用。若开机启动特权盒子，在宿主的 `pylon-boxes-autostart` 服务依赖中加入
@@ -65,6 +69,8 @@ host = true
 已有特权盒子用 `pylon box start privileged` 启动。已在运行的盒子须停下再启动或重建。
 用 `pylon box status privileged` 核对
 `host_ssh` 是否启用和 `host_ssh_agent` 是否在运行，再从盒内验证实际登录。
+若 agent 进程记录缺失或损坏，且无法确认 socket 已失效，状态为 `unknown`。此时即使
+`host_ssh` 已显示 `disabled`，也要[核对残留进程](#停盒和清理)。
 盒内已有个人 SSH 配置时，用 `ssh -F /run/box-ssh/config pylon-host id` 指定本次配置。
 这条通道支持执行命令，禁用终端分配和转发。宿主命令可能要用绝对路径。
 
@@ -82,7 +88,11 @@ host = true
 
 在宿主执行 `pylon box stop privileged`。停盒会关闭本次登录入口，断开已登录和认证中的 SSH 连接，
 停止整个专用 agent 并清理临时密钥。盒内自行加到 agent 的密钥也会从内存中消失。
-System Shepherd 继续监听。删除和重建都会先停盒。
+System Shepherd 继续监听。重建和确认删除后都会执行停盒清理。
+
+停盒先核对运行目录，再清理 SSH，最后查询并移除容器。若 Podman 查询失败，SSH 已关闭，
+盒子可能还在运行。修复 Podman 后重试停盒。若在删除前的检查阶段就查询失败，尚未开始停盒，
+SSH 可能仍可用。需要立即断开时，单独执行 `pylon box stop privileged`。
 
 **下次启动仍按策略授权。** 要持续关闭登录，从 `boxes/privileged.toml` 删除 `ssh.host` 或改成 `false`，
 批准后在每台宿主同步并核对。仅同步策略或执行 `apply-network` 都不会断开已有连接。

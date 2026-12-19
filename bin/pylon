@@ -380,7 +380,7 @@ def box_command(args):
             for fwd in item.get("published_ports", ()):
                 print(f"published: {fwd['guest_port']} ({fwd['scope']}) -> {fwd['url']}")
             print(f"host_ssh: {'enabled' if item['host_ssh_enabled'] else 'disabled'}")
-            print(f"host_ssh_agent: {'running' if item['host_ssh_agent_running'] else 'stopped'}")
+            print(f"host_ssh_agent: {item['host_ssh_agent']}")
             print(f"github_credentials: {'running' if item['github_credentials_running'] else 'stopped'}")
             for shared in item.get("shared_paths", ()):
                 flag = ", allow_git" if shared.get("allow_git") else ""

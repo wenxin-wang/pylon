@@ -8,7 +8,8 @@
 
 (define (pylon-host-ssh-shepherd-service user uid group home)
   "Return a system Shepherd service that runs one pylon session per host SSH
-connection as USER (with UID) in GROUP, using HOME's box-host profile."
+connection as USER (with UID), primary GROUP and the account's supplementary
+groups, using HOME's box-host profile."
   (unless (and (string? user) (not (string-null? user))
                (exact-integer? uid) (positive? uid)
                (string? group) (not (string-null? group))
@@ -26,8 +27,22 @@ connection as USER (with UID) in GROUP, using HOME's box-host profile."
           (define directory #$(string-append "/run/pylon-host-ssh-" id))
           (define path (string-append directory "/host.sock"))
           ;; Pin the IDs so a later account rename cannot redirect sessions.
-          (define user (passwd:uid (getpwnam #$user)))
+          (define account (getpwnam #$user))
+          (define user (passwd:uid account))
           (define group (group:gid (getgrnam #$group)))
+          (define supplementary-groups
+            (dynamic-wind
+              setgrent
+              (lambda ()
+                (let loop ((groups '()))
+                  (let ((entry (getgrent)))
+                    (cond
+                     ((not entry) groups)
+                     ((and (not (= group (group:gid entry)))
+                           (member #$user (group:mem entry)))
+                      (loop (cons (group:gid entry) groups)))
+                     (else (loop groups))))))
+              endgrent))
           (define start
             (make-inetd-constructor
              (list #$(string-append profile "/bin/pylon")
@@ -39,6 +54,7 @@ connection as USER (with UID) in GROUP, using HOME's box-host profile."
              #:requirements '(pylon-host-ssh)
              #:max-connections 32
              #:user user #:group group
+             #:supplementary-groups supplementary-groups
              #:directory "/"
              #:environment-variables
              (list #$(string-append "HOME=" home)
@@ -53,8 +69,8 @@ connection as USER (with UID) in GROUP, using HOME's box-host profile."
                          (not (false-if-exception (getpeername port))))
                 (close-port port))))
 
-          (unless (and (= user #$uid) (positive? group))
-            (error "Unexpected host SSH user ID or root group" user group))
+          (unless (and (= user #$uid) (positive? group) (= group (passwd:gid account)))
+            (error "Unexpected host SSH user ID or primary group" user group))
 
           ;; Shepherd 1.0.9 chowns the parent and sets the socket mode to
           ;; 0666.  Keep the directory private through every bind, even on

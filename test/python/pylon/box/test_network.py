@@ -480,6 +480,7 @@ class NetworkIsolationTest(unittest.TestCase):
         for operation, kwargs in (
             (box.stop_box, {"podman_bin": podman}),
             (box.start_box, dict(start, network=False)),
+            (box.rebuild_box, dict(start, box_profile=self.tmp / "next")),
             (box.box_status, {"podman_bin": podman}),
             (box.delete_box, {"podman_bin": podman, "preflight": {}}),
         ):
@@ -647,6 +648,7 @@ class NetworkIsolationTest(unittest.TestCase):
 
             grant(True)
             box.rebuild_box(self.layout, name, **start)
+            self.assertEqual(box.box_status(self.layout, name, **tools)["host_ssh_agent"], "running")
             # Do not report success or discard a live agent with a damaged PID record.
             record = runtime / "ssh.pid"
             original = record.read_bytes()
@@ -656,6 +658,9 @@ class NetworkIsolationTest(unittest.TestCase):
                     box.stop_box(self.layout, name, podman_bin=tools["podman_bin"])
                 self.assertTrue(agent.is_socket())
                 self.assertFalse((private / "authorized_keys").exists())
+                self.assertEqual(box.box_status(self.layout, name, **tools)["host_ssh_agent"], "unknown")
+                record.unlink()
+                self.assertEqual(box.box_status(self.layout, name, **tools)["host_ssh_agent"], "unknown")
             finally:
                 record.write_bytes(original)
             # A damaged registry cannot establish that no live sessions remain.
@@ -673,8 +678,27 @@ class NetworkIsolationTest(unittest.TestCase):
             finally:
                 sessions.write_bytes(original)
             box.rebuild_box(self.layout, name, **start)
+            # A failed preflight is not a stop request. An explicit stop
+            # must close SSH even if Podman cannot inspect the container.
+            failed = self.tmp / "failed-podman"
+            failed.write_text("#!/usr/bin/env python3\nraise SystemExit('inspect unavailable')\n")
+            failed.chmod(0o755)
+            with self.assertRaisesRegex(box.BoxError, "pylon box stop privileged"):
+                box.delete_box(self.layout, name, podman_bin=failed)
+            self.assertTrue((private / "authorized_keys").is_file())
+            agent_pid = json.loads(record.read_bytes())["pid"]
+            with self.assertRaisesRegex(box.BoxError, "inspect unavailable"):
+                box.stop_box(self.layout, name, podman_bin=failed)
+            self.assertFalse(private.exists())
+            self.assertFalse(config.pid_alive(agent_pid))
+            status = box.box_status(self.layout, name, **tools)
+            self.assertEqual(status["state"], "running")
+            self.assertEqual(status["host_ssh_agent"], "stopped")
+            box.rebuild_box(self.layout, name, **start)
             self.assertTrue(agent.is_socket())
+            agent_pid = json.loads(record.read_bytes())["pid"]
             box.delete_box(self.layout, name, podman_bin=tools["podman_bin"], preflight={})
+            self.assertFalse(config.pid_alive(agent_pid))
         finally:
             if self.layout.box_meta(name).exists():
                 box.stop_box(self.layout, name, podman_bin=tools["podman_bin"])

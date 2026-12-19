@@ -450,25 +450,33 @@ def _close_ssh_sessions(runtime):
         raise BoxError("could not stop all host SSH sessions")
 
 
+def _ssh_agent_state(runtime):
+    if _live_helper(runtime / "ssh.pid", cleanup=False):
+        return "running"
+    agent = runtime / "ssh/agent.sock"
+    if not agent.exists():
+        return "stopped"
+    # A stale socket may outlive the agent. A reachable socket alone
+    # cannot identify the process we would have to stop.
+    with socket.socket(socket.AF_UNIX) as probe:
+        probe.settimeout(1)
+        try:
+            probe.connect(str(agent))
+        except (ConnectionRefusedError, FileNotFoundError):
+            return "stopped"
+        except OSError:
+            return "unknown"
+    return "unknown"
+
+
 def _stop_host_ssh(runtime):
     try:
         if (runtime / "ssh-private").exists():
             _close_ssh_sessions(runtime)
     finally:
-        pid_path = runtime / "ssh.pid"
-        agent = runtime / "ssh/agent.sock"
-        if agent.exists() and not _live_helper(pid_path, cleanup=False):
-            # A dead agent can leave a stale socket. Do not unlink a live
-            # agent's only endpoint if we cannot identify its process.
-            with socket.socket(socket.AF_UNIX) as probe:
-                probe.settimeout(1)
-                try:
-                    probe.connect(str(agent))
-                except (ConnectionRefusedError, FileNotFoundError):
-                    pass
-                else:
-                    raise BoxError("cannot stop live SSH agent without a valid process record")
-        _stop_helper(pid_path, agent)
+        if _ssh_agent_state(runtime) == "unknown":
+            raise BoxError("cannot confirm SSH agent stopped without a valid process record")
+        _stop_helper(runtime / "ssh.pid", runtime / "ssh/agent.sock")
     host_ssh.cleanup(runtime)
 
 
@@ -1272,9 +1280,9 @@ def stop_box(layout, name, *, host_profile=None, podman_bin=None):
 def _stop_box_locked(layout, name, *, host_profile=None, podman_bin=None):
     metadata = load_meta(layout, name)
     _check_host_ssh_runtime(layout, name, metadata)
-    state = container_state(layout, name, podman_bin=podman_bin, host_profile=host_profile)
     if name == "privileged":
         _stop_host_ssh(layout.box_runtime(name))
+    state = container_state(layout, name, podman_bin=podman_bin, host_profile=host_profile)
     _stop_publish_server(layout, name)
     _remove_container(layout, name, state, podman_bin=podman_bin, host_profile=host_profile)
     _stop_credentials_server(layout, name)
@@ -1314,29 +1322,20 @@ def rebuild_box(
     nsenter_bin=None,
 ):
     validate_box_name(name)
-    if box_profile is not None:
-        resolved_profile = expand_owner_path(box_profile, layout.owner_home)
-        with box_lock(layout, name):
-            metadata = load_meta(layout, name)
+    resolved_profile = expand_owner_path(box_profile, layout.owner_home) if box_profile is not None else None
+    with box_lock(layout, name):
+        _stop_box_locked(layout, name, host_profile=host_profile, podman_bin=podman_bin)
+        metadata = load_meta(layout, name)
+        if resolved_profile is not None:
             metadata["box_profile"] = str(resolved_profile)
             atomic_write_json(layout.box_meta(name), metadata)
-    stop_box(layout, name, host_profile=host_profile, podman_bin=podman_bin)
-    return start_box(
-        layout,
-        name,
-        network=network,
-        publish=publish,
-        github_credentials=github_credentials,
-        paseo=paseo,
-        nested_podman=nested_podman,
-        gpu=gpu,
-        host_profile=host_profile,
-        podman_bin=podman_bin,
-        pylon_bin=pylon_bin,
-        paseo_bin=paseo_bin,
-        nft_bin=nft_bin,
-        nsenter_bin=nsenter_bin,
-    )
+        state = container_state(layout, name, podman_bin=podman_bin, host_profile=host_profile)
+        return _start_box_locked(
+            layout, name, metadata, state, network=network, publish=publish,
+            github_credentials=github_credentials, paseo=paseo, nested_podman=nested_podman, gpu=gpu,
+            host_profile=host_profile, podman_bin=podman_bin, pylon_bin=pylon_bin,
+            paseo_bin=paseo_bin, nft_bin=nft_bin, nsenter_bin=nsenter_bin,
+        )
 
 
 def enter_box(
@@ -1493,7 +1492,7 @@ def box_status(
         "antigravity_auth": metadata.get("antigravity_auth"),
         "github_credentials_running": cred_running,
         "host_ssh_enabled": (runtime / "ssh-private/authorized_keys").is_file(),
-        "host_ssh_agent_running": _live_helper(runtime / "ssh.pid", cleanup=False) is not None,
+        "host_ssh_agent": _ssh_agent_state(runtime) if name == "privileged" else "stopped",
         "publish_running": pub_running and pub_sock.exists(),
         "published_ports": published_ports,
         "paseo_ready": state == "running" and paseo_sock.exists(),
