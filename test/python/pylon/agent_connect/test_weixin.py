@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from pylon.agent_connect.weixin import Weixin, WeixinError, message_id, quoted_text
+from pylon.agent_connect.weixin import Rejected, Weixin, WeixinError, message_id, quoted_text
 
 
 CONFIG = """
@@ -142,6 +142,13 @@ class TransportTest(WeixinTestCase):
         second = json.loads(self.conn.request.call_args.args[2])["msg"]
         self.assertNotEqual(first, second["client_id"])
         self.assertNotIn("context_token", second)
+
+    def test_explicit_refusal_is_distinct_from_unknown_delivery(self):
+        self.response.read.return_value = b'{"ret":-2,"errmsg":"synthetic"}'
+        with self.assertRaisesRegex(Rejected, "ret=-2") as caught:
+            self.client.send("通知", "ctx")
+        self.assertNotIn("synthetic", str(caught.exception))
+        self.conn.request.assert_called_once()
 
     def test_no_redirect_retry_or_error_details(self):
         for status, raw in (

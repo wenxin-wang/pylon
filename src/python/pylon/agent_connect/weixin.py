@@ -17,6 +17,14 @@ class WeixinError(Exception):
     """Safe to display without exposing request, response or configuration data."""
 
 
+class Rejected(WeixinError):
+    """The request was explicitly refused, with no successful receipt."""
+
+
+# Conservative text budget used by cc-connect 1.5.5, not an iLink guarantee.
+MAX_TEXT = 3800
+
+
 def message_id(value) -> str:
     # iLink IDs can exceed the range of exact floating-point integers.
     if type(value) is int and value > 0:
@@ -120,6 +128,9 @@ class Weixin:
             raise WeixinError("微信响应格式无效。")
         for key in ("ret", "errcode"):
             code = data.get(key, 0)
+            if (type(code) in (int, str) and re.fullmatch(r"-?[0-9]{1,9}", str(code))
+                    and int(code) != 0 and not data.get("message_id")):
+                raise Rejected(f"微信接口拒绝请求（{key}={code}）。")
             if type(code) not in (int, str) or code not in (0, "0"):
                 raise WeixinError("微信接口返回错误。")
         return data
@@ -137,6 +148,8 @@ class Weixin:
         """Send once. An error may mean delivery without a usable receipt."""
         if not isinstance(text, str) or not text.strip() or not isinstance(context, str):
             raise WeixinError("微信文字或上下文无效。")
+        if len(text) > MAX_TEXT:
+            raise Rejected("微信通知超过 3800 字，请缩短内容。")
         msg = {
             "from_user_id": "", "to_user_id": self.owner,
             "client_id": "pylon-" + secrets.token_hex(12),
@@ -148,5 +161,7 @@ class Weixin:
         try:
             data = self._call("sendmessage", msg=msg)
             return message_id(data.get("message_id"))
+        except Rejected:
+            raise
         except WeixinError:
             raise WeixinError("无法确认微信发送结果，请勿自动重发。") from None

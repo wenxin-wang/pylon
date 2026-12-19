@@ -3,7 +3,9 @@
 import asyncio
 from contextlib import closing, ExitStack
 import fcntl
+import os
 import re
+import socket
 import sqlite3
 import stat
 import sys
@@ -13,7 +15,7 @@ from pylon.box.shared_paths import load_box_policy
 from pylon.policy.box_policy import valid_box_name
 from .bridge import FRAME_LIMIT, decode, frame, notice, private_directory
 from .paseo import ANSWER_TIMEOUT, Unavailable
-from .weixin import Weixin, WeixinError, message_id, quoted_text
+from .weixin import MAX_TEXT, Rejected, Weixin, WeixinError, message_id, quoted_text
 
 
 def report(message):
@@ -24,7 +26,10 @@ def format_answer(name, question, answer):
     excerpt = " ".join(question.split())
     if len(excerpt) > 40:
         excerpt = excerpt[:40] + "…"
-    return notice(name, f"↪ 你问「{excerpt}」\n{answer}")
+    body = f"↪ 你问「{excerpt}」\n{answer}"
+    if len(body) + len(name) + 3 > MAX_TEXT:
+        body = f"↪ 你问「{excerpt}」\n回答较长，请到 Paseo 查看全文。"
+    return notice(name, body)
 
 
 def allowed(layout, box):
@@ -137,8 +142,12 @@ class Gateway:
                 if not isinstance(route, str) or not re.fullmatch("[0-9a-f]{32}", route):
                     raise Unavailable("无效的发件请求。")
                 text = notice(name, data.get("text"))
-                await self.publish(text, self.account()["context"], box, box_id, route, name.strip())
-                writer.write(frame({"ok": True}))
+                try:
+                    await self.publish(text, self.account()["context"], box, box_id, route, name.strip())
+                    writer.write(frame({"ok": True}))
+                except Rejected as error:
+                    report(str(error))
+                    writer.write(frame({"rejected": True}))
                 await writer.drain()
             elif data.get("op") == "listen":
                 job = asyncio.get_running_loop().create_future()
@@ -146,15 +155,24 @@ class Gateway:
                     return
                 self.waiters[box] = box_id, job
                 self.ready[box].set()
+                disconnected = asyncio.create_task(reader.read(1))
                 try:
-                    question, result = await asyncio.wait_for(job, 25)
-                except TimeoutError:
-                    writer.write(frame({}))
-                    await writer.drain()
-                    return
+                    await asyncio.wait((job, disconnected), timeout=25,
+                                       return_when=asyncio.FIRST_COMPLETED)
                 finally:
                     self.waiters.pop(box, None)
                     self.ready[box].clear()
+                    if not job.done():
+                        job.cancel()
+                if not disconnected.done():
+                    disconnected.cancel()
+                await asyncio.gather(disconnected, return_exceptions=True)
+                if job.cancelled():
+                    if disconnected.cancelled():
+                        writer.write(frame({}))
+                        await writer.drain()
+                    return
+                question, result = job.result()
                 try:
                     writer.write(frame(question))
                     await writer.drain()
@@ -172,39 +190,43 @@ class Gateway:
     async def ask(self, row):
         box = row["box"]
         if not row["route"] or box not in self.ready:
-            return "请引用一条仍可用的通知或回答，用文字追问。", False
+            return "请引用一条仍可用的通知或回答，用文字追问。", None
         # A guest holds an outbound connection while waiting. Never dial an
         # address supplied by the guest or give it another box's messages.
         try:
             await asyncio.wait_for(self.ready[box].wait(), 4)
             box_id, waiter = self.waiters[box]
         except (TimeoutError, KeyError):
-            return "原盒子暂时离线，请稍后重试。", False
+            return "原盒子暂时离线，请稍后重试。", None
         if not await asyncio.to_thread(self.authorized, box):
-            return "该盒子未获授权，请到 Paseo 查看。", False
+            raise Unavailable("微信授权已撤销。")
         if row["box_id"] != box_id or waiter.done():
-            return "原盒子不可用，请到 Paseo 查看。", False
+            return "原盒子不可用，请到 Paseo 查看。", None
         result = asyncio.get_running_loop().create_future()
         waiter.set_result((dict(route=row["route"], text=row["question"]), result))
         reply = await result
         answer = reply.get("answer")
         if isinstance(answer, str) and answer.strip():
-            return answer, True
+            return answer, row["route"]
         error = reply.get("error")
         if not isinstance(error, str) or not error.strip():
             error = "无法确认回答，请到 Paseo 查看。"
-        return error, False
+        return error, None
 
     async def process(self, row):
         with self.db:
             self.db.execute("UPDATE inbox SET status='working' WHERE mid=?", (row["mid"],))
         try:
-            answer, ok = await self.ask(row)
+            answer, route = await self.ask(row)
+            # Only fixed host hints bypass box authorization. A missing
+            # route prevents further quoting but does not exempt box errors.
             if row["name"]:
                 answer = format_answer(row["name"], row["question"], answer)
-            await self.publish(answer, row["context"], row["box"] if ok else None,
-                               row["box_id"], row["route"], row["name"])
+            await self.publish(answer, row["context"], row["box"], row["box_id"], route, row["name"])
             status = "done"
+        except Rejected as error:
+            status = "rejected"
+            report(f"{error} 请检查绑定或先在微信发“收到”。")
         except (WeixinError, Unavailable):
             status = "uncertain"
             report("微信回复未确认，请去 Paseo 核对，未自动重发。")
@@ -242,6 +264,21 @@ class Gateway:
                 await asyncio.sleep(5)
 
 
+def bind_socket(directory):
+    # The box name alone may take up 63 of Linux's 107 pathname bytes.
+    # Bind through a short alias. The guest uses its own fixed mount path.
+    fd = os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW)
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        listener.bind(f"/proc/self/fd/{fd}/connect.sock")
+        return listener
+    except BaseException:
+        listener.close()
+        raise
+    finally:
+        os.close(fd)
+
+
 async def serve(args):
     boxes = args.box
     if not all(map(valid_box_name, boxes)) or len(set(boxes)) != len(boxes):
@@ -267,8 +304,9 @@ async def serve(args):
             path = directory / "connect.sock"
             if path.is_socket() and stat.S_ISSOCK(path.lstat().st_mode):
                 path.unlink()
-            server = await asyncio.start_unix_server(
-                lambda r, w, name=box: gateway.handle(name, r, w), path, limit=FRAME_LIMIT)
+            listener = stack.enter_context(bind_socket(directory))
             stack.callback(path.unlink, missing_ok=True)
+            server = await asyncio.start_unix_server(
+                lambda r, w, name=box: gateway.handle(name, r, w), sock=listener, limit=FRAME_LIMIT)
             stack.callback(server.close)
         await asyncio.gather(gateway.poll(), *(gateway.deliver(box) for box in gateway.updated))

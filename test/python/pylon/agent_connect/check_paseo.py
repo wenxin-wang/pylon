@@ -69,7 +69,11 @@ class Model(BaseHTTPRequestHandler):
         msg = dict(id="msg_" + uid, type="message", role="assistant", status="in_progress", content=[])
         emit("created", response=response)
         emit("output_item.added", output_index=0, item=msg)
-        emit("output_text.delta", output_index=0, item_id=msg["id"], content_index=0, delta=answer)
+        # Cross Paseo's stream coalescing window so a last-delta-only
+        # implementation cannot pass this check.
+        for part in (answer[:1], answer[1:]):
+            emit("output_text.delta", output_index=0, item_id=msg["id"], content_index=0, delta=part)
+            time.sleep(.2)
         msg.update(status="completed", content=[dict(type="output_text", text=answer, annotations=[])])
         emit("output_item.done", output_index=0, item=msg)
         response.update(status="completed", output=[msg])

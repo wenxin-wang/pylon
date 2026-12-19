@@ -10,7 +10,8 @@ description: Send an explicitly requested Weixin text notice from a Paseo sessio
 Only send when the human has asked for a Weixin notification, including in
 a scheduled task. Use the originating Paseo session in the authorized box.
 Keep the sender name short and the text suitable for a phone. Supply plain
-text on stdin, without credentials, logs or private links.
+text on stdin, without credentials, logs or private links. The notice including
+the name and optional date must fit in 3,800 characters.
 
 ```sh
 pylon agent-connect send --name '工具动态' <<'NOTICE'

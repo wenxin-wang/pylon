@@ -124,7 +124,7 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.allowed.return_value = False
         await self.run_job("green")
         self.assertFalse(waiter.done())
-        self.assertIn("未获授权", self.client.send.call_args.args[0])
+        self.client.send.assert_called_once()
         with self.assertRaises(Unavailable):
             await self.gateway.publish("摘要", "", "green", "identity", "route", "简报")
 
@@ -138,6 +138,35 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
         await task
         self.client.send.assert_called_once()
         self.assertEqual(self.job()["status"], "uncertain")
+
+    async def test_revoked_before_guest_error(self):
+        self.gateway.ingest("next", [message()])
+        waiter = self.ready("green")
+        task = asyncio.create_task(self.run_job("green"))
+        _, result = await asyncio.wait_for(waiter, 1)
+        self.allowed.return_value = False
+        result.set_result({"error": "盒内信息"})
+        await task
+        self.client.send.assert_called_once()
+        self.assertEqual(self.job()["status"], "uncertain")
+
+    async def test_long_path_and_idle_disconnect(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp) / ("x"*63) / ("y"*63)
+            directory.mkdir(parents=True)
+            alias = Path(tmp) / "mount"
+            alias.symlink_to(directory)
+            server = await asyncio.start_unix_server(
+                lambda r, w: self.gateway.handle("green", r, w), sock=host.bind_socket(directory))
+            async with server, asyncio.timeout(3):
+                for _ in range(2):
+                    _, writer = await asyncio.open_unix_connection(str(alias / "connect.sock"))
+                    writer.write(bridge.frame(dict(op="listen", box_id="b"*32)))
+                    await self.gateway.ready["green"].wait()
+                    writer.close()
+                    await writer.wait_closed()
+                    while self.gateway.ready["green"].is_set():
+                        await asyncio.sleep(.01)
 
     async def test_mismatched_binding(self):
         self.client.binding = "replacement"
@@ -161,7 +190,7 @@ class PaseoTests(unittest.TestCase):
     def test_interleaving(self):
         for tid, text in (("one", "进度"), ("one", "答案"), ("two", "桌面")):
             self.turn.observe(dict(type="timeline", turnId=tid,
-                                   item=dict(type="assistant_message", text=text)))
+                                   item=dict(type="assistant_message", messageId=text, text=text)))
         self.turn.observe(dict(type="turn_completed", turnId="two"))
         self.assertFalse(self.turn.finished)
         self.turn.observe(dict(type="turn_completed", turnId="one"))
@@ -186,6 +215,18 @@ class PaseoTests(unittest.TestCase):
         self.turn.observe(dict(type="timeline", turnId="one", item=dict(type="tool_call")))
         with self.assertRaises(Unavailable):
             self.turn.observe(dict(type="turn_completed", turnId="one"))
+
+    def test_deltas_preserve_negation_and_whitespace(self):
+        for part in ("  不", "建议 ", "上线。 "):
+            self.turn.observe(dict(type="timeline", turnId="one",
+                                   item=dict(type="assistant_message", messageId="m", text=part)))
+        self.turn.observe(dict(type="turn_completed", turnId="one"))
+        self.assertEqual(self.turn.answer, "不建议 上线。")
+
+    def test_long_notices_refused_and_answer_redirected(self):
+        with self.assertRaisesRegex(Unavailable, "3800"):
+            bridge.notice("简报", "文"*3800)
+        self.assertIn("查看全文", host.format_answer("简报", "提问", "答"*3900))
 
     def test_only_exact_prompt_and_turn(self):
         for question in (dict(self.question, turnId=None),

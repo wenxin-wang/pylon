@@ -13,6 +13,7 @@ import time
 import uuid
 
 from .paseo import Target, Unavailable, connect
+from .weixin import MAX_TEXT
 
 
 FRAME_LIMIT = 65536
@@ -64,7 +65,10 @@ def notice(name, text):
             or not name.isprintable() or "【" in name or "】" in name
             or not isinstance(text, str) or not text.strip()):
         raise Unavailable("需要简短的单行自称和非空消息。")
-    return f"【{name.strip()}】\n{text.strip()}"
+    body = f"【{name.strip()}】\n{text.strip()}"
+    if len(body) > MAX_TEXT:
+        raise Unavailable("微信通知含自称最多 3800 字，请缩短内容。")
+    return body
 
 
 def send(args, text):
@@ -72,6 +76,7 @@ def send(args, text):
     with connect(args.paseo) as client:
         target = client.origin()
         name = client.notice_name(target, args.name.strip())
+        notice(name, text)
     # Only the box can resolve this opaque handle. Save before sending so an
     # immediate quote is routable even if the acknowledgement is lost.
     route = uuid.uuid4().hex
@@ -83,7 +88,10 @@ def send(args, text):
         conn.connect(str(args.socket))
         conn.sendall(frame(dict(op="send", box_id=box, route=route, name=name, text=text.strip())))
         with conn.makefile("rb") as stream:
-            if read(stream).get("ok") is not True:
+            response = read(stream)
+            if response.get("rejected") is True:
+                raise Unavailable("微信拒绝发送。请检查绑定或先在微信发“收到”。")
+            if response.get("ok") is not True:
                 raise Unavailable("无法确认通知已发出，请勿自动重发。")
 
 

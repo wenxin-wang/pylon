@@ -254,6 +254,8 @@ class Turn:
         self.mid = mid
         self.prompt = prompt
         self.turn = None
+        self.fragments = []
+        self.message = None
         self.answer = None
         self.finished = False
         self.other_prompts = set()
@@ -279,10 +281,19 @@ class Turn:
             raise Unavailable("本轮未完成，请去 Paseo 查看。")
         if kind == "timeline":
             if item.get("type") == "assistant_message":
-                self.answer = item["text"].strip()
+                # Paseo coalesces deltas for a short interval, not for the
+                # whole turn. Boundaries may fall on whitespace or negation.
+                message = item.get("messageId")
+                if self.fragments and (not message or not self.message):
+                    raise Unavailable("无法区分多段回答，请到 Paseo 查看。")
+                if self.message != message:
+                    self.fragments.clear()
+                self.message = message
+                self.fragments.append(item["text"])
             elif item.get("type") in ("tool_call", "reasoning"):
-                self.answer = None
+                self.fragments.clear()
         if kind == "turn_completed":
+            self.answer = "".join(self.fragments).strip()
             if not self.answer:
                 raise Unavailable("本轮没有文字回答，请去 Paseo 查看。")
             self.finished = True
