@@ -47,15 +47,15 @@ sandbox probe 使用的 `unshare`、`findmnt`；不逐处改写上游脚本的�
 Paseo 入口仍需调用者准备 PATH。新增命令依赖按包声明。
 
 `(pylon packages lark)` 提供 `lark-cli` 1.0.101，固定官方 Linux amd64 静态发行包，
-从同版本 Git 标签安装 `lark-doc`、`lark-base`、`lark-sheets`、`lark-wiki` 和
-`lark-shared`。入口默认关闭 CLI 和 skill 更新提醒。独立构建：
+从同版本 Git 标签安装 `lark-doc`、`lark-base`、`lark-sheets`、`lark-wiki`、
+`lark-im`、`lark-event` 和 `lark-shared`。入口默认关闭 CLI 和 skill 更新提醒。独立构建：
 
 ```sh
 guix time-machine -C env/guix/channels-lock.scm -- build -L src/guix \
   -e '(@ (pylon packages lark) lark-cli)'
 ```
 
-升级时同步核对发行包与检出的哈希、五个 skill 目录的内容差异及 `lark-cli --version`。
+升级时同步核对发行包与检出的哈希、七个 skill 目录的内容差异及 `lark-cli --version`。
 独立 profile、盒内链接和沙箱写入路径见 [lark-cli 指南](guix-packages/lark-cli-guide.md)。
 
 可选浏览器包位于 `(pylon packages browser)`：`agent-browser` 固定上游 0.45.0

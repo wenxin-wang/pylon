@@ -70,7 +70,7 @@
 `/api/terminal-activity` 使用。另有独立的 `OpenCodeBridge` 回环服务。
 盒子沿用上游工具组默认值，开启 `orchestration`、`schedules` 和 `changeRequests`，关闭 `browser`。
 
-`box-guest.scm` 提供 [lark-cli 和五个配套 skill](guix-packages/lark-cli-guide.md)。
+`box-guest.scm` 提供 [lark-cli 和七个配套 skill](guix-packages/lark-cli-guide.md)。
 建盒和启动时，管理程序把这些 skill 链接到盒内 `~/.agents/skills/`、`~/.claude/skills/`
 和 `~/.qoder/skills/`。
 切换 profile 后只更新或清理仍指向上次记录目标的链接。与全局 skill 同名或路径被本盒文件、
