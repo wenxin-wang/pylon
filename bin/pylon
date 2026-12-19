@@ -560,9 +560,9 @@ def main():
     box_actions = box.add_subparsers(dest="action", required=True)
 
     b_create = box_actions.add_parser("create", allow_abbrev=False, help="initialize a new box with persistent HOME")
-    b_create.add_argument("name")
+    b_create.add_argument("name", nargs="?", help="box name (required unless --privileged is set)")
     b_create.add_argument("--privileged", action="store_true",
-                          help="initialize the dedicated privileged box for policy-controlled host SSH")
+                          help="create the box named 'privileged' for policy-controlled host SSH")
     b_create.add_argument("--repo", action="append", default=[], help="<source>[=<target>] (repeatable)")
     b_create.add_argument("--codex-auth", choices=("copy-host", "login"), default="copy-host")
     b_create.add_argument("--codex-config", type=Path)
@@ -684,6 +684,10 @@ def main():
     b_ports.add_argument("name")
 
     args = parser.parse_args()
+    if args.group == "box" and args.action == "create" and args.name is None:
+        if not args.privileged:
+            b_create.error("a box name is required unless --privileged is set")
+        args.name = "privileged"
     return args.run(args)
 
 

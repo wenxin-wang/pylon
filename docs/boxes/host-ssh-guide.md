@@ -2,6 +2,13 @@
 
 领域：[boxes](../boxes.md)。
 
+**创建并启动特权盒子。** 首次使用前先[配置 System Shepherd](#接入-system-shepherd) 并[同步登录授权](#创建和授权)。
+在宿主终端执行以下命令，盒名固定为 `privileged`。
+
+```sh
+pylon box create --privileged --start
+```
+
 在获准的 `privileged` 里执行 `ssh pylon-host id`，命令以启动盒子的普通用户身份在宿主运行。
 登录走专用 Unix socket，即使盒子用了 `--no-network` 也能登录。无需开放 TCP 端口、
 启用宿主全局 SSH 服务、修改个人 `authorized_keys` 或解锁桌面钥匙串。
@@ -41,9 +48,7 @@
 
 1. 逐台核对共用策略的宿主。同名特权盒子会获得各自宿主的登录权。先更新这些机器的 pylon、
    常驻更新进程和受影响的 GitHub 凭据服务，确保都能读取新字段。
-2. 在宿主执行 `pylon box create privileged --privileged`，不能在创建时导入仓库。
-   宿主记录创建标记。恢复同名旧普通盒子时，如果策略授予宿主登录权，启动会失败。
-   首次启用、重建或恢复前，人工核对共享路径、自动同意、定时任务和 heartbeat。
+2. 首次启用、重建或恢复前，人工核对共享路径、自动同意、定时任务和 heartbeat。
    全局反思跳过该盒子，已有任务仍须人工检查。
 3. 由人在盒外批准 `agent-policy` 的 `boxes/privileged.toml`。只有这个文件可声明 `ssh.host`，
    省略时默认关闭。登录无需 `network.allow_egress`。
@@ -55,8 +60,10 @@ version = 1
 host = true
 ```
 
-在宿主运行 `pylon skills update`，核对策略已接受，再执行 `pylon box start privileged`。
-已在运行的盒子须停下再启动或重建。用 `pylon box status privileged` 核对
+在宿主运行 `pylon skills update`，核对策略已接受。用页首命令创建并启动特权盒子，创建时不能导入仓库。
+宿主记录 `--privileged` 创建标记。恢复同名旧普通盒子时，如果策略授予宿主登录权，启动会失败。
+已有特权盒子用 `pylon box start privileged` 启动。已在运行的盒子须停下再启动或重建。
+用 `pylon box status privileged` 核对
 `host_ssh` 是否启用和 `host_ssh_agent` 是否在运行，再从盒内验证实际登录。
 盒内已有个人 SSH 配置时，用 `ssh -F /run/box-ssh/config pylon-host id` 指定本次配置。
 这条通道支持执行命令，禁用终端分配和转发。宿主命令可能要用绝对路径。

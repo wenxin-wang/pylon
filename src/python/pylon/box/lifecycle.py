@@ -587,7 +587,7 @@ def create_box(
 ):
     validate_box_name(name)
     if privileged != (name == "privileged"):
-        raise BoxError("the reserved name privileged and --privileged must be used together")
+        raise BoxError("the name 'privileged' is reserved for --privileged, which cannot use another name")
     if privileged and repos:
         raise BoxError("create privileged with an empty HOME before adding repositories")
     auth_mode = codex_auth_mode if codex_auth_mode is not None else "copy-host"
@@ -965,7 +965,7 @@ def _start_box_locked(
         policy, revisions = box_shared_paths.load_box_policy(layout, name, host_profile=host_profile)
         if policy.host_ssh:
             if name != "privileged" or metadata.get("privileged") is not True:
-                raise BoxError("host SSH requires a fresh box created with 'create privileged --privileged'")
+                raise BoxError("host SSH requires a fresh box created with 'pylon box create --privileged'")
             resolve_tool("ssh", guest_profile)
         resolved_shared = box_shared_paths.resolve_shared_paths(layout, policy, host_cfg=host_cfg)
         extra_shared_dirs = box_shared_paths.prepare_box_mount_points(
