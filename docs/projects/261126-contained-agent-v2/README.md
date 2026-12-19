@@ -34,6 +34,10 @@ v2 做好之前，uraj 里的 contained-agent（v1）照常用，不为 v2 改�
   绕过去。起因：11/24 的重放脚本从环境变量拿到了 Claude Code 自己那个不限额的 key。
 - 权限策略放进 agent-policy，agent 用 GitHub App 的身份，同步时校验批准
   （[agent-policy](../261120-agent-policy/README.md) 第 2 步）。
+- 让盒内新会话能找到飞书消息检索和事件订阅的配套说明，重建后仍可用。见
+  [盒内飞书 skills](TODO.md#盒内飞书-skills)。账号共享、收件和选择会话由
+  [agent-connect 的飞书设想](https://github.com/wenxin-wang/pylon/blob/0b04afbcd17a346bc9e53245fff7c52158da373b/docs/projects/261216-agent-connect/README.md#飞书设想)
+  跟踪。
 
 ## 预期结果
 

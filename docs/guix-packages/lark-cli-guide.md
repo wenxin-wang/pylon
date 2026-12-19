@@ -10,8 +10,10 @@
 程序和 skill 取自[同一上游版本](https://github.com/larksuite/cli/releases)，
 入口默认关闭程序和 skill 的更新提醒。更新时审阅包定义及 skill 变化，重新构建 profile。
 
-包只安装下方列出的五个核心 skill。遇到它们引用的其他上游 skill，可用
-`lark-cli skills read <skill>` 查看内置说明，例如 `lark-cli skills read lark-drive`。
+包只安装下方列出的五个核心 skill。其他上游 skill 可用 `lark-cli skills read <skill>`
+查看内置说明。例如，用 `lark-cli skills read lark-im` 查消息检索的用法，用
+`lark-cli skills read lark-event` 查事件订阅的用法。读说明无需登录，也不会启动监听。
+
 内置说明不含完整的脚本和配套资源。`lark-sheets` 的可选辅助脚本需要 `python3`，
 其中 `lark_sheets_df.py` 还需要 `pandas`。`lark-cli` 包不附带这两项依赖，
 v2 盒子的 `box-guest.scm` 已提供 `python3`。
