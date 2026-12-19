@@ -26,6 +26,7 @@ SCP_REMOTE_RE = re.compile(r"^[^/:\s]+:[^:\s].*$")
 
 POLICY_MOUNT = Path("/run/box-agent-policy")
 CREDENTIALS_MOUNT = Path("/run/box-credentials")
+AGENT_CONNECT_MOUNT = Path("/run/agent-connect")
 PUBLISH_MOUNT = Path("/run/box-publish")
 PUBLISH_SOCKET_NAME = "publish.sock"
 BOX_RUN_MOUNT = Path("/run/box")
@@ -216,6 +217,10 @@ class Layout:
 
     def box_run_dir(self, name):
         return self.paseo_sockets_dir / name
+
+    @property
+    def agent_connect_dir(self):
+        return self._runtime_dir("agent-connect")
 
     @property
     def podman_xdg_runtime_dir(self):

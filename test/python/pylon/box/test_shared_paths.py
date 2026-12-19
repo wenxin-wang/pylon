@@ -464,7 +464,7 @@ class SharedPathsTest(unittest.TestCase):
                 )
 
         # Absolute paths to host HOME sensitive dirs are rejected at runtime too.
-        for home_rel in (".ssh", ".lark-cli", ".local/share/lark-cli"):
+        for home_rel in (".ssh", ".lark-cli", ".local/share/lark-cli", ".local/state/agent-connect"):
             with self.subTest(home_rel=home_rel), self.assertRaisesRegex(
                 config.BoxError, "reserved or sensitive"
             ):

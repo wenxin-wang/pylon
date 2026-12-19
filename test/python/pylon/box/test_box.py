@@ -1691,6 +1691,82 @@ class BoxManagerTest(unittest.TestCase):
         # Paths with colons (PCI sysfs) must use --mount instead of --volume.
         self.assertIn(f"type=bind,source={fake_pci_dir},destination={fake_pci_dir},readonly=true", run_call)
 
+    def _grant_weixin(self, *names):
+        repo = self.layout.sources_root / skills.POLICY
+        _make_git_repo(repo, remote=skills.SOURCES[skills.POLICY])
+        (repo / "boxes").mkdir()
+        for name in names:
+            (repo / f"boxes/{name}.toml").write_text("version = 1\n[agent_connect]\nweixin = true\n")
+        _run_git(repo, "add", "boxes")
+        _run_git(repo, "commit", "-m", "grant weixin")
+
+    def test_weixin_mount_and_listener_require_grant_and_paseo(self):
+        self._grant_weixin("dev", "offline")
+        root = self.layout.agent_connect_dir
+        self.assertEqual(root, self.layout.runtime_base / "agent-connect")
+        pylon = self.guest_profile / "bin/pylon"
+        for name in ("other", "offline", "dev"):
+            box.create_box(self.layout, name, codex_auth_mode="login", host_home=self.owner_home)
+            if name == "dev":
+                shutil.copy(self.guest_profile / "bin/sleep", pylon)
+            with mock.patch.object(paseo, "wait_for_paseo_socket"):
+                box.start_box(self.layout, name, network=False, paseo=name != "offline",
+                              nested_podman=False, gpu=False, podman_bin=self.fake_podman)
+            run = json.loads(self.podman_log.read_text().splitlines()[-1])
+            self.assertIn("run", run)
+            mounts = [arg for arg in run if "agent-connect" in arg]
+            rootfs = self.layout.box_runtime(name) / "rootfs"
+            init = rootfs / "etc/pylon-box-init.py"
+            calls = mock.Mock()
+            calls.execute.side_effect = SystemExit
+            with mock.patch.object(os, "geteuid", return_value=0), \
+                    mock.patch.object(os, "setgid", calls.setgid), \
+                    mock.patch.object(os, "setuid", calls.setuid), \
+                    mock.patch.object(Path, "unlink"), \
+                    mock.patch.object(subprocess, "Popen", calls.spawn), \
+                    mock.patch.object(os, "execv", calls.execute), self.assertRaises(SystemExit):
+                runpy.run_path(str(init), run_name="__main__")
+            if name != "dev":
+                self.assertFalse(root.exists())
+                self.assertEqual(mounts, [])
+                calls.spawn.assert_not_called()
+                continue
+            for path in (root, root / name):
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o700)
+            self.assertEqual(mounts, [
+                f"type=bind,source={root / name},destination=/run/agent-connect,readonly=true",
+            ])
+            self.assertTrue((rootfs / "run/agent-connect").is_dir())
+            self.assertEqual(calls.mock_calls, [
+                mock.call.setgid(self.layout.gid),
+                mock.call.setuid(self.layout.uid),
+                mock.call.spawn([str(pylon), "agent-connect", "listen"], stdin=subprocess.DEVNULL),
+                mock.call.execute(str(self.guest_profile / "bin/paseo"), mock.ANY),
+            ])
+
+    def test_weixin_rejects_missing_guest_binary_and_unsafe_directories(self):
+        self._grant_weixin("dev")
+        box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
+
+        def start():
+            box.start_box(self.layout, "dev", network=False, nested_podman=False, gpu=False,
+                          podman_bin=self.fake_podman, pylon_bin=self.fake_podman)
+
+        with self.assertRaisesRegex(box.BoxError, "required tool 'pylon'"):
+            start()
+        shutil.copy(self.guest_profile / "bin/sleep", self.guest_profile / "bin/pylon")
+        root = self.layout.agent_connect_dir
+        root.mkdir()
+        root.chmod(0o750)
+        with self.assertRaisesRegex(box.BoxError, "unsafe runtime directory"):
+            start()
+        root.chmod(0o700)
+        (root / "other").mkdir(mode=0o700)
+        (root / "dev").symlink_to(root / "other")
+        with self.assertRaisesRegex(box.BoxError, "unsafe runtime directory"):
+            start()
+        self.assertFalse(self.podman_state.exists())
+
     def test_reflection_start_order_and_rollback(self):
         box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
         self.layout.host_config.parent.mkdir(parents=True)

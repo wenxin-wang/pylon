@@ -67,6 +67,7 @@ def render_box_init_script(
     newgidmap_bin=None,
     setcap_bin=None,
     paseo_bin=None,
+    agent_connect_bin=None,
     sleep_bin=None,
 ):
     """Generate the in-box init script that sets up nested Podman helpers, drops privileges, and execs."""
@@ -90,6 +91,7 @@ NEWUIDMAP = {str(newuidmap_bin) if newuidmap_bin else None!r}
 NEWGIDMAP = {str(newgidmap_bin) if newgidmap_bin else None!r}
 SETCAP = {str(setcap_bin) if setcap_bin else None!r}
 PASEO_BIN = {str(paseo_bin) if paseo_bin else None!r}
+AGENT_CONNECT_BIN = {str(agent_connect_bin) if agent_connect_bin else None!r}
 SLEEP_BIN = {str(sleep_bin) if sleep_bin else None!r}
 
 
@@ -124,6 +126,11 @@ def main():
     if PASEO_BIN:
         (OWNER_HOME / ".paseo/paseo.pid").unlink(missing_ok=True)
         PASEO_SOCK.unlink(missing_ok=True)
+        if AGENT_CONNECT_BIN:
+            # The listener waits for Paseo and lives in the same container.
+            _listener = subprocess.Popen(
+                [AGENT_CONNECT_BIN, "agent-connect", "listen"], stdin=subprocess.DEVNULL,
+            )
         os.execv(PASEO_BIN, [PASEO_BIN, "daemon", "run", "--home", str(OWNER_HOME / ".paseo")])
     os.execv(SLEEP_BIN, [SLEEP_BIN, "infinity"])
 

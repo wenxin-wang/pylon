@@ -41,6 +41,7 @@ RESERVED_HOME_PATHS = (
     "~/.local/bin",
     "~/.local/state/pylon",
     "~/.local/state/agents",
+    "~/.local/state/agent-connect",
     "~/.local/share/agent-policies",
     "~/.local/share/containers",
     "~/.local/share/keyrings",
@@ -101,6 +102,7 @@ class Policy:
     repositories: tuple[str, ...] = ()
     shared_paths: tuple[SharedPath, ...] = ()
     allow_egress: tuple[EgressRule, ...] = ()
+    weixin: bool = False
 
 
 def fail(source, path, field, reason):
@@ -247,7 +249,7 @@ def parse(data, *, source, path):
     except ValueError:
         # Includes TOMLDecodeError and integers exceeding Python's digit limit.
         fail(source, path, "document", "invalid TOML")
-    if document.keys() - {"version", "github", "shared_paths", "network"}:
+    if document.keys() - {"version", "github", "shared_paths", "network", "agent_connect"}:
         fail(source, path, "document", "unknown field")
     if type(document.get("version")) is not int or document["version"] != 1:
         fail(source, path, "version", "expected integer 1")
@@ -297,7 +299,17 @@ def parse(data, *, source, path):
         seen_paths.append(canonical_path)
         shared_paths.append(SharedPath(path=canonical_path, mode=mode, allow_git=allow_git))
     allow_egress = _parse_network(document.get("network", {}), source=source, path=path)
-    return Policy(tuple(canonical), tuple(shared_paths), allow_egress)
+    agent_connect = document.get("agent_connect", {})
+    if not isinstance(agent_connect, dict):
+        fail(source, path, "agent_connect", "expected a table")
+    if agent_connect.keys() - {"weixin"}:
+        fail(source, path, "agent_connect", "unknown field")
+    weixin = agent_connect.get("weixin", False)
+    if type(weixin) is not bool:
+        fail(source, path, "agent_connect.weixin", "expected a boolean")
+    if weixin and Path(path).name == f"{DEFAULT_POLICY_NAME}.toml":
+        fail(source, path, "agent_connect.weixin", "can only be enabled per box")
+    return Policy(tuple(canonical), tuple(shared_paths), allow_egress, weixin=weixin)
 
 
 def _merge_default(default, default_owner, name, policy, owner):
@@ -316,7 +328,8 @@ def _merge_default(default, default_owner, name, policy, owner):
              f"egress rule duplicates {reference}")
     return Policy(default.repositories + policy.repositories,
                   default.shared_paths + policy.shared_paths,
-                  default.allow_egress + policy.allow_egress)
+                  default.allow_egress + policy.allow_egress,
+                  weixin=policy.weixin)
 
 
 def combine(sources, *, box=None):
@@ -329,6 +342,9 @@ def combine(sources, *, box=None):
                 fail(source, f"boxes/{DEFAULT_POLICY_NAME}.toml", "source",
                      f"default policy also declared by {default_owner}")
             default_policy, default_owner = found[DEFAULT_POLICY_NAME], source
+            if default_policy.weixin:
+                fail(source, f"boxes/{DEFAULT_POLICY_NAME}.toml", "agent_connect.weixin",
+                     "can only be enabled per box")
         for name, policy in found.items():
             if name == DEFAULT_POLICY_NAME:
                 continue
