@@ -19,10 +19,11 @@ v2 盒子的 `box-guest.scm` 已提供 `python3`。
 
 ## 检索消息和查看事件权限
 
-- 按 `lark-im` 检索已授权的个人聊天。用 `lark-cli im +messages-search --as user`
-  加 `--query` 指定关键词，再用 `lark-cli im +messages-mget --as user` 加
-  `--message-ids` 回读命中的消息。部分示例用管道调用外部 `jq` 处理结果，盒内也可用
-  `python3` 读取 JSON。
+- 按 `lark-im` 检索消息时，先确认人允许查询哪些会话。
+  `lark-cli im +messages-search --as user` 以个人身份查询，只加 `--query` 会跨会话搜索，
+  包括群聊。指定会话时加 `--chat-id` 限定范围，只查单聊时加 `--chat-type p2p`。再用
+  `lark-cli im +messages-mget --as user` 加 `--message-ids` 回读命中的消息。
+  部分示例用管道调用外部 `jq` 处理结果，盒内也可用 `python3` 读取 JSON。
 - 按 `lark-event` 查看事件要求。运行 `lark-cli event schema im.message.receive_v1 --json`
   可离线查看身份、权限和后台须订阅的事件。该事件使用机器人身份，接收发给机器人的
   单聊消息需要 `im:message.p2p_msg:readonly`。查询说明不能确认应用已经获权。
