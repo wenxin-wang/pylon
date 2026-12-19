@@ -17,7 +17,7 @@ import threading
 import time
 import uuid
 
-from quotes import Inbox, Notice
+from quotes import Inbox, Notice, format_answer
 from revisit import BEIJING, Paseo, Unavailable, find, local_time
 
 
@@ -154,6 +154,11 @@ def check(root, model):
 
 
 def check_quotes(paseo, first, second, model):
+    long_question = "甲\n乙  " + "丁" * 41
+    assert format_answer("简报", long_question, "答") == (
+        "【简报】\n↪ 你问「甲 乙 " + "丁" * 36 + "…」\n答"
+    )
+
     def question(mid, reference, text="展开讲讲"):
         return {"message_id": mid, "from_user_id": "owner", "item_list": [{
             "type": 1, "text_item": {"text": text},
@@ -191,14 +196,13 @@ def check_quotes(paseo, first, second, model):
 
     target, reply = inbox.receive(msg)
     assert target == notice
-    assert reply["text_item"]["text"] == f"【{notice.name}】调研补充"
-    assert reply["ref_msg"]["message_item"]["msg_id"] == "10"
+    assert reply["text_item"]["text"] == f"【{notice.name}】\n↪ 你问「展开讲讲」\n调研补充"
     assert inbox.receive(msg) is None
     assert len(model.histories) == 3
     assert all(t in model.histories[-1] for t in ("research-143", "调研摘要", "展开讲讲"))
     inbox.remember(20, target)
     again, followup = inbox.receive(question(21, 20, "举个例子"))
-    assert again == target and followup["ref_msg"]["message_item"]["msg_id"] == "21"
+    assert again == target and "↪ 你问「举个例子」" in followup["text_item"]["text"]
     assert len(model.histories) == 4
     assert all(t in model.histories[-1] for t in ("展开讲讲", "调研补充", "举个例子"))
     assert len(paseo.cli("logs", first.agent)["items"]) == 2

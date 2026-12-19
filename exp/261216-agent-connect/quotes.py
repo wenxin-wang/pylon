@@ -34,6 +34,14 @@ def quoted_text(items):
     return ids.pop(), text
 
 
+def format_answer(name, question, answer):
+    # The phone displayed only the body even when sendmessage accepted ref_msg.
+    excerpt = " ".join(question.split())
+    if len(excerpt) > 40:
+        excerpt = excerpt[:40] + "…"
+    return f"【{name}】\n↪ 你问「{excerpt}」\n{answer}"
+
+
 def ask(paseo, run, question):
     paseo.reopen(run)
 
@@ -92,6 +100,5 @@ class Inbox:
         answer = ask(self.boxes[notice.box], notice.run, text)
         return notice, {
             "type": 1,
-            "text_item": {"text": f"【{notice.name}】{answer}"},
-            "ref_msg": {"message_item": {"type": 1, "msg_id": mid, "text_item": {"text": text}}},
+            "text_item": {"text": format_answer(notice.name, text, answer)},
         }
