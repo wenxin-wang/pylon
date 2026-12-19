@@ -10,14 +10,37 @@
 也能从宿主联网。敏感操作仍须单独确认，管理员操作由人在宿主执行。
 见[共用账号的风险](../projects/261126-contained-agent-v2/privileged-box-design.md#共用账号有什么危险)。
 
+## 接入 System Shepherd
+
+仅需登录宿主的机器才部署这个服务。安装 `box-host` profile 提供 pylon、OpenSSH 服务端和密钥工具，
+`box-guest` 提供 SSH 客户端和 Python。由人在盒外批准系统变更。将仓库的 `src/guix` 放到 Guile
+模块搜索路径，在宿主 Guix System 配置中引用[服务定义](../../src/guix/pylon/services/host-ssh.scm)。
+以下示例的账号、UID、主组和家目录须与运行盒子的普通用户一致，将 `host-ssh` 加进系统的 `services`。
+
+```scheme
+(use-modules (gnu services) (gnu services shepherd) (pylon services host-ssh))
+
+(define host-ssh
+  (simple-service 'pylon-host-ssh shepherd-root-service-type
+    (list (pylon-host-ssh-shepherd-service "alice" 1000 "users" "/home/alice"))))
+```
+
+服务名为 `pylon-host-ssh`，每台宿主配置一个目标账号。使用该账号的
+`~/.local/state/pylon/profiles/box-host` 和[宿主运行目录](../boxes.md#运行目录与-generation)
+`/run/pylon/<uid>`。手动运行时也要用同一目录。OpenSSH 会检查授权文件上级目录的属主和写权限，
+`/tmp` 回退目录不适用。若开机启动特权盒子，在宿主的 `pylon-boxes-autostart` 服务依赖中加入
+`pylon-host-ssh`，确保开盒前 socket 已就绪。更新 profile 前先正常停盒。
+
+系统服务在 `/run/pylon-host-ssh-<uid>/host.sock` 等待连接，socket 归目标用户，权限为 `0600`。
+每次连接时，Shepherd 以该普通用户运行一次 `pylon box ssh-session`，登记会话后由同一个进程执行
+[`sshd -i`](https://man.openbsd.org/sshd#i)。未启用登录时直接断开。此入口不依赖桌面会话，
+无需另起 Python 监听进程。管理员可以用 `herd status pylon-host-ssh` 核对服务，
+再检查 socket 权限和实际登录。只看到服务在运行不能证明已经授权。
+
 ## 创建和授权
 
 1. 逐台核对共用策略的宿主。同名特权盒子会获得各自宿主的登录权。先更新这些机器的 pylon、
    常驻更新进程和受影响的 GitHub 凭据服务，确保都能读取新字段。
-   `box-host` profile 提供 OpenSSH 服务端和密钥工具，`box-guest` 提供 SSH 客户端和 Python。
-   使用[宿主运行目录](../boxes.md#运行目录与-generation) `/run/pylon/<uid>`。
-   OpenSSH 要求授权文件的上级目录归 root 或该用户所有、组和其他用户不可写。
-   回退到 `/tmp` 时会拒绝启动带宿主登录权的盒子。
 2. 在宿主执行 `pylon box create privileged --privileged`，不能在创建时导入仓库。
    宿主记录创建标记。恢复同名旧普通盒子时，如果策略授予宿主登录权，启动会失败。
    首次启用、重建或恢复前，人工核对共享路径、自动同意、定时任务和 heartbeat。
@@ -34,40 +57,36 @@ host = true
 
 在宿主运行 `pylon skills update`，核对策略已接受，再执行 `pylon box start privileged`。
 已在运行的盒子须停下再启动或重建。用 `pylon box status privileged` 核对
-`host_ssh` 和 `host_ssh_agent`，再从盒内验证实际登录。两项状态只表示辅助进程是否存活。
+`host_ssh` 是否启用和 `host_ssh_agent` 是否在运行，再从盒内验证实际登录。
 盒内已有个人 SSH 配置时，用 `ssh -F /run/box-ssh/config pylon-host id` 指定本次配置。
 这条通道支持执行命令，禁用终端分配和转发。宿主命令可能要用绝对路径。
 
-## 谁启动 SSH
-
-配置了开机启动时，System Shepherd 通过现有的 `pylon-boxes-autostart` 启动盒子。
-手动启动和开机启动都由 pylon 以盒子所属用户的身份启动专用 `ssh-agent` 和监听进程。
-监听进程每接到一条连接才启动一个 [`sshd -i`](https://man.openbsd.org/sshd#i)。
-无需新增 Shepherd 服务或等待用户登录桌面。
+## 盒子能拿到什么
 
 每次启动生成两对临时密钥。登录私钥载入专用 agent 后删除文件，签名限定到本次服务器公钥和账号。
-服务端只接受本次登录公钥。服务器私钥保留在宿主私有运行目录。盒内只读挂载两个目录。
+服务端只接受本次登录公钥。服务器私钥保留在宿主私有运行目录。盒内只读挂载三个目录。
 
 - `/run/box-agent` 只有 agent socket。原生 agent 接口也允许盒内增删密钥或锁定 agent。
-- `/run/box-ssh` 提供登录 socket、连接脚本、客户端配置、登录公钥和固定服务器公钥的
+- `/run/box-sshd` 提供 Shepherd 管理的登录 socket。
+- `/run/box-ssh` 提供连接脚本、客户端配置、登录公钥和固定服务器公钥的
   `known_hosts`。配套客户端只请求指定身份，拒绝不匹配的服务器公钥。
 
 ## 撤权和清理
 
-立即关闭本次登录入口，在宿主运行 `pylon box revoke-ssh privileged`。它停止监听、断开这条通道上的
-SSH 连接，移除临时服务器私钥和授权文件，再从专用 agent 移除宿主提供的身份，保留盒内自加密钥。
-若 agent 锁定或无法确认删除，pylon 会尝试停止整个专用 agent 并报错，停掉后自加密钥也会丢失。
-复查状态，并验证新连接已被拒绝。
+在宿主运行 `pylon box revoke-ssh privileged` 可立即撤销本次登录权。命令移除授权文件和临时服务器私钥，
+按本次登记的进程组关闭已登录和认证中的连接，再从 agent 移除宿主身份。Shepherd 继续监听，
+新连接无法登录。正常撤权保留盒内自加的密钥。若 agent 锁定或无法确认删除，pylon 会尝试停止
+整个专用 agent 并报错，停掉后自加密钥也会丢失。复查状态并验证新连接被拒绝。
 
-撤权时须使用启动时的运行目录。目录不匹配时命令报错，原入口可能仍可用，请核对
-`PYLON_RUNTIME_DIR` 后重试。监听进程被强杀、进程记录损坏等情况可能使 pylon 无法确认
-会话已断开或 agent 已停止。遇到这类错误，应停盒并在宿主核实遗留进程和会话。
-
-**只撤本次，下次启动会按策略重新授权。** 要持续撤权，还要从策略删除 `ssh.host` 或改成
-`false`，批准并在每台宿主同步确认。仅同步策略或执行 `apply-network` 都不会关闭正在运行的登录入口。
+**只撤本次，下次启动会按策略重新授权。** 持续撤权还须从策略删除 `ssh.host` 或改成 `false`，
+批准并在每台宿主同步确认。仅同步策略或执行 `apply-network` 都不会断开已有会话。
 重新授权后须再次启动盒子才能登录。
 
-正常停盒会关闭监听进程和 agent，清理临时材料。监听进程在运行时会监视容器，
-容器意外退出后停止 agent 并删除服务器私钥。若已先撤权，监听进程已退出，容器崩溃后
-保留自加密钥的 agent 可能仍在，须执行 `pylon box stop privileged` 清理。
-断开 SSH 不会撤销已经执行的操作。另行核对留在宿主的后台任务、其他登录入口和有效授权。
+- 正常停盒会断开会话，停止 agent 并清理临时材料。删除和重建也会先停盒。
+- 容器意外退出后，agent 和本次密钥可能保留到下次停盒或启动。普通盒子看不到两个 socket。
+  此时宿主上同一账号的程序若能访问两者，仍可能登录。要立即清理，执行 `pylon box stop privileged`。
+- 撤权时运行目录不匹配会报错，原授权可能仍在，核对 `PYLON_RUNTIME_DIR` 后重试。
+  会话记录损坏或无法确认清理时，在宿主核对残留进程。必要时由管理员停止 `pylon-host-ssh`
+  和依赖它的连接服务，查明原因再恢复。单独重启服务不会轮换身份或撤回策略。
+
+断开 SSH 不会撤销已执行的操作。另行核对留在宿主的任务、其他登录入口和有效授权。

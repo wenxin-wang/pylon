@@ -6,10 +6,11 @@ import json
 import os
 from pathlib import Path
 import shutil
-import signal
 import socket
 import subprocess
+import sys
 import tempfile
+import threading
 import textwrap
 import unittest
 from unittest import mock
@@ -475,12 +476,56 @@ class NetworkIsolationTest(unittest.TestCase):
         with self.assertRaisesRegex(box.BoxError, "PYLON_RUNTIME_DIR"):
             host_ssh._check_runtime(parent / "private", os.getuid())
 
+    def _serve_host_ssh(self):
+        # Emulate only Shepherd's accept + exec. Run the packaged command
+        # line, process registration and OpenSSH (-i) on real Unix sockets.
+        endpoint = self.tmp / "shepherd"
+        endpoint.mkdir(mode=0o700)
+        path = endpoint / "host.sock"
+        self.enterContext(mock.patch("pylon.box.host_ssh.socket_dir", return_value=endpoint))
+        server = self.enterContext(socket.socket(socket.AF_UNIX))
+        server.bind(str(path))
+        path.chmod(0o600)
+        server.listen()
+        server.settimeout(0.1)
+        done = threading.Event()
+        children = []
+        env = {"PYLON_RUNTIME_DIR": str(self.layout.runtime_base), "HOME": str(self.owner_home),
+               "PATH": os.environ["PATH"]}
+        cli = Path(__file__).resolve().parents[4] / "bin/pylon"
+
+        def accept():
+            while not done.is_set():
+                try:
+                    conn, _ = server.accept()
+                except TimeoutError:
+                    continue
+                with conn:
+                    children.append(subprocess.Popen(
+                        [sys.executable, "-I", cli, "box", "ssh-session"], env=env,
+                        stdin=conn, stdout=conn, stderr=conn, start_new_session=True,
+                    ))
+
+        thread = threading.Thread(target=accept)
+        thread.start()
+
+        def stop():
+            done.set()
+            thread.join()
+            for child in children:
+                if child.poll() is None:
+                    child.kill()
+                child.wait()
+
+        self.addCleanup(stop)
+        return path
+
     @unittest.skipUnless(os.getuid() and all(shutil.which(cmd) for cmd in ("ssh-agent", "ssh-keygen", "ssh-add")),
                          "requires OpenSSH tools and a non-root user")
     @mock.patch("pylon.box.host_ssh._check_runtime", return_value=None)
     def test_privileged_agent_cleanup_and_revocation(self, _check_runtime):
-        # The fake container runs under /tmp. Skip the StrictModes preflight
-        # but use real OpenSSH keys, agent and sshd (often in the same Guix output).
+        # A handshake can exchange banners under /tmp. Actual authorization
+        # requires a secure runtime directory (tested separately).
         sbin = Path(shutil.which("ssh-keygen")).resolve().parents[1] / "sbin"
         self.enterContext(mock.patch.dict(os.environ, PATH=os.environ["PATH"] + os.pathsep + str(sbin)))
         if not shutil.which("sshd"):
@@ -491,6 +536,14 @@ class NetworkIsolationTest(unittest.TestCase):
         private = runtime / "ssh-private"
         login = runtime / "ssh-login"
         agent = runtime / "ssh/agent.sock"
+        with mock.patch("pylon.box.host_ssh.socket_dir", return_value=self.tmp / "absent"):
+            with self.assertRaisesRegex(box.BoxError, "missing host SSH socket"):
+                box.start_box(self.layout, name, network=False, **start)
+        endpoint = self._serve_host_ssh()
+        endpoint.chmod(0o666)
+        with self.assertRaisesRegex(box.BoxError, "unsafe host SSH socket"):
+            box.start_box(self.layout, name, network=False, **start)
+        endpoint.chmod(0o600)
         fail = _make_fake_nft(self.tmp / "fail", self.tmp / "rules", fail=True)
         with self.assertRaises(box.BoxError):
             box.start_box(self.layout, name, **dict(start, nft_bin=fail))
@@ -506,6 +559,14 @@ class NetworkIsolationTest(unittest.TestCase):
         try:
             self.assertEqual((private / "authorized_keys").stat().st_mode & 0o777, 0o600)
             self.assertTrue(started["host_ssh"])
+            # An SSH banner from another runtime cannot attest to this run.
+            from pylon.box import host_ssh
+            wrong = self.tmp / "wrong/ssh-private"
+            wrong.mkdir(parents=True)
+            (wrong / "pending").touch()
+            (wrong / "sessions.json").write_text("[]")
+            with self.assertRaisesRegex(box.BoxError, "different runtime"):
+                host_ssh.enable(self.layout, wrong.parent)
             other = replace(self.layout, runtime_root=self.tmp / "other/boxes")
             with self.assertRaisesRegex(box.BoxError, "PYLON_RUNTIME_DIR"):
                 box.revoke_ssh(other, name)
@@ -513,16 +574,16 @@ class NetworkIsolationTest(unittest.TestCase):
             self.assertIn("--network=none", calls)
             self.assertNotIn("--map-host-loopback", calls)
             self.assertIn("SSH_AUTH_SOCK=/run/box-agent/agent.sock", calls)
-            for dst in ("box-agent", "box-ssh"):
+            for dst in ("box-agent", "box-ssh", "box-sshd"):
                 self.assertIn(f"destination=/run/{dst},readonly=true", calls)
             self.assertNotIn(str(private), calls)
             self.assertFalse((private / "login").exists())
             self.assertEqual((private / "host").stat().st_mode & 0o077, 0)
             self.assertEqual({p.name for p in agent.parent.iterdir()}, {"agent.sock"})
             self.assertEqual({p.name for p in login.iterdir()},
-                             {"host.sock", "config", "known_hosts", "login.pub", "connect.py"})
-            self.assertTrue((login / "host.sock").is_socket())
-            self.assertEqual((login / "host.sock").stat().st_mode & 0o777, 0o600)
+                             {"config", "known_hosts", "login.pub", "connect.py"})
+            self.assertTrue(endpoint.is_socket())
+            self.assertEqual(endpoint.stat().st_mode & 0o777, 0o600)
             client = (login / "config").read_text()
             self.assertIn("StrictHostKeyChecking yes", client)
             self.assertIn("ProxyUseFdpass yes", client)
@@ -538,7 +599,7 @@ class NetworkIsolationTest(unittest.TestCase):
             # Revocation also disconnects clients still authenticating.
             conn = self.enterContext(socket.socket(socket.AF_UNIX))
             conn.settimeout(5)
-            conn.connect(str(login / "host.sock"))
+            conn.connect(str(endpoint))
             self.assertEqual(conn.recv(4, socket.MSG_WAITALL), b"SSH-")
             grant(False)
             for _ in range(2):
@@ -547,28 +608,33 @@ class NetworkIsolationTest(unittest.TestCase):
                     pass
                 identities = subprocess.run(["ssh-add", "-L"], env=agent_env, capture_output=True, check=True)
                 self.assertTrue(identities.stdout.split() == key.with_suffix(".pub").read_bytes().split())
-                self.assertFalse((login / "host.sock").exists())
+                self.assertTrue(endpoint.is_socket())
                 self.assertFalse((private / "host").exists())
                 self.assertFalse((private / "authorized_keys").exists())
-                self.assertFalse((runtime / "ssh-listener.pid").exists())
+                with socket.socket(socket.AF_UNIX) as refused:
+                    refused.settimeout(5)
+                    refused.connect(str(endpoint))
+                    self.assertEqual(refused.recv(1), b"")
             grant(True)
             box.rebuild_box(self.layout, name, **start)
             for previous, filename in zip(keys, ("login.pub", "known_hosts")):
                 self.assertTrue(previous != (login / filename).read_bytes())
-            # A dead listener cannot acknowledge shutdown of already accepted connections.
-            from pylon.box import lifecycle
-            listener = lifecycle._live_helper(runtime / "ssh-listener.pid")
-            lifecycle._signal_helper(listener, signal.SIGKILL)
-            os.waitpid(listener["pid"], 0)
-            for _ in range(2):
+            # A damaged registry cannot establish that no live sessions remain.
+            sessions = private / "sessions.json"
+            original_sessions = sessions.read_bytes()
+            try:
+                sessions.write_text("corrupt")
                 with self.assertRaisesRegex(box.BoxError, "sessions may still be connected"):
                     box.revoke_ssh(self.layout, name)
-            self.assertFalse((login / "host.sock").exists())
-            self.assertFalse((private / "host").exists())
+                self.assertFalse((private / "authorized_keys").exists())
+                self.assertTrue(endpoint.is_socket())
+            finally:
+                sessions.write_bytes(original_sessions)
+            box.revoke_ssh(self.layout, name)
             box.rebuild_box(self.layout, name, **start)
             grant(False)
             box.apply_network(self.layout, name, **tools)
-            self.assertTrue((login / "host.sock").is_socket())
+            self.assertTrue(endpoint.is_socket())
             # A locked agent also reports no identities, without removing anything.
             password = os.urandom(16).hex().encode() + b"\n"
             subprocess.run(["ssh-add", "-x"], env=dict(agent_env, SSH_ASKPASS_REQUIRE="never"),
@@ -584,10 +650,11 @@ class NetworkIsolationTest(unittest.TestCase):
             with self.assertRaisesRegex(box.BoxError, "stopped the dedicated SSH agent"):
                 box.revoke_ssh(self.layout, name)
             self.assertFalse(agent.exists())
-            self.assertFalse((login / "host.sock").exists())
+            self.assertTrue(endpoint.is_socket())
         finally:
             box.stop_box(self.layout, name, podman_bin=tools["podman_bin"])
-        for path in (private, login, agent.parent, runtime / "ssh.pid", runtime / "ssh-listener.pid"):
+        self.assertTrue(endpoint.is_socket())
+        for path in (private, login, agent.parent, runtime / "ssh.pid"):
             self.assertFalse(path.exists())
 
     def test_check_box_egress_rules_states(self):

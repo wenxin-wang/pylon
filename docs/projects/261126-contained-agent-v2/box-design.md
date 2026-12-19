@@ -52,7 +52,7 @@ UID 的镜像，盒子里访问发布的端口是透明的。
 |---|---|
 | 主机上的 v2 软件 | pylon 提供 `box-manager` 及所需软件的包定义和 manifest，装到独立 profile；Podman、passt 和辅助程序使用明确的版本与路径，不依赖主机登录 shell 的 PATH |
 | 盒子里的软件 | 沿用前节的 Guix rootfs 和盒内 profile；与主机管理程序的 profile 分开，保留盒内按需装包的能力 |
-| 用户服务 | 宿主接入 System Shepherd，常驻的 `paseo-host-v2` 运行 `pylon paseo-host run`，一次性的 `pylon-boxes-autostart` 运行 `pylon box autostart`，常驻的 `pylon-auto-update` 运行 `pylon auto-update run`（只更新受管 pylon 检出和策略分发，不读写 `~/src/pylon`，不重建或重启 profile） |
+| 用户服务 | 宿主接入 System Shepherd，常驻的 `paseo-host-v2` 运行 `pylon paseo-host run`，可选的 `pylon-host-ssh` 监听专用 Unix socket，一次性的 `pylon-boxes-autostart` 运行 `pylon box autostart`，常驻的 `pylon-auto-update` 运行 `pylon auto-update run`（只更新受管 pylon 检出和策略分发，不读写 `~/src/pylon`，不重建或重启 profile） |
 | 宿主条件 | 主机 Guix daemon、subordinate ID、主机上具备特权的 `newuidmap/newgidmap`、cgroup 委托、设备访问及防火墙配置，由宿主配置提供；profile 不能授予这些权限 |
 
 profile 固定所用的 channel 与包定义提交，可独立于主机系统选择包版本。

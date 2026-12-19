@@ -236,6 +236,8 @@ def box_command(args):
     host_profile = args.host_profile
     try:
         layout = Layout.default()
+        if args.action == "ssh-session":
+            box.ssh_session(layout, host_profile=host_profile)
         if args.action == "sync-policy":
             problems = sync_policy_links(layout, args.names, host_profile=host_profile)
             for problem in problems:
@@ -377,7 +379,7 @@ def box_command(args):
             print(f"publish: {'running' if item['publish_running'] else 'stopped'}")
             for fwd in item.get("published_ports", ()):
                 print(f"published: {fwd['guest_port']} ({fwd['scope']}) -> {fwd['url']}")
-            print(f"host_ssh: {'running' if item['host_ssh_running'] else 'stopped'}")
+            print(f"host_ssh: {'enabled' if item['host_ssh_enabled'] else 'disabled'}")
             print(f"host_ssh_agent: {'running' if item['host_ssh_agent_running'] else 'stopped'}")
             print(f"github_credentials: {'running' if item['github_credentials_running'] else 'stopped'}")
             for shared in item.get("shared_paths", ()):
@@ -467,6 +469,9 @@ def box_command(args):
             for entry in forwards:
                 print(f"{entry['guest_port']}\t{entry['scope']}\t{entry['url']}")
     except (BoxError, OSError, ValueError) as error:
+        if args.action == "ssh-session":
+            # Shepherd connects stderr to the peer, too.
+            return 1
         print(f"box {args.action} failed: {error}", file=sys.stderr)
         for note in getattr(error, "__notes__", ()):
             print(note, file=sys.stderr)
@@ -653,6 +658,7 @@ def main():
                            help="restart Paseo even if agents are currently running (interrupts active turns)")
     b_refresh.add_argument("--timeout", type=float, default=30.0)
 
+    box_actions.add_parser("ssh-session", help="serve one host login from System Shepherd")
     b_revoke = box_actions.add_parser("revoke-ssh", help="disable host SSH for the current run")
     b_revoke.add_argument("name", choices=("privileged",))
 

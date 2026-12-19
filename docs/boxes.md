@@ -355,7 +355,8 @@ Codex 认证记为 `absent` 后继续同步模型配置。如果复制认证后�
 `box-host` profile 提供 OpenSSH、Git、`gh`、OpenSSL 和 CA 证书。宿主直接申请
 [只读 App token](skills.md#更新策略用的-github-身份)，无须先启动盒子或登录桌面。
 这个用途不增加盒内可领取的仓库或权限。
-安装 profile 不会启动服务。Guix Home 的用户
+启用[特权盒子登录宿主](boxes/host-ssh-guide.md)时，另由 `pylon-host-ssh` 服务常驻监听专用 Unix socket，
+每次连接以目标普通用户运行一次 `pylon box ssh-session`。安装 profile 不会启动服务。Guix Home 的用户
 Shepherd 只管跟桌面会话一起起停的服务。首次从 Secret Service 导出 Google Antigravity CLI
 认证仍须在已解锁的桌面会话里建盒或同步。以后开机沿用盒内家目录中权限为 `0600` 的文件。
 
@@ -453,7 +454,8 @@ autostart = ["system-dev", "web"]
 - **宿主登录。** [特权盒子](boxes/host-ssh-guide.md)通过专用 Unix socket 和每次启动生成的临时密钥登录。
   登录后能以人的身份读写宿主文件、使用凭据和修改其他盒子。停盒或撤权不会撤销已执行的操作，
   也不会自动清理宿主任务或其他登录入口。普通盒子没有这两个专用 socket。
-  立即关闭本次入口用 `pylon box revoke-ssh privileged`。还须移除并同步策略授权，避免下次启动重新开放。
+  容器异常退出后，宿主可能仍保有临时密钥和 agent，执行 `pylon box stop privileged` 清理。
+  立即撤销本次登录权用 `pylon box revoke-ssh privileged`。还须移除并同步策略授权，避免下次启动重新开放。
 - **秘密。** App 私钥与公开贡献 PAT 留在宿主，SSH key 由每盒专用 agent 提供签名。
   `github.repositories` 同样合并 `boxes/_default.toml`：默认策略里的开发仓库授权自动覆盖
   所有现有和以后新建的盒子，删除或清空逐盒文件不会撤销默认授权。

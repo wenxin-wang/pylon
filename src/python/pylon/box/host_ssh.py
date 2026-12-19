@@ -1,24 +1,28 @@
-"""Host login for the dedicated privileged box. Only public data and the socket are mounted."""
+"""Host login for the dedicated privileged box. System Shepherd owns the login socket."""
 
+from contextlib import contextmanager
+import fcntl
+import json
 import os
 from pathlib import Path
 import pwd
 import shlex
 import shutil
 import socket
+import stat
 import subprocess
-import sys
 import time
 
-from pylon.box.config import BoxError, ensure_private_dir, resolve_tool
+from pylon.box.config import BoxError, atomic_write_json, ensure_private_dir, resolve_tool
 
 
 MOUNT = Path("/run/box-agent")
 LOGIN = Path("/run/box-ssh")
-PROXY = """import socket
+ENDPOINT = Path("/run/box-sshd")
+PROXY = f"""import socket
 with socket.socket(socket.AF_UNIX) as sock:
     try:
-        sock.connect('/run/box-ssh/host.sock')
+        sock.connect('{ENDPOINT}/host.sock')
     except OSError:
         raise SystemExit('pylon host SSH socket unavailable') from None
     socket.send_fds(socket.socket(fileno=1), [b'x'], [sock.fileno()])
@@ -90,9 +94,26 @@ def _check_runtime(runtime, uid):
             break
 
 
+def socket_dir(uid):
+    return Path(f"/run/pylon-host-ssh-{uid}")
+
+
+def check_socket(uid):
+    path = socket_dir(uid) / "host.sock"
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        raise BoxError("missing host SSH socket; check the pylon-host-ssh Shepherd service") from None
+    parent = path.parent.lstat()
+    if (not stat.S_ISDIR(parent.st_mode) or parent.st_uid not in (0, uid) or parent.st_mode & 0o022
+            or not stat.S_ISSOCK(info.st_mode) or info.st_uid != uid or stat.S_IMODE(info.st_mode) != 0o600):
+        raise BoxError("unsafe host SSH socket; expected mode 0600 and the box owner")
+
+
 def prepare(layout, runtime, profile, process, python_bin):
     if layout.uid == 0 or layout.uid != os.getuid():
         raise BoxError("host SSH requires the non-root box owner")
+    check_socket(layout.uid)
     # Podman may have created these managed directories with the caller's umask.
     if runtime.parent.name == "boxes":
         ensure_private_dir(runtime.parent, layout.uid)
@@ -101,16 +122,16 @@ def prepare(layout, runtime, profile, process, python_bin):
     private = runtime / "ssh-private"
     public = runtime / "ssh-login"
     private.mkdir(mode=0o700)
+    atomic_write_json(private / "sessions.json", [])
     public.mkdir(mode=0o700)
     keygen = resolve_tool("ssh-keygen", profile, allow_path=profile is None)
-    sshd = resolve_tool("sshd", profile, allow_path=profile is None, subdirs=("sbin", "bin"))
     for name in ("host", "login"):
         _run([keygen, "-q", "-t", "ed25519", "-N", "", "-C", name, "-f", private / name])
     known = public / "known_hosts"
     known.write_bytes(b"pylon-host " + (private / "host.pub").read_bytes())
     (public / "config").write_text(client_config(python_bin), encoding="utf-8")
     (public / "connect.py").write_text(PROXY, encoding="ascii")
-    authorized = private / "authorized_keys"
+    authorized = private / "pending"
     authorized.write_bytes(b"restrict " + (private / "login.pub").read_bytes())
     authorized.chmod(0o600)
     (private / "login.pub").rename(public / "login.pub")
@@ -119,19 +140,57 @@ def prepare(layout, runtime, profile, process, python_bin):
         _ssh_add(runtime / "ssh", profile, "-H", known, "-h", f"{layout.owner_name}@pylon-host", "-", stdin=key)
     (private / "login").unlink()
 
+    _run([*server_command(layout, profile), "-t"])
+
+
+def server_command(layout, profile):
     # Do not inherit the system daemon's authentication or forwarding rules.
-    path = str(authorized)
+    private = layout.box_runtime("privileged") / "ssh-private"
+    sshd = resolve_tool("sshd", profile, allow_path=profile is None, subdirs=("sbin", "bin"))
+    path = str(private / "authorized_keys")
     if any(c in path for c in '\n\r"\\%'):
         raise BoxError("unsupported SSH runtime path")
-    command = [
+    return [
         sshd, "-f", "/dev/null", "-h", private / "host",
         "-o", f'AuthorizedKeysFile="{path}"', "-o", f"AllowUsers={layout.owner_name}",
         "-o", "AuthenticationMethods=publickey", "-o", "PasswordAuthentication=no",
         "-o", "KbdInteractiveAuthentication=no", "-o", "DisableForwarding=yes",
         "-o", "PermitTTY=no", "-o", "PermitUserRC=no",
     ]
-    _run([*command, "-t"])
-    return [*command, "-i", "-e"]
+
+
+@contextmanager
+def session_lock(private):
+    # The directory is unique to this run. Do not admit a connection that
+    # waited for the lock while a stop/rebuild replaced the directory.
+    fd = os.open(private, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        if not os.path.samestat(os.fstat(fd), private.stat()):
+            raise BoxError("host SSH runtime changed")
+        yield
+    finally:
+        os.close(fd)
+
+
+def enable(layout, runtime):
+    private = runtime / "ssh-private"
+    (private / "pending").rename(private / "authorized_keys")
+    # A socket left on disk does not prove that Shepherd is accepting
+    # connections or that the service can find this run's host key.
+    try:
+        with socket.socket(socket.AF_UNIX) as probe:
+            probe.settimeout(5)
+            probe.connect(str(socket_dir(layout.uid) / "host.sock"))
+            # recv may return a short read even on a local stream.
+            with probe.makefile("rb") as stream:
+                if stream.read(4) != b"SSH-":
+                    raise BoxError("host SSH service did not start sshd; check its profile and runtime directory")
+                # Only our handler registers the probe in this run before exec.
+                if not json.loads((private / "sessions.json").read_bytes()):
+                    raise BoxError("host SSH service used a different runtime; check PYLON_RUNTIME_DIR")
+    except (OSError, ValueError) as error:
+        raise BoxError("cannot verify the pylon-host-ssh Shepherd service") from error
 
 
 def wait_ready(process, path, description):
@@ -142,19 +201,6 @@ def wait_ready(process, path, description):
         if path.exists():
             return
         time.sleep(0.02)
-
-
-def listen(runtime, box_pid, agent_pid, command):
-    path = runtime / "ssh-login/host.sock"
-    with socket.socket(socket.AF_UNIX) as sock:
-        sock.bind(str(path))
-        path.chmod(0o600)
-        return subprocess.Popen(
-            [sys.executable, "-I", Path(__file__).with_name("ssh_listener.py"),
-             str(sock.fileno()), str(box_pid), str(agent_pid), *command],
-            cwd=runtime / "ssh-private", pass_fds=(sock.fileno(),), start_new_session=True,
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env={},
-        )
 
 
 def cleanup(runtime):

@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import shutil
 import signal
+import socket
 import stat
 import subprocess
 import sys
@@ -223,10 +224,12 @@ def proc_starttime(pid):
     return int(fields[19])
 
 
+def _helper_record(pid):
+    return {"pid": pid, "starttime": proc_starttime(pid), "boot_id": current_boot_id()}
+
+
 def record_helper(pid_path, pid):
-    atomic_write_json(pid_path, {
-        "pid": pid, "starttime": proc_starttime(pid), "boot_id": current_boot_id(),
-    })
+    atomic_write_json(pid_path, _helper_record(pid))
 
 
 def _record_child(pid_path, process):
@@ -249,13 +252,17 @@ def _helper_alive(record):
         return False
 
 
+def _valid_record(record):
+    return (isinstance(record, dict) and type(record.get("pid")) is int and 0 < record["pid"] < 2**31
+            and type(record.get("starttime")) is int and isinstance(record.get("boot_id"), str)
+            and bool(record["boot_id"]))
+
+
 def _live_helper(pid_path, *, cleanup=True):
     try:
         with pid_path.open(encoding="utf-8") as stream:
             record = json.load(stream)
-        if (isinstance(record, dict) and type(record.get("pid")) is int and 0 < record["pid"] < 2**31
-                and type(record.get("starttime")) is int and record.get("boot_id")
-                and _helper_alive(record)):
+        if _valid_record(record) and _helper_alive(record):
             return record
     except FileNotFoundError:
         return None
@@ -371,15 +378,69 @@ def _stop_helper(pid_path, sock_path):
     sock_path.unlink(missing_ok=True)
 
 
-def _stop_ssh_listener(runtime):
-    _stop_helper(runtime / "ssh-listener.pid", runtime / "ssh-login/host.sock")
-    (runtime / "ssh-private/authorized_keys").unlink(missing_ok=True)
-    (runtime / "ssh-private/host").unlink(missing_ok=True)
+def _ssh_sessions(private):
+    try:
+        records = json.loads((private / "sessions.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise BoxError("cannot read host SSH session records") from None
+    if not isinstance(records, list) or not all(map(_valid_record, records)):
+        raise BoxError("invalid host SSH session records")
+    return [record for record in records if _helper_alive(record)]
+
+
+def ssh_session(layout, *, host_profile=None):
+    """System Shepherd hands one accepted stream to this unprivileged process."""
+    if not layout.uid or layout.uid != os.getuid():
+        raise BoxError("host SSH requires the non-root box owner")
+    if os.getpid() != os.getsid(0):
+        raise BoxError("host SSH requires a dedicated Shepherd session")
+    with socket.socket(fileno=os.dup(0)) as conn:
+        if conn.family != socket.AF_UNIX or conn.type != socket.SOCK_STREAM:
+            raise BoxError("host SSH requires a Unix stream socket")
+        conn.getpeername()
+    private = layout.box_runtime("privileged") / "ssh-private"
+    with host_ssh.session_lock(private):
+        if not (private / "authorized_keys").is_file():
+            raise BoxError("host SSH disabled")
+        command = host_ssh.server_command(layout, host_profile)
+        # exec preserves the recorded PID and start time. The lock is
+        # close-on-exec, so revoke sees this connection or denies admission.
+        sessions = _ssh_sessions(private)
+        sessions.append(_helper_record(os.getpid()))
+        atomic_write_json(private / "sessions.json", sessions)
+        os.execve(command[0], [*command, "-i"], {})
+
+
+def _disable_host_ssh(runtime):
+    private = runtime / "ssh-private"
+    with host_ssh.session_lock(private):
+        (private / "authorized_keys").unlink(missing_ok=True)
+        (private / "host").unlink(missing_ok=True)
+        sessions = _ssh_sessions(private)
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            for record in sessions:
+                # sshd-auth also holds the connection during authentication.
+                # Each Shepherd child leads its own process group.
+                pid = record["pid"]
+                try:
+                    if os.getpgid(pid) == pid and _helper_alive(record):
+                        os.killpg(pid, sig)
+                except ProcessLookupError:
+                    pass
+            deadline = time.monotonic() + 5
+            while sessions and time.monotonic() < deadline:
+                sessions = [record for record in sessions if _helper_alive(record)]
+                if sessions:
+                    time.sleep(0.05)
+            if not sessions:
+                return
+        raise BoxError("could not stop all host SSH sessions")
 
 
 def _stop_host_ssh(runtime):
     try:
-        _stop_ssh_listener(runtime)
+        if (runtime / "ssh-private").exists():
+            _disable_host_ssh(runtime)
     finally:
         _stop_helper(runtime / "ssh.pid", runtime / "ssh/agent.sock")
     host_ssh.cleanup(runtime)
@@ -394,25 +455,23 @@ def revoke_ssh(layout, name, *, host_profile=None):
         runtime = layout.box_runtime(name)
         if metadata.get("host_ssh_runtime") != str(runtime.resolve()):
             raise BoxError("no matching host SSH run; check PYLON_RUNTIME_DIR before revoking")
-        _stop_ssh_listener(runtime)
-        # Removing the socket prevents new logins. Only the listener can
-        # confirm it shut down all accepted connections before exiting.
-        closed = (runtime / "ssh-private/closed").is_file()
+        session_error = None
+        try:
+            _disable_host_ssh(runtime)
+        except (BoxError, OSError) as error:
+            session_error = error
         profile = host_profile or (layout.host_profile if layout.host_profile.exists() else None)
         try:
             host_ssh.revoke(runtime, profile)
         except (OSError, BoxError) as error:
-            agent = _live_helper(runtime / "ssh.pid", cleanup=False)
-            if agent is None:
+            if not _live_helper(runtime / "ssh.pid", cleanup=False):
                 raise BoxError("cannot confirm host SSH cleanup: missing agent process record; "
                                "check agent and existing sessions") from error
-            _stop_host_ssh(runtime)
-            detail = "" if closed else "; existing SSH sessions may still be connected"
-            raise BoxError("host login disabled but individual key removal failed; "
-                           "stopped the dedicated SSH agent" + detail) from error
-        if not closed:
-            raise BoxError("host SSH socket removed but existing sessions may still be connected; "
-                           "check the host and stop the box")
+            _stop_helper(runtime / "ssh.pid", runtime / "ssh/agent.sock")
+            detail = "; check existing SSH sessions" if session_error else ""
+            raise BoxError("individual key removal failed; stopped the dedicated SSH agent" + detail) from error
+        if session_error:
+            raise BoxError(f"host SSH sessions may still be connected: {session_error}") from session_error
 
 
 def _stop_credentials_server(layout, name):
@@ -928,7 +987,7 @@ def _start_box_locked(
     rootfs = runtime / "rootfs"
 
     if policy.host_ssh:
-        extra_shared_dirs.extend((host_ssh.MOUNT, host_ssh.LOGIN, "/etc/ssh"))
+        extra_shared_dirs.extend((host_ssh.MOUNT, host_ssh.LOGIN, host_ssh.ENDPOINT, "/etc/ssh"))
     gpu_devices, gpu_sysfs_mounts = box_rootfs.discover_gpu_mounts() if gpu else ([], [])
     ca_bundle = box_rootfs.find_ca_bundle(guest_profile) if network else None
     init_script = box_rootfs.render_box_init_script(
@@ -989,9 +1048,10 @@ def _start_box_locked(
         if policy.host_ssh:
             process = host_ssh.launch(runtime, layout.uid, host_profile)
             _record_child(runtime / "ssh.pid", process)
-            sshd = host_ssh.prepare(layout, runtime, host_profile, process, python_bin)
+            host_ssh.prepare(layout, runtime, host_profile, process, python_bin)
             mounts.append(((runtime / "ssh").resolve(), str(host_ssh.MOUNT), True))
             mounts.append(((runtime / "ssh-login").resolve(), str(host_ssh.LOGIN), True))
+            mounts.append((host_ssh.socket_dir(layout.uid), str(host_ssh.ENDPOINT), True))
             (rootfs / "etc/ssh/ssh_config").symlink_to(host_ssh.LOGIN / "config")
         # Even the first policy update must be visible without restarting the box.
         layout.policy_snapshot_dir.mkdir(mode=0o755, exist_ok=True)
@@ -1111,12 +1171,7 @@ def _start_box_locked(
                     nsenter_bin=resolved_nsenter,
                 )
             if policy.host_ssh:
-                pid = network_result["pid"] if network else box_network.inspect_container_network(
-                    layout, name, podman_bin=podman_bin, host_profile=host_profile,
-                )[0]
-                listener = host_ssh.listen(runtime, pid, process.pid, sshd)
-                _record_child(runtime / "ssh-listener.pid", listener)
-                host_ssh.wait_ready(listener, runtime / "ssh-private/ready", "host SSH listener")
+                host_ssh.enable(layout, runtime)
         if network or policy.host_ssh:
             if network and publish:
                 publish_attempted = True
@@ -1438,7 +1493,7 @@ def box_status(
         "opencode_auth": metadata.get("opencode_auth"),
         "antigravity_auth": metadata.get("antigravity_auth"),
         "github_credentials_running": cred_running,
-        "host_ssh_running": _live_helper(runtime / "ssh-listener.pid", cleanup=False) is not None,
+        "host_ssh_enabled": (runtime / "ssh-private/authorized_keys").is_file(),
         "host_ssh_agent_running": _live_helper(runtime / "ssh.pid", cleanup=False) is not None,
         "publish_running": pub_running and pub_sock.exists(),
         "published_ports": published_ports,
