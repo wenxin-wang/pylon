@@ -551,7 +551,7 @@ Paseo v0.21.3 以 Unix socket 为主监听时，会[自动绑定内部 HTTP 端�
   即使设密码，同用户进程也能读取 daemon 的本地凭据。Paseo 权限弹窗不能代替盒外批准。
   加授权走盒子策略 PR，主机特权操作走[盒外审批通道](#审批通道和-sudo)。
 - 每个普通盒子只拿到自己的 socket，连不到主机上只监听回环地址的服务和其他盒子的 daemon，
-  也不登记其他 host。[按盒子限制 SSH 连接](privileged-box-design.md#只让专用盒子连上宿主)尚待实现。
+  也不登记其他 host。只有[特权盒子](../../boxes/host-ssh-guide.md)可获准通过回环映射登录宿主。
   登记 connected hosts 不授予反向访问权。上游的[一跳限制][connected-hosts]只能补充这些文件和网络限制。
 - 宿主汇集 daemon（`paseo-host-v2`）不跑本地 agent、不配 provider、不放项目。
   可按需在宿主配置中显式设置 `daemon.tools.enabled = false` 作为纵深防御。

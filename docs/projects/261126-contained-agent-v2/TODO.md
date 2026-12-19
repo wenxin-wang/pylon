@@ -10,7 +10,7 @@
 以下模块已合入 `main` 并有单元测试，直接供 `box-manager` 复用：
 
 - `policy/source_approval.py`（#82）：检查 `agent-policy` 的 GitHub activity，确认 `main` 变更均由人批准。
-- `policy/box_policy.py`（#88）：解析并校验 `boxes/<name>.toml` 与可选的共用 `boxes/_default.toml`（当前支持 `version = 1`、`github.repositories`、`shared_paths` 与 `network.allow_egress`；默认策略合并进每个盒子并检查冲突）。
+- `policy/box_policy.py`（#88）：解析并校验 `boxes/<name>.toml` 与可选的共用 `boxes/_default.toml`（当前支持 `version = 1`、`github.repositories`、`shared_paths`、`network.allow_egress` 与 `ssh.host`；默认策略合并进每个盒子并检查冲突）。
 - `policy/skills.py`（#82、#88、#94）：`pylon skills update` 串联来源批准、盒子策略校验与全局偏好/skills 同步。
 - `pylon skills update` 会刷新共享快照并逐盒同步链接，支持[按盒重试](../../boxes.md#用法与接入)。
   单元测试覆盖运行中和已停止的盒子、冲突与恢复。真实盒子中新开会话读取新版仍待宿主验证。
@@ -73,7 +73,12 @@
      只有指定盒子能访问专属端口。移除逐盒规则并热更新后，已有 TCP 连接收到重置，新连接被拒，共用端口仍可访问。
      再移除默认放行并逐盒热更新，两盒都被拒。改给另一盒授权后重建，只有它能访问专属端口。
      单独放行 UDP 时，同端口的 TCP 连接仍被拒绝。
-   - 下一步验证宿主登录、跨盒转交和旧盒恢复，
+   - **已实现[回环 SSH 登录](../../boxes/host-ssh-guide.md)。** 临时 OpenSSH 服务接受同一把密钥的回环连接，
+     拒绝非回环来源。临时 Podman 特权盒子可登录，普通盒子连不上。重建、删除后恢复均能再登录，
+     换错服务器公钥或移除服务端授权后都无法登录。热撤权后连接被拒，宿主身份移除，盒内自加密钥保留。
+     专用身份被拒后，客户端不会自动改用另一个获准身份。单测覆盖同名旧普通盒子恢复、跳过全局反思，
+     以及专用 agent 锁定时撤权会停掉它并报错。
+   - 下一步经人批准后接入正式宿主，验收实际登录、旧任务、跨盒转交和恢复，
      按[初版验收提议](privileged-box-design.md#初版怎样验收提议)核对结果。后续另做 [sudo 审批试点](privileged-box-design.md#试点还要决定什么)。
 6. 逐项盘点宿主服务的日志，集中存放后[验证 system-dev 只能读取日志](shared-mounts-design.md#怎样验证提议)。
    另和人确认[共享路径扩展范围](shared-mounts-design.md#还要支持哪些路径)，实测网络硬盘卸载后再访问和删盒的行为。

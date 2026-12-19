@@ -32,7 +32,7 @@
 - [guix-packages](guix-packages.md)负责包定义和软件本身的运行依赖；boxes 负责选择包、
   组合 profile、管理服务与持久数据，复用[环境组合约定](resources/guix-environment-composition.md)。
 - 正式实现放在 `src/`，命令入口放在 `bin/`，运行配置放在 `env/`，不能依赖实验目录。
-  宿主登录和管理员操作的后续方案见[特权盒子设计](projects/261126-contained-agent-v2/privileged-box-design.md)。
+  [特权盒子登录宿主](boxes/host-ssh-guide.md)已提供 SSH 入口，跨盒转交和管理员操作见[特权盒子设计](projects/261126-contained-agent-v2/privileged-box-design.md)。
 
 ## 用法与接入
 
@@ -115,7 +115,7 @@ allow_egress = ["192.168.10.8:4000", "[fd00::1]:53/udp"]
 省略协议表示 TCP。逐盒规则追加到 `boxes/_default.toml` 的共用规则上，空数组不会取消共用规则。
 两处都不填就没有额外放行。`--no-network` 仍禁用联网。
 
-首次使用 `network` 前，确保所有共用策略的宿主及其常驻更新进程、受影响盒子的 GitHub 凭据服务
+首次使用 `network` 或 [`ssh.host`](boxes/host-ssh-guide.md) 前，确保所有共用策略的宿主及其常驻更新进程、受影响盒子的 GitHub 凭据服务
 都支持该字段。不认识该字段的进程会拒绝同步策略或签发凭据。仅更新代码不会让常驻进程重新加载。
 
 宿主用 `pylon skills update` 接受策略后，新启动的盒子使用新规则。运行中的盒子保留旧规则，
@@ -133,7 +133,7 @@ allow_egress = ["192.168.10.8:4000", "[fd00::1]:53/udp"]
 宿主端口优先尝试与盒内同端口（`1024-65535`），冲突时在 `[network].publish_port_range`（默认 `40000-49999`）
 内自动分配空闲主机端口且不覆盖主机或其他盒子的已有监听；支持 HTTP、重定向与 WebSocket，
 重复发布幂等复用原端口，单盒默认限制最多 32 个已发布端口与 256 条并发转发连接，取消发布、容器退出或停盒时立即释放本盒监听。
-修改 `[network].lan_address` 或 `[network].publish_port_range` 需重启盒子生效（`pylon box apply-network` 仅热更新 `allow_egress`）。
+修改 `[network].lan_address` 或 `[network].publish_port_range` 需重启盒子生效（`pylon box apply-network` 不改变发布配置）。
 宿主还可在 `~/.config/pylon/host.toml` 中配置
 `[github_app]`（自动启停每盒凭据服务，也供宿主更新策略）与 `[paseo]`（通过 `paseo host add` 幂等登记 connected
 hosts）。配置 `[paseo]` 时，`host`（宿主 daemon 地址）与 `home`（宿主 Paseo 数据目录）
@@ -159,7 +159,7 @@ Paseo v0.21.3 的 [app 会保留已保存的名字](https://github.com/getpaseo/
 ### 定时反思
 
 先把全局 skill `reflection` [同步到各盒](skills.md#用法)，再在宿主
-`~/.config/pylon/host.toml` 加入顶层的 `[reflection]`。这项配置适用于本机所有盒子，
+`~/.config/pylon/host.toml` 加入顶层的 `[reflection]`。这项配置跳过 `privileged`，适用于其他盒子，
 不要求配置用于登记 connected hosts 的 `[paseo]`。
 
 ```toml
@@ -450,6 +450,9 @@ autostart = ["system-dev", "web"]
   `allow_git` 只控制启动前的检查；挂载固定检查过的目录身份，不冻结其内容，其他写入者之后添加的文件会对盒子可见。
   只共享写入者可信的目录。允许读写 Git 仓库时，其他盒子也能更改其配置与钩子。
   应用数据与秘密不能写入公开 store。
+- **宿主登录。** [特权盒子](boxes/host-ssh-guide.md)的专用密钥只在本机接受回环来源。
+  登录后能以人的身份读写宿主文件、使用凭据和修改其他盒子。停盒或撤权不会撤销已执行的操作，
+  也不会自动清理宿主任务或其他登录入口。普通盒子没有这项回环映射或专用凭据。
 - **秘密。** App 私钥与公开贡献 PAT 留在宿主，SSH key 由每盒专用 agent 提供签名。
   `github.repositories` 同样合并 `boxes/_default.toml`：默认策略里的开发仓库授权自动覆盖
   所有现有和以后新建的盒子，删除或清空逐盒文件不会撤销默认授权。

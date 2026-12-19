@@ -8,6 +8,7 @@
              (gnu packages linux)
              (gnu packages nss)
              (gnu packages python)
+             (gnu packages ssh)
              (gnu packages tls)
              (gnu packages version-control)
              (gnu packages virtualization)
@@ -24,6 +25,7 @@
        passt
        nftables
        util-linux
+       openssh
        openssl
        git
        github-cli

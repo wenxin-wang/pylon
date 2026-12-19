@@ -408,6 +408,135 @@ class NetworkIsolationTest(unittest.TestCase):
                 self.layout, "net-box", podman_bin=fake_podman, nft_bin=fake_nft, nsenter_bin=fake_nsenter
             )
 
+    def test_privileged_requires_explicit_empty_creation_and_skips_reflection(self):
+        from pylon.box import lifecycle, paseo
+
+        for name, args in [("privileged", {}), ("other", {"privileged": True}),
+                           ("privileged", {"privileged": True, "repos": ["some-repo"]})]:
+            with self.subTest(name=name, args=args), self.assertRaisesRegex(box.BoxError, "privileged"):
+                box.create_box(self.layout, name, **args)
+            self.assertFalse(self.layout.box_dir(name).exists())
+
+        cfg = config.HostConfig(reflection=config.HostReflection("codex", "auto", self.owner_home),
+                                paseo=config.HostPaseo(host="localhost:6768"))
+        with mock.patch.object(paseo, "ensure_reflection_schedule") as schedule, \
+                mock.patch.object(paseo, "register_paseo_host") as register:
+            lifecycle._configure_box_paseo(self.layout, "privileged", cfg, self.tmp / "paseo.sock",
+                                          paseo_bin=None, host_profile=None, guest_profile=None)
+            schedule.assert_not_called()
+            register.assert_called_once()
+
+    def _prepare_privileged(self):
+        repo = self.layout.sources_root / skills.POLICY
+        _make_git_repo(repo, remote=skills.SOURCES[skills.POLICY])
+        (repo / "boxes").mkdir()
+        policy = repo / "boxes/privileged.toml"
+
+        def grant(port):
+            policy.write_text('version = 1\n' + (
+                f'[ssh]\nhost = true\n[network]\nallow_egress = ["169.254.1.3:{port}"]\n' if port else ""))
+            _run_git(repo, "add", "-A")
+            _run_git(repo, "commit", "-m", "change host login")
+
+        grant(2222)
+        box.create_box(self.layout, "privileged", privileged=True, codex_auth_mode="login",
+                       host_home=self.owner_home)
+        (self.layout.guest_profile / "bin/ssh").symlink_to("bash")
+        podman = _make_fake_podman(self.tmp / "podman", self.tmp / "state.json", self.tmp / "calls")
+        tools = dict(podman_bin=podman, nft_bin=_make_fake_nft(self.tmp / "nft", self.tmp / "rules"),
+                     nsenter_bin=_make_fake_nsenter(self.tmp / "nsenter", self.tmp / "nslog"))
+        return grant, tools, dict(tools, publish=False, github_credentials=False, paseo=False,
+                                  nested_podman=False, gpu=False)
+
+    def test_privileged_offline_and_legacy_restore_never_get_host_ssh(self):
+        name = "privileged"
+        grant, tools, start = self._prepare_privileged()
+        with mock.patch("pylon.box.host_ssh.launch") as launch:
+            started = box.start_box(self.layout, name, network=False, **start)
+            self.assertIsNone(started["host_ssh_port"])
+            self.assertNotIn("SSH_AUTH_SOCK", (self.tmp / "calls").read_text())
+            record = box.delete_box(self.layout, name, podman_bin=tools["podman_bin"], preflight={})
+            meta = self.layout.trash_entry_dir(record["trash_id"]) / "box/box.json"
+            old = json.loads(meta.read_text())
+            del old["privileged"]
+            meta.write_text(json.dumps(old))
+            with self.assertRaisesRegex(box.BoxError, "fresh box"):
+                box.restore_box(self.layout, record["trash_id"], start=True, **start)
+            grant(None)
+            box.start_box(self.layout, name, **start)
+            grant(2222)
+            with self.assertRaisesRegex(box.BoxError, "fresh box"):
+                box.apply_network(self.layout, name, **tools)
+            launch.assert_not_called()
+
+    @unittest.skipUnless(all(shutil.which(cmd) for cmd in ("ssh-agent", "ssh-keygen", "ssh-add")),
+                         "OpenSSH tools unavailable")
+    def test_privileged_agent_cleanup_and_revocation(self):
+        name = "privileged"
+        grant, tools, start = self._prepare_privileged()
+        runtime = self.layout.box_runtime(name)
+        source = self.layout.host_config.parent / "privileged-ssh"
+        source.mkdir(mode=0o700, parents=True)
+        key = source / "id_ed25519"
+        for path in (key, source / "host"):
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", path],
+                           capture_output=True, check=True)
+        key.chmod(0o644)
+        with self.assertRaisesRegex(box.BoxError, "private regular"):
+            box.start_box(self.layout, name, **start)
+        self.assertFalse((runtime / "ssh/agent.sock").exists())
+        self.assertFalse((runtime / "ssh.pid").exists())
+        key.chmod(0o600)
+        fail = _make_fake_nft(self.tmp / "fail", self.tmp / "rules", fail=True)
+        with self.assertRaises(box.BoxError):
+            box.start_box(self.layout, name, **dict(start, nft_bin=fail))
+        self.assertFalse((runtime / "ssh/agent.sock").exists())
+        self.assertFalse((runtime / "ssh.pid").exists())
+
+        box.start_box(self.layout, name, **start)
+        try:
+            calls = (self.tmp / "calls").read_text()
+            self.assertIn("--network=pasta:--map-host-loopback,169.254.1.3", calls)
+            self.assertIn("SSH_AUTH_SOCK=/run/box-agent/agent.sock", calls)
+            self.assertIn("destination=/run/box-agent,readonly=true", calls)
+            self.assertNotIn(str(source), calls)
+            self.assertEqual({p.name for p in (runtime / "ssh").iterdir()}, {"agent.sock", "config", "known_hosts", "login.pub"})
+            client = (runtime / "ssh/config").read_text()
+            self.assertIn("StrictHostKeyChecking yes", client)
+            self.assertIn("Port 2222", client)
+            self.assertIn("IdentitiesOnly yes", client)
+            self.assertIn("IdentityFile /run/box-agent/login.pub", client)
+            public = (runtime / "ssh/login.pub").read_bytes()
+            self.assertTrue(public.split()[:2] == key.with_suffix(".pub").read_bytes().split()[:2])
+            agent_env = {"PATH": os.environ["PATH"], "SSH_AUTH_SOCK": str(runtime / "ssh/agent.sock")}
+            subprocess.run(["ssh-add", source / "host"], env=agent_env, capture_output=True, check=True)
+            box.apply_network(self.layout, name, **tools)
+            key.unlink()
+            grant(None)
+            for _ in range(2):
+                box.apply_network(self.layout, name, **tools)
+                identities = subprocess.run(["ssh-add", "-L"], env=agent_env, capture_output=True, check=True)
+                self.assertTrue(identities.stdout.split() == (source / "host.pub").read_bytes().split())
+            grant(2222)
+            with self.assertRaisesRegex(box.BoxError, "rebuild"):
+                box.apply_network(self.layout, name, **tools)
+            self.assertNotIn("169.254.1.3", (self.tmp / "rules").read_text())
+            # A locked agent also reports no identities, without removing anything.
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key],
+                           capture_output=True, check=True)
+            box.rebuild_box(self.layout, name, **start)
+            password = os.urandom(16).hex().encode() + b"\n"
+            subprocess.run(["ssh-add", "-x"], env=dict(agent_env, SSH_ASKPASS_REQUIRE="never"),
+                           input=password * 2, capture_output=True, check=True, start_new_session=True, timeout=5)
+            grant(None)
+            with self.assertRaisesRegex(box.BoxError, "stopped the dedicated SSH agent"):
+                box.apply_network(self.layout, name, **tools)
+            self.assertFalse((runtime / "ssh/agent.sock").exists())
+        finally:
+            box.stop_box(self.layout, name, podman_bin=tools["podman_bin"])
+        self.assertFalse((runtime / "ssh/agent.sock").exists())
+        self.assertFalse((runtime / "ssh.pid").exists())
+
     def test_check_box_egress_rules_states(self):
         state_file = self.tmp / "podman-state.json"
         podman_log = self.tmp / "podman-log.jsonl"

@@ -256,6 +256,7 @@ def box_command(args):
                 layout,
                 args.name,
                 repos=args.repo,
+                privileged=args.privileged,
                 codex_auth_mode=args.codex_auth,
                 codex_config=args.codex_config,
                 claude_auth_mode=args.claude_auth,
@@ -376,6 +377,7 @@ def box_command(args):
             print(f"publish: {'running' if item['publish_running'] else 'stopped'}")
             for fwd in item.get("published_ports", ()):
                 print(f"published: {fwd['guest_port']} ({fwd['scope']}) -> {fwd['url']}")
+            print(f"host_ssh_agent: {'running' if item['host_ssh_agent_running'] else 'stopped'}")
             print(f"github_credentials: {'running' if item['github_credentials_running'] else 'stopped'}")
             for shared in item.get("shared_paths", ()):
                 flag = ", allow_git" if shared.get("allow_git") else ""
@@ -548,8 +550,10 @@ def main():
     box.add_argument("--host-profile", type=Path, help="override host Guix profile path")
     box_actions = box.add_subparsers(dest="action", required=True)
 
-    b_create = box_actions.add_parser("create", help="initialize a new box with persistent HOME")
+    b_create = box_actions.add_parser("create", allow_abbrev=False, help="initialize a new box with persistent HOME")
     b_create.add_argument("name")
+    b_create.add_argument("--privileged", action="store_true",
+                          help="initialize the dedicated privileged box for policy-controlled host SSH")
     b_create.add_argument("--repo", action="append", default=[], help="<source>[=<target>] (repeatable)")
     b_create.add_argument("--codex-auth", choices=("copy-host", "login"), default="copy-host")
     b_create.add_argument("--codex-config", type=Path)

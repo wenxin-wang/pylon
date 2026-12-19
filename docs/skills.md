@@ -54,7 +54,7 @@ Claude Code；来源更新经过批准与盒子策略格式检查，所有盒子
 
 当前正式命令提供来源批准、盒子策略格式检查、快进与宿主链接、hook 安装。来源可包含
 `boxes/<盒子名>.toml` 和可选的共用 `boxes/_default.toml`，当前支持 `version = 1`、
-`github.repositories`、`shared_paths` 与 `network.allow_egress`，规则见
+`github.repositories`、`shared_paths`、`network.allow_egress` 与 `ssh.host`，规则见
 [盒子策略格式](projects/261126-contained-agent-v2/box-policy-design.md)。批准与格式
 检查读取同一个固定提交，通过后才更新宿主受管副本。格式错误、与其他已安装来源的盒子
 重名或重复默认策略时，拒绝本来源的候选提交，保留其上一版及现有链接、hook；不会部分

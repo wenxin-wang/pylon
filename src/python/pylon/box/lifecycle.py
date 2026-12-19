@@ -19,6 +19,7 @@ import time
 from pylon.box import (
     agent_auth,
     codex_auth,
+    host_ssh,
     network as box_network,
     paseo as box_paseo,
     publish as box_publish,
@@ -370,6 +371,16 @@ def _stop_helper(pid_path, sock_path):
     sock_path.unlink(missing_ok=True)
 
 
+def _stop_host_ssh(runtime):
+    _stop_helper(runtime / "ssh.pid", runtime / "ssh/agent.sock")
+    (runtime / "host-ssh.pub").unlink(missing_ok=True)
+
+
+def _check_host_ssh(name, metadata, policy):
+    if policy.host_ssh_port is not None and (name != "privileged" or metadata.get("privileged") is not True):
+        raise BoxError("host SSH requires a fresh box created with 'create privileged --privileged'")
+
+
 def _stop_credentials_server(layout, name):
     runtime = layout.box_runtime(name)
     _stop_helper(runtime / "credentials.pid", runtime / "credentials/credentials.sock")
@@ -470,6 +481,7 @@ def create_box(
     name,
     *,
     repos=(),
+    privileged=False,
     codex_auth_mode=None,
     codex_config=None,
     claude_auth_mode=None,
@@ -481,6 +493,10 @@ def create_box(
     git_bin=None,
 ):
     validate_box_name(name)
+    if privileged != (name == "privileged"):
+        raise BoxError("the reserved name privileged and --privileged must be used together")
+    if privileged and repos:
+        raise BoxError("create privileged with an empty HOME before adding repositories")
     auth_mode = codex_auth_mode if codex_auth_mode is not None else "copy-host"
     if auth_mode not in codex_auth.MODES:
         raise BoxError(f"invalid codex auth mode {auth_mode!r}; expected one of {codex_auth.MODES}")
@@ -608,6 +624,7 @@ def create_box(
             "antigravity_auth_result": antigravity_result,
             "models_result": models_result,
             "repositories": repo_records,
+            "privileged": privileged,
         }
         with skills.source_lock(layout.sources_root, shared=True):
             skill_names, has_preferences = box_snapshot.sync_agent_policy_snapshot(
@@ -665,7 +682,7 @@ def add_repo(layout, name, source, *, target=None, host_profile=None, git_bin=No
 
 
 def _configure_box_paseo(layout, name, host_cfg, sock, *, paseo_bin, host_profile, guest_profile):
-    if host_cfg.reflection is not None:
+    if name != "privileged" and host_cfg.reflection is not None:
         box_paseo.ensure_reflection_schedule(
             layout, sock, host_cfg.reflection,
             paseo_bin=paseo_bin, host_profile=host_profile, guest_profile=guest_profile,
@@ -817,6 +834,7 @@ def _start_box_locked(
         host_profile = Path(host_profile).resolve(strict=True)
     _stop_publish_server(layout, name)
     _stop_credentials_server(layout, name)
+    _stop_host_ssh(layout.box_runtime(name))
     if state == "stopped":
         if not _remove_container(layout, name, state, podman_bin=podman_bin, host_profile=host_profile):
             _discard_container_db(layout, name, podman_bin=podman_bin, host_profile=host_profile)
@@ -851,6 +869,10 @@ def _start_box_locked(
     with skills.source_lock(layout.sources_root, shared=True):
         host_cfg = read_host_config(layout.host_config, layout.owner_home)
         policy, revisions = box_shared_paths.load_box_policy(layout, name, host_profile=host_profile)
+        ssh_port = policy.host_ssh_port if network else None
+        if ssh_port is not None:
+            _check_host_ssh(name, metadata, policy)
+            resolve_tool("ssh", guest_profile)
         resolved_shared = box_shared_paths.resolve_shared_paths(layout, policy, host_cfg=host_cfg)
         extra_shared_dirs = box_shared_paths.prepare_box_mount_points(
             layout, home, resolved_shared, repositories=metadata.get("repositories", ()),
@@ -870,6 +892,8 @@ def _start_box_locked(
     network_ready.unlink(missing_ok=True)
     rootfs = runtime / "rootfs"
 
+    if ssh_port is not None:
+        extra_shared_dirs.append(host_ssh.MOUNT)
     gpu_devices, gpu_sysfs_mounts = box_rootfs.discover_gpu_mounts() if gpu else ([], [])
     ca_bundle = box_rootfs.find_ca_bundle(guest_profile) if network else None
     init_script = box_rootfs.render_box_init_script(
@@ -927,6 +951,11 @@ def _start_box_locked(
              str(layout.owner_home / ".local/share/containers/storage"), False),
             (run_dir.resolve(), str(BOX_RUN_MOUNT), False),
         ]
+        if ssh_port is not None:
+            process = host_ssh.launch(runtime, layout.uid, host_profile)
+            _record_child(runtime / "ssh.pid", process)
+            host_ssh.load(layout, runtime, host_profile, process, ssh_port)
+            mounts.append(((runtime / "ssh").resolve(), str(host_ssh.MOUNT), True))
         # Even the first policy update must be visible without restarting the box.
         layout.policy_snapshot_dir.mkdir(mode=0o755, exist_ok=True)
         mounts.append((layout.policy_snapshot_dir.resolve(), str(POLICY_MOUNT), True))
@@ -953,17 +982,20 @@ def _start_box_locked(
             "PASEO_LISTEN": PASEO_LISTEN_URI,
             "TERM": os.environ.get("TERM", "xterm-256color"),
         }
+        if ssh_port is not None:
+            box_env["SSH_AUTH_SOCK"] = str(host_ssh.MOUNT / "agent.sock")
         if ca_bundle is not None:
             box_env["SSL_CERT_FILE"] = "/etc/ssl/certs/ca-certificates.crt"
             box_env["GIT_SSL_CAINFO"] = "/etc/ssl/certs/ca-certificates.crt"
 
         cmd = podman_base_cmd(layout, name, podman_bin=podman_bin, host_profile=host_profile)
+        network_mode = host_ssh.NETWORK if ssh_port is not None else ("pasta" if network else "none")
         argv = [
             "-d", "--init",
             "--name", container_name(name),
             "--userns=keep-id",
             "--group-add=keep-groups",
-            f"--network={'pasta' if network else 'none'}",
+            f"--network={network_mode}",
             "--cgroups=disabled",
             "--read-only",
             "--tmpfs=/tmp:rw,mode=1777",
@@ -1063,7 +1095,8 @@ def _start_box_locked(
         return {
             "name": name,
             "container": container_name(name),
-            "network": "pasta" if network else "none",
+            "network": network_mode,
+            "host_ssh_port": ssh_port,
             "network_isolated": network_result is not None,
             "allow_egress": network_result["allow_egress"] if network_result is not None else [],
             "publish": publish_sock is not None,
@@ -1079,6 +1112,12 @@ def _start_box_locked(
         }
     except BaseException as start_error:
         processes_stopped = True
+        if ssh_port is not None:
+            try:
+                _stop_host_ssh(runtime)
+            except BaseException as error:
+                processes_stopped = False
+                start_error.add_note(f"failed to stop SSH agent: {error}")
         if publish_attempted:
             try:
                 _stop_publish_server(layout, name)
@@ -1128,6 +1167,7 @@ def stop_box(layout, name, *, host_profile=None, podman_bin=None):
 
 def _stop_box_locked(layout, name, *, host_profile=None, podman_bin=None):
     state = container_state(layout, name, podman_bin=podman_bin, host_profile=host_profile)
+    _stop_host_ssh(layout.box_runtime(name))
     _stop_publish_server(layout, name)
     _remove_container(layout, name, state, podman_bin=podman_bin, host_profile=host_profile)
     _stop_credentials_server(layout, name)
@@ -1244,12 +1284,17 @@ def apply_network(
     """Apply or refresh nftables egress isolation rules on a running box."""
     validate_box_name(name)
     with box_lock(layout, name):
-        load_meta(layout, name)
+        metadata = load_meta(layout, name)
         state = container_state(layout, name, podman_bin=podman_bin, host_profile=host_profile)
         if state != "running":
             raise BoxError(f"box {name!r} is not running; start it before applying network rules")
         with skills.source_lock(layout.sources_root, shared=True):
             policy, _ = box_shared_paths.load_box_policy(layout, name, host_profile=host_profile)
+            _check_host_ssh(name, metadata, policy)
+            runtime = layout.box_runtime(name)
+            if policy.host_ssh_port is not None:
+                if not _live_helper(runtime / "ssh.pid") or not host_ssh.active(runtime, policy.host_ssh_port):
+                    raise BoxError("start or rebuild privileged to enable or change host SSH; rules unchanged")
             applied = box_network.apply_box_egress_rules(
                 layout,
                 name,
@@ -1259,6 +1304,16 @@ def apply_network(
                 nft_bin=nft_bin,
                 nsenter_bin=nsenter_bin,
             )
+            if policy.host_ssh_port is None and (
+                (runtime / "ssh.pid").exists() or (runtime / "ssh/agent.sock").is_socket()
+            ):
+                try:
+                    profile = host_profile or (layout.host_profile if layout.host_profile.exists() else None)
+                    host_ssh.revoke(runtime, profile)
+                except (OSError, BoxError) as error:
+                    _stop_host_ssh(runtime)
+                    raise BoxError("network updated but individual SSH key removal failed; "
+                                   "stopped the dedicated SSH agent") from error
         return {"name": name, **applied}
 
 
@@ -1345,6 +1400,7 @@ def box_status(
         "opencode_auth": metadata.get("opencode_auth"),
         "antigravity_auth": metadata.get("antigravity_auth"),
         "github_credentials_running": cred_running,
+        "host_ssh_agent_running": _live_helper(runtime / "ssh.pid", cleanup=False) is not None,
         "publish_running": pub_running and pub_sock.exists(),
         "published_ports": published_ports,
         "paseo_ready": state == "running" and paseo_sock.exists(),
