@@ -1,6 +1,6 @@
 # sketchpad-migration 进度
 
-状态：等人：[陪读和飞书转发的后续归属](README.md#待定)；旧内容审阅和选定信息的提炼已完成。
+状态：等人决定[陪读的后续归属](README.md#待定)。旧内容审阅和选定信息的提炼已完成。
 
 当前结果：[近期（整理提议）](README.md#近期整理提议)，验收标准待人确认。
 
@@ -37,7 +37,9 @@
    “Agent 文档、书籍、代码陪读”和“给 Agent 转发飞书消息”三节；审查与任务委派已由
    [agent-collaboration](../261130-agent-collaboration/README.md) 项目承接，保留目标和
    候选约束，具体方案以后再定。陪读和飞书转发仍在本项目的[待定](README.md#待定)。
-4. 收尾：审查与任务委派已有归属；先给陪读和飞书转发确定后续归属，再整理知识页并归档
-   本项目。旧稿暂留 deprecated 分支，由人之后自行清理。
+4. 12/19 飞书转发已由
+   [agent-connect](../261216-agent-connect/TODO.md#飞书账号与聊天追溯) 跟踪。
+   确定[陪读的后续归属](README.md#待定)后，整理知识页并归档本项目。
+   旧稿暂留 deprecated 分支，由人之后自行清理。
 
 [sudo-tiers]: https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261116-sudo-tiers/README.md
