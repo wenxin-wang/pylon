@@ -360,7 +360,10 @@ Codex 认证记为 `absent` 后继续同步模型配置。如果复制认证后�
 [只读 App token](skills.md#更新策略用的-github-身份)，无须先启动盒子或登录桌面。
 这个用途不增加盒内可领取的仓库或权限。
 启用[特权盒子登录宿主](boxes/host-ssh-guide.md)时，另由 `pylon-host-ssh` 服务常驻监听专用 Unix socket，
-每次连接以目标普通用户运行一次 `pylon box ssh-session`。安装 profile 不会启动服务。Guix Home 的用户
+每次连接以目标普通用户运行一次 `pylon box ssh-session`。
+需要微信收发的宿主单独注册 [`pylon-agent-connect`](boxes/agent-connect-guide.md#接入-system-shepherd)。
+它以同一普通用户运行 `pylon agent-connect serve`，不依赖宿主 Paseo 或桌面登录。
+安装 profile 不会启动服务。Guix Home 的用户
 Shepherd 只管跟桌面会话一起起停的服务。首次从 Secret Service 导出 Google Antigravity CLI
 认证仍须在已解锁的桌面会话里建盒或同步。以后开机沿用盒内家目录中权限为 `0600` 的文件。
 
@@ -412,6 +415,7 @@ autostart = ["system-dev", "web"]
 |---|---|
 | `boxes/<name>/` | 盒子的 `rootfs`、`runroot`、凭据与发布代理的 socket、PID 文件和日志，宿主 Paseo 不挂载 |
 | `paseo/<name>/` | 挂到本盒 `/run/box`，用于 `paseo.sock` 和 `.network-ready`。宿主 Paseo 只读挂载整个 `paseo/` |
+| `agent-connect/<name>/` | 微信收发用的 `connect.sock`，只读挂到获准盒子的 `/run/agent-connect` |
 | `xdg-runtime/` | 宿主侧 Podman、pasta 和 Paseo CLI 调用共用的独立 `XDG_RUNTIME_DIR` |
 | `paseo-host-etc/` | 宿主 Paseo 容器的最小账号和名称解析配置 |
 | `gcroots/` | `box-<name>-guest` 和所用的 `box-<name>-host`，另有宿主 daemon 的 `paseo-host` |
