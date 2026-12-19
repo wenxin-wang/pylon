@@ -25,7 +25,7 @@ sketchpad 的旧 ideas 提出：agent 先审查，再把结果和设计理由交
 委派减少主 agent 的上下文和压缩，候选层级为主 agent 加一层被委派的 agent，最多两级。
 层级太深可能让主 agent 掌握的细节不足，难以判断和解释结果。
 
-这些想法在[迁移项目](../../../projects/261130-sketchpad-migration/README.md)中逐项讨论后保留，尚未
+这些想法在[迁移项目](../261130-sketchpad-migration/README.md)中逐项讨论后保留，尚未
 成为 workshop 流程。本项目讨论 agent 之间的协作，人的审阅是交付环节。陪读和飞书消息
 转发仍各自保留为待讨论方向；[reflection](../../../projects/261122-reflection/README.md)继续处理
 定期回顾工作、向人提交改进的循环。

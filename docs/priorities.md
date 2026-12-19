@@ -10,8 +10,7 @@
 1. **[contained-agent-v2：日常可用的盒子](projects/261126-contained-agent-v2/README.md#近期结果)。**
    解决 v1 的使用不便，让 agent 能以 Bot 身份审查 PR，新 Workspace 的 GitHub 权限也能
    顺畅配置和使用。近期范围与验收标准的提议见项目 README，进度见
-   [TODO](projects/261126-contained-agent-v2/TODO.md)。身份与权限涉及的
-   [agent-policy 第 2 步](projects/261120-agent-policy/TODO.md)随 v2 一起推进。
+   [TODO](projects/261126-contained-agent-v2/TODO.md)。
 
 v2 的部署接入复用[环境组合约定](resources/guix-environment-composition.md)，
 不等 uraj 整体迁移，也不把其他系统服务的全面改组提前到 v2 之前。
@@ -33,8 +32,6 @@ v2 的部署接入复用[环境组合约定](resources/guix-environment-composit
   非桌面常驻用户服务统一由 System Shepherd 以目标用户运行，使用独立于 elogind 的
   `/run` 目录。Guix Home 的用户 Shepherd 只管桌面会话服务。v2 先接入，其他服务的
   全面迁移继续暂缓。
-- [agent-policy 的权限策略](projects/261120-agent-policy/TODO.md)：与 v2 一起做，
-  不给 v1 另加一套策略来源。
 
 ## 时间窗口
 

@@ -77,6 +77,9 @@ gh pr view PR_NUMBER --repo OWNER/REPO
 gh pr review PR_NUMBER --repo OWNER/REPO --comment --body-file /tmp/review.md
 ```
 
+盒内的共用快照只分发偏好、全局 skills 和配套文件，不含盒子策略。上述命令只为指定
+仓库和用途领取凭据，不能列出本盒的全部授权。
+
 agent 平常直接使用 gh。没有登录或 token 失效时主动领取；已授权仓库不需要人再次批准。
 只有缺少仓库或操作授权时才申请新增权限，人的策略批准与宿主来源更新完成后再领取。
 GitHub 403、404 也可能来自仓库规则、App 权限或其他原因，不能据此自动扩大授权。
