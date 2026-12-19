@@ -1145,21 +1145,31 @@ class BoxManagerTest(unittest.TestCase):
         profile = self.tmp / "current"
         profile.symlink_to(self.guest_profile)
         skills = Path("share/lark-cli/skills")
-        for name in ("lark-doc", "lark-base", "lark-shared", "lark-sheets", "lark-wiki"):
+        added = ("lark-im", "lark-event")
+        names = {"lark-doc", "lark-base", "lark-shared", "lark-sheets", "lark-wiki", *added}
+        home = self.layout.box_home("dev")
+
+        def assert_skills(generation, expected):
+            targets = {}
+            for root in (".agents", ".claude", ".qoder"):
+                links = home / root / "skills"
+                self.assertEqual({link.name for link in links.iterdir()}, expected)
+                for name in expected:
+                    link = links / name
+                    target = generation / skills / name
+                    self.assertEqual(link.readlink(), target)
+                    self.assertTrue((link / "SKILL.md").is_file())
+                    targets[str(link.relative_to(home))] = str(target)
+            self.assertEqual(config.load_meta(self.layout, "dev")["managed_guest_skill_links"], targets)
+
+        for name in names:
             skill = self.guest_profile / skills / name
             skill.mkdir(parents=True)
             (skill / "SKILL.md").touch()
         (self.guest_profile / skills / "incomplete").mkdir()
         meta = box.create_box(self.layout, "dev", box_profile=profile, codex_auth_mode="login", host_home=self.owner_home)
         self.assertEqual(meta["managed_policy_links"], [])
-        self.assertEqual(len(meta["managed_guest_skill_links"]), 15)
-        home = self.layout.box_home("dev")
-        for root in (".agents", ".claude", ".qoder"):
-            links = home / root / "skills"
-            self.assertEqual(len(list(links.iterdir())), 5)
-            for link in links.iterdir():
-                self.assertEqual(link.readlink(), self.guest_profile / skills / link.name)
-                self.assertTrue((link / "SKILL.md").is_file())
+        assert_skills(self.guest_profile, names)
 
         # Simulate a rollback: the old manager updates only its policy path list.
         meta["managed_policy_links"] = [".codex/AGENTS.md"]
@@ -1167,32 +1177,42 @@ class BoxManagerTest(unittest.TestCase):
         policy_link.symlink_to(config.POLICY_MOUNT / "current/preferences.md")
         config.atomic_write_json(self.layout.box_meta("dev"), meta)
 
-        # Change the generation behind the same profile path and collect the old one.
+        # Switch generations behind the same profile path and retire the old target.
         new = _make_fake_guest_profile(self.tmp / "next")
         (new / skills / "lark-doc").mkdir(parents=True)
         (new / skills / "lark-doc/SKILL.md").touch()
         profile.unlink()
         profile.symlink_to(new)
-        shutil.rmtree(self.guest_profile)
+        full = self.guest_profile.rename(self.tmp / "full")
         options = dict(network=False, github_credentials=False, paseo=False,
                        nested_podman=False, gpu=False, podman_bin=self.fake_podman)
         box.start_box(self.layout, "dev", **options)
         updated = config.load_meta(self.layout, "dev")
         self.assertEqual(updated["managed_policy_links"], [".codex/AGENTS.md"])
         self.assertTrue(policy_link.is_symlink())
-        self.assertEqual(updated["managed_guest_skill_links"], {
-            f"{root}/skills/lark-doc": str(new / skills / "lark-doc")
-            for root in (".agents", ".claude", ".qoder")
-        })
-        for root in (".agents", ".claude", ".qoder"):
-            links = home / root / "skills"
-            self.assertEqual(list(links.iterdir()), [links / "lark-doc"])
-            self.assertEqual((links / "lark-doc").readlink(), new / skills / "lark-doc")
+        assert_skills(new, {"lark-doc"})
+
+        box.stop_box(self.layout, "dev", podman_bin=self.fake_podman)
+        profile.unlink()
+        profile.symlink_to(full)
+        for name in added:
+            local = home / ".qoder/skills" / name
+            local.write_text("local")
+            with self.assertRaisesRegex(box.BoxError, f"{name}: .*local file"):
+                box.start_box(self.layout, "dev", **options)
+            self.assertEqual(local.read_text(), "local")
+            local.unlink()
+            assert_skills(new, {"lark-doc"})
+        box.start_box(self.layout, "dev", **options)
+        assert_skills(full, names)
+
+        (home / ".agents/skills/lark-im").unlink()
+        box.rebuild_box(self.layout, "dev", **options)
+        assert_skills(full, names)
 
         empty = _make_fake_guest_profile(self.tmp / "empty")
         box.rebuild_box(self.layout, "dev", box_profile=empty, **options)
-        for root in (".agents", ".claude", ".qoder"):
-            self.assertEqual(list((home / root / "skills").iterdir()), [])
+        assert_skills(empty, set())
 
     def test_no_links_to_sync_skips_unrelated_directories(self):
         box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
