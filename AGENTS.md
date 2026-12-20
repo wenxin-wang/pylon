@@ -31,7 +31,7 @@ disagree, this file wins.
 
 ## Languages
 
-- The main languages are C/C++ and Python. Code in "explain" areas uses only these.
+- The main languages are C/C++, Python and JavaScript. Code in "explain" areas uses only these.
 - Guile only where Guix requires it (packages, services, system and Home configs).
   Put logic in Python or C where possible, and keep Guile code readable for the
   human: plain, few macros, nothing clever.
@@ -43,10 +43,8 @@ disagree, this file wins.
 Use the workshop skill's default layout, with these pylon-specific details:
 
 - The code namespace is `pylon`: `src/<lang>/pylon/...`, with tests mirroring it at
-  `test/<lang>/pylon/...`. `<lang>` is `c`, `python`, `guile`, or `guix`.
+  `test/<lang>/pylon/...`. `<lang>` is `c`, `python`, `javascript`, `guile`, or `guix`.
 - Existing `exp/<name>_<yyyymmdd>/` directories keep their names.
-- `.claude/` and `.codex/` hold tool hooks (the llm-wiki index); Claude Code's local
-  files are ignored.
 
 ## pylon-specific
 

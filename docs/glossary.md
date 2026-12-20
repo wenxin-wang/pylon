@@ -5,8 +5,8 @@
 一个东西只有一个名字，一个名字只指一个东西。新词先在这里登记再用；
 编号前必须带语义名。中文文档用中文名，英文文档用英文名，二者都登记。
 Guix 的既有术语可直接用英文原名，如 profile、generation、GC root。代码标识符跟着术语走。
-GitHub 的 installation access token 首次写英文全名，后文简称 App token；开发和权限申请
-是它的不同用途，PAT 与测试凭据分别称呼。
+GitHub 的 installation access token 首次写英文全名，后文简称 App token。盒内开发、
+权限申请和宿主只读更新策略是它的不同用途，PAT 与测试凭据分别称呼。
 
 ## 工作方式
 
@@ -14,9 +14,13 @@ GitHub 的 installation access token 首次写英文全名，后文简称 App to
 |---|---|
 | 人（the human） | 本仓库的主人，审阅并合并 PR。文档里不用“我”指人，也不用“我”指 agent |
 | agent | 写代码和文档的 AI，不论哪个工具、哪个 session |
-| cc-connect | 把即时通信平台的消息转给本地 agent、再将回复发回原平台的程序 |
-| 微信 ClawBot（Weixin ClawBot） | 个人微信中用来绑定机器人并收发消息的插件，cc-connect 用 `weixin` 平台接入 |
+| cc-connect | 将聊天消息转给本地 agent 的程序。pylon 只用它生成微信绑定配置 |
+| agent-connect | 让盒内的 Paseo 会话按需发送微信通知，并把绑定者的引用追问送回原会话的程序 |
 | agent 协作（agent collaboration） | agent 之间分工、交接和审查彼此工作的过程 |
+| 主 agent（main agent） | 当前与人直接交互、负责拆解任务、核实委派结果并向人解释最终效果与关键设计的 agent |
+| 委派 agent（delegated agent） | 受主 agent 经独立编排通道（如 Paseo）委派完成指定任务的协作 agent：改代码任务在独立隐藏 worktree 中进行，代码检索与独立审阅不改动目标工作区（审阅允许跑单测及在 `/tmp` 做验证实验，每轮新起实例，最多两轮）；保持最多两级的树状主从关系、不再向下委派，区别于单个 harness 内置调度的 subagent |
+| 委派交接单（delegation brief） | 主 agent 发起单次委派时提供给委派 agent 的任务说明，包含目标、边界、基线与验收或审查范围；区别于跨 session 的项目交接（`step-<n>-handoff.md`） |
+| harness | 运行模型、提供工具调用与会话循环的 agent 客户端程序（如 Codex、Claude Code、Google Antigravity CLI、OpenCode、Qoder CLI）；中英文文档均沿用英文原名，在 Paseo 中对应配置的 provider |
 | workshop | 由 agent 推进、人审阅的仓库，按 workshop skill（一个全局 skill）的约定运作，自己的 `AGENTS.md` 写必须时刻成立的规则。有没有代码都算。pylon 是一个 workshop |
 | PARA | 按当前用途组织工作和资料的四类概念：项目、领域、资源、归档 |
 | 领域（area） | 需要持续关注和维护的一项责任，有范围和需要维持的标准；登记在领域表上，入口为 `docs/<area>.md`；PR 标题以前缀标明主要领域 |
@@ -30,8 +34,9 @@ GitHub 的 installation access token 首次写英文全名，后文简称 App to
 | 声明式配置（declarative configuration） | 写明希望达到的状态，由程序计算和执行所需调整；状态已经符合配置时，无须重复修改 |
 | llm-wiki | workshop 下供 agent 查阅的外部知识资源集合，放在 `llm-wiki/`；文档只在文末参考一节引用，所依赖的结论写在文档正文中；`src/`、`env/` 不引用它 |
 | 反思（reflection） | agent 定期回顾一段时间里的工作，把值得留下的东西整理成 PR 交给人审，由定时器触发 |
+| 自动更新（auto-update） | 宿主上的常驻入口每隔固定时间更新独立的受管 pylon 检出并运行 `pylon skills update`；不改人的 `~/src/pylon` 工作副本，第一版只更新检出和 agent 策略分发，不重建、切换或重启软件 profile 与服务 |
 | recap | agent 每天（日 recap）或每周（周 recap）把人做过的工作总结给人读；不是 PR，和反思读同一批会话记录。还没做，见 reflection 项目第 6 步 |
-| session 笔记（session notes） | 一个 session 的待办，放在宿主上，不属于哪个 workshop |
+| session 笔记（session notes） | 一次会话的待办，独立于各 workshop。宿主和每个盒子分别保存在自己的家目录中 |
 | 策略仓库（policy repo） | 保存 agent 策略和 contained-agent 盒子策略的来源仓库，当前名为 `agent-policy`；也保存全局 skill 所需的脚本，不是 workshop；格式由 pylon 里读它的代码定义 |
 | 领域表（area table） | `README.md` 里的领域表：有哪些领域、维护标准、级别、实现依赖、入口。上限一页。改它要人点头 |
 | 模块（module） | 实现一块代码功能的单元，边界按实现划分，可以服务多个领域 |
@@ -76,7 +81,10 @@ GitHub 的 installation access token 首次写英文全名，后文简称 App to
 | 术语 | 含义 |
 |---|---|
 | 盒子（box） | agent 工作的地方：一个长期存在的容器，coding agent 和它用的 Podman 都在里面，每个盒子对应一件事 |
+| 特权盒子（privileged box） | 允许通过 SSH 登录人的宿主普通账号、专门用来管理宿主的[盒子](projects/261126-contained-agent-v2/privileged-box-design.md) |
+| 跨盒转交（cross-box transfer） | 把任务交给另一个盒子，获批后由宿主在目标盒子的 Paseo 新建一个可见的主 agent |
 | boxes | 负责长期盒子的运行、授权执行、凭据入口和恢复的领域，入口为 [boxes](boxes.md) |
+| 盒子回收站（box trash） | 宿主存放已删除盒子专属数据的目录，每次删除生成独立的回收站 ID，恢复时可据此选中一份数据 |
 | 盒内文件树（box file tree） | 盒子里可见的全部目录和文件，包括系统目录、临时目录、盒内家目录和获准挂载 |
 | 盒内家目录（box home directory） | 盒子独立保存的用户主目录；沿用宿主的路径，内容由本盒数据和获准挂载组成，配置、登录和会话跨重建保留 |
 | 路线 C（route C） | 每个盒子跑自己的 Paseo daemon，主机 daemon 用 Paseo 自带的 connected hosts 连各盒子，app 只和主机 daemon 配对 |
@@ -92,7 +100,8 @@ GitHub 的 installation access token 首次写英文全名，后文简称 App to
 | 操作授权（operation grant） | 人批准可核实的身份在指定机器、权限范围和有效期内执行操作的许可；可覆盖多次 sudo，固定能力的授权也可按资源和参数限定 |
 | 盒子回收站（box trash） | 删除盒子后保留其专属状态和数据一个月、供恢复的存放处；不包含从主机挂入的共享路径 |
 | 仓库来源（repository source） | clone 到盒子里的仓库从哪里取得：代码托管平台的 Git 远端 URL，或主机上的本地仓库路径 |
-| 盒子策略（box policy） | 以声明式配置写明一个盒子有哪些资源授权（挂载、共享路径、网络、设备、凭据），放在 agent-policy 的 `boxes/<盒子名>.toml`；不选择本盒的全局偏好和 skills |
+| 盒子策略（box policy） | 以声明式配置写明一个盒子有哪些资源授权（挂载、共享路径、网络、设备、凭据），逐盒部分放在 agent-policy 的 `boxes/<盒子名>.toml`，所有盒子共用的部分可放在 `boxes/_default.toml`；不选择本盒的全局偏好和 skills |
+| 默认策略（default policy） | 放在 agent-policy 的可选 `boxes/_default.toml`，格式与逐盒盒子策略相同，对每个盒子生效并追加到逐盒授权；不能逐盒排除，与逐盒文件重复或重叠的授权报冲突 |
 | agent 策略快照（agent policy snapshot） | 从已批准的 agent 策略准备的一版完整偏好和全局 skills 文件，向所有盒子提供相同内容；不包含盒子策略、登录凭据或本盒自行安装的 skills |
 | 生效前检查（pre-apply check） | 来源仓库的新提交在宿主上生效前的两道检查：来源更新由获准账号操作，盒子策略格式有效；实际操作者检查不等同于核验 PR 审阅 |
 | 共享路径（shared path） | 不进盒子的仓库副本、直接从主机挂进盒子同一路径的目录，是盒子策略里的一类授权 |
@@ -103,6 +112,7 @@ GitHub 的 installation access token 首次写英文全名，后文简称 App to
 | 个人访问令牌（personal access token，PAT） | 与 GitHub 用户账号绑定的凭据，操作记在该用户身上；classic 按 scope 限权，fine-grained 按仓库和具体权限限权 |
 | 机器账号（machine account） | 专供自动化使用的普通 GitHub 用户账号；与 GitHub App 的 Bot 身份不同 |
 | 代码所有者（code owner） | GitHub 的 CODEOWNERS 文件为路径指定的审阅用户或团队；开启必审规则后，匹配路径的改动须获其中一个所有者批准 |
+| 规则集（ruleset） | GitHub 对指定分支、标签或推送强制执行的一组限制。多个规则集可以同时生效，各自指定哪些身份能绕过本组限制 |
 | 代码托管平台（forge） | 托管 Git 仓库，并提供 issue、PR、账号权限等协作功能的平台，如 GitHub、GitLab、Forgejo；选择凭据时，平台的域名（如 `github.com`）标识要访问的代码托管服务 |
 | 本地接收仓库（local receiving repository） | 接收盒子所推分支的本地 Git 仓库，由独立服务管理；盒子不能直接改它的配置、hooks 或其他盒子的引用 |
 | 代码发布服务（code publishing service） | 持有远端代码写凭据，按策略把本地指定提交推到远端工作分支并创建或更新 PR 的受限程序 |

@@ -1,7 +1,8 @@
 ---
-description: Paseo pairing secrets, workspaces, session forks, connected hosts, auth and runtime needs
+description: Paseo terminal QR login, pairing secrets, workspaces, session forks, connected hosts and auth
 category: agents
 sources:
+  - https://github.com/chenhg5/cc-connect/blob/v1.5.5/cmd/cc-connect/weixin.go#L254-L389
   - https://github.com/getpaseo/paseo/blob/v0.19.1/SECURITY.md#trust-model
   - https://github.com/getpaseo/paseo/blob/v0.19.1/packages/server/src/server/daemon-keypair.ts
   - https://github.com/getpaseo/paseo/blob/v0.19.1/packages/server/src/server/server-id.ts
@@ -26,6 +27,10 @@ sources:
   - https://github.com/getpaseo/paseo/blob/v0.15.4/packages/app/src/runtime/host-runtime.ts#L2452-L2500
   - https://github.com/getpaseo/paseo/blob/v0.18.1/packages/app/src/runtime/host-runtime.ts#L2613-L2661
   - https://github.com/getpaseo/paseo/blob/v0.18.1/packages/app/src/runtime/host-runtime.ts#L2399-L2433
+  - https://github.com/getpaseo/paseo/blob/v0.21.3/packages/app/src/runtime/host-runtime.ts#L2939-L2970
+  - https://github.com/getpaseo/paseo/blob/v0.21.3/packages/app/src/types/host-connection.ts#L343-L374
+  - https://github.com/getpaseo/paseo/blob/v0.21.3/packages/server/src/server/connected-hosts/index.ts#L195-L241
+  - https://github.com/getpaseo/paseo/blob/v0.21.3/packages/protocol/src/hosts.ts#L5-L13
   - https://github.com/getpaseo/paseo/blob/v0.15.4/SECURITY.md#L49-L55
   - https://github.com/getpaseo/paseo/blob/v0.15.4/packages/server/src/server/config.ts#L476-L490
   - https://github.com/getpaseo/paseo/blob/v0.15.4/packages/server/src/server/auth.ts#L81-L85
@@ -38,6 +43,7 @@ sources:
   - https://github.com/getpaseo/paseo/blob/v0.18.1/docs/terminal-activity.md
   - https://github.com/getpaseo/paseo/blob/v0.18.1/docs/connected-hosts.md
   - https://github.com/getpaseo/paseo/pull/10944
+  - https://github.com/getpaseo/paseo/blob/v0.21.3/packages/app/src/desktop/browser/proxy/internal/classify.ts
   - https://github.com/getpaseo/paseo/blob/v0.18.1/packages/app/src/desktop/browser/proxy/internal/classify.ts
   - https://github.com/getpaseo/paseo/blob/v0.18.1/packages/app/src/desktop/browser/proxy/internal/use-host-browser-proxy.ts
   - https://github.com/getpaseo/paseo/blob/v0.18.1/docs/service-proxy.md
@@ -56,10 +62,17 @@ sources:
   - https://github.com/getpaseo/paseo/blob/v0.15.4/packages/server/src/server/bootstrap.ts#L1692-L1700
   - https://github.com/getpaseo/paseo/blob/v0.15.4/packages/app/src/agent-stream/view.tsx#L1699-L1731
   - https://reactnative.dev/docs/text#selectable
+  - https://github.com/getpaseo/paseo/blob/v0.21.3/public-docs/mcp.md
+  - https://github.com/getpaseo/paseo/blob/v0.21.3/packages/server/src/server/loopback-agent-endpoint.ts
+  - https://github.com/getpaseo/paseo/blob/v0.21.3/packages/server/src/server/agent/runtime-mcp-config.ts
+  - https://github.com/getpaseo/paseo/blob/v0.21.3/packages/server/src/server/bootstrap.ts
+  - https://github.com/getpaseo/paseo/blob/v0.21.3/packages/server/src/server/agent/tools/paseo-tools.ts
+  - https://github.com/getpaseo/paseo/blob/v0.21.3/packages/server/src/server/agent/create-agent/intent.ts
+  - https://github.com/getpaseo/paseo/blob/v0.21.3/packages/app/src/subagents/select.ts
   - https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/paseo/daemon-guide.md
   - https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/contained-agent/container-guide.md
   - https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/paseo-connected-hosts-review-20261115.md
-checked: 2026-12-04
+checked: 2026-12-19
 ---
 
 # Paseo
@@ -99,6 +112,27 @@ and identity-generation source on 2026-12-04.
 - Clients may show a host-identity-change warning after a reset; a daemon password,
   when configured, remains an additional admission check.
 
+## Show a login QR code in a named Paseo terminal
+
+Verified with Paseo 0.21.3 and [cc-connect 1.5.5 Weixin login](https://github.com/chenhg5/cc-connect/blob/v1.5.5/cmd/cc-connect/weixin.go#L254-L389)
+on 2026-12-19. The human scanned the code in the workspace terminal and the
+login process confirmed the binding. This also works when the human has no SSH
+session open on the machine running the login.
+
+1. In a trusted workspace, use Paseo MCP `create_terminal` with a recognizable
+   name such as `微信扫码`. Use `send_terminal_keys` to run a local display
+   script, then send `Enter`. Tell the human which terminal to open.
+2. Keep the login process running separately. Read its output through a pipe.
+   For cc-connect, each `URL: ` line supplies a new QR payload. Feed the payload
+   via stdin to `qrencode -t ANSIUTF8 -m 2`. Redraw in the terminal's alternate
+   screen on each refresh so the human sees only the current code.
+3. Keep payloads out of command arguments, chat, logs and terminal captures.
+   If the display reads a file, replace it atomically with mode 0600 inside a
+   private 0700 directory. Anyone with terminal access may see the code.
+4. Check the login result separately from the scan. On confirmation, timeout
+   or cancellation, clear the display and remove temporary QR files. Report
+   only the status. Verify message delivery separately.
+
 ## New worktrees from the app start from origin, not local main
 
 - The app's New workspace picker defaults the base to the **upstream of the project
@@ -116,14 +150,15 @@ and identity-generation source on 2026-12-04.
   [worktree.ts](https://github.com/getpaseo/paseo/blob/v0.15.4/packages/server/src/utils/worktree.ts#L1838-L1905)).
   Commits on local `main` that were never pushed are absent; uncommitted changes are
   never copied.
-- **The agent-facing path defaults the other way** (read from source, not run). MCP
-  `create_workspace` and the CLI `--base` pass the base as a plain name; with none given
-  the daemon uses the repo default branch name, and a plain name resolves local-first
-  (`refs/heads/main`, then `refs/remotes/origin/main`)
-  ([intent](https://github.com/getpaseo/paseo/blob/v0.15.4/packages/server/src/server/resolve-worktree-creation-intent.ts#L116-L125),
-  [default branch](https://github.com/getpaseo/paseo/blob/v0.15.4/packages/server/src/utils/checkout-git.ts#L1601-L1630)).
-  `origin/main` or a `refs/...` name is taken exactly. The fetch happens when the
-  resolved ref is a remote one, so a plain name with no local branch is fetched too.
+- **The agent-facing path (changed between v0.15.4 and v0.21.3)**:
+  - At v0.15.4, MCP `create_workspace` and CLI `--base` resolved a bare branch name
+    local-first (`refs/heads/main`, then `refs/remotes/origin/main`)
+    ([intent](https://github.com/getpaseo/paseo/blob/v0.15.4/packages/server/src/server/resolve-worktree-creation-intent.ts#L116-L125),
+    [default branch](https://github.com/getpaseo/paseo/blob/v0.15.4/packages/server/src/utils/checkout-git.ts#L1601-L1630)).
+  - By v0.21.3, MCP `create_workspace` documents that a bare `baseBranch` resolves
+    **remote-first** (`origin/<name>`), and callers should pass `refs/heads/<name>` to
+    branch from local commits; explicit `origin/main` or `refs/...` names are taken
+    as given.
 - Diagnose a missing commit: `git rev-list --left-right --count main...origin/main` in
   the main checkout and `git reflog` of the worktree branch. Fix: push `main`, or pick
   "main (local)" when creating, or `git merge main` in the worktree (linked worktrees
@@ -219,19 +254,35 @@ and identity-generation source on 2026-12-04.
   Inference from source: removing the daemon's registration alone leaves a saved app
   connection. Manual removal and restored-host display need desktop/mobile testing;
   the code paths do not establish which UI entry is available on each device.
+- At v0.21.3, use `paseo host update <registration-id> --label <name>` alone to rename
+  a registration. Supplying even the same `--connection` restarts the link
+  ([server](https://github.com/getpaseo/paseo/blob/v0.21.3/packages/server/src/server/connected-hosts/index.ts#L195-L241)).
+  A label-only update between two temporary Unix-socket daemons preserved
+  `registrationId`, `serverId` and `connectedAt`. The [schema](https://github.com/getpaseo/paseo/blob/v0.21.3/packages/protocol/src/hosts.ts#L5-L13)
+  limits labels to 256 UTF-16 code units.
+  [App discovery](https://github.com/getpaseo/paseo/blob/v0.21.3/packages/app/src/runtime/host-runtime.ts#L2939-L2970)
+  uses the label for a new profile, but [keeps an existing label](https://github.com/getpaseo/paseo/blob/v0.21.3/packages/app/src/types/host-connection.ts#L343-L374)
+  unless it equals the server ID. Checked in source, without a device test.
 
 ## Remote service links and browser network routing
 
-Checked docs and source at v0.18.1 on 2026-12-01; not tested on a device.
+At v0.21.3 the desktop workspace browser supports routed hosts. The local
+v0.21.3 desktop bundle (`app.asar` and `app-dist`) dates `routedNetworkTunnel`
+to v0.18.3 and matches the [routing classifier](https://github.com/getpaseo/paseo/blob/v0.21.3/packages/app/src/desktop/browser/proxy/internal/classify.ts#L167-L203).
+Both the origin and destination daemons must advertise `routedNetworkTunnel`,
+and the destination must also advertise `networkTunnel`. This does not supply
+a general-purpose URL for external browsers. Desktop and mobile behavior still
+need device testing.
+
+Historical behavior checked against v0.18.1 docs and source on 2026-12-01:
 
 - Desktop workspace browser routing was merged in
   [#10944](https://github.com/getpaseo/paseo/pull/10944). It covers remote TCP,
-  SSH and relay connections, but excludes mobile, external browsers and routed hosts.
+  SSH and relay connections. At v0.18.1 it excluded mobile, external browsers and routed hosts.
 - The fixed-version [classifier](https://github.com/getpaseo/paseo/blob/v0.18.1/packages/app/src/desktop/browser/proxy/internal/classify.ts#L130-L182)
   returns `routed_unsupported` for an active routed connection, even if its origin
   uses a supported transport. The [pane state](https://github.com/getpaseo/paseo/blob/v0.18.1/packages/app/src/desktop/browser/proxy/internal/use-host-browser-proxy.ts#L136-L149)
-  reports that state in host mode. Inference: pairing with a relay-connected origin
-  does not itself make a routed destination's localhost URLs usable.
+  reports that state in host mode. The `routed_unsupported` result no longer applies to v0.21.3.
 - The separate [service proxy](https://github.com/getpaseo/paseo/blob/v0.18.1/docs/service-proxy.md)
   registers workspace `type: service` scripts. `publicBaseUrl` adds aliases; reachable
   DNS and a network listener/proxy must still be arranged. It is not an automatic
@@ -258,39 +309,96 @@ Checked docs and source at v0.18.1 on 2026-12-01; not tested on a device.
 
 ## Paseo MCP tools reach every agent and workspace
 
-- Tool injection is off by default (`daemon.mcp.injectIntoAgents`, Settings, Enable
-  Paseo tools); when on, each agent gets an MCP URL
-  `/mcp/agents?callerAgentId=<id>` with one daemon-wide capability token
-  ([mcp.md](https://github.com/getpaseo/paseo/blob/v0.15.4/public-docs/mcp.md),
-  [runtime-mcp-config.ts](https://github.com/getpaseo/paseo/blob/v0.15.4/packages/server/src/server/agent/runtime-mcp-config.ts#L29-L58),
-  [bootstrap.ts](https://github.com/getpaseo/paseo/blob/v0.15.4/packages/server/src/server/bootstrap.ts#L1692-L1700)).
-  The caller id is a query parameter that the caller supplies; the per-provider tool
-  policy below is looked up from it, so an agent can step around that policy by sending
-  another id or none (read from code, not run).
-- With no daemon password the token is not checked at all: `/mcp/agents` accepts every
-  request, and the route is served whenever `daemon.mcp.enabled` is on (default `true`),
-  even with injection off
-  ([auth.ts](https://github.com/getpaseo/paseo/blob/v0.15.4/packages/server/src/server/auth.ts#L136-L155)).
-- `create_agent` takes any existing `workspaceId`, so an agent can start a child in
-  another project's workspace; `create_workspace` takes a `path`, and an absolute path
-  is used as given (no cwd lock outside voice sessions)
-  ([resolveScopedCwd](https://github.com/getpaseo/paseo/blob/v0.15.4/packages/server/src/server/agent/tools/paseo-tools.ts#L873-L893),
-  [create_agent](https://github.com/getpaseo/paseo/blob/v0.15.4/packages/server/src/server/agent/tools/paseo-tools.ts#L1589-L1660)).
-- `send_agent_prompt` accepts any existing `agentId`. `list_pending_permissions` lists
-  pending requests of all agents and `respond_to_permission` takes any `agentId` and
-  `requestId`, so one agent can approve another's permission request
-  ([send](https://github.com/getpaseo/paseo/blob/v0.15.4/packages/server/src/server/agent/tools/paseo-tools.ts#L1945-L1975),
-  [permissions](https://github.com/getpaseo/paseo/blob/v0.15.4/packages/server/src/server/agent/tools/paseo-tools.ts#L3215-L3280)).
-- Per-provider `paseoTools.disabledTools` (for example `respond_to_permission`,
-  `create_agent`, `send_agent_prompt`) removes tools from the catalog; upstream says
-  this "is not a security boundary for an agent that can access the host through a
-  shell" (mcp.md).
+Rechecked source, docs and live behavior at v0.21.3 on 2026-12-16 (replacing earlier v0.15.4 defaults where noted).
 
-## Terminal activity needs TCP and installed hooks, independently of MCP
+- **Enabled by default at v0.21.3**: `daemon.tools.enabled`
+  defaults to `true` (superseding the older v0.15.4 `daemon.mcp.injectIntoAgents` default
+  `false`), with tool groups `orchestration`, `schedules`, and `changeRequests` on by
+  default and `browser` off ([mcp.md](https://github.com/getpaseo/paseo/blob/v0.21.3/public-docs/mcp.md),
+  [bootstrap.ts](https://github.com/getpaseo/paseo/blob/v0.21.3/packages/server/src/server/bootstrap.ts#L555-L586)).
+- **Per-agent Bearer token authentication (v0.21.3)**: each local agent receives a
+  per-agent 256-bit random capability token (`AgentMcpTokenRegistry`, kept strictly in
+  memory and revoked on close, archive, delete, or daemon shutdown) sent via
+  `Authorization: Bearer <token>`, binding caller identity server-side rather than
+  trusting a spoofable `callerAgentId` query parameter
+  ([runtime-mcp-config.ts](https://github.com/getpaseo/paseo/blob/v0.21.3/packages/server/src/server/agent/runtime-mcp-config.ts),
+  [bootstrap.ts](https://github.com/getpaseo/paseo/blob/v0.21.3/packages/server/src/server/bootstrap.ts#L770-L774)).
+  (Earlier v0.15.4 used `/mcp/agents?callerAgentId=<id>` with a daemon-wide token and
+  skipped checking when no password was set.)
+- **Dedicated internal loopback endpoint for Unix-socket daemons (v0.21.3)**: when the
+  primary listener is not a loopback TCP interface (including Unix sockets such as
+  `/run/box/paseo.sock`), `createLoopbackAgentEndpoint` automatically binds a dedicated
+  internal `127.0.0.1:0` HTTP server serving `/mcp/agents` and `/api/terminal-activity`,
+  enforcing loopback remote address and loopback `Host` header validation
+  ([loopback-agent-endpoint.ts](https://github.com/getpaseo/paseo/blob/v0.21.3/packages/server/src/server/loopback-agent-endpoint.ts#L146-L155)).
+  A unix-only daemon inside a box's own netns therefore still exposes Paseo MCP to
+  in-box agents without adding external TCP listeners or `socat`.
+- **Tool scope in v0.21.3 (agent-scoped MCP vs owner/shell)**:
+  - `create_agent` still accepts any existing `workspaceId`, `create_workspace` accepts a
+    `path`, and `send_agent_prompt` accepts any `agentId`.
+  - For agent-scoped MCP callers, `list_pending_permissions` only returns pending requests
+    for descendant agents (`callerPolicy.isDescendant`), and `respond_to_permission`
+    enforces `callerPolicy.assertDescendant` rather than allowing approval for arbitrary
+    unrelated agents
+    ([paseo-tools.ts](https://github.com/getpaseo/paseo/blob/v0.21.3/packages/server/src/server/agent/tools/paseo-tools.ts#L3923-L4002)).
+  - An agent with shell access as the same OS user can still reach the daemon socket or
+    read `$PASEO_HOME/local-credential` directly as an owner client, so MCP scoping is
+    not a substitute for container/box isolation.
+- **UI visibility (`background` on workspaces vs agents, v0.21.3)**:
+  - `create_workspace(background=true)` hides a temporary worktree from default
+    `list_workspaces` and the sidebar while linking `parentWorkspaceId`.
+  - `create_agent` inherits its caller's `background` when omitted
+    ([intent.ts](https://github.com/getpaseo/paseo/blob/v0.21.3/packages/server/src/server/agent/create-agent/intent.ts#L14-L28)).
+    The app's bottom-left Subagents panel filters on `agent.background` rather than
+    `workspace.background`
+    ([select.ts](https://github.com/getpaseo/paseo/blob/v0.21.3/packages/app/src/subagents/select.ts#L78-L93)).
+    Passing `background: true` to `create_agent` hides the subagent from both the sidebar
+    and the Subagents panel; keeping `create_workspace(background=true)` while omitting
+    `background` on `create_agent` hides the temporary worktree from the sidebar while
+    keeping the subagent inspectable in the bottom-left Subagents panel.
+- **Per-provider catalog policy**: `paseoTools.enabled: false` or
+  `paseoTools.disabledTools: [...]` limits the catalog presented to an agent (not
+  inherited across `extends`; upstream still warns this is not a security boundary for
+  an agent with shell access).
+- **Live v0.21.3 observations (2026-12-16 through 2026-12-18)**:
+  - `create_workspace(isolation="worktree", background=true)` hides the worktree from
+    default `list_workspaces` and the sidebar while linking `parentWorkspaceId`;
+    `archive_workspace` archives owned agents and removes the worktree directory.
+  - `create_agent(..., background=true, notifyOnFinish=true)` and `send_agent_prompt`
+    return immediately and push async finish/error/permission notifications back to the
+    parent agent (unlike `paseo run` CLI, which exits on `permission` without later
+    callbacks).
+  - The default 44-tool catalog is ~28 KB (~7k tokens raw; core 14 collaboration tools
+    are ~13.3 KB / ~3.3k tokens). On a live Codex `gpt-6.3-astra` subagent, turn 1 with
+    all 44 tools plus system prompt, `AGENTS.md`, `preferences.md`, and `workshop/SKILL.md`
+    used 16,102 input tokens (15,834 cached) out of a 258,400-token window; lazy-loading
+    clients (such as Antigravity) only load tool names (~185 tokens) upfront.
+  - Claude Code provider on Paseo v0.21.3 requires Claude Code `>= 2.1.326` when MCP is
+    injected (observed failure on `2.1.287`).
+  - In one 2026-12-17 incident, connections to an OpenCode service recorded in
+    `~/.local/state/opencode/service.json` repeatedly returned `ECONNREFUSED`;
+    removing or renaming the stale file and restarting Paseo recovered it. This
+    observation does not establish the internal reason Paseo kept using the stale
+    endpoint.
+  - On 2026-12-16–17, schedules and heartbeats persisted under `~/.paseo/schedules`
+    across box stop/start and rebuild. `paseo schedule ls` hides schedules and
+    heartbeats for existing-agent targets unless `--all` is given, while
+    `paseo schedule delete <id>` removed one. `paseo restart` interrupts running
+    turns and marks them `closed`; `agents.resumeOnStartup` defaults to false.
+  - Provider `extends` accepts the built-in providers (`claude`, `codex`, `copilot`,
+    `opencode`, `pi`, `omp`) and `"acp"`; `"antigravity"` is not accepted, and
+    registering it with `"acp"` drops the dedicated Antigravity adapter. OpenCode
+    model dropdown labels can be overridden in `opencode.json` under
+    `provider.<id>.models.<id>.name`; preserve the model's `variants`, since Paseo
+    builds `thinkingOptions` from them.
 
-- At v0.18.1, `createTerminalActivityUrl` and `createAgentMcpBaseUrl` return null for
-  non-TCP listeners. A unix-only daemon therefore has no terminal activity callback
-  URL ([bootstrap.ts](https://github.com/getpaseo/paseo/blob/v0.18.1/packages/server/src/server/bootstrap.ts#L229-L248)).
+## Terminal activity hooks and Unix-socket listeners
+
+- At v0.18.1, `createTerminalActivityUrl` and `createAgentMcpBaseUrl` returned `null` for
+  non-TCP listeners ([v0.18.1 bootstrap.ts](https://github.com/getpaseo/paseo/blob/v0.18.1/packages/server/src/server/bootstrap.ts#L229-L248)).
+  At v0.21.3, `createLoopbackAgentEndpoint` binds an internal `127.0.0.1:0` endpoint for
+  both `/mcp/agents` and `/api/terminal-activity` when the primary listener is a Unix
+  socket ([loopback-agent-endpoint.ts](https://github.com/getpaseo/paseo/blob/v0.21.3/packages/server/src/server/loopback-agent-endpoint.ts)).
 - In a Paseo terminal, provider hooks run `paseo hooks` and POST activity to the local
   `/api/terminal-activity` endpoint. This drives terminal dots and finished notifications;
   the generated hooks no-op without `PASEO_TERMINAL_ID`, even when installed
@@ -305,10 +413,8 @@ Checked docs and source at v0.18.1 on 2026-12-01; not tested on a device.
   Install/report failures silently leave activity unavailable, without preventing daemon
   startup. Verify actual transitions, not just that the daemon and terminal start
   (same doc).
-- The orchestration CLI does not require MCP tool injection
+- The orchestration CLI remains independent of MCP tool injection
   ([orchestration.md](https://github.com/getpaseo/paseo/blob/v0.18.1/public-docs/orchestration.md)).
-  Using a CLI skill does not remove the TCP/hook requirements for terminal activity.
-  These are separate features. Checked from source/docs, not run.
 
 ## Permission popups on the phone
 

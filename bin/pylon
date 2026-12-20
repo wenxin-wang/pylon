@@ -2,6 +2,7 @@
 """Manage approved agent policies and coding-agent boxes."""
 
 import argparse
+import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import signal
@@ -10,39 +11,48 @@ import threading
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src/python"))
 
-from pylon import box  # noqa: E402
-from pylon.box import BoxError, Layout, publish as box_publish  # noqa: E402
+from pylon import box, github, process as pylon_process, update as host_update  # noqa: E402
+from pylon.agent_connect import cli as agent_connect  # noqa: E402
+from pylon.box import BoxError, Layout, paseo_host, publish as box_publish  # noqa: E402
+from pylon.box.config import TRASH_RETENTION_DAYS  # noqa: E402
 from pylon.credentials import client  # noqa: E402
 from pylon.credentials.app import AppIssuer, AppSigner  # noqa: E402
 from pylon.credentials.broker import Broker, CredentialError, PublishedPolicy, serve  # noqa: E402
 from pylon.policy import box_policy, skills  # noqa: E402
 
 
+def sync_policy_links(layout, names=(), *, host_profile=None):
+    messages, problems = host_update.sync_box_policy_links(
+        layout, names, host_profile=host_profile,
+    )
+    for message in messages:
+        print(message)
+    return problems
+
+
 def skills_command(args):
     checkouts = [skills.CHECKOUTS / name for name in skills.SOURCES]
     policy = skills.CHECKOUTS / skills.POLICY
-    skill_dir = skills.HOOK_DIR
-    hook_args = (checkouts, skill_dir, skills.CLAUDE_SETTINGS)
     problems = []
     try:
         if args.command == "update":
-            skills.update_sources(skills.CHECKOUTS, skills.SOURCES)
-            problems += skills.link_skills(checkouts, skills.TOOL_DIRS)
-            problems += skills.link_preferences(policy, skills.GLOBAL_FILES)
-            wanted, found = skills.skill_hooks(checkouts, skill_dir)
-            problems += found
-            problems += skills.sync_hooks(wanted, *hook_args, skills.BACKUPS)
+            messages, problems, sources_ok = host_update.update_agent_policy()
+            for message in messages:
+                print(message)
         elif args.command == "remove":
-            skills.remove_links(checkouts, skills.TOOL_DIRS)
-            skills.remove_preferences(policy, skills.GLOBAL_FILES)
-            problems += skills.sync_hooks({}, *hook_args, skills.BACKUPS)
-        for line in (skills.status(checkouts, skills.TOOL_DIRS)
-                     + skills.preferences_status(policy, skills.GLOBAL_FILES)
-                     + skills.hooks_status(*hook_args)):
-            print(line)
-    except skills.Error as e:
-        print(e, file=sys.stderr)
-        return 1
+            with skills.host_install_lock():
+                skills.remove_links(checkouts, skills.TOOL_DIRS)
+                skills.remove_preferences(policy, skills.GLOBAL_FILES)
+                problems += skills.sync_hooks(
+                    {}, checkouts, skills.HOOK_DIR, skills.CLAUDE_SETTINGS, skills.BACKUPS,
+                )
+        if args.command != "update" or sources_ok:
+            for line in (skills.status(checkouts, skills.TOOL_DIRS)
+                         + skills.preferences_status(policy, skills.GLOBAL_FILES)
+                         + skills.hooks_status(checkouts, skills.HOOK_DIR, skills.CLAUDE_SETTINGS)):
+                print(line)
+    except (skills.Error, OSError) as error:
+        problems.append(str(error))
     for problem in problems:
         print(problem, file=sys.stderr)
     return 1 if problems else 0
@@ -50,12 +60,26 @@ def skills_command(args):
 
 def box_policy_command(args):
     try:
-        policies = box_policy.combine((str(path), box_policy.from_directory(path))
-                                      for path in args.sources)
+        found = [(str(path), box_policy.from_directory(path)) for path in args.sources]
+        policies = box_policy.combine(found)
     except box_policy.Error as error:
         print(error, file=sys.stderr)
         return 1
-    print(f"box policy format valid: {len(policies)} box(es)")
+    default = any(box_policy.DEFAULT_POLICY_NAME in entries for _, entries in found)
+    suffix = ", default policy present" if default else ""
+    print(f"box policy format valid: {len(policies)} box(es){suffix}")
+    return 0
+
+
+def github_protect_command(args):
+    try:
+        problems = github.check(args.repository, apply=not args.verify)
+    except (github.Error, KeyError, TypeError, ValueError) as error:
+        problems = [str(error)]
+    if problems:
+        print(f"{args.repository}: INCOMPLETE", *problems, sep="\n  ", file=sys.stderr)
+        return 1
+    print(f"{args.repository}: PASS")
     return 0
 
 
@@ -140,15 +164,114 @@ def box_publish_command(args):
     return 0
 
 
+def delete_box_command(layout, args):
+    report = box.inspect_box_for_delete(layout, args.name, host_profile=args.host_profile)
+    status = "clean" if report["clean"] else "findings"
+    if not report["complete"]:
+        status = "incomplete"
+    print(f"Pre-delete checks for {args.name}: {status}")
+    print(f"Scope: {report['coverage']}")
+    for key, label in (("repo_findings", "Git"), ("volumes", "Non-empty Podman volume"),
+                       ("running_agents", "Paseo agent")):
+        for item in report[key]:
+            print(f"  {label}: {json.dumps(item, ensure_ascii=False)}")
+    for warning in report["warnings"]:
+        print(f"  Warning: {warning!r}")
+    print(f"Box data will move to trash for {TRASH_RETENTION_DAYS} days. Shared paths stay untouched.",
+          flush=True)
+    if not args.yes:
+        if not sys.stdin.isatty():
+            raise BoxError("non-interactive deletion requires --yes")
+        print(f"Delete box {args.name}? [y/N] ", end="", flush=True)
+        if sys.stdin.readline().strip().lower() not in ("y", "yes"):
+            print("cancelled")
+            return 1
+    result = box.delete_box(layout, args.name, host_profile=args.host_profile, preflight=report)
+    print(f"trashed {args.name}: {result['trash_id']} (expires {result['expires_at']})")
+    print(f"Restore with 'pylon box restore {result['trash_id']}'")
+    if result["paseo_unregistered"] == "removed":
+        print("Remove any saved connection manually in the Paseo app.")
+    return 0
+
+
+def paseo_host_command(args):
+    try:
+        layout = Layout.default()
+        options = dict(host_profile=args.host_profile, paseo_home=args.paseo_home, listen=args.listen)
+        if args.action == "run":
+            paseo_host.run(layout, **options)
+        else:
+            plan = paseo_host.check(layout, **options)
+            if args.json:
+                print(json.dumps(plan, indent=2))
+            else:
+                for key, value in plan.items():
+                    print(f"{key}: {value}")
+    except (BoxError, OSError, ValueError) as error:
+        print(f"paseo-host {args.action} failed: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def auto_update_command(args):
+    checkout = args.pylon_checkout or host_update.default_pylon_checkout()
+
+    def stop(signum, frame):
+        raise KeyboardInterrupt
+
+    previous_term = signal.signal(signal.SIGTERM, stop)
+    try:
+        with pylon_process.single_threaded_signals():
+            if args.action == "once":
+                report = host_update.run_cycle(pylon_checkout=checkout)
+                lines, problems = host_update.report_lines(report, include_unchanged=True)
+                for line in lines:
+                    print(line)
+                for problem in problems:
+                    print(problem, file=sys.stderr)
+                return 1 if problems else 0
+            with host_update.update_lock(host_update.default_daemon_lock_path()):
+                host_update.run_daemon(args.interval, pylon_checkout=checkout)
+    except KeyboardInterrupt as error:
+        print("auto-update interrupted", file=sys.stderr)
+        for note in getattr(error, "__notes__", ()):
+            print(note, file=sys.stderr)
+        return 130
+    except (host_update.Error, BoxError, OSError, ValueError) as error:
+        print(f"auto-update {args.action} failed: {error}", file=sys.stderr)
+        return 1
+    finally:
+        signal.signal(signal.SIGTERM, previous_term)
+    return 0
+
+
 def box_command(args):
-    layout = Layout.default()
     host_profile = args.host_profile
     try:
+        layout = Layout.default()
+        if args.action == "ssh-session":
+            box.ssh_session(layout, host_profile=host_profile)
+        if args.action == "sync-policy":
+            problems = sync_policy_links(layout, args.names, host_profile=host_profile)
+            for problem in problems:
+                print(problem, file=sys.stderr)
+            return 1 if problems else 0
+        if args.action == "autostart":
+            results = box.autostart_boxes(
+                layout, names=args.names, wait_paseo_timeout=args.wait_paseo, host_profile=host_profile,
+            )
+            if not results:
+                print("no autostart boxes configured")
+            for item in results:
+                detail = " ".join(item["error"].splitlines()) if "error" in item else ""
+                print(f"{item['name']}: {item['status']}" + (f" ({detail})" if detail else ""))
+            return 1 if any(item["status"] == "failed" for item in results) else 0
         if args.action == "create":
             meta = box.create_box(
                 layout,
                 args.name,
                 repos=args.repo,
+                privileged=args.privileged,
                 codex_auth_mode=args.codex_auth,
                 codex_config=args.codex_config,
                 claude_auth_mode=args.claude_auth,
@@ -162,7 +285,8 @@ def box_command(args):
                 f"codex={meta['codex_auth']}:{meta['codex_auth_result']}, "
                 f"claude={meta['claude_auth']}:{meta['claude_auth_result']}, "
                 f"opencode={meta['opencode_auth']}:{meta['opencode_auth_result']}, "
-                f"antigravity={meta['antigravity_auth']}:{meta['antigravity_auth_result']})"
+                f"antigravity={meta['antigravity_auth']}:{meta['antigravity_auth_result']}, "
+                f"models.toml={meta['models_result']})"
             )
             if args.start:
                 started = box.start_box(layout, args.name, host_profile=host_profile)
@@ -192,6 +316,33 @@ def box_command(args):
         elif args.action == "stop":
             stopped = box.stop_box(layout, args.name, host_profile=host_profile)
             print(f"stopped box {stopped['name']}")
+        elif args.action == "delete":
+            return delete_box_command(layout, args)
+        elif args.action == "trash":
+            records = box.list_trashed_boxes(layout)
+            if not records:
+                print("no trashed boxes")
+            for item in records:
+                status = "expired" if item["expired"] else f"{item['remaining_days']} days left"
+                print(f"{item['trash_id']}\t{item['name']}\t{item['deleted_at']}\t{item['expires_at']}\t{status}")
+        elif args.action == "restore":
+            if not args.start and any((
+                args.no_network, args.no_github_credentials, args.no_paseo,
+                args.no_nested_podman, args.no_gpu,
+            )):
+                raise BoxError("startup options require --start")
+            restored = box.restore_box(
+                layout, args.target, start=args.start, box_profile=args.box_profile,
+                network=not args.no_network, github_credentials=not args.no_github_credentials,
+                paseo=not args.no_paseo, nested_podman=not args.no_nested_podman,
+                gpu=not args.no_gpu, host_profile=host_profile,
+            )
+            name = restored["name"]
+            print(f"restored box {name} from {restored['trash_id']} (profile={restored['box_profile']})")
+            if restored["started"]:
+                print(f"started box {name} (network={restored['start_result']['network']})")
+            else:
+                print(f"Start with 'pylon box start {name}'")
         elif args.action == "rebuild":
             rebuilt = box.rebuild_box(
                 layout,
@@ -229,6 +380,9 @@ def box_command(args):
             print(f"name: {item['name']}")
             print(f"state: {item['state']}")
             print(f"box_profile: {item['box_profile']}")
+            print(f"selected_box_profile: {item['selected_box_profile']}")
+            if item["state"] == "running":
+                print(f"running_box_profile: {item['running_box_profile']}")
             print(f"codex_auth: {item['codex_auth']}")
             print(f"claude_auth: {item['claude_auth']}")
             print(f"opencode_auth: {item['opencode_auth']}")
@@ -238,7 +392,12 @@ def box_command(args):
             print(f"publish: {'running' if item['publish_running'] else 'stopped'}")
             for fwd in item.get("published_ports", ()):
                 print(f"published: {fwd['guest_port']} ({fwd['scope']}) -> {fwd['url']}")
+            print(f"host_ssh: {'enabled' if item['host_ssh_enabled'] else 'disabled'}")
+            print(f"host_ssh_agent: {item['host_ssh_agent']}")
             print(f"github_credentials: {'running' if item['github_credentials_running'] else 'stopped'}")
+            for shared in item.get("shared_paths", ()):
+                flag = ", allow_git" if shared.get("allow_git") else ""
+                print(f"shared_path: {shared['destination']} ({shared['mode']}{flag})")
             for repo in item["repositories"]:
                 print(f"repo: {repo['target']} <- {repo['source']} ({repo['kind']})")
         elif args.action == "add-repo":
@@ -264,7 +423,10 @@ def box_command(args):
             )
             summary = ", ".join(f"{k}={v}" for k, v in synced["agents"].items())
             mode = synced["paseo_refresh_mode"]
-            print(f"synced auth for {synced['name']} ({summary}; paseo_refresh={mode})")
+            print(
+                f"synced auth for {synced['name']} ({summary}; "
+                f"models.toml={synced['models_result']}; paseo_refresh={mode})"
+            )
             if mode == "soft_deferred":
                 count = len(synced["running_agents"])
                 print(
@@ -317,7 +479,12 @@ def box_command(args):
             for entry in forwards:
                 print(f"{entry['guest_port']}\t{entry['scope']}\t{entry['url']}")
     except (BoxError, OSError, ValueError) as error:
+        if args.action == "ssh-session":
+            # Shepherd connects stderr to the peer, too.
+            return 1
         print(f"box {args.action} failed: {error}", file=sys.stderr)
+        for note in getattr(error, "__notes__", ()):
+            print(note, file=sys.stderr)
         return 1
     return 0
 
@@ -326,14 +493,24 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="group", required=True)
 
+    agent_connect.configure(commands)
     skill = commands.add_parser("skills", help="manage global skills, hooks and preferences")
-    skill.add_argument("command", choices=["update", "status", "remove"])
+    skill.add_argument("command", choices=["update", "status", "remove"],
+                       help="update uses [github_app] in host.toml when configured")
     skill.set_defaults(run=skills_command)
 
     policy = commands.add_parser("box-policy", help="check local box policy files")
     policy.add_argument("command", choices=["check"])
     policy.add_argument("sources", nargs="+", type=Path)
     policy.set_defaults(run=box_policy_command)
+
+    github_group = commands.add_parser("github", help="manage owner review for one personal public repo")
+    github_actions = github_group.add_subparsers(dest="action", required=True)
+    protect = github_actions.add_parser("protect", allow_abbrev=False,
+                                        help="require owner review and owner-only merges")
+    protect.set_defaults(run=github_protect_command)
+    protect.add_argument("repository", metavar="OWNER/REPO")
+    protect.add_argument("--verify", action="store_true", help="check protection without changing settings")
 
     credentials = commands.add_parser("github-credentials", help="serve and use per-box GitHub credentials")
     credentials.set_defaults(run=github_credentials_command)
@@ -373,13 +550,38 @@ def main():
     pub_del.add_argument("--scope", choices=box_publish.UNPUBLISH_SCOPES, default="all")
     pub_actions.add_parser("list", help="list active published ports for this box")
 
+    auto = commands.add_parser(
+        "auto-update", help="periodically update the host pylon checkout and agent policy",
+        description="Agent policy updates require [github_app] in the host's pylon/host.toml.",
+    )
+    auto.set_defaults(run=auto_update_command)
+    auto.add_argument("--pylon-checkout", type=Path, default=None,
+                      help="managed pylon checkout (default: ~/.local/share/pylon/main)")
+    auto_actions = auto.add_subparsers(dest="action", required=True)
+    auto_actions.add_parser("once", help="run one update cycle")
+    auto_run = auto_actions.add_parser("run", help="run update cycles in the foreground")
+    auto_run.add_argument("--interval", type=float, default=host_update.DEFAULT_INTERVAL,
+                          metavar="SECONDS")
+
+    host_paseo = commands.add_parser("paseo-host", help="run the host Paseo daemon in bubblewrap")
+    host_paseo.set_defaults(run=paseo_host_command)
+    host_paseo.add_argument("--host-profile", type=Path)
+    host_paseo.add_argument("--paseo-home", type=Path)
+    host_paseo.add_argument("--listen")
+    paseo_actions = host_paseo.add_subparsers(dest="action", required=True)
+    paseo_actions.add_parser("run", help="run the daemon in the foreground")
+    check = paseo_actions.add_parser("check", help="validate inputs and show the launch command")
+    check.add_argument("--json", action="store_true")
+
     box = commands.add_parser("box", help="manage contained-agent v2 boxes")
     box.set_defaults(run=box_command)
     box.add_argument("--host-profile", type=Path, help="override host Guix profile path")
     box_actions = box.add_subparsers(dest="action", required=True)
 
-    b_create = box_actions.add_parser("create", help="initialize a new box with persistent HOME")
-    b_create.add_argument("name")
+    b_create = box_actions.add_parser("create", allow_abbrev=False, help="initialize a new box with persistent HOME")
+    b_create.add_argument("name", nargs="?", help="box name (required unless --privileged is set)")
+    b_create.add_argument("--privileged", action="store_true",
+                          help="create the box named 'privileged' for policy-controlled host SSH")
     b_create.add_argument("--repo", action="append", default=[], help="<source>[=<target>] (repeatable)")
     b_create.add_argument("--codex-auth", choices=("copy-host", "login"), default="copy-host")
     b_create.add_argument("--codex-config", type=Path)
@@ -389,29 +591,42 @@ def main():
     b_create.add_argument("--box-profile", type=Path)
     b_create.add_argument("--start", action="store_true", help="start the box immediately after creation")
 
-    b_start = box_actions.add_parser("start", help="start an existing box")
-    b_start.add_argument("name")
-    b_start.add_argument("--no-network", action="store_true", help="disable pasta networking")
-    b_start.add_argument("--no-github-credentials", action="store_true",
+    autostart = box_actions.add_parser("autostart", help="start named boxes or [boxes].autostart")
+    autostart.add_argument("names", nargs="*")
+    autostart.add_argument("--wait-paseo", type=float, default=20.0, metavar="SECONDS")
+
+    startup = argparse.ArgumentParser(add_help=False)
+    startup.add_argument("--no-network", action="store_true",
+                         help="disable pasta networking (does not disable authorized host SSH)")
+    startup.add_argument("--no-github-credentials", action="store_true",
                          help="do not start the per-box GitHub credentials service")
-    b_start.add_argument("--no-paseo", action="store_true",
+    startup.add_argument("--no-paseo", action="store_true",
                          help="do not start the in-box Paseo daemon (run sleep infinity instead)")
-    b_start.add_argument("--no-nested-podman", action="store_true",
+    startup.add_argument("--no-nested-podman", action="store_true",
                          help="disable nested Podman setup and keep strict no-new-privileges")
-    b_start.add_argument("--no-gpu", action="store_true",
+    startup.add_argument("--no-gpu", action="store_true",
                          help="do not expose /dev/dri/renderD* GPU render nodes")
+
+    b_start = box_actions.add_parser("start", parents=[startup], help="start an existing box")
+    b_start.add_argument("name")
 
     b_stop = box_actions.add_parser("stop", help="stop a running box and clean volatile runtime files")
     b_stop.add_argument("name")
 
-    b_rebuild = box_actions.add_parser("rebuild", help="stop and recreate rootfs while preserving HOME")
+    b_delete = box_actions.add_parser("delete", allow_abbrev=False, help="inspect, stop and move a box to trash")
+    b_delete.add_argument("name")
+    b_delete.add_argument("--yes", action="store_true", help="skip the confirmation prompt")
+    box_actions.add_parser("trash", help="list trashed boxes and expiry dates")
+
+    b_restore = box_actions.add_parser("restore", parents=[startup], help="restore a box from trash")
+    b_restore.add_argument("target", help="trash ID or unique box name")
+    b_restore.add_argument("--start", action="store_true", help="start the restored box")
+    b_restore.add_argument("--box-profile", type=Path, help="switch box to a new guest profile")
+
+    b_rebuild = box_actions.add_parser("rebuild", parents=[startup],
+                                       help="stop and recreate rootfs while preserving HOME")
     b_rebuild.add_argument("name")
     b_rebuild.add_argument("--box-profile", type=Path, help="switch box to a new guest profile")
-    b_rebuild.add_argument("--no-network", action="store_true")
-    b_rebuild.add_argument("--no-github-credentials", action="store_true")
-    b_rebuild.add_argument("--no-paseo", action="store_true")
-    b_rebuild.add_argument("--no-nested-podman", action="store_true")
-    b_rebuild.add_argument("--no-gpu", action="store_true")
 
     b_enter = box_actions.add_parser("enter", help="enter a running box via podman exec")
     b_enter.add_argument("name")
@@ -428,17 +643,24 @@ def main():
     b_add_repo.add_argument("source")
     b_add_repo.add_argument("--target")
 
+    b_sync_policy = box_actions.add_parser(
+        "sync-policy", help="refresh the shared agent-policy snapshot and HOME links without restarting boxes",
+    )
+    b_sync_policy.add_argument("names", nargs="*", metavar="name",
+                               help="limit HOME link updates to these boxes (default: all)")
+
     b_sync_auth = box_actions.add_parser(
         "sync-auth",
-        help="copy updated host agent credentials into a box and safely refresh running Paseo",
+        help="copy host agent credentials and agent-collaboration models.toml into a box",
     )
     b_sync_auth.add_argument("name")
     b_sync_auth.add_argument(
         "--agent",
         choices=("all", "codex", "claude", "opencode", "antigravity"),
         default="all",
+        help="select credentials to sync (models.toml is always included when present)",
     )
-    b_sync_auth.add_argument("--force", action="store_true", help="overwrite existing in-box credentials")
+    b_sync_auth.add_argument("--force", action="store_true", help="overwrite in-box credentials and models.toml")
     b_sync_auth.add_argument("--no-refresh-paseo", action="store_true",
                              help="do not refresh the in-box Paseo daemon after syncing")
     b_sync_auth.add_argument("--force-restart", action="store_true",
@@ -455,9 +677,11 @@ def main():
                            help="restart Paseo even if agents are currently running (interrupts active turns)")
     b_refresh.add_argument("--timeout", type=float, default=30.0)
 
+    box_actions.add_parser("ssh-session", help="serve one host login from System Shepherd")
+
     b_apply_net = box_actions.add_parser(
         "apply-network",
-        help="apply or refresh nftables egress isolation rules for a running box",
+        help="apply egress rules from the accepted box policy to a running box",
     )
     b_apply_net.add_argument("name")
 
@@ -477,6 +701,10 @@ def main():
     b_ports.add_argument("name")
 
     args = parser.parse_args()
+    if args.group == "box" and args.action == "create" and args.name is None:
+        if not args.privileged:
+            b_create.error("a box name is required unless --privileged is set")
+        args.name = "privileged"
     return args.run(args)
 
 

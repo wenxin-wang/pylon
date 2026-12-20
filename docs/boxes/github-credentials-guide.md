@@ -7,8 +7,10 @@ agent 领取短期登录后直接执行原生 gh 和 Git，不需要逐命令经
 宿主用 OpenSSL 签名，向 GitHub 领取 installation access token（下文简称 App token）；
 盒子通过自己的 Unix socket 取用，私钥留在宿主。
 
-服务每次领取都读取宿主已接受的来源提交，检查该盒子的 `github.repositories`，
-再签发新 App token；签发期间撤销授权则不交付。宿主不另存 token 缓存。
+服务每次领取都读取宿主已接受的来源提交，把来源中可选的 `boxes/_default.toml` 与本盒文件的
+`github.repositories` 合并后检查授权，再签发新 App token；签发期间撤销授权则不交付。
+只清空或删除逐盒文件不会撤销默认策略里的仓库授权，须同时修改或删除默认策略。宿主不另存
+token 缓存。
 格式与更新入口见 [skills](../skills.md#用法)，字段见
 [盒子策略首版格式](../projects/261126-contained-agent-v2/box-policy-design.md)。
 
@@ -30,9 +32,10 @@ agent 领取短期登录后直接执行原生 gh 和 Git，不需要逐命令经
   用户开放（例如 `0400` 或 `0600`），最终路径不能是符号链接。OpenSSL 通过文件描述符读取；命令参数、环境和
   日志不携带私钥内容。正式投放沿用宿主 SOPS；本命令只读取人安排的文件，不创建或搬运私钥。
 - 宿主已接受的来源副本，默认位于 `~/.local/share/agent-policies/`。每次请求检查分支为
-  `main`、origin 符合配置且无本地修改，再从固定提交读取本盒文件；来源缺失、损坏、
-  格式错误或多个来源声明同盒时拒绝。另一盒子文件的字段错误不作为本盒字段错误处理。
-  服务不 fetch、不推进来源版本，也不自行建立新的信任起点。
+  `main`、origin 符合配置且无本地修改，再从固定提交读取本盒文件及可选的 `_default.toml`
+  并合并；来源缺失、损坏、格式错误、多个来源声明同盒或重复默认策略时拒绝。默认策略错误
+  或与某个盒子文件冲突时，所有继承它的盒子都拒绝签发；另一盒子文件的字段错误不作为本盒
+  字段错误处理。服务不 fetch、不推进来源版本，也不自行建立新的信任起点。
 
 宿主自己的来源批准与初始版本仍按 [skills 的恢复规则](../skills.md#来源批准与恢复)处理。
 新授权应由人在盒外批准策略 PR，再经 `pylon skills update` 生效；手动编辑受管副本会
@@ -73,6 +76,9 @@ pylon github-credentials acquire --repository OWNER/REPO
 gh pr view PR_NUMBER --repo OWNER/REPO
 gh pr review PR_NUMBER --repo OWNER/REPO --comment --body-file /tmp/review.md
 ```
+
+盒内的共用快照只分发偏好、全局 skills 和配套文件，不含盒子策略。上述命令只为指定
+仓库和用途领取凭据，不能列出本盒的全部授权。
 
 agent 平常直接使用 gh。没有登录或 token 失效时主动领取；已授权仓库不需要人再次批准。
 只有缺少仓库或操作授权时才申请新增权限，人的策略批准与宿主来源更新完成后再领取。

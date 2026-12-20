@@ -203,7 +203,9 @@ def render_nftables_ruleset(*, allow_egress=(), extra_blocked_v4=(), extra_block
             "        ct state established,related ct direction reply accept",
             f"        ip daddr {PASTA_DNS_ADDR} udp dport 53 accept",
             f"        ip daddr {PASTA_DNS_ADDR} tcp dport 53 accept",
-            "        meta l4proto ipv6-icmp icmpv6 type { nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert } accept",
+            # nft may run without /etc/protocols to resolve the name ipv6-icmp.
+            f"        meta l4proto {socket.IPPROTO_ICMPV6} icmpv6 type "
+            "{ nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert } accept",
             *allow_lines,
             "        ip daddr @blocked_v4 meta l4proto tcp reject with tcp reset",
             "        ip daddr @blocked_v4 reject with icmp type admin-prohibited",

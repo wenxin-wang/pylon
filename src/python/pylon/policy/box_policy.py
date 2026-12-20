@@ -6,6 +6,7 @@ Both readers call the same field validation; neither executes source code.
 """
 
 from dataclasses import dataclass
+import ipaddress
 import os
 from pathlib import Path
 import re
@@ -13,9 +14,63 @@ import stat
 import subprocess
 import tomllib
 
+from pylon.process import run_process
+
 BOX_NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+BOX_NAME_MAX_LENGTH = 63
 REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}")
 OID = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
+SHARED_PATH_MODES = frozenset(("ro", "rw"))
+DEFAULT_POLICY_NAME = "_default"
+
+# Home-relative subtrees that hold host secrets, agent auth/config, pylon state or box-reserved mounts.
+RESERVED_HOME_PATHS = (
+    "~/.config/pylon",
+    "~/.config/agent-collaboration",
+    "~/.config/opencode",
+    "~/.config/gh",
+    "~/.config/git",
+    "~/.ssh",
+    "~/.gnupg",
+    "~/.codex",
+    "~/.claude",
+    "~/.gemini",
+    "~/.qoder",
+    "~/.agents",
+    "~/.lark-cli",
+    "~/.local/bin",
+    "~/.local/state/pylon",
+    "~/.local/state/agents",
+    "~/.local/state/agent-connect",
+    "~/.local/share/agent-policies",
+    "~/.local/share/containers",
+    "~/.local/share/keyrings",
+    "~/.local/share/lark-cli",
+    "~/.local/share/opencode",
+    "~/.paseo",
+)
+
+# Absolute subtrees reserved for the host OS or box container runtime.
+RESERVED_ABSOLUTE_SUBTREES = (
+    "/gnu/store",
+    "/run",
+    "/dev",
+    "/proc",
+    "/sys",
+    "/etc",
+    "/var/tmp",
+    "/root",
+    "/boot",
+    "/usr",
+    "/bin",
+    "/sbin",
+    "/lib",
+    "/lib64",
+    "/tmp/pylon-gh",
+)
+
+# Absolute directories forbidden as direct mounts while allowing non-sensitive subdirectories.
+RESERVED_ABSOLUTE_EXACT = frozenset(("/tmp", "/home"))
 
 
 class Error(Exception):
@@ -23,19 +78,181 @@ class Error(Exception):
 
 
 @dataclass(frozen=True)
+class SharedPath:
+    path: str
+    mode: str
+    allow_git: bool = False
+
+
+@dataclass(frozen=True)
+class EgressRule:
+    address: str
+    version: int
+    port: int
+    protocol: str = "tcp"
+
+    def format_spec(self):
+        host = f"[{self.address}]" if self.version == 6 else self.address
+        suffix = "" if self.protocol == "tcp" else f"/{self.protocol}"
+        return f"{host}:{self.port}{suffix}"
+
+
+@dataclass(frozen=True)
 class Policy:
     repositories: tuple[str, ...] = ()
+    shared_paths: tuple[SharedPath, ...] = ()
+    allow_egress: tuple[EgressRule, ...] = ()
+    host_ssh: bool = False
+    weixin: bool = False
 
 
 def fail(source, path, field, reason):
     # Do not include source file contents or TOML parser error messages.
-    raise Error(f"{source}: {path}: {field}: {reason}")
+    raise Error(f"{source}: {path}: {field}: {reason}") from None
+
+
+def paths_overlap(left, right):
+    return (
+        left == right
+        or left.startswith(right + "/")
+        or right.startswith(left + "/")
+    )
+
+
+def _validate_shared_path(raw, *, source, path, field):
+    if not isinstance(raw, str) or not raw:
+        fail(source, path, field, "expected a non-empty path string")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+        fail(source, path, field, "path contains control characters")
+    if "," in raw or '"' in raw:
+        fail(source, path, field, "path must not contain commas or quotes")
+    if raw.startswith("~/"):
+        rest = raw[2:]
+        if not rest or rest.startswith("/") or rest.endswith("/") or "//" in rest:
+            fail(source, path, field, "expected canonical ~/... path without trailing or duplicate slashes")
+        parts = rest.split("/")
+        if any(part in ("", ".", "..") for part in parts):
+            fail(source, path, field, "path must not contain empty, '.' or '..' segments")
+        canonical = "~/" + "/".join(parts)
+        if canonical == "~/.cache":
+            fail(source, path, field, "cannot mount the entire host cache")
+        for reserved in RESERVED_HOME_PATHS:
+            if paths_overlap(canonical, reserved):
+                fail(source, path, field, "path overlaps a reserved or sensitive home directory")
+        return canonical
+    if raw.startswith("/"):
+        if raw == "/" or raw.endswith("/") or "//" in raw:
+            fail(source, path, field, "expected canonical absolute path without trailing or duplicate slashes")
+        parts = raw[1:].split("/")
+        if any(part in ("", ".", "..") for part in parts):
+            fail(source, path, field, "path must not contain empty, '.' or '..' segments")
+        canonical = "/" + "/".join(parts)
+        if canonical in RESERVED_ABSOLUTE_EXACT:
+            fail(source, path, field, "path is a reserved root directory")
+        if len(parts) >= 2 and parts[0] == "tmp" and parts[1].startswith("pylon-runtime-"):
+            fail(source, path, field, "path overlaps a reserved pylon runtime directory")
+        for reserved in RESERVED_ABSOLUTE_SUBTREES:
+            if paths_overlap(canonical, reserved):
+                fail(source, path, field, "path overlaps a reserved system or box directory")
+        return canonical
+    fail(source, path, field, "expected a path starting with '~/' or '/'")
+
+
+def _parse_egress_rule(raw, *, source, path, field):
+    """Parse '<ipv4>:<port>[/<proto>]' or '[<ipv6>]:<port>[/<proto>]'."""
+    if not isinstance(raw, str) or not raw or raw != raw.strip():
+        fail(source, path, field, "expected '<ip>:<port>[/tcp|/udp]'")
+
+    if "/" in raw:
+        endpoint, proto = raw.rsplit("/", 1)
+        if proto not in ("tcp", "udp"):
+            fail(source, path, field, "expected protocol 'tcp' or 'udp'")
+    else:
+        endpoint, proto = raw, "tcp"
+
+    if endpoint.startswith("["):
+        closing = endpoint.find("]:")
+        if closing < 0:
+            fail(source, path, field, "expected '[<ipv6>]:<port>'")
+        addr_text = endpoint[1:closing]
+        port_text = endpoint[closing + 2:]
+        expected_version = 6
+    else:
+        if endpoint.count(":") != 1:
+            fail(source, path, field, "expected '<ipv4>:<port>' or '[<ipv6>]:<port>'")
+        addr_text, port_text = endpoint.split(":", 1)
+        expected_version = 4
+
+    if "%" in addr_text:
+        fail(source, path, field, "zone IDs are not supported")
+    try:
+        addr = ipaddress.ip_address(addr_text)
+    except ValueError:
+        fail(source, path, field, "numeric IP literal required")
+    if addr.version != expected_version:
+        fail(source, path, field, "address format mismatch")
+    if addr.is_loopback or addr.is_unspecified or addr.is_multicast or addr.is_reserved:
+        fail(source, path, field, "loopback, unspecified, multicast and reserved addresses are rejected")
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        fail(source, path, field, "IPv4-mapped IPv6 addresses are not allowed")
+
+    if not re.fullmatch(r"[1-9][0-9]{0,4}", port_text):
+        fail(source, path, field, "expected port 1-65535 without leading zeros")
+    port = int(port_text)
+    if port > 65535:
+        fail(source, path, field, "port out of range, expected 1-65535")
+    return EgressRule(address=str(addr), version=addr.version, port=port, protocol=proto)
+
+
+def _parse_network(network, *, source, path):
+    if not isinstance(network, dict):
+        fail(source, path, "network", "expected a table")
+    if network.keys() - {"allow_egress"}:
+        fail(source, path, "network", "unknown field")
+    raw_rules = network.get("allow_egress", [])
+    if not isinstance(raw_rules, list):
+        fail(source, path, "network.allow_egress", "expected an array")
+    seen = set()
+    rules = []
+    for index, raw in enumerate(raw_rules):
+        field = f"network.allow_egress[{index}]"
+        rule = _parse_egress_rule(raw, source=source, path=path, field=field)
+        if rule in seen:
+            fail(source, path, field, "duplicate egress rule after normalization")
+        seen.add(rule)
+        rules.append(rule)
+    return tuple(rules)
+
+
+def _parse_host_ssh(ssh, *, source, path):
+    if not isinstance(ssh, dict):
+        fail(source, path, "ssh", "expected a table")
+    if ssh.keys() - {"host"}:
+        fail(source, path, "ssh", "unknown field")
+    if "host" in ssh and path != "boxes/privileged.toml":
+        fail(source, path, "ssh.host", "only allowed in boxes/privileged.toml")
+    enabled = ssh.get("host", False)
+    if type(enabled) is not bool:
+        fail(source, path, "ssh.host", "expected a boolean")
+    return enabled
 
 
 def box_name(filename, source):
-    if not filename.endswith(".toml") or not BOX_NAME.fullmatch(filename[:-5]):
-        fail(source, "boxes", "filename", "expected <lowercase-box-name>.toml")
+    if filename == f"{DEFAULT_POLICY_NAME}.toml":
+        return DEFAULT_POLICY_NAME
+    if not filename.endswith(".toml") or not valid_box_name(filename[:-5]):
+        fail(source, "boxes", "filename",
+             "expected <lowercase-box-name>.toml or _default.toml "
+             "with 1-63 letters/digits and single hyphens")
     return filename[:-5]
+
+
+def valid_box_name(name):
+    return (
+        isinstance(name, str)
+        and len(name) <= BOX_NAME_MAX_LENGTH
+        and BOX_NAME.fullmatch(name) is not None
+    )
 
 
 def parse(data, *, source, path):
@@ -43,9 +260,10 @@ def parse(data, *, source, path):
         document = tomllib.loads(data.decode("utf-8"))
     except UnicodeDecodeError:
         fail(source, path, "document", "expected UTF-8")
-    except tomllib.TOMLDecodeError:
+    except ValueError:
+        # Includes TOMLDecodeError and integers exceeding Python's digit limit.
         fail(source, path, "document", "invalid TOML")
-    if document.keys() - {"version", "github"}:
+    if document.keys() - {"version", "github", "shared_paths", "network", "ssh", "agent_connect"}:
         fail(source, path, "document", "unknown field")
     if type(document.get("version")) is not int or document["version"] != 1:
         fail(source, path, "version", "expected integer 1")
@@ -69,25 +287,116 @@ def parse(data, *, source, path):
         if repository in canonical:
             fail(source, path, field, "duplicate repository after lowercase conversion")
         canonical.append(repository)
-    return Policy(tuple(canonical))
+    raw_shared = document.get("shared_paths", [])
+    if not isinstance(raw_shared, list):
+        fail(source, path, "shared_paths", "expected an array of tables")
+    shared_paths = []
+    seen_paths = []
+    for index, entry in enumerate(raw_shared):
+        prefix = f"shared_paths[{index}]"
+        if not isinstance(entry, dict):
+            fail(source, path, prefix, "expected a table")
+        if entry.keys() - {"path", "mode", "allow_git"}:
+            fail(source, path, prefix, "unknown field")
+        canonical_path = _validate_shared_path(
+            entry.get("path"), source=source, path=path, field=f"{prefix}.path"
+        )
+        mode = entry.get("mode")
+        if not isinstance(mode, str) or mode not in SHARED_PATH_MODES:
+            fail(source, path, f"{prefix}.mode", "expected 'ro' or 'rw'")
+        allow_git = entry.get("allow_git", False)
+        if type(allow_git) is not bool:
+            fail(source, path, f"{prefix}.allow_git", "expected a boolean")
+        for existing in seen_paths:
+            if paths_overlap(canonical_path, existing):
+                fail(source, path, f"{prefix}.path", "duplicate or overlapping shared path")
+        seen_paths.append(canonical_path)
+        shared_paths.append(SharedPath(path=canonical_path, mode=mode, allow_git=allow_git))
+    allow_egress = _parse_network(document.get("network", {}), source=source, path=path)
+    agent_connect = document.get("agent_connect", {})
+    if not isinstance(agent_connect, dict):
+        fail(source, path, "agent_connect", "expected a table")
+    if agent_connect.keys() - {"weixin"}:
+        fail(source, path, "agent_connect", "unknown field")
+    weixin = agent_connect.get("weixin", False)
+    if type(weixin) is not bool:
+        fail(source, path, "agent_connect.weixin", "expected a boolean")
+    if weixin and Path(path).name == f"{DEFAULT_POLICY_NAME}.toml":
+        fail(source, path, "agent_connect.weixin", "can only be enabled per box")
+    host_ssh = _parse_host_ssh(document.get("ssh", {}), source=source, path=path)
+    return Policy(tuple(canonical), tuple(shared_paths), allow_egress, host_ssh=host_ssh, weixin=weixin)
 
 
-def combine(sources):
-    """Reject duplicate box declarations, including equal or empty grants."""
+def _merge_default(default, default_owner, name, policy, owner):
+    reference = f"boxes/{DEFAULT_POLICY_NAME}.toml"
+    if default_owner != owner:
+        reference += f" from {default_owner}"
+    if set(default.repositories) & set(policy.repositories):
+        fail(owner, f"boxes/{name}.toml", "github.repositories",
+             f"repository duplicates {reference}")
+    for entry in policy.shared_paths:
+        if any(paths_overlap(entry.path, other.path) for other in default.shared_paths):
+            fail(owner, f"boxes/{name}.toml", "shared_paths",
+                 f"shared path duplicates or overlaps {reference}")
+    if set(default.allow_egress) & set(policy.allow_egress):
+        fail(owner, f"boxes/{name}.toml", "network.allow_egress",
+             f"egress rule duplicates {reference}")
+    return Policy(default.repositories + policy.repositories,
+                  default.shared_paths + policy.shared_paths,
+                  default.allow_egress + policy.allow_egress,
+                  host_ssh=policy.host_ssh,
+                  weixin=policy.weixin)
+
+
+def combine(sources, *, box=None):
+    """Merge the optional default policy into each box, including the requested box if given."""
     policies, owners = {}, {}
+    default_policy = default_owner = None
     for source, found in sources:
+        if DEFAULT_POLICY_NAME in found:
+            if default_policy is not None:
+                fail(source, f"boxes/{DEFAULT_POLICY_NAME}.toml", "source",
+                     f"default policy also declared by {default_owner}")
+            default_policy, default_owner = found[DEFAULT_POLICY_NAME], source
+            if default_policy.weixin:
+                fail(source, f"boxes/{DEFAULT_POLICY_NAME}.toml", "agent_connect.weixin",
+                     "can only be enabled per box")
         for name, policy in found.items():
+            if name == DEFAULT_POLICY_NAME:
+                continue
             if name in policies:
                 fail(source, f"boxes/{name}.toml", "source",
                      f"box also declared by {owners[name]}")
             policies[name], owners[name] = policy, source
+    if default_policy is not None:
+        for name, policy in list(policies.items()):
+            policies[name] = _merge_default(default_policy, default_owner, name,
+                                             policy, owners[name])
+        if box is not None and box not in policies:
+            policies[box] = default_policy
     return policies
 
 
-def git(checkout, source, *args):
+GIT_REPO_ENV_VARS = (
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE",
+    "GIT_PREFIX", "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+    "GIT_QUARANTINE_PATH", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE",
+    "GIT_REPLACE_REF_BASE",
+)
+
+
+def git(checkout, source, *args, git_bin="git", timeout=None, env=None):
+    run_env = {key: value for key, value in os.environ.items()
+               if key not in GIT_REPO_ENV_VARS}
+    if env:
+        run_env.update(env)
+    run_env["GIT_NO_REPLACE_OBJECTS"] = "1"
+    run_env["GIT_GRAFT_FILE"] = os.devnull
     try:
-        result = subprocess.run(["git", "-C", str(checkout), *args], capture_output=True)
-    except OSError:
+        result = run_process([str(git_bin), "-C", str(checkout), *args],
+                             timeout=timeout, env=run_env)
+    except (OSError, subprocess.TimeoutExpired):
         fail(source, "boxes", "git", "cannot read committed policy")
     if result.returncode:
         fail(source, "boxes", "git", "cannot read committed policy")
@@ -109,25 +418,29 @@ def entries(data, source):
     return found
 
 
-def from_git(checkout, commit, *, source=None, only=None):
-    """Read immutable objects; runtime callers may validate only their box's file."""
+def from_git(checkout, commit, *, source=None, only=None, git_bin="git",
+             timeout=None, env=None):
+    """Read immutable declarations; combine applies any _default policy."""
     source = str(checkout) if source is None else source
     if not isinstance(commit, str) or not OID.fullmatch(commit):
         fail(source, "boxes", "commit", "expected a full commit ID")
-    root = entries(git(checkout, source, "ls-tree", "-z", commit, "--", "boxes"), source)
+    options = {"git_bin": git_bin, "timeout": timeout, "env": env}
+    root = entries(git(checkout, source, "ls-tree", "-z", commit, "--", "boxes",
+                       **options), source)
     if not root:
         return {}
     if len(root) != 1 or root[0][0:2] != ("040000", "tree"):
         fail(source, "boxes", "type", "expected a directory")
     policies = {}
+    default_filename = f"{DEFAULT_POLICY_NAME}.toml"
     for mode, kind, oid, filename in entries(
-            git(checkout, source, "ls-tree", "-z", root[0][2]), source):
-        if only is not None and filename != f"{only}.toml":
+            git(checkout, source, "ls-tree", "-z", root[0][2], **options), source):
+        if only is not None and filename not in (f"{only}.toml", default_filename):
             continue
         name = box_name(filename, source)
         if kind != "blob" or mode not in ("100644", "100755"):
             fail(source, f"boxes/{filename}", "type", "expected a regular file")
-        policies[name] = parse(git(checkout, source, "cat-file", "blob", oid),
+        policies[name] = parse(git(checkout, source, "cat-file", "blob", oid, **options),
                                source=source, path=f"boxes/{filename}")
     return policies
 
@@ -138,7 +451,7 @@ def fingerprint(info):
 
 
 def from_directory(root, *, source=None):
-    """Check a local source, refusing links, special files and observed changes."""
+    """Check declarations locally; combine applies any _default policy."""
     root = Path(root)
     source = str(root) if source is None else source
     root_fd = boxes_fd = None

@@ -10,20 +10,23 @@ from pathlib import Path
 import pwd
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import tomllib
 from urllib.parse import urlsplit
 
-from pylon.policy import skills
+from pylon.policy import box_policy, skills
 
-BOX_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
+TRASH_RETENTION_DAYS = 30
+SYSTEM_RUNTIME = Path("/run/pylon")
 REPO_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 REMOTE_URL_RE = re.compile(r"^(?:https?|ssh|git)://")
 SCP_REMOTE_RE = re.compile(r"^[^/:\s]+:[^:\s].*$")
 
 POLICY_MOUNT = Path("/run/box-agent-policy")
 CREDENTIALS_MOUNT = Path("/run/box-credentials")
+AGENT_CONNECT_MOUNT = Path("/run/agent-connect")
 PUBLISH_MOUNT = Path("/run/box-publish")
 PUBLISH_SOCKET_NAME = "publish.sock"
 BOX_RUN_MOUNT = Path("/run/box")
@@ -48,6 +51,7 @@ NESTED_SUBID_COUNT = 64535
 RESERVED_HOME_DIRS = (
     ".codex",
     ".claude",
+    ".qoder",
     ".agents",
     ".config",
     ".cache",
@@ -80,26 +84,29 @@ class HostGitHubApp:
 class HostPaseo:
     host: str | None = None
     home: Path | None = None
+    label_suffix: str | None = None
 
 
 @dataclass(frozen=True)
-class EgressRule:
-    address: str
-    version: int
-    port: int
-    protocol: str = "tcp"
-
-    def format_spec(self):
-        host = f"[{self.address}]" if self.version == 6 else self.address
-        suffix = "" if self.protocol == "tcp" else f"/{self.protocol}"
-        return f"{host}:{self.port}{suffix}"
+class HostReflection:
+    provider: str
+    mode: str
+    cwd: Path
+    cron: str = "0 9 1,15 * *"
+    timezone: str = "Asia/Shanghai"
+    model: str | None = None
+    thinking: str | None = None
 
 
 @dataclass(frozen=True)
 class HostNetwork:
-    allow_egress: tuple[EgressRule, ...] = ()
     lan_address: str = "auto"
     publish_port_range: tuple[int, int] = DEFAULT_PUBLISH_PORT_RANGE
+
+
+@dataclass(frozen=True)
+class HostBoxes:
+    autostart: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -107,6 +114,59 @@ class HostConfig:
     github_app: HostGitHubApp | None = None
     paseo: HostPaseo | None = None
     network: HostNetwork | None = None
+    boxes: HostBoxes | None = None
+    reflection: HostReflection | None = None
+
+
+def _check_private_dir(path, uid):
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid or info.st_mode & 0o077:
+        raise BoxError(f"unsafe runtime directory {path}: expected private directory owned by uid {uid}")
+    return path
+
+
+def ensure_private_dir(path, uid, *, strict_existing_mode=False):
+    created = False
+    try:
+        path.mkdir(mode=0o700, parents=True)
+        created = True
+    except FileExistsError:
+        pass
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid:
+        raise BoxError(f"unsafe runtime directory {path}: expected private directory owned by uid {uid}")
+    if info.st_mode & 0o077:
+        if strict_existing_mode and not created:
+            raise BoxError(f"unsafe runtime directory {path}: expected private directory owned by uid {uid}")
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            if os.fstat(fd).st_uid != uid:
+                raise BoxError(f"unsafe runtime directory {path}: expected private directory owned by uid {uid}")
+            os.fchmod(fd, 0o700)
+        finally:
+            os.close(fd)
+    return path
+
+
+def _runtime_base(uid):
+    override = os.environ.get("PYLON_RUNTIME_DIR")
+    if override:
+        if not Path(override).is_absolute():
+            raise BoxError("PYLON_RUNTIME_DIR must be an absolute path")
+        return ensure_private_dir(Path(override), uid, strict_existing_mode=True)
+    try:
+        return _check_private_dir(SYSTEM_RUNTIME / str(uid), uid)
+    except FileNotFoundError:
+        pass
+    xdg = Path(os.environ.get("XDG_RUNTIME_DIR", ""))
+    if xdg.is_absolute():
+        return ensure_private_dir(xdg / "pylon", uid)
+    return ensure_private_dir(Path(f"/tmp/pylon-runtime-{uid}"), uid, strict_existing_mode=True)
+
+
+def host_config_path(home):
+    base = os.environ.get("XDG_CONFIG_HOME")
+    return (Path(base) if base else home / ".config") / "pylon/host.toml"
 
 
 @dataclass(frozen=True)
@@ -121,28 +181,62 @@ class Layout:
     uid: int
     gid: int
 
+    @staticmethod
+    def state_base(home):
+        xdg_state = os.environ.get("XDG_STATE_HOME")
+        return Path(xdg_state) if xdg_state else home / ".local/state"
+
     @classmethod
     def default(cls):
-        pw = pwd.getpwuid(os.getuid())
+        uid = os.getuid()
+        pw = pwd.getpwuid(uid)
         owner_home = Path(pw.pw_dir)
-        xdg_state = os.environ.get("XDG_STATE_HOME")
-        state_base = Path(xdg_state) if xdg_state else owner_home / ".local/state"
-        xdg_config = os.environ.get("XDG_CONFIG_HOME")
-        config_base = Path(xdg_config) if xdg_config else owner_home / ".config"
-        xdg_runtime = os.environ.get("XDG_RUNTIME_DIR")
-        runtime_base = (Path(xdg_runtime) if xdg_runtime
-                        else Path(f"/tmp/pylon-runtime-{os.getuid()}"))
+        state_base = cls.state_base(owner_home)
         return cls(
             state_root=state_base / "pylon",
-            runtime_root=runtime_base / "pylon/boxes",
-            host_config=config_base / "pylon/host.toml",
+            runtime_root=_runtime_base(uid) / "boxes",
+            host_config=host_config_path(owner_home),
             sources_root=skills.CHECKOUTS,
             session_notes_dir=state_base / "agents",
             owner_home=owner_home,
             owner_name=pw.pw_name,
-            uid=os.getuid(),
+            uid=uid,
             gid=os.getgid(),
         )
+
+    @property
+    def runtime_base(self):
+        return self.runtime_root.parent if self.runtime_root.name == "boxes" else self.runtime_root
+
+    def _runtime_dir(self, name):
+        return self.runtime_base / (name if self.runtime_root.name == "boxes" else f"_{name}")
+
+    @property
+    def paseo_sockets_dir(self):
+        return self._runtime_dir("paseo")
+
+    def box_run_dir(self, name):
+        return self.paseo_sockets_dir / name
+
+    @property
+    def agent_connect_dir(self):
+        return self._runtime_dir("agent-connect")
+
+    @property
+    def podman_xdg_runtime_dir(self):
+        return self._runtime_dir("xdg-runtime")
+
+    @property
+    def gcroots_dir(self):
+        return self._runtime_dir("gcroots")
+
+    @property
+    def paseo_host_etc_dir(self):
+        return self._runtime_dir("paseo-host-etc")
+
+    @property
+    def paseo_host_dir(self):
+        return self.state_root / "paseo-host"
 
     @property
     def host_profile(self):
@@ -168,6 +262,20 @@ class Layout:
     def boxes_dir(self):
         return self.state_root / "boxes"
 
+    @property
+    def trash_dir(self):
+        return self.state_root / "trash"
+
+    @property
+    def trash_lock(self):
+        return self.state_root / "trash.lock"
+
+    def trash_entry_dir(self, trash_id):
+        return self.trash_dir / validate_trash_id(trash_id)
+
+    def trash_meta(self, trash_id):
+        return self.trash_entry_dir(trash_id) / "trash.json"
+
     def box_dir(self, name):
         return self.boxes_dir / name
 
@@ -191,9 +299,18 @@ class Layout:
 
 
 def validate_box_name(name):
-    if not isinstance(name, str) or not BOX_NAME_RE.fullmatch(name):
-        raise BoxError(f"invalid box name {name!r}: use lowercase letters, digits and hyphens")
+    if not box_policy.valid_box_name(name):
+        raise BoxError(
+            f"invalid box name {name!r}: use 1-63 lowercase letters or digits, "
+            "with single hyphens only between them"
+        )
     return name
+
+
+def validate_trash_id(trash_id):
+    if not isinstance(trash_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,254}", trash_id):
+        raise BoxError(f"invalid trash ID or box name: {trash_id!r}")
+    return trash_id
 
 
 def container_name(name):
@@ -298,55 +415,6 @@ def validate_codex_seed(path=None):
     return text
 
 
-def parse_egress_rule(raw):
-    """Parse '<ipv4>:<port>[/<proto>]' or '[<ipv6>]:<port>[/<proto>]'."""
-    if not isinstance(raw, str) or not raw or raw != raw.strip():
-        raise BoxError(f"invalid allow_egress entry {raw!r}: expected '<ip>:<port>[/tcp|/udp]'")
-
-    if "/" in raw:
-        endpoint, proto = raw.rsplit("/", 1)
-        if proto not in ("tcp", "udp"):
-            raise BoxError(f"invalid allow_egress protocol in {raw!r}: expected 'tcp' or 'udp'")
-    else:
-        endpoint, proto = raw, "tcp"
-
-    if endpoint.startswith("["):
-        closing = endpoint.find("]:")
-        if closing < 0:
-            raise BoxError(f"invalid IPv6 allow_egress entry {raw!r}: expected '[<ipv6>]:<port>[/<proto>]'")
-        addr_text = endpoint[1:closing]
-        port_text = endpoint[closing + 2:]
-        expected_version = 6
-    else:
-        if endpoint.count(":") != 1:
-            raise BoxError(f"invalid allow_egress entry {raw!r}: expected '<ipv4>:<port>' or '[<ipv6>]:<port>'")
-        addr_text, port_text = endpoint.split(":", 1)
-        expected_version = 4
-
-    if "%" in addr_text:
-        raise BoxError(f"zone IDs are not supported in allow_egress entry {raw!r}")
-    try:
-        addr = ipaddress.ip_address(addr_text)
-    except ValueError:
-        raise BoxError(f"invalid IP address in allow_egress entry {raw!r}: numeric IP literal required") from None
-    if addr.version != expected_version:
-        raise BoxError(f"address format mismatch in allow_egress entry {raw!r}")
-    if addr.is_loopback or addr.is_unspecified or addr.is_multicast or addr.is_reserved:
-        raise BoxError(
-            f"disallowed address in allow_egress entry {raw!r}: loopback, unspecified, multicast and reserved are rejected"
-        )
-    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
-        raise BoxError(f"IPv4-mapped IPv6 address is not allowed in allow_egress entry {raw!r}; use IPv4 syntax")
-
-    if not port_text.isascii() or not port_text.isdigit() or str(int(port_text)) != port_text:
-        raise BoxError(f"invalid port in allow_egress entry {raw!r}")
-    port = int(port_text)
-    if not (1 <= port <= 65535):
-        raise BoxError(f"port out of range in allow_egress entry {raw!r}: expected 1-65535")
-
-    return EgressRule(address=str(addr), version=addr.version, port=port, protocol=proto)
-
-
 def is_rfc1918_ipv4(addr):
     return isinstance(addr, ipaddress.IPv4Address) and any(
         addr in net for net in RFC1918_IPV4_NETWORKS
@@ -394,6 +462,75 @@ def validate_publish_port_range(raw):
     return (low, high)
 
 
+def _reflection_cron(value):
+    fields = value.split()
+    bounds = ((0, 59), (0, 23), (1, 31), (1, 12), (0, 7))
+    if len(fields) != len(bounds):
+        raise BoxError("[reflection].cron must be a five-field cron expression")
+    for index, (low, high) in enumerate(bounds):
+        parts = fields[index].split(",")
+        for i, part in enumerate(parts):
+            base, slash, step = part.partition("/")
+            if slash and (not re.fullmatch(r"[1-9][0-9]?", step) or int(step) > high - low + 1
+                          or (base != "*" and "-" not in base)):
+                raise BoxError(f"invalid [reflection].cron step in field {index + 1}")
+            if base == "*":
+                continue
+            match = re.fullmatch(r"([0-9]{1,2})(?:-([0-9]{1,2}))?", base)
+            if not match:
+                raise BoxError(f"invalid [reflection].cron field {index + 1}")
+            start = int(match[1])
+            end = int(match[2] or match[1])
+            if not low <= start <= end <= high:
+                raise BoxError(f"[reflection].cron field {index + 1} must be an ascending range within {low}-{high}")
+            # Paseo accepts only 0 for Sunday. Apply a range's step before mapping 7 to 0.
+            if index == 4 and end == 7:
+                parts[i] = ",".join(str(day % 7) for day in range(start, end + 1, int(step or 1)))
+        fields[index] = ",".join(parts)
+    return " ".join(fields)
+
+
+def _read_reflection(raw, path, owner_home):
+    if not isinstance(raw, dict):
+        raise BoxError(f"[reflection] in {path} must be a table")
+    unknown = set(raw) - {"provider", "mode", "model", "thinking", "cron", "timezone", "cwd"}
+    if unknown:
+        raise BoxError(f"unknown keys in [reflection]: {', '.join(sorted(unknown))}")
+
+    def field(key, default=None):
+        value = raw.get(key, default)
+        if not isinstance(value, str) or not value or not value.isprintable() or value != value.strip():
+            raise BoxError(f"[reflection].{key} must be a non-empty printable string without surrounding whitespace")
+        if value.startswith("-"):
+            raise BoxError(f"[reflection].{key} must not start with '-'")
+        return value
+
+    def optional_id(key):
+        if key not in raw:
+            return None
+        value = field(key)
+        if any(c.isspace() for c in value):
+            raise BoxError(f"[reflection].{key} must be an ID without whitespace")
+        return value
+
+    provider = field("provider")
+    if "/" in provider or any(c.isspace() for c in provider):
+        raise BoxError("[reflection].provider must be a provider ID without whitespace or '/'")
+    mode = field("mode")
+    cron = _reflection_cron(field("cron", HostReflection.cron))
+    timezone = field("timezone", HostReflection.timezone)
+    # Paseo resolves the time zone at deployment. The host Python may lack tzdata.
+    if not re.fullmatch(r"[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+)*", timezone):
+        raise BoxError("[reflection].timezone must be an IANA time zone name")
+    cwd = field("cwd", "~")
+    try:
+        directory = expand_owner_path(cwd, owner_home)
+    except BoxError as error:
+        raise BoxError(f"[reflection].cwd: {error}") from None
+    return HostReflection(provider=provider, mode=mode, cwd=directory, cron=cron, timezone=timezone,
+                          model=optional_id("model"), thinking=optional_id("thinking"))
+
+
 def read_host_config(path, owner_home):
     """Read non-secret host configuration (~/.config/pylon/host.toml)."""
     if not path.exists():
@@ -402,9 +539,22 @@ def read_host_config(path, owner_home):
         data = tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, tomllib.TOMLDecodeError) as error:
         raise BoxError(f"invalid host config {path}: {error}") from None
-    unknown_top = set(data) - {"github_app", "paseo", "network"}
+    unknown_top = set(data) - {"github_app", "paseo", "network", "boxes", "reflection"}
     if unknown_top:
         raise BoxError(f"unknown keys in {path}: {', '.join(sorted(unknown_top))}")
+
+    boxes = None
+    if "boxes" in data:
+        raw_boxes = data["boxes"]
+        if not isinstance(raw_boxes, dict):
+            raise BoxError(f"[boxes] in {path} must be a table")
+        unknown = set(raw_boxes) - {"autostart"}
+        if unknown:
+            raise BoxError(f"unknown keys in [boxes]: {', '.join(sorted(unknown))}")
+        names = raw_boxes.get("autostart", [])
+        if not isinstance(names, list):
+            raise BoxError("[boxes].autostart must be an array of box names")
+        boxes = HostBoxes(autostart=tuple(dict.fromkeys(validate_box_name(name) for name in names)))
 
     github_app = None
     raw_app = data.get("github_app")
@@ -436,7 +586,7 @@ def read_host_config(path, owner_home):
     if raw_paseo is not None:
         if not isinstance(raw_paseo, dict):
             raise BoxError(f"[paseo] in {path} must be a table")
-        unknown_paseo = set(raw_paseo) - {"host", "home"}
+        unknown_paseo = set(raw_paseo) - {"host", "home", "label_suffix"}
         if unknown_paseo:
             raise BoxError(f"unknown keys in [paseo]: {', '.join(sorted(unknown_paseo))}")
         paseo_host = raw_paseo.get("host")
@@ -448,29 +598,27 @@ def read_host_config(path, owner_home):
             if not isinstance(raw_paseo_home, str) or not raw_paseo_home.strip():
                 raise BoxError("[paseo].home must be a non-empty path")
             paseo_home = expand_owner_path(raw_paseo_home, owner_home)
-        if paseo_host is None and paseo_home is None:
-            raise BoxError("[paseo] requires at least one of host or home")
-        paseo_cfg = HostPaseo(host=paseo_host.strip() if paseo_host else None, home=paseo_home)
+        if (paseo_host is None) == (paseo_home is None):
+            raise BoxError("[paseo] must specify exactly one of host or home")
+        suffix = raw_paseo.get("label_suffix")
+        if suffix is not None:
+            if not isinstance(suffix, str) or not suffix.isprintable() or suffix != suffix.strip():
+                raise BoxError("[paseo].label_suffix must be a printable string without surrounding whitespace")
+            # Paseo allows 256 UTF-16 code units, including up to 63 for the box name.
+            if len(suffix.encode("utf-16-le")) > 2 * (256 - 63):
+                raise BoxError("[paseo].label_suffix exceeds 193 UTF-16 code units")
+        paseo_cfg = HostPaseo(
+            host=paseo_host.strip() if paseo_host else None, home=paseo_home, label_suffix=suffix,
+        )
 
     network_cfg = None
     raw_network = data.get("network")
     if raw_network is not None:
         if not isinstance(raw_network, dict):
             raise BoxError(f"[network] in {path} must be a table")
-        unknown_net = set(raw_network) - {"allow_egress", "lan_address", "publish_port_range"}
+        unknown_net = set(raw_network) - {"lan_address", "publish_port_range"}
         if unknown_net:
             raise BoxError(f"unknown keys in [network]: {', '.join(sorted(unknown_net))}")
-        raw_allow = raw_network.get("allow_egress", [])
-        if not isinstance(raw_allow, list):
-            raise BoxError("[network].allow_egress must be an array of '<ip>:<port>[/tcp|/udp]' strings")
-        seen = set()
-        rules = []
-        for entry in raw_allow:
-            rule = parse_egress_rule(entry)
-            if rule not in seen:
-                seen.add(rule)
-                rules.append(rule)
-
         raw_lan = raw_network.get("lan_address", "auto")
         lan_address = validate_lan_address(raw_lan, allow_auto=True)
 
@@ -483,12 +631,13 @@ def read_host_config(path, owner_home):
             port_range = validate_publish_port_range(raw_range)
 
         network_cfg = HostNetwork(
-            allow_egress=tuple(rules),
             lan_address=lan_address,
             publish_port_range=port_range,
         )
 
-    return HostConfig(github_app=github_app, paseo=paseo_cfg, network=network_cfg)
+    reflection = _read_reflection(data["reflection"], path, owner_home) if "reflection" in data else None
+    return HostConfig(github_app=github_app, paseo=paseo_cfg, network=network_cfg, boxes=boxes,
+                      reflection=reflection)
 
 
 def atomic_write_json(path, data):
@@ -523,6 +672,19 @@ def box_lock(layout, name):
             fcntl.flock(stream, fcntl.LOCK_UN)
 
 
+@contextmanager
+def trash_lock(layout):
+    """Serialize trash operations. When deleting, take the box lock first."""
+    layout.state_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    layout.trash_lock.touch(mode=0o600, exist_ok=True)
+    with layout.trash_lock.open("r+") as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(stream, fcntl.LOCK_UN)
+
+
 def load_meta(layout, name):
     meta_path = layout.box_meta(name)
     if not meta_path.is_file():
@@ -531,8 +693,30 @@ def load_meta(layout, name):
         data = json.loads(meta_path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
         raise BoxError(f"corrupt metadata for box {name!r}: {error}") from None
-    if data.get("format") != 1 or data.get("name") != name:
+    if (not isinstance(data, dict) or data.get("format") != 1 or data.get("name") != name
+            or not isinstance(data.get("box_profile"), str) or not data["box_profile"].strip()):
         raise BoxError(f"unsupported metadata format for box {name!r}")
+    for field in ("managed_policy_links", "managed_hook_links"):
+        managed = data.get(field, [])
+        if not isinstance(managed, list) or not all(isinstance(link, str) for link in managed):
+            raise BoxError(f"invalid {field} for box {name!r}")
+    guest_links = data.get("managed_guest_skill_links", {})
+    if not isinstance(guest_links, dict) or not all(isinstance(target, str) for target in guest_links.values()):
+        raise BoxError(f"invalid managed_guest_skill_links for box {name!r}")
+    repos = data.get("repositories", [])
+    if not isinstance(repos, list) or not all(
+        isinstance(repo, dict) and all(isinstance(repo.get(key), str) for key in ("source", "target", "kind"))
+        for repo in repos
+    ):
+        raise BoxError(f"invalid repositories for box {name!r}")
+    shared = data.get("shared_paths", [])
+    if not isinstance(shared, list) or not all(
+        isinstance(item, dict)
+        and all(isinstance(item.get(key), str) for key in ("path", "destination", "mode"))
+        and type(item.get("allow_git")) is bool
+        for item in shared
+    ):
+        raise BoxError(f"invalid shared_paths for box {name!r}")
     return data
 
 
@@ -563,6 +747,7 @@ def podman_base_cmd(layout, name, *, podman_bin=None, host_profile=None):
     binary = Path(podman_bin) if podman_bin else resolve_tool("podman", profile, allow_path=profile is None)
     root = layout.box_podman_root(name)
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    ensure_private_dir(layout.runtime_base, layout.uid)
     runroot = layout.box_runtime(name) / "runroot"
     runroot.mkdir(mode=0o700, parents=True, exist_ok=True)
     return [str(binary), "--root", str(root), "--runroot", str(runroot)]
@@ -572,21 +757,90 @@ def podman_env(layout, *, host_profile=None):
     profile = Path(host_profile) if host_profile else (
         layout.host_profile if layout.host_profile.exists() else None
     )
-    env = dict(os.environ)
-    if profile is not None:
-        env["PATH"] = f"{profile / 'bin'}:{env.get('PATH', '')}"
+    xdg = ensure_private_dir(layout.podman_xdg_runtime_dir, layout.uid)
+    env = dict(os.environ, XDG_RUNTIME_DIR=str(xdg), HOME=str(layout.owner_home),
+               USER=layout.owner_name, LOGNAME=layout.owner_name)
+    paths = [str(profile / "bin"), str(profile / "sbin")] if profile is not None else []
+    # Guix's system profile also contains unprivileged copies of the UID/GID helpers.
+    for directory in ("/run/privileged/bin", "/run/setuid-programs"):
+        if Path(directory).is_dir():
+            paths.append(directory)
+    paths.extend(env.get("PATH", os.defpath).split(os.pathsep))
+    env["PATH"] = os.pathsep.join(dict.fromkeys(paths))
     return env
 
 
+def pid_alive(pid):
+    if pid <= 0:
+        return False
+    try:
+        waited, _ = os.waitpid(pid, os.WNOHANG)
+        if waited == pid:
+            return False
+    except ChildProcessError:
+        pass
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
 def container_state(layout, name, *, podman_bin=None, host_profile=None):
-    """Return 'running', 'stopped', or 'absent' for the box container."""
+    """A persistent Podman DB may still say 'running' after losing its runroot."""
     cmd = podman_base_cmd(layout, name, podman_bin=podman_bin, host_profile=host_profile)
-    env = podman_env(layout, host_profile=host_profile)
+    fmt = "{{.State.Status}}\t{{.State.Pid}}\t{{.State.ConmonPid}}"
     result = subprocess.run(
-        [*cmd, "container", "inspect", "--format", "{{.State.Status}}", container_name(name)],
-        env=env, capture_output=True, text=True,
+        [*cmd, "container", "inspect", "--format", fmt, container_name(name)],
+        env=podman_env(layout, host_profile=host_profile), capture_output=True, text=True,
     )
     if result.returncode != 0:
-        return "absent"
-    status = result.stdout.strip()
-    return "running" if status == "running" else "stopped"
+        if "database configuration mismatch" in result.stderr or "database run root" in result.stderr:
+            match = re.search(r'database run root "([^"]+)"', result.stderr)
+            if not match:
+                raise BoxError(f"unrecognized Podman database configuration mismatch for box {name!r}")
+            old = Path(match[1])
+            if old.exists() and (old.parent / "rootfs").is_dir():
+                raise BoxError(f"box {name!r} has an active runtime at old runroot {old}")
+            return "stopped"
+        runroot = layout.box_runtime(name) / "runroot"
+        if (
+            "conmon.pid: no such file or directory" in result.stderr
+            and str(runroot) in result.stderr
+            and not (layout.box_runtime(name) / "rootfs").is_dir()
+        ):
+            return "stopped"
+        if "no such container" in result.stderr.lower() or "no such container" in (result.stdout or "").lower():
+            return "absent"
+        detail = result.stderr.strip() or f"exit code {result.returncode}"
+        raise BoxError(f"podman inspect failed for box {name!r}: {detail}")
+
+    parts = result.stdout.rstrip("\r\n").split("\t")
+    status = parts[0].strip()
+    if status in ("created", "configured", "exited", "stopped"):
+        return "stopped"
+    if status != "running":
+        raise BoxError(f"unexpected container status for box {name!r}: {status!r}")
+    if len(parts) == 1:
+        return "running"
+    pid = int(parts[1]) if parts[1].isdecimal() else 0
+    if pid <= 0 or not pid_alive(pid):
+        return "stopped"
+    conmon = int(parts[2]) if len(parts) > 2 and parts[2].isdecimal() else 0
+    if conmon > 0:
+        conmon_ok = pid_alive(conmon)
+        comm = Path(f"/proc/{conmon}/comm")
+        try:
+            if conmon_ok and comm.is_file():
+                conmon_ok = "conmon" in comm.read_text(encoding="utf-8", errors="replace")
+        except FileNotFoundError:
+            conmon_ok = False
+        rootfs_ok = (layout.box_runtime(name) / "rootfs").is_dir()
+        if not rootfs_ok and not conmon_ok:
+            return "stopped"
+        if not (rootfs_ok and conmon_ok):
+            raise BoxError(f"inconsistent container state for box {name!r}: "
+                           f"live PID {pid}, conmon={conmon_ok}, rootfs={rootfs_ok}")
+    return "running"

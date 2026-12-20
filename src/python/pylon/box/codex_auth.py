@@ -35,12 +35,19 @@ def read_config(path=None):
 
 
 @contextmanager
-def directory(path, *, parent=None, private=False):
+def directory(path, *, parent=None, private=False, create=False):
+    if create:
+        try:
+            os.mkdir(path, 0o700, dir_fd=parent)
+        except FileExistsError:
+            pass
     descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
     try:
         info = os.fstat(descriptor)
-        if info.st_uid != os.getuid() or (private and info.st_mode & 0o077):
-            raise ValueError("Codex credential directory must be owned by this user and private in the box")
+        if info.st_uid != os.getuid():
+            raise ValueError(f"directory {path} must be owned by this user")
+        if private and info.st_mode & 0o077:
+            raise ValueError(f"directory {path} must be private in the box")
         yield descriptor
     finally:
         os.close(descriptor)

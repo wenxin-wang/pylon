@@ -21,11 +21,10 @@ v2 做好之前，uraj 里的 contained-agent（v1）照常用，不为 v2 改�
 做 v2 时还要做到（来自其他项目，做完一条就在这里和来源项目里都划掉）：
 
 - ~~Codex 的项目信任跨盒子重建保留，新 session 启动和压缩后都收到 pylon 的
-  llm-wiki 索引。~~ 临时入口已完成原型验收，证据与正式接入的下一项见 [TODO](TODO.md)。
-- 能由定时器启动盒子里的 session，跑反思（[reflection](../261122-reflection/README.md)
+  llm-wiki 索引。~~ 临时入口已完成原型验收，正式接入的进度见 [TODO](TODO.md)。
+- 能由定时器启动盒子里的 session，每个盒子独立跑反思（[reflection](../261122-reflection/README.md)
   第 4 步）。
-- 可读写地挂载宿主的 `~/.local/state/agents/`，session 笔记才能在盒子重建后留下来
-  （[reflection](../261122-reflection/README.md) 第 3 步）。
+- ~~每盒单独保存 [session 笔记](../261122-reflection/README.md)，重建后仍能接着用。~~ 见 [TODO](TODO.md) 第 2 项。
 - 调研怎样让 agent 的环境只拿到它该用的秘密。把某一个秘密单独移出环境，一次能做到；
   但秘密不都天然分出级别，要找通用的办法。
 - 让 agent 写的脚本默认用一个有额度的 API key（也可以在 v2 做完之后）：Claude Code
@@ -33,8 +32,12 @@ v2 做好之前，uraj 里的 contained-agent（v1）照常用，不为 v2 改�
   额度用完由人去加。先验证两个 key 同时在时 Claude Code 用哪个，再定变量名；Codex 若走
   同一个网关，一起处理。agent-policy 同时加一句：额度用完就报告花费并停下，不找别的 key
   绕过去。起因：11/24 的重放脚本从环境变量拿到了 Claude Code 自己那个不限额的 key。
-- 权限策略放进 agent-policy，agent 用 GitHub App 的身份，同步时校验批准
-  （[agent-policy](../261120-agent-policy/README.md) 第 2 步）。
+- ~~权限策略放进 agent-policy，agent 用 GitHub App 的身份，同步时校验批准。~~
+  见[策略接入与验收](../../archive/projects/261120-agent-policy/TODO.md)。
+- 让盒内新会话能找到飞书消息检索和事件订阅的配套说明，重建后仍可用。见
+  [盒内飞书 skills](TODO.md#盒内飞书-skills)。账号共享、收件和选择会话由
+  [agent-connect 的飞书设想](https://github.com/wenxin-wang/pylon/blob/0b04afbcd17a346bc9e53245fff7c52158da373b/docs/projects/261216-agent-connect/README.md#飞书设想)
+  跟踪。
 
 ## 预期结果
 
@@ -52,17 +55,12 @@ v2 做好之前，uraj 里的 contained-agent（v1）照常用，不为 v2 改�
 - **必要的宿主部署操作可申请。** v2 需要部署支持；实现时从实际所需的系统操作确定
   目标和权限，再确认接口。范围内支持重复执行并保留审计，减少人在日常操作中的重复审批。
 
-这些结果与上面的现有要求一起用于确定近期交付范围；只把 Paseo daemon 放进盒子，
-还不足以说明日常使用已经可行。当前进度和下一步见 [TODO](TODO.md)。
-
-当前一轮先交付：**最小可用的正式盒子初版（直接写进 `src/`），再用这个初版盒子跑通首次真实 Bot review。**
-不再继续扩展 `exp/261126-contained-agent-v2/` 的临时脚本；先做出能日常起停、挂载持久 HOME、
-接通 Paseo 路线 C、嵌套 Podman、局域网网页预览和 GitHub 凭据 socket 的最小 `box-manager`，
-再在初版盒子内验收 Bot review 和新 Workspace 的仓库操作。具体步骤与范围边界见 [TODO](TODO.md)。
+正式入口及使用边界见 [boxes](../../boxes.md#用法与接入)。初版盒子、首次真实 Bot review、
+新 Workspace 的仓库操作与补授权等验收证据和后续工作统一见 [TODO](TODO.md)。
 
 ### 近期验收提议
 
-以下是 agent 根据使用场景提出的验收标准，尚待人确认：
+以下是 agent 根据使用场景提出的验收标准，供人确认后续阶段范围时对照。
 
 | 场景 | 建议保留的证据 |
 |---|---|
@@ -72,7 +70,7 @@ v2 做好之前，uraj 里的 contained-agent（v1）照常用，不为 v2 改�
 | 日常开发 | 一项真实任务的修改、测试和结果查看记录；覆盖原有 Paseo 状态、完成通知及相关必验项，并核对该任务所需的持久化和服务访问 |
 
 实际任务、近期必须覆盖的其余要求，以及达到何种使用程度可以结束本阶段，见
-[待定](#待定)。在确认范围前，继续按已有约定迁设计和讨论。
+[待定](#待定)。
 
 ## 背景
 
@@ -86,7 +84,9 @@ API socket 相连：
   嵌套 Podman，见 podman-guide 的 Host Podman service 一节。
 
 另外，v1 的 agent 和 Paseo daemon 共享网络；daemon 没设密码时 HTTP API 不鉴权，能建
-agent、开终端、回答任意 agent 的权限请求。这个问题由 v2 解决，不单独抢修。
+agent、开终端、回答任意 agent 的权限请求。v2 通过独立网络和每盒 Unix socket 隔离
+不同盒子及宿主的 daemon。同盒同用户进程仍可通过 CLI 或 API 取得本盒 owner 权限，
+见[权限边界](box-design.md#权限边界)。
 
 v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见“文档”一节）；11/26 起
 在这里接着做，设计按节迁进 [box-design](box-design.md)。原始讨论和原型上下文见 uraj 的
@@ -94,7 +94,7 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
 
 ## 待定
 
-- **后续交付范围与验收标准。** 当前一轮先完成真实 Bot review；其余现有要求哪些必须
+- **后续交付范围与验收标准。** 初版验收以外的要求哪些必须
   在日常切换前具备、怎样验收，尚未完整确定。A：围绕一个人选定的真实任务，先覆盖日常使用、
   Bot 审查和权限流程，其他要求分阶段补齐；较早得到可用结果，但要明确以后补什么。
   B：现有要求全部覆盖后再切换日常工作；第一版能力完整，但取得可用结果更晚。建议 A，
@@ -103,16 +103,16 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   workshop 和关联仓库工作，协作设计仍开放。v2 用盒子授权约束实际可访问的仓库和机器，
   盒间通信另有约定。A：现在把盒子规则写进全局 skill，会先于可用实现影响所有 session；
   B：等 v2 可用后按实测边界补充。建议 B，现阶段由本项目保存设计，不改变现有工作方式。
-- **盒子环境的接入细节。** 每盒持久 HOME、共用全局 agent 策略和先验证专用 SSH agent
-  的方向已定，见[已定处理方式](box-boundary-design.md#已定的处理方式)。具体磁盘路径、
-  共用全局 agent 策略的正式分发、SSH 身份和信任刷新在接入时明确；谁负责更新配置、
-  Git/gh 取凭据及失败处理的建议见[正式接入提议](home-init-design.md#正式接入提议)，其中新增方案仍待确认。
-  [盒内添加 skill 与临时软件](home-init-design.md#盒内添加-skill-与临时软件)保留可写
-  安装位置；不同仓库的凭据由宿主按远端与用途映射，再受本盒授权限制。
-  [固定清单快照原型](home-init-design.md#固定清单快照原型)供验证内容更新与本盒安装，
-  使用手动固定输入，不代表正式分发需要按盒选择内容。
-  首次使用的证据和下一项只记在 [TODO](TODO.md)。真实认证方式、公开贡献 PAT 的
-  启用清单与第一阶段是否需要浏览器登录，仍按实际任务确定。
+- **盒子环境的接入细节。** 每盒持久 HOME、[共用只读策略快照](home-init-design.md#agent-策略怎样提供)
+  和[本盒可写的 skill 目录](home-init-design.md#盒内添加-skill-与临时软件)已由正式入口提供。
+  专用 SSH agent 的身份和信任刷新、公开贡献 PAT 的启用清单与浏览器登录按实际任务确定，
+  见[盒子边界](box-boundary-design.md#已定的处理方式)和[正式接入提议](home-init-design.md#正式接入提议)。
+- **盒内是否需要列出本盒的全部授权？** 目前 agent 能按目标仓库
+  [领取 GitHub 凭据](../../boxes/github-credentials-guide.md#盒内调用)，被拒后可申请补授权。
+  逐个确认无需额外接口，但每次领取都会影响同盒任务共用的登录。成功会替换登录，
+  被拒或上游失败会清除上次受管登录。
+  只读清单能帮助排查，但要区分策略允许的范围和运行中实际生效的权限。建议先沿用
+  按目标确认的方式，遇到需要核对整份授权的任务时再定范围。
 - **已有 CI 使用 secrets 时怎样隔离。** 已定暂不支持 CI 编辑，App 不给 Workflows 权限，
   公开贡献的 PAT 不给 `workflow` scope。不过已有 CI 若拿着 secrets 执行 agent 可改的脚本，
   仍可能泄漏。接入实际仓库时检查这一点；没有 secrets 的仓库不受影响。需要秘密的仓库，
@@ -120,11 +120,8 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   再选择把 secrets 移到盒子不能写的部署仓库或宿主，或升级后限制部署分支。建议先检查实际
   仓库，不为尚未出现的 CI 需求扩大权限。见
   [box-design](box-design.md#main-和-actions-secrets)。
-- **SSH＋sudo 接入细节。** 已定宿主和远端共用 SSH 执行路径，人的本机 sudo 与 agent
-  共用审批后端。静态账号、sudo 范围和信任配置由各主机配置管理分发，临时授权由后端
-  管理。账号与盒子的映射、PAM 接入、sudo 缓存配合及首次部署流程，在一台测试机上验证
-  后确定；Guix 主机共用服务定义，其他系统按实际需要接入。见
-  [跨机器配置](box-design.md#跨机器配置与临时授权)。
+- **怎样接入手机审批？** 先在一台测试机上[试用 sudo 审批](privileged-box-design.md#试点还要决定什么)，
+  验证能否分清人和盒子的请求，再确定账号与盒子的对应关系和[首次部署流程](box-design.md#跨机器配置与临时授权)。
 - **请求处理与授权期限。** 有效授权内可重复 sudo，临时命令不要求先登记能力、提 PR
   或做 store 打包。请求的等待、取消、恢复、限额和优先级，以及默认期限仍待原型细化。
   授权按目标机器、可核实身份和实际权限范围检查；通用 root 的用途说明是工作约定，
@@ -135,7 +132,7 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   root 后不能保证该机日志不受 agent 影响，后端批准记录与目标端报告分别标明来源。
   见[审计与部署](box-design.md#审计与部署)。
 - **同盒内不同 session 怎样复用构建缓存。** 人反馈 v1 按 agent 隔离环境时，构建缓存
-  无法互用；[agent 协作](../261130-agent-collaboration/README.md)已定每轮新起 reviewer，
+  无法互用；[agent 协作](../../archive/projects/261130-agent-collaboration/README.md)已定每轮新起 reviewer，
   重复构建的成本需要考虑。已定同盒 session 共用持久 HOME，但 session 各有 worktree，
   具体工具的共享缓存路径、有效性和并发支持尚未验证。建议先用 pylon 已有的精简 Home
   构建，对比不同 worktree、不同 session 的派生与实际复用；方案、替代选择和限制见
@@ -144,7 +141,7 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   删除保留一个月、agent 只能请求删自己所在盒子，均已定。请求和摘要的具体字段、失败
   后的重试清理仍是建议：实现最小请求队列可让 agent 代加；也可先只做人的主机命令，
   代码更少，但每次要人操作。建议前者，见[生命周期设计](box-design.md#建盒子和删盒子)。
-- **长期盒子的维护。** profile 和 Paseo 升级、开机自动启动、worktree 与 Podman 数据的
+- **长期盒子的维护。** profile 和 Paseo 升级、worktree 与 Podman 数据的
   空间回收还没定流程。建议先明确手动创建、删除和恢复，再单独讨论；重建要保住状态和
   `server-id`，不能等同删除。见[生命周期的待定项](box-design.md#生命周期的待定项)。
 - **部署接口的实际操作与权限。** 12/01 人已明确需要支持；具体行为尚不知道，等实现
@@ -161,7 +158,6 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
 - **虚拟机方案。** 12/01 人决定这次先不管虚拟机，当前继续按已有容器原型推进。
   容器与 microVM 的最终取舍留待以后：容器沿用 rootless Podman 原型，GPU 透传和
   Guix store 共享已有路径；microVM 隔离更强，但文件共享、GPU 和 store 接入要重做。
-  这项取舍不改变当前通过 SSH＋sudo 管理宿主和远端的方案。
 - **Guix store 任务打包。** 保留为独立实验，不作为 v2 当前实现和验收的前置条件。
   软件闭包不自动认证 PR 来源，也不包含运行时文件系统。当前不把它推广为普通临时
   sudo 的必经路径，实验见 [#53](https://github.com/wenxin-wang/pylon/pull/53)。
@@ -169,12 +165,15 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   远端写凭据，只执行发布工作分支、创建 PR 等固定操作；代价是维护接收和发布服务及其
   平台适配。通过本地仓库部署各自分支的范围、目标和权限也留待以后讨论。候选保留在
   [box-design](box-design.md#候选集中代码发布)，尚未采用。
-- **私有仓库换平台。** GitLab、Forgejo 的权限差异已作候选比较；换平台要改凭据、CLI 和
-  生效前检查，自托管还要维护服务、备份和升级。当前不选择或迁移；人工执行合并与独立的
-  强制批准记录仍是两种保证。比较的依据见文末参考资料。
+- **私有仓库换平台。** [forge-selection](../261220-forge-selection/README.md#近期) 单独比较
+  托管服务、权限和接入成本。v2 沿用现有平台，不做迁移。
 
 ## 决定
 
+- 12/19：出网放行统一写入[盒子策略](box-policy-design.md)，共享目录由人批准策略时[把关](privileged-box-design.md#防止普通盒子给特权会话写指令)。
+- 12/18：用[特权盒子](privileged-box-design.md)登录宿主，接受与人共用账号的风险。
+- 12/18：每盒单独保存[session 笔记](privileged-box-design.md#防止普通盒子给特权会话写指令)。
+- 12/18：宿主日志与凭据分开存放，供 [system-dev 只读查看](shared-mounts-design.md)。
 - 12/11：先做最小可用的正式 `box-manager` 初版（直接写进 `src/`），再用初版盒子跑通首次
   真实 Bot review；冻结 `exp/261126-contained-agent-v2/`，不再在临时入口上叠代新功能或
   为了单次验收开专门的文档 PR。
@@ -182,6 +181,11 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   `system-dev` 使用复制方式，后续启动保留盒内认证。配置、复制和已有 HOME 的处理见
   [家目录初始化](home-init-design.md#复用宿主-codex-登录)，
   项目和 hook 首次信任仍由人操作。
+- 12/18：宿主定时更新先用最小方式：每 5 分钟更新独立受管检出
+  `~/.local/share/pylon/main` 并运行 `pylon skills update`，不改人自己的 `~/src/pylon`
+  工作副本，不重建或切换 Guix profile，也不重启服务；受管 pylon 检出作为以后 CI 更新
+  profile 的代码来源。各宿主保留 System Shepherd，更新策略时每轮用现有 GitHub App
+  申请短期只读凭据，个人登录留在 keyring。见 [skills 的定时更新](../../skills.md#定时更新)。
 - 12/07：新增系统开发盒子 `system-dev`，本轮 Bot review 也在该盒内验收；开发和
   审查可由同盒不同 session 完成。
 - 12/07：真实 GitHub App 签名使用 OpenSSL 命令，作为凭据入口的运行依赖，不新增
@@ -222,17 +226,15 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   持久 HOME、只提供获准 agent 策略、先验证每盒专用 SSH agent；公开贡献 PAT 只给明确
   需要且获准的盒子，浏览器登录按近期真实任务决定是否接入。SSH 按宿主管理的公钥
   增量更新，保留 agent 自加的其他 key，见[SSH 凭据](box-boundary-design.md#ssh-凭据)。
-- 12/01：当前通过 SSH＋sudo 管理宿主和远端，静态配置由各主机分发，临时操作授权由
-  共用审批后端管理；先在一台测试机验证，当前不另做通用特权代理，见
-  [审批通道和 sudo](box-design.md#审批通道和-sudo)。Guix 任务打包保留为独立实验。
+- 12/01：宿主和远端共用[审批通道](box-design.md#审批通道和-sudo)。Guix 任务打包保留为独立实验。
 - 12/01：支持范围内重复执行，整体设计避免人成为审查瓶颈；临时命令可直接申请，已知
   能力的保留、是否允许长期授权和参数批准分别处理，见[重复执行设计](box-design.md#共用审批与重复执行)。
   记录用于追溯和排错，不保证命令安全；部署行为与权限在实现 v2 时按实际需要盘点，见
   [审计与部署](box-design.md#审计与部署)。
 - 12/01：这次先不讨论虚拟机方案，当前沿用容器原型推进，见[以后再讨论](#以后再讨论)。
-- 12/01：v2 用独立 Guix profile 和用户级 Shepherd 服务部署，不等 uraj 的 system/Home
-  或其他模块迁完；宿主所需权限仍由宿主配置提供，v1 保持运行。见
-  [包和用户服务的部署](box-design.md#包和用户服务的部署)。独立部署尚未实现或实测。
+- 12/16：v2 用独立 Guix profile，System Shepherd 以目标用户运行宿主 Paseo 和盒子自动启动
+  入口，运行目录独立于桌面登录。宿主配置提供所需权限，v1 保持运行。见
+  [包和用户服务的部署](box-design.md#包和用户服务的部署)。
 - 12/03：可供其他服务复用的环境组合另由
   [guix-profile-composition](../../archive/projects/261203-guix-profile-composition/README.md)项目先验证；
   裸运行首例不改变本项目已定的主机 daemon 和盒子边界。
@@ -259,8 +261,8 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   有效期另算，见
   [box-design](box-design.md#agent-的-github-身份)。
 - 11/28：盒子策略放在 agent-policy，一个盒子一个 TOML 文件；新提交在主机上生效前由
-  `pylon skills update` 查批准和格式，每台主机上的定时器每分钟触发一次；agent-policy 的
-  CI 跑同一份校验。见
+  `pylon skills update` 查批准和格式，由每台主机上的定时器定期触发（12/18 定为每 5
+  分钟）；agent-policy 的 CI 跑同一份校验。见
   [box-design](box-design.md) 的“盒子策略”。
 - 12/01：盒内 agent 缺权限就向 agent-policy 提 issue，不在盒子里另行 clone 策略仓库。
   人在盒外改策略，经 PR 批准后仍由主机校验、生效，再由 `box-manager` 对运行中的盒子
@@ -275,8 +277,8 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   带入的改动先提交，不要求先 push；暂不做目录复制或 reflink 导入。本地来源省略目标时
   沿用同一绝对路径，路径允许 `~` 代替 HOME。worktree 继续用盒子里的 Paseo 建，见
   [文件怎么进盒子](box-design.md#文件怎么进盒子)。
-- 11/26：盒子之间经 GitHub issue 通信，像写信，延迟高：agent 起草，人审阅后自己发。
-  发出去发现不妥，就删掉。
+- 11/26（12/18 补充）：盒子间一般通信仍用 GitHub issue，agent 起草，人审阅后发送。
+  要让另一个盒子接手任务，走[跨盒转交](privileged-box-design.md#怎样把任务交给另一个盒子)。
 - 11/26：单位盒子的策略（例如能 SSH 到哪些工作主机）也放进 agent-policy。
 - 11/26：设计按节迁，一节一个 PR；uraj 里的记录和 `exp/` 脚本留在 uraj，用固定 commit
   的链接引用。
@@ -295,12 +297,13 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   `podman system service` 的用户级 Shepherd 服务，v1 要它是因为 Paseo broker 的
   user namespace 里用不了 subordinate ID）。少一个服务和一个 socket。没测过的一处见
   [box-design](box-design.md) 的“运行中改授权”。
-- 11/27：盒子 daemon 直接起 agent，主机 daemon 不跑 agent，仍关在 Guix 容器里，经
+- 11/27：盒子 daemon 直接起 agent，主机 daemon 不跑 agent，单独放在容器里，经
   connected hosts 连各盒子；v2 稳定后 v1 和 broker 一起退役。见
   [box-design 的“Paseo 接盒子（路线 C）”](box-design.md#paseo-接盒子路线-c)。
-- 11/30：只需要 Paseo 直接启动的 agent，保留它们的状态和完成通知；盒子 daemon 直接
-  监听 unix socket，agent 用 CLI 配合 skill，不依赖 Paseo MCP 注入，不启用终端 agent
-  hooks。见 [box-design 的“agent 的状态和工具”](box-design.md#agent-的状态和工具)。
+- 12/16（更新 11/30 决定）：仍只需要 Paseo 直接启动的 agent 并保持不启用终端 agent
+  hooks；盒子 daemon 继续监听 `/run/box/paseo.sock`，但因 Paseo v0.21.3 已自动为 unix
+  socket 监听提供盒内 `127.0.0.1:0` 内部回环端点，盒内编排改为优先使用 Paseo MCP，并保留
+  `paseo` CLI 兜底。见 [box-design 的“agent 的状态和工具”](box-design.md#agent-的状态和工具)。
 - 12/01：盒子里的服务按需发布，agent 返回宿主电脑和同一局域网手机可直接打开的链接，
   不用人逐次配转发；保留仅供宿主本机访问的入口，局域网以外访问以后再讨论。
   沿用 pesto／socat 路径，见[服务访问设计与验收](box-design.md#访问盒子里的服务)。
@@ -314,6 +317,8 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   以及本地 clone 不带工作现场的边界。
 - [step-1-handoff](step-1-handoff.md)：第 1 步交接：迁设计并讨论，已知的坑。
 - [box-design](box-design.md)：盒子的设计和理由。
+- [特权盒子](privileged-box-design.md)能在主机上做什么？删掉它以后还会留下什么？
+- [共享路径](shared-mounts-design.md)怎样让盒子读到日志，又看不到旁边的凭据？
 - [盒子策略首版格式](box-policy-design.md)：GitHub 开发仓库的 TOML 字段、省略行为、拒绝条件与
   盒子策略格式检查接入验收。
 - [盒子边界清单](box-boundary-design.md)：v1 挂载、HOME、凭据与设备如何对应到 v2，
@@ -373,7 +378,7 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
     [host-exec][host-exec-review]（daemon 在主机上执行什么）、
     [connected-hosts][connected-hosts-review]（发现、权限、隔离和缺口）。
 
-## 参考资料
+## 参考
 
 - [私有仓库权限比较](../../../llm-wiki/forge-permissions.md)：GitLab、Forgejo 的角色、分支
   保护、令牌与审批差异；只核对了文档和 schema，未实测。

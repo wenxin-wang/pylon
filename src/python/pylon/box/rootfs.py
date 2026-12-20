@@ -1,7 +1,9 @@
 """Generate disposable box rootfs, in-box init script, nested Podman config and GPU mounts."""
 
+import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import subprocess
@@ -67,13 +69,16 @@ def render_box_init_script(
     newgidmap_bin=None,
     setcap_bin=None,
     paseo_bin=None,
+    agent_connect_bin=None,
     sleep_bin=None,
 ):
     """Generate the in-box init script that sets up nested Podman helpers, drops privileges, and execs."""
     network_ready_expr = f"Path({str(BOX_RUN_MOUNT / NETWORK_READY_NAME)!r})" if wait_for_network else "None"
     return f"""#!/usr/bin/env python3
+import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import time
@@ -90,11 +95,13 @@ NEWUIDMAP = {str(newuidmap_bin) if newuidmap_bin else None!r}
 NEWGIDMAP = {str(newgidmap_bin) if newgidmap_bin else None!r}
 SETCAP = {str(setcap_bin) if setcap_bin else None!r}
 PASEO_BIN = {str(paseo_bin) if paseo_bin else None!r}
+AGENT_CONNECT_BIN = {str(agent_connect_bin) if agent_connect_bin else None!r}
 SLEEP_BIN = {str(sleep_bin) if sleep_bin else None!r}
 
 
 def setup_nested_podman():
     HELPERS_DIR.mkdir(mode=0o755, parents=True, exist_ok=True)
+    os.chmod(HELPERS_DIR, 0o755)
     for src, cap in ((NEWUIDMAP, "cap_setuid=ep"), (NEWGIDMAP, "cap_setgid=ep")):
         src_path = Path(src)
         dst = HELPERS_DIR / src_path.name
@@ -123,6 +130,11 @@ def main():
     if PASEO_BIN:
         (OWNER_HOME / ".paseo/paseo.pid").unlink(missing_ok=True)
         PASEO_SOCK.unlink(missing_ok=True)
+        if AGENT_CONNECT_BIN:
+            # The listener waits for Paseo and lives in the same container.
+            _listener = subprocess.Popen(
+                [AGENT_CONNECT_BIN, "agent-connect", "listen"], stdin=subprocess.DEVNULL,
+            )
         os.execv(PASEO_BIN, [PASEO_BIN, "daemon", "run", "--home", str(OWNER_HOME / ".paseo")])
     os.execv(SLEEP_BIN, [SLEEP_BIN, "infinity"])
 
@@ -175,6 +187,37 @@ def chown_rootfs_etc(rootfs, paths, layout, *, podman_bin=None, host_profile=Non
         raise BoxError(f"failed to chown rootfs system files: {detail}")
 
 
+def _mkdir_rootfs_dir(rootfs, rel):
+    target = rootfs / rel
+    target.mkdir(parents=True, exist_ok=True)
+    current = target
+    while True:
+        current.chmod(0o755)
+        if current == rootfs:
+            break
+        current = current.parent
+
+
+def _write_rootfs_file(path, content, *, mode=0o644):
+    path.write_text(content, encoding="utf-8")
+    path.chmod(mode)
+
+
+def codex_hooks(current):
+    """Select explicit entry points at boot. Updates still replace the scripts."""
+    handlers = []
+    for path in sorted((current / "skills").glob("*/scripts/pylon-codex.py")):
+        name = path.parents[1].name
+        if not re.fullmatch(r"[\w-]+", name, re.ASCII) or not path.is_file():
+            continue
+        script = POLICY_MOUNT / "current" / path.relative_to(current)
+        # A skill can disappear between box starts. Never copy a shell command
+        # from a skill or look up a user-writable executable on PATH.
+        command = f"if [ -f {script} ]; then PYLON_HOOK_HARNESS=codex /usr/bin/python3 -I {script}; fi"
+        handlers.append({"type": "command", "command": command})
+    return {"hooks": {"SessionStart": [{"hooks": handlers}]} if handlers else {}}
+
+
 def build_rootfs(
     rootfs,
     guest_profile,
@@ -191,8 +234,10 @@ def build_rootfs(
 ):
     remove_tree(rootfs, layout, podman_bin=podman_bin, host_profile=host_profile)
     rootfs.mkdir(mode=0o755, parents=True)
+    rootfs.chmod(0o755)
     dirs = [
         "etc",
+        "etc/codex",
         "etc/containers",
         "etc/ssl/certs",
         "bin",
@@ -213,7 +258,7 @@ def build_rootfs(
     for mount_dir in extra_mount_dirs:
         dirs.append(str(mount_dir).lstrip("/"))
     for rel in dirs:
-        (rootfs / rel).mkdir(parents=True, exist_ok=True)
+        _mkdir_rootfs_dir(rootfs, rel)
 
     shell = guest_profile / "bin/bash"
     if not shell.exists():
@@ -223,57 +268,63 @@ def build_rootfs(
     shell_resolved = shell.resolve()
     (rootfs / "bin/sh").symlink_to(shell_resolved)
 
+    # Keep system registration out of the shared snapshot. Older policy writers
+    # publish the same skill files but know nothing about Codex.
+    hooks = codex_hooks(layout.policy_snapshot_dir / "current")
+    _write_rootfs_file(rootfs / "etc/codex/hooks.json", json.dumps(hooks, indent=2) + "\n")
+    (rootfs / "usr/bin/python3").symlink_to((guest_profile / "bin/python3").resolve())
+
     env_bin = guest_profile / "bin/env"
     if env_bin.exists():
         (rootfs / "usr/bin/env").symlink_to(env_bin.resolve())
 
     root_owned = []
     passwd_path = rootfs / "etc/passwd"
-    passwd_path.write_text(
+    _write_rootfs_file(
+        passwd_path,
         f"root:x:0:0:root:/root:{shell_resolved}\n"
         f"{layout.owner_name}:x:{layout.uid}:{layout.gid}:box:{layout.owner_home}:{shell_resolved}\n",
-        encoding="utf-8",
     )
     root_owned.append(passwd_path)
 
     group_path = rootfs / "etc/group"
-    group_path.write_text(
+    _write_rootfs_file(
+        group_path,
         f"root:x:0:\n{layout.owner_name}:x:{layout.gid}:\n",
-        encoding="utf-8",
     )
     root_owned.append(group_path)
 
     subuid_path = rootfs / "etc/subuid"
-    subuid_path.write_text(
+    _write_rootfs_file(
+        subuid_path,
         f"{layout.owner_name}:{NESTED_SUBID_START}:{NESTED_SUBID_COUNT}\n",
-        encoding="utf-8",
     )
     root_owned.append(subuid_path)
 
     subgid_path = rootfs / "etc/subgid"
-    subgid_path.write_text(
+    _write_rootfs_file(
+        subgid_path,
         f"{layout.owner_name}:{NESTED_SUBID_START}:{NESTED_SUBID_COUNT}\n",
-        encoding="utf-8",
     )
     root_owned.append(subgid_path)
 
-    (rootfs / "etc/nsswitch.conf").write_text(
+    _write_rootfs_file(
+        rootfs / "etc/nsswitch.conf",
         "passwd: files\ngroup: files\nhosts: files dns\n",
-        encoding="utf-8",
     )
-    (rootfs / "etc/hosts").write_text(
+    _write_rootfs_file(
+        rootfs / "etc/hosts",
         "127.0.0.1 localhost\n::1 localhost\n",
-        encoding="utf-8",
     )
 
     if nested_podman:
-        (rootfs / "etc/containers/policy.json").write_text(
+        _write_rootfs_file(
+            rootfs / "etc/containers/policy.json",
             '{"default": [{"type": "insecureAcceptAnything"}]}\n',
-            encoding="utf-8",
         )
-        (rootfs / "etc/containers/registries.conf").write_text(
+        _write_rootfs_file(
+            rootfs / "etc/containers/registries.conf",
             'unqualified-search-registries = ["docker.io"]\n',
-            encoding="utf-8",
         )
         storage_lines = [
             '[storage]',
@@ -288,19 +339,20 @@ def build_rootfs(
                 '[storage.options.overlay]',
                 f'mount_program = "{fuse_overlayfs_bin}"',
             ]
-        (rootfs / "etc/containers/storage.conf").write_text(
+        _write_rootfs_file(
+            rootfs / "etc/containers/storage.conf",
             "\n".join(storage_lines) + "\n",
-            encoding="utf-8",
         )
 
     if init_script is not None:
         init_path = rootfs / "etc/pylon-box-init.py"
-        init_path.write_text(init_script, encoding="utf-8")
-        init_path.chmod(0o755)
+        _write_rootfs_file(init_path, init_script, mode=0o755)
         root_owned.append(init_path)
 
     if ca_bundle is not None:
-        (rootfs / "etc/ssl/certs/ca-certificates.crt").touch()
+        ca_path = rootfs / "etc/ssl/certs/ca-certificates.crt"
+        ca_path.touch()
+        ca_path.chmod(0o644)
 
     if chown_root_files:
         chown_rootfs_etc(rootfs, root_owned, layout, podman_bin=podman_bin, host_profile=host_profile)

@@ -24,17 +24,19 @@ guix time-machine -C env/guix/channels-lock.scm -- build -L src/guix \
   -e '(@ (pylon packages llm) claude-code)' \
   -e '(@ (pylon packages llm) codex)' \
   -e '(@ (pylon packages llm) opencode)' \
-  -e '(@ (pylon packages llm) paseo)'
+  -e '(@ (pylon packages llm) paseo)' \
+  -e '(@ (pylon packages llm) qoder-cli)'
 ```
 
-这条命令构建五个包，返回 store 路径。Home 或盒子 manifest 用 `(pylon packages llm)` 选择
-`antigravity-cli`、`claude-code`、`codex`、`opencode`、`paseo`，求值时加 `-L src/guix`。当前只支持 x86_64-linux，
+这条命令构建六个包，返回 store 路径。Home 或盒子 manifest 用 `(pylon packages llm)` 选择
+`antigravity-cli`、`claude-code`、`codex`、`opencode`、`paseo`、`qoder-cli`，求值时加 `-L src/guix`。当前只支持 x86_64-linux，
 Pylon 尚未声明为供其他 channel 自动加载的正式 Guix channel。
 
 Google Antigravity CLI（1.5.30）安装 `agy`，修补 ELF interpreter 并通过包装脚本禁用内置自动更新
 （`AGY_CLI_DISABLE_AUTO_UPDATE=true`）；更新时按官方安装脚本核对 Linux amd64 发行清单与 SHA512，
-同步版本、URL 中的构建编号和 Guix SHA256。Claude Code（2.1.287）与 OpenCode（1.17.14）固定官方单文件 Linux 二进制，只修补 ELF interpreter，
-不导出 `LD_LIBRARY_PATH`（Claude Code 入口额外禁用自动更新与安装检查）；Codex 固定官方静态发行包与
+同步版本、URL 中的构建编号和 Guix SHA256。Claude Code（2.1.348）、OpenCode（2.5.1）与 Qoder CLI（1.1.113）
+固定官方单文件 Linux 二进制，只修补 ELF interpreter，不导出 `LD_LIBRARY_PATH`（Claude Code 入口额外禁用自动更新与安装检查；
+Qoder CLI 更新时按官方 `channels/manifest.json` 核对 Linux amd64 发行包与 SHA256）；Codex 固定官方静态发行包与
 匹配的 Code Mode helper，并传播 Linux workspace sandbox 需要通过 PATH 调用的 `bubblewrap`；Paseo
 重打包官方 deb。
 Nonguix 提供 Chromium 二进制构建系统，Pylon helper 保留同目录动态库的查找路径，
@@ -44,18 +46,37 @@ sandbox probe 使用的 `unshare`、`findmnt`；不逐处改写上游脚本的�
 需将所选 profile 的 `bin` 加入 PATH，Home 入口会明确设置；直接执行 store 中的
 Paseo 入口仍需调用者准备 PATH。新增命令依赖按包声明。
 
-可选的 cc-connect（1.5.5）把聊天消息转给本地 agent。先构建并检查版本：
+### 微信扫码
+
+宿主首次绑定或换绑微信时，`pylon agent-connect login` 需要在 PATH 里找到
+[cc-connect](https://github.com/chenhg5/cc-connect) 1.5.5。已有这个版本可直接使用。
+也可以在宿主的交互终端从仓库根目录构建，确认版本后仅在本次终端中加入 PATH。
 
 ```sh
 out=$(guix time-machine -C env/guix/channels-lock.scm -- build -L src/guix \
   -e '(@ (pylon packages llm) cc-connect)') &&
-  "$out/bin/cc-connect" --version
+  "$out/bin/cc-connect" --version &&
+  export PATH="$out/bin:$PATH"
 ```
 
-更新时核对[发行页](https://github.com/chenhg5/cc-connect/releases)的 `checksums.txt`
-和 Linux amd64 压缩包的 SHA-256，同步版本与 Guix 哈希。包只安装静态可执行文件，
-使用方按需在 PATH 提供 `codex`、`agy` 等命令。检查版本后，还要用所选 agent 验证实际
-收发和权限限制，见 [agent-connect](projects/261216-agent-connect/TODO.md)。
+按[微信指南](boxes/agent-connect-guide.md#启用一个盒子)扫码。包只安装静态可执行文件。
+宿主收件服务和盒内程序都不需要安装它。更新时核对[发行页](https://github.com/chenhg5/cc-connect/releases)
+的 `checksums.txt` 和 Linux amd64 压缩包的 SHA-256，同步版本与 Guix 哈希。
+还要验证登录命令能显示二维码，生成的配置能让 pylon 识别唯一的绑定者。
+
+### 飞书与浏览器
+
+`(pylon packages lark)` 提供 `lark-cli` 1.0.101，固定官方 Linux amd64 静态发行包，
+从同版本 Git 标签安装 `lark-doc`、`lark-base`、`lark-sheets`、`lark-wiki`、
+`lark-im`、`lark-event` 和 `lark-shared`。入口默认关闭 CLI 和 skill 更新提醒。独立构建：
+
+```sh
+guix time-machine -C env/guix/channels-lock.scm -- build -L src/guix \
+  -e '(@ (pylon packages lark) lark-cli)'
+```
+
+升级时同步核对发行包与检出的哈希、七个 skill 目录的内容差异及 `lark-cli --version`。
+独立 profile、盒内链接和沙箱写入路径见 [lark-cli 指南](guix-packages/lark-cli-guide.md)。
 
 可选浏览器包位于 `(pylon packages browser)`：`agent-browser` 固定上游 0.45.0
 静态发行包和对应 skills；`browser-profile` 包含本仓库维护的
@@ -93,7 +114,7 @@ GC root 登记入口位于 `src/guix/pylon/register-root.scm`；检查脚本在
 
 改动包版本时同步所有来源哈希；Codex 主程序和 Code Mode helper 一起更新。
 更换 Guix/Nonguix 提交时更新锁文件，并在锁定环境重新构建、运行使用方检查。
-Paseo 更新需覆盖 CLI、provider 发现和 terminal worker；桌面 GUI 的验证单独记录。
+Paseo 更新需覆盖 CLI、provider 发现、terminal worker 以及 agent 工具注入与实际调用（含 Claude Code 等 provider 的 MCP 最低版本门槛）；桌面 GUI 的验证单独记录。
 浏览器更新需保留 `agent-browser skills get core` 的版本配套、dashboard 清理启动
 默认值的修复，以及实际页面、截图、WebGL、dashboard 画面流和任务清理检查；
 仅有 HTTP 成功或 session 列表不能证明 dashboard 能显示页面。
@@ -115,10 +136,8 @@ Paseo 更新需覆盖 CLI、provider 发现和 terminal worker；桌面 GUI 的�
 - **数据与秘密。** 包输入是公开源代码或发行包、哈希与构建声明；store 内容可被本机
   其他用户读取，凭据和个人配置不能作为输入。Guix 保存构建日志，项目检查脚本另将
   日志与结果留在指定输出目录；使用方运行软件时产生的身份和应用数据由使用方管理。
-- **cc-connect。** 构建不绑定聊天账号，也不启动服务。程序运行时以调用者身份访问
-  agent 和本地文件，可向上游检查版本。扫码会把微信凭据写回配置，配置和会话放在
-  用户私有可写目录。只允许指定发送者，工作目录本身不限制文件访问。停用时先停进程，
-  需要撤销绑定时另在微信端解除。
+- **cc-connect。** 构建不绑定账号，也不启动服务。扫码时它以宿主普通用户身份联网，
+  将微信凭据写入私有配置目录。停用和解除绑定见[微信指南](boxes/agent-connect-guide.md#停止恢复和撤权)。
 - **浏览器运行。** `browser-profile` 默认写 `~/.local/state/agent-browser`，任务副本
   可能包含登录 cookies，普通用户进程之间没有额外隔离；`finish` 关闭浏览器并删除
   该任务，快照不随任务变更。人执行 `login`/`publish` 管理持久身份。浏览器可联网，
@@ -138,7 +157,7 @@ Paseo 更新需覆盖 CLI、provider 发现和 terminal worker；桌面 GUI 的�
 
 ## 项目
 
-- [agent-connect](projects/261216-agent-connect/README.md)：通过 cc-connect 接入个人微信。
+- [agent-connect](projects/261216-agent-connect/README.md)：使用 cc-connect 扫码绑定个人微信。
 - [guix-profile-composition](archive/projects/261203-guix-profile-composition/README.md)：首例的
   归档设计与验收；当前示例和操作指南见上方入口。
 - [contained-agent-v2](projects/261126-contained-agent-v2/README.md)：按自己的 profile、服务

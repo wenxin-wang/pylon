@@ -122,6 +122,14 @@ class ApiTest(unittest.TestCase):
         run.assert_not_called()
 
     @mock.patch("pylon.policy.source_approval.subprocess.run")
+    def test_non_text_activity_response_is_an_error(self, run):
+        marker = "synthetic-sensitive-output"
+        run.side_effect = UnicodeDecodeError("utf-8", marker.encode(), 0, 1, "invalid")
+        with self.assertRaises(source_approval.Error) as caught:
+            source_approval.check(REMOTE, A, B)
+        self.assertNotIn(marker, str(caught.exception))
+
+    @mock.patch("pylon.policy.source_approval.subprocess.run")
     def test_api_failures_never_include_the_response_or_credentials(self, run):
         marker = "synthetic-private-response"
         failures = [subprocess.CompletedProcess([], 1, marker, marker),
@@ -283,6 +291,29 @@ class CheckoutApprovalTest(unittest.TestCase):
         self.assert_old()
         self.assertNotEqual(self.git(self.checkout, "rev-parse", "refs/remotes/origin/main"), candidate)
 
+    def test_ignored_local_file_is_not_overwritten(self):
+        (self.checkout / ".git/info/exclude").write_text("local.conf\n")
+        (self.checkout / "local.conf").write_text("keep\n")
+        (self.remote / "local.conf").write_text("upstream\n")
+        self.git(self.remote, "add", "-f", "local.conf")
+        self.git(self.remote, "commit", "-qm", "synthetic ignored path")
+        with self.assertRaisesRegex(skills.Error, "local changes"):
+            skills.update_checkout(self.checkout, str(self.remote), approve=lambda *args: None)
+        self.assert_old()
+        self.assertEqual((self.checkout / "local.conf").read_text(), "keep\n")
+
+    def test_ref_lock_failure_keeps_checkout_clean(self):
+        candidate = self.advance()
+        lock = self.checkout / ".git/refs/heads/main.lock"
+        lock.write_text("locked")
+        with self.assertRaisesRegex(skills.Error, "kept the current checkout"):
+            self.update()
+        self.assert_old()
+        lock.unlink()
+        self.update()
+        self.assertEqual(self.git(self.checkout, "rev-parse", "HEAD"), candidate)
+        self.assertEqual((self.checkout / self.file).read_text(), "candidate skill\n")
+
     def test_non_fast_forward_is_never_reset_even_if_human_approved(self):
         self.git(self.remote, "checkout", "--orphan", "rewritten")
         self.git(self.remote, "rm", "-rf", ".")
@@ -336,7 +367,12 @@ class CommandTest(unittest.TestCase):
                                     env={**os.environ, "HOME": directory})
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(str(Path(directory) / ".agents/skills"), result.stdout)
+            self.assertIn(str(Path(directory) / ".qoder/skills"), result.stdout)
             self.assertIn(f"{Path(directory) / '.config/opencode/AGENTS.md'}: (none)",
+                          result.stdout)
+            self.assertIn(f"{Path(directory) / '.gemini/AGENTS.md'}: (none)",
+                          result.stdout)
+            self.assertIn(f"{Path(directory) / '.qoder/AGENTS.md'}: (none)",
                           result.stdout)
             self.assertEqual(list(Path(directory).iterdir()), [])
 
@@ -351,11 +387,13 @@ class CommandTest(unittest.TestCase):
                 mock.patch.object(skills, "link_skills") as links, \
                 mock.patch.object(skills, "link_preferences") as preferences, \
                 mock.patch.object(skills, "sync_hooks") as hooks, \
+                mock.patch.object(command.box, "sync_policy") as sync_policy, \
                 mock.patch("sys.stderr"):
             self.assertEqual(command.main(), 1)
         links.assert_not_called()
         preferences.assert_not_called()
         hooks.assert_not_called()
+        sync_policy.assert_not_called()
 
 
 if __name__ == "__main__":

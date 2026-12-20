@@ -18,7 +18,7 @@ v1 来源固定为 uraj `1e434fd433fb872225f2d20cca9df174ff278d77`，核对通�
 | 主机参考目录 | 公共只读清单含 `~/src`、`~/.llm-wiki`、`~/.gitconfig.local`，存在才挂；[公共 specs][v1-common] | **已定：** HOME 只放声明过的东西，主机目录走共享路径授权。目录只读仍可泄露内容；不由“路径相同”自动继承 v1 公共清单 |
 | 全局偏好和 skills | 只读挂 `~/.agents`、`~/.local/share/agent-policies`；Codex、Pi 又对 skills 加临时 overlay；[公共 specs][v1-common]、[Codex/Pi specs][v1-codex] | **已定：** 所有盒子共用相同的已批准偏好、全局 skills 及其配套文件，由宿主更新；宿主保留生效来源副本，见[agent 策略的提供方式](#agent-策略的提供方式) |
 | 旧全局记忆 | `~/.llm-memory` 实际用 `share`，是可写挂载；注释却写只读，不能只按注释判断；[公共 specs][v1-common] | **已定：** 不默认搬入这条旧挂载。[reflection](../261122-reflection/reflection-design.md)已采用偏好、文档和 wiki 保存结论；确有共享数据需求再列授权 |
-| session 笔记 | 公共 specs 未列 `~/.local/state/agents/`；项目附加挂载另算；[公共 specs][v1-common] | **已定：** 此宿主目录可读写挂入，见[项目要求](README.md#目标)。它是共享数据，重建保留；删除盒子不能删除宿主原件，也不能把它宣称为每盒私有状态 |
+| session 笔记 | 公共 specs 未列 `~/.local/state/agents/`；项目附加挂载另算；[公共 specs][v1-common] | **已定（12/18）** 各盒分开保存[笔记](privileged-box-design.md#防止普通盒子给特权会话写指令)，重建后保留 |
 | Paseo 状态与附件 | 公共清单只读挂主机 `~/.cache/paseo-tmp`、`~/.paseo/uploads`，其他 Paseo 状态不提供；[公共 specs][v1-common] | **已定：** 每盒独立 daemon、`$PASEO_HOME` 和附件目录，保留会话、worktree、`server-id`，只给本盒 socket；connected hosts 的图片和文件路径在原型实测 |
 | Guix 缓存与 roots | `(guix-daemon)` 开 `--nesting`，用项目缓存覆盖主机缓存，并可写挂宿主用户的 `profiles`、`inferiors`；[`guix-daemon-options`][v1-guix] | **已定：** 盒内可用主机 daemon。**待原型确定：** 每盒缓存和 profile/GC root 的落点；同盒缓存复用见[现有待定](README.md#待定)。只挂 socket 不代表客户端能枚举主机 roots，查询可参考[真实构建记录](store-artifact-measure-20261202.md) |
 | 浏览器登录和任务数据 | 非 Podman remote 路径只读挂已发布快照，任务副本在临时 HOME；remote 路径不挂快照与 GPU；[浏览器说明][v1-browser]、[`browser-options`][v1-browser-code] | **已定：** render nodes 默认提供，任务需要登录时沿用已发布快照与任务副本；第一阶段是否需要登录、授权盒子和清理细节仍随真实任务确定，见[浏览器登录](#浏览器登录) |
@@ -45,8 +45,8 @@ v2 已定同盒 agent 彼此不设防，配置和数据库属于每盒 HOME 中�
 SQLite 要保留整个数据库目录及其 WAL、SHM、journal，避免把单个数据库文件独立挂载，
 见 [v1 挂载约束][v1-container]；这仍需在真实盒子中验证并发与重建。
 
-第一版的真实 agent 验收已要求 Claude Code 和 Codex；OpenCode、Pi 的盘点保留作参考，
-不据此扩大[近期验收范围](README.md#近期验收提议)。
+v2 正式支持 Claude Code、Codex、OpenCode 和 Google Antigravity CLI 四个 provider，
+认证与同步见 [boxes](../../boxes.md#用法与接入)。上表的 Pi 仅供对照 v1。
 
 ## 凭据和环境
 
@@ -56,7 +56,7 @@ SQLite 要保留整个数据库目录及其 WAL、SHM、journal，避免把单�
 | SSH | 宿主专用 ssh-agent 持 key，盒内拿 socket、known_hosts 和 client config；key 可用 `ssh-add -h` 限制目标；[SSH 说明][v1-ssh] | **已定：** 先验证按盒提供专用 ssh-agent，目标与网络能力走盒子策略，进入目标后走当地 sudo；身份、主机信任和刷新细节在原型确定，见[SSH 凭据](#ssh-凭据) |
 | Provider key 和其他环境秘密 | 公共 specs 保留 `PASEO_.*`，各 agent 保留 `OPENAI_.*`、`ANTHROPIC_.*` 等前缀；中央 `(env ...)` 还能按文件注入；[公共 specs][v1-common]、[凭据说明][v1-project] | **已有要求：** 只提供获准秘密，区分 agent 自用和脚本额度 key；具体机制尚未定。不把宿主环境整体复制进去，也不沿用宽前缀就声称完成隔离；测试须同时检查子进程环境和可读的配置文件 |
 | Git 配置与 direnv | 生成会话自己的 `~/.gitconfig`，写 push/LFS/hooks 配置；复制获准 `.envrc` 的 direnv 记录，退出丢弃；[启动代码][v1-bootstrap] | **已定：** Git 在盒内独立仓库运行，manifest 在盒内加载不必申请。**待原型明确：** 盒内 Git 身份、配置初始化和 direnv 的本地使用方式；不再把项目 manifest 交主机求值 |
-| 主机管理权限 | 通用挂载拒绝主机服务、秘密和私人运行目录；[`%denied`][v1-denied] | **已定：** 主机服务管理走目标机 SSH＋sudo。不给盒子挂整个主机 `/run/user`、服务管理 socket 或秘密目录作为替代；已有[审批方案](box-design.md#审批通道和-sudo)不变 |
+| 主机管理权限 | 通用挂载拒绝主机服务、秘密和私人运行目录；[`%denied`][v1-denied] | **已定（12/18）** 由[特权盒子](privileged-box-design.md)登录主机。不给盒子挂整个主机 `/run/user`、服务管理 socket 或秘密目录。管理员操作另走[审批](box-design.md#审批通道和-sudo) |
 
 这里区分“数据可以不可以进入盒子”和“进入后由哪些同用户进程可读”。去掉一个环境
 变量，不等于子进程不能从配置或认证文件取得同一个秘密；也不能把同盒内不设防描述成
@@ -141,7 +141,8 @@ coding agent 与它运行的任意脚本已经相互隔离。额度 key 的方�
 - 新建、重建、回收站恢复后，HOME 的路径、用户和权限正确，Codex 信任和完整数据库
   目录仍在；同盒第二个 session 可正常使用，宿主原配置没有被改写。
 - 盒内全局偏好和 skills 的链接能解析、更新能到达；其余宿主 HOME、其他盒子专属数据、
-  不在授权中的源检出与附件不可见。显式共享的 session 笔记另验跨重建保留。
+  不在授权中的源检出与附件不可见。每个盒子使用独立的持久 session 笔记目录，另验跨重建
+  保留，并分别核对普通盒子不能读取、不能改写其他盒子的笔记。
 - GitHub helper/gh 真正续签，SSH 只提供获准身份与目标，换机器或端口后的信任更新有
   明确流程；不把启动成功当成撤销与隔离已经通过。
 - Guix 包安装、profile/GC root、嵌套 Podman 和 GPU 按已有设计实测；缓存用两个不同

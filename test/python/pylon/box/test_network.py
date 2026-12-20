@@ -1,5 +1,6 @@
 """Unit tests for pylon.box.network and [network] host configuration."""
 
+from dataclasses import replace
 import ipaddress
 import json
 import os
@@ -7,13 +8,18 @@ from pathlib import Path
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
+import threading
 import textwrap
 import unittest
 from unittest import mock
 
 from pylon import box
 from pylon.box import config, network, rootfs
+from pylon.policy import skills
+
+from .test_box import _make_git_repo, _run_git
 
 
 def _ipv4_proc_hex(addr):
@@ -45,10 +51,12 @@ def _make_fake_podman(path, state_file, log_file):
         if rest[:2] == ["container", "inspect"]:
             name = rest[-1]
             if name not in state:
-                sys.exit(1)
+                sys.exit("Error: no such container")
             fmt = rest[rest.index("--format") + 1] if "--format" in rest else ""
             entry = state[name]
-            if "{{{{.State.Pid}}}}" in fmt:
+            if "{{{{.State.Status}}}}" in fmt:
+                print(f"{{entry['status']}}\\t{{entry['pid']}}\\t0")
+            elif "{{{{.State.Pid}}}}" in fmt:
                 print(f"{{entry['pid']}}\\t{{entry['network']}}")
             else:
                 print(entry["status"])
@@ -160,82 +168,6 @@ class NetworkIsolationTest(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def test_parse_egress_rule_valid_and_invalid(self):
-        r1 = config.parse_egress_rule("192.168.10.8:4000")
-        self.assertEqual(r1, config.EgressRule("192.168.10.8", 4, 4000, "tcp"))
-        self.assertEqual(r1.format_spec(), "192.168.10.8:4000")
-
-        r2 = config.parse_egress_rule("192.168.1.5:53/udp")
-        self.assertEqual(r2, config.EgressRule("192.168.1.5", 4, 53, "udp"))
-        self.assertEqual(r2.format_spec(), "192.168.1.5:53/udp")
-
-        r3 = config.parse_egress_rule("[fd00:0000::1]:443/tcp")
-        self.assertEqual(r3, config.EgressRule("fd00::1", 6, 443, "tcp"))
-        self.assertEqual(r3.format_spec(), "[fd00::1]:443")
-
-        r4 = config.parse_egress_rule("[2001:db8::2]:8080/udp")
-        self.assertEqual(r4, config.EgressRule("2001:db8::2", 6, 8080, "udp"))
-        self.assertEqual(r4.format_spec(), "[2001:db8::2]:8080/udp")
-
-        invalid_entries = [
-            "",
-            " 192.168.10.8:4000",
-            "relay.local:4000",
-            "192.168.10.0/24:4000",
-            "127.0.0.1:8080",
-            "[::1]:8080",
-            "0.0.0.0:80",
-            "[::]:80",
-            "224.0.0.1:5353/udp",
-            "255.255.255.255:67/udp",
-            "[::ffff:192.168.10.8]:4000",
-            "[fe80::1%eth0]:4000",
-            "192.168.10.8:0",
-            "192.168.10.8:65536",
-            "192.168.10.8:080",
-            "192.168.10.8:²",
-            "192.168.10.8:８０",
-            "192.168.10.8:4000/icmp",
-            "192.168.10.8:4000/TCP",
-            "fd00::1:4000",
-            "[192.168.10.8]:4000",
-            12345,
-        ]
-        for bad in invalid_entries:
-            with self.subTest(bad=bad):
-                with self.assertRaises(config.BoxError):
-                    config.parse_egress_rule(bad)
-
-    def test_read_host_config_network_section(self):
-        self.layout.host_config.parent.mkdir(parents=True)
-        self.layout.host_config.write_text(
-            '[network]\nallow_egress = ["192.168.10.8:4000", "192.168.10.8:4000/tcp", "[fd00::1]:3000/udp"]\n',
-            encoding="utf-8",
-        )
-        cfg = config.read_host_config(self.layout.host_config, self.owner_home)
-        self.assertIsNotNone(cfg.network)
-        self.assertEqual(
-            cfg.network.allow_egress,
-            (
-                config.EgressRule("192.168.10.8", 4, 4000, "tcp"),
-                config.EgressRule("fd00::1", 6, 3000, "udp"),
-            ),
-        )
-
-        # Empty [network] table is valid.
-        self.layout.host_config.write_text("[network]\n", encoding="utf-8")
-        cfg = config.read_host_config(self.layout.host_config, self.owner_home)
-        self.assertEqual(cfg.network.allow_egress, ())
-
-        # Unknown keys or non-list allow_egress are rejected.
-        self.layout.host_config.write_text("[network]\nextra = true\n", encoding="utf-8")
-        with self.assertRaises(config.BoxError):
-            config.read_host_config(self.layout.host_config, self.owner_home)
-
-        self.layout.host_config.write_text('[network]\nallow_egress = "192.168.10.8:4000"\n', encoding="utf-8")
-        with self.assertRaises(config.BoxError):
-            config.read_host_config(self.layout.host_config, self.owner_home)
-
     def test_discover_on_link_prefixes(self):
         proc_root = self.tmp / "proc"
         net_dir = proc_root / "4242/net"
@@ -275,8 +207,8 @@ class NetworkIsolationTest(unittest.TestCase):
 
     def test_render_nftables_ruleset_ordering_and_collapsing(self):
         rules = (
-            config.EgressRule("192.168.10.8", 4, 4000, "tcp"),
-            config.EgressRule("fd00::1", 6, 3000, "udp"),
+            box.EgressRule("192.168.10.8", 4, 4000, "tcp"),
+            box.EgressRule("fd00::1", 6, 3000, "udp"),
         )
         # Pass overlapping ranges (172.20.0.0/24 inside 172.16.0.0/12; fe80::/64 inside fe80::/10)
         # plus non-overlapping global prefixes.
@@ -310,7 +242,7 @@ class NetworkIsolationTest(unittest.TestCase):
         idx_lo = output_section.index('oifname "lo" accept')
         idx_ct = output_section.index("ct state established,related ct direction reply accept")
         idx_dns = output_section.index("ip daddr 169.254.1.1 udp dport 53 accept")
-        idx_ndp = output_section.index("nd-neighbor-solicit")
+        idx_ndp = output_section.index("meta l4proto 58 icmpv6 type")
         idx_allow4 = output_section.index("ip daddr 192.168.10.8 tcp dport 4000 accept")
         idx_allow6 = output_section.index("ip6 daddr fd00::1 udp dport 3000 accept")
         idx_rej4_tcp = output_section.index("ip daddr @blocked_v4 meta l4proto tcp reject with tcp reset")
@@ -338,21 +270,32 @@ class NetworkIsolationTest(unittest.TestCase):
         ruleset_out = self.tmp / "applied.nft"
         fake_podman = _make_fake_podman(self.tmp / "fake-podman", state_file, podman_log)
         fake_nsenter = _make_fake_nsenter(self.tmp / "fake-nsenter", ns_log)
-        marker_path = self.layout.box_runtime("net-box") / "run" / config.NETWORK_READY_NAME
+        marker_path = self.layout.box_run_dir("net-box") / config.NETWORK_READY_NAME
         fake_nft = _make_fake_nft(self.tmp / "fake-nft", ruleset_out, marker_check=marker_path)
 
-        self.layout.host_config.parent.mkdir(parents=True)
-        self.layout.host_config.write_text(
-            '[network]\nallow_egress = ["192.168.10.8:4000"]\n',
-            encoding="utf-8",
-        )
-        box.create_box(self.layout, "net-box", codex_auth_mode="login")
+        repo = self.layout.sources_root / skills.POLICY
+        _make_git_repo(repo, remote=skills.SOURCES[skills.POLICY])
+        policies = repo / "boxes"
+        policies.mkdir()
+        default = policies / "_default.toml"
+        own = policies / "net-box.toml"
+
+        def commit_policy():
+            _run_git(repo, "add", "-A")
+            _run_git(repo, "commit", "-m", "update egress")
+
+        default.write_text('version = 1\n[network]\nallow_egress = ["[fd00::1]:53/udp"]\n')
+        own.write_text('version = 1\n[network]\nallow_egress = ["192.168.10.8:4000"]\n')
+        (policies / "other.toml").write_text('version = 1\n[network]\nallow_egress = ["169.254.1.2:22"]\n')
+        commit_policy()
+        box.create_box(self.layout, "net-box", codex_auth_mode="login", host_home=self.owner_home)
 
         # Seed a stale marker to verify start_box clears it before running nft and creates it after.
-        marker_path.parent.mkdir(parents=True, exist_ok=True)
+        self.layout.paseo_sockets_dir.mkdir(mode=0o700, parents=True)
+        marker_path.parent.mkdir(mode=0o700)
         marker_path.write_text("stale\n", encoding="utf-8")
 
-        # Start applies nftables rules with allow_egress from host.toml.
+        # Only the default and this box's grants reach nftables.
         started = box.start_box(
             self.layout,
             "net-box",
@@ -366,7 +309,9 @@ class NetworkIsolationTest(unittest.TestCase):
             nsenter_bin=fake_nsenter,
         )
         self.assertTrue(started["network_isolated"])
-        self.assertEqual(started["allow_egress"], ["192.168.10.8:4000"])
+        self.assertEqual(started["allow_egress"], ["[fd00::1]:53/udp", "192.168.10.8:4000"])
+        self.assertIn("ip6 daddr fd00::1 udp dport 53 accept", ruleset_out.read_text())
+        self.assertNotIn("169.254.1.2 tcp dport 22", ruleset_out.read_text())
         self.assertIn("ip daddr 192.168.10.8 tcp dport 4000 accept", ruleset_out.read_text(encoding="utf-8"))
         self.assertTrue(marker_path.is_file())
         init_script = (self.layout.box_runtime("net-box") / "rootfs/etc/pylon-box-init.py").read_text(
@@ -380,20 +325,35 @@ class NetworkIsolationTest(unittest.TestCase):
         )
         self.assertEqual(st["network_isolation"], "active")
 
-        # Updating host.toml and calling apply_network refreshes rules without restart.
-        self.layout.host_config.write_text(
-            '[network]\nallow_egress = ["192.168.10.9:3000"]\n',
-            encoding="utf-8",
-        )
-        refreshed = box.apply_network(
-            self.layout, "net-box", podman_bin=fake_podman,
-            nft_bin=_make_fake_nft(self.tmp / "fake-nft-refresh", ruleset_out),
-            nsenter_bin=fake_nsenter,
-        )
-        self.assertEqual(refreshed["allow_egress"], ["192.168.10.9:3000"])
-        applied_text = ruleset_out.read_text(encoding="utf-8")
+        def refresh():
+            return box.apply_network(
+                self.layout, "net-box", podman_bin=fake_podman,
+                nft_bin=_make_fake_nft(self.tmp / "fake-nft-refresh", ruleset_out),
+                nsenter_bin=fake_nsenter,
+            )["allow_egress"]
+
+        # Neither uncommitted changes nor invalid policy may replace active rules.
+        before = ruleset_out.read_text()
+        own.write_text('version = 1\n[network]\nallow_egress = ["invalid"]\n')
+        with self.assertRaisesRegex(box.BoxError, "invalid agent-policy source"):
+            refresh()
+        commit_policy()
+        with self.assertRaisesRegex(box.BoxError, "invalid box policy"):
+            refresh()
+        self.assertEqual(ruleset_out.read_text(), before)
+
+        own.unlink()
+        default.write_text('version = 1\n[network]\nallow_egress = ["192.168.10.9:3000"]\n')
+        commit_policy()
+        self.assertEqual(refresh(), ["192.168.10.9:3000"])
+        applied_text = ruleset_out.read_text()
         self.assertIn("ip daddr 192.168.10.9 tcp dport 3000 accept", applied_text)
         self.assertNotIn("192.168.10.8", applied_text)
+        self.assertNotIn("fd00::1", applied_text)
+        default.unlink()
+        commit_policy()
+        self.assertEqual(refresh(), [])
+        self.assertNotIn("192.168.10.9", ruleset_out.read_text())
 
         box.stop_box(self.layout, "net-box", podman_bin=fake_podman)
         self.assertFalse(marker_path.exists())
@@ -451,6 +411,300 @@ class NetworkIsolationTest(unittest.TestCase):
                 self.layout, "net-box", podman_bin=fake_podman, nft_bin=fake_nft, nsenter_bin=fake_nsenter
             )
 
+    def test_privileged_requires_explicit_empty_creation_and_skips_reflection(self):
+        from pylon.box import lifecycle, paseo
+
+        for name, args in [("privileged", {}), ("other", {"privileged": True}),
+                           ("privileged", {"privileged": True, "repos": ["some-repo"]})]:
+            with self.subTest(name=name, args=args), self.assertRaisesRegex(box.BoxError, "privileged"):
+                box.create_box(self.layout, name, **args)
+            self.assertFalse(self.layout.box_dir(name).exists())
+
+        cfg = config.HostConfig(reflection=config.HostReflection("codex", "auto", self.owner_home),
+                                paseo=config.HostPaseo(host="localhost:6768"))
+        with mock.patch.object(paseo, "ensure_reflection_schedule") as schedule, \
+                mock.patch.object(paseo, "register_paseo_host") as register:
+            lifecycle._configure_box_paseo(self.layout, "privileged", cfg, self.tmp / "paseo.sock",
+                                          paseo_bin=None, host_profile=None, guest_profile=None)
+            schedule.assert_not_called()
+            register.assert_called_once()
+
+    def _prepare_privileged(self):
+        repo = self.layout.sources_root / skills.POLICY
+        _make_git_repo(repo, remote=skills.SOURCES[skills.POLICY])
+        (repo / "boxes").mkdir()
+        policy = repo / "boxes/privileged.toml"
+
+        def grant(enabled):
+            policy.write_text('version = 1\n' + ('[ssh]\nhost = true\n' if enabled else ""))
+            _run_git(repo, "add", "-A")
+            _run_git(repo, "commit", "-m", "change host login")
+
+        grant(True)
+        box.create_box(self.layout, "privileged", privileged=True, codex_auth_mode="login",
+                       host_home=self.owner_home)
+        (self.layout.guest_profile / "bin/ssh").symlink_to("bash")
+        podman = _make_fake_podman(self.tmp / "podman", self.tmp / "state.json", self.tmp / "calls")
+        tools = dict(podman_bin=podman, nft_bin=_make_fake_nft(self.tmp / "nft", self.tmp / "rules"),
+                     nsenter_bin=_make_fake_nsenter(self.tmp / "nsenter", self.tmp / "nslog"))
+        return grant, tools, dict(tools, publish=False, github_credentials=False, paseo=False,
+                                  nested_podman=False, gpu=False)
+
+    def test_privileged_legacy_restore_never_gets_host_ssh(self):
+        name = "privileged"
+        grant, tools, start = self._prepare_privileged()
+        with mock.patch("pylon.box.host_ssh.launch") as launch:
+            record = box.delete_box(self.layout, name, podman_bin=tools["podman_bin"], preflight={})
+            meta = self.layout.trash_entry_dir(record["trash_id"]) / "box/box.json"
+            old = json.loads(meta.read_text())
+            del old["privileged"]
+            meta.write_text(json.dumps(old))
+            with self.assertRaisesRegex(box.BoxError, "fresh box"):
+                box.restore_box(self.layout, record["trash_id"], start=True, network=False, **start)
+            grant(False)
+            started = box.start_box(self.layout, name, network=False, **start)
+            self.assertFalse(started["host_ssh"])
+            self.assertNotIn("SSH_AUTH_SOCK", (self.tmp / "calls").read_text())
+            launch.assert_not_called()
+
+    def test_host_ssh_runtime_mismatch_with_no_container(self):
+        name = "privileged"
+        _, tools, start = self._prepare_privileged()
+        podman = tools["podman_bin"]
+        original = self.layout.box_runtime(name)
+        original.mkdir(parents=True, exist_ok=True)
+        metadata = config.load_meta(self.layout, name)
+        metadata["host_ssh_runtime"] = str(original.resolve())
+        config.atomic_write_json(self.layout.box_meta(name), metadata)
+        other = replace(self.layout, runtime_root=self.tmp / "other/boxes")
+        for operation, kwargs in (
+            (box.stop_box, {"podman_bin": podman}),
+            (box.start_box, dict(start, network=False)),
+            (box.rebuild_box, dict(start, box_profile=self.tmp / "next")),
+            (box.box_status, {"podman_bin": podman}),
+            (box.delete_box, {"podman_bin": podman, "preflight": {}}),
+        ):
+            with self.subTest(operation=operation.__name__), self.assertRaisesRegex(box.BoxError, "PYLON_RUNTIME_DIR"):
+                operation(other, name, **kwargs)
+            self.assertEqual(config.load_meta(self.layout, name), metadata)
+        # After reboot there may be no old runtime left to clean up.
+        shutil.rmtree(original)
+        box.stop_box(other, name, podman_bin=podman)
+        self.assertNotIn("host_ssh_runtime", config.load_meta(other, name))
+
+    def test_ssh_rejects_untrusted_runtime_ancestor(self):
+        from pylon.box import host_ssh
+
+        parent = self.tmp / "untrusted"
+        (parent / "private").mkdir(parents=True, mode=0o700)
+        parent.chmod(0o777)
+        with self.assertRaisesRegex(box.BoxError, "PYLON_RUNTIME_DIR"):
+            host_ssh._check_runtime(parent / "private", os.getuid())
+
+    def _serve_host_ssh(self):
+        # Emulate only Shepherd's accept + exec. Run the packaged command
+        # line, process registration and OpenSSH (-i) on real Unix sockets.
+        endpoint = self.tmp / "shepherd"
+        endpoint.mkdir(mode=0o700)
+        path = endpoint / "host.sock"
+        self.enterContext(mock.patch("pylon.box.host_ssh.socket_dir", return_value=endpoint))
+        server = self.enterContext(socket.socket(socket.AF_UNIX))
+        server.bind(str(path))
+        path.chmod(0o600)
+        server.listen()
+        server.settimeout(0.1)
+        done = threading.Event()
+        children = []
+        env = {"PYLON_RUNTIME_DIR": str(self.layout.runtime_base), "HOME": str(self.owner_home),
+               "PATH": os.environ["PATH"]}
+        cli = Path(__file__).resolve().parents[4] / "bin/pylon"
+
+        def accept():
+            while not done.is_set():
+                try:
+                    conn, _ = server.accept()
+                except TimeoutError:
+                    continue
+                with conn:
+                    children.append(subprocess.Popen(
+                        [sys.executable, "-I", cli, "box", "ssh-session"], env=env,
+                        stdin=conn, stdout=conn, stderr=conn, start_new_session=True,
+                    ))
+
+        thread = threading.Thread(target=accept)
+        thread.start()
+
+        def stop():
+            done.set()
+            thread.join()
+            for child in children:
+                if child.poll() is None:
+                    child.kill()
+                child.wait()
+
+        self.addCleanup(stop)
+        return path
+
+    @unittest.skipUnless(os.getuid() and all(shutil.which(cmd) for cmd in ("ssh-agent", "ssh-keygen", "ssh-add")),
+                         "requires OpenSSH tools and a non-root user")
+    @mock.patch("pylon.box.host_ssh._check_runtime", return_value=None)
+    def test_privileged_ssh_stop_rebuild_and_delete(self, _check_runtime):
+        # A handshake can exchange banners under /tmp. Actual authorization
+        # requires a secure runtime directory (tested separately).
+        sbin = Path(shutil.which("ssh-keygen")).resolve().parents[1] / "sbin"
+        self.enterContext(mock.patch.dict(os.environ, PATH=os.environ["PATH"] + os.pathsep + str(sbin)))
+        if not shutil.which("sshd"):
+            self.skipTest("OpenSSH server unavailable")
+        name = "privileged"
+        grant, tools, start = self._prepare_privileged()
+        runtime = self.layout.box_runtime(name)
+        private = runtime / "ssh-private"
+        login = runtime / "ssh-login"
+        agent = runtime / "ssh/agent.sock"
+        with mock.patch("pylon.box.host_ssh.socket_dir", return_value=self.tmp / "absent"):
+            with self.assertRaisesRegex(box.BoxError, "missing host SSH socket"):
+                box.start_box(self.layout, name, network=False, **start)
+        endpoint = self._serve_host_ssh()
+        endpoint.chmod(0o666)
+        with self.assertRaisesRegex(box.BoxError, "unsafe host SSH socket"):
+            box.start_box(self.layout, name, network=False, **start)
+        endpoint.chmod(0o600)
+        fail = _make_fake_nft(self.tmp / "fail", self.tmp / "rules", fail=True)
+        with self.assertRaises(box.BoxError):
+            box.start_box(self.layout, name, **dict(start, nft_bin=fail))
+        self.assertFalse(private.exists())
+        self.assertFalse(agent.exists())
+        self.assertFalse((runtime / "ssh.pid").exists())
+
+        # Interrupted initialization cannot leave a live registry half-written.
+        staging = runtime / "ssh-private.init"
+        staging.mkdir()
+        previous = os.umask(0o002)
+        try:
+            started = box.start_box(self.layout, name, network=False, **start)
+        finally:
+            os.umask(previous)
+        try:
+            self.assertEqual((private / "authorized_keys").stat().st_mode & 0o777, 0o600)
+            self.assertTrue(started["host_ssh"])
+            # An SSH banner from another runtime cannot attest to this run.
+            from pylon.box import host_ssh
+            wrong = self.tmp / "wrong/ssh-private"
+            wrong.mkdir(parents=True)
+            (wrong / "pending").touch()
+            (wrong / "sessions.json").write_text("[]")
+            with self.assertRaisesRegex(box.BoxError, "different runtime"):
+                host_ssh.enable(self.layout, wrong.parent)
+            calls = (self.tmp / "calls").read_text()
+            self.assertIn("--network=none", calls)
+            self.assertNotIn("--map-host-loopback", calls)
+            self.assertIn("SSH_AUTH_SOCK=/run/box-agent/agent.sock", calls)
+            for dst in ("box-agent", "box-ssh", "box-sshd"):
+                self.assertIn(f"destination=/run/{dst},readonly=true", calls)
+            self.assertNotIn(str(private), calls)
+            self.assertFalse((private / "login").exists())
+            self.assertEqual((private / "host").stat().st_mode & 0o077, 0)
+            self.assertEqual({p.name for p in agent.parent.iterdir()}, {"agent.sock"})
+            self.assertEqual({p.name for p in login.iterdir()},
+                             {"config", "known_hosts", "login.pub", "connect.py"})
+            self.assertTrue(endpoint.is_socket())
+            self.assertEqual(endpoint.stat().st_mode & 0o777, 0o600)
+            client = (login / "config").read_text()
+            self.assertIn("StrictHostKeyChecking yes", client)
+            self.assertIn("ProxyUseFdpass yes", client)
+            self.assertIn("IdentitiesOnly yes", client)
+            self.assertIn("IdentityFile /run/box-ssh/login.pub", client)
+            keys = [(login / f).read_bytes() for f in ("login.pub", "known_hosts")]
+            self.assertTrue((private / "authorized_keys").read_bytes() == b"restrict " + keys[0])
+            self.assertFalse(staging.exists())
+            # Stop closes even clients that have not completed authentication.
+            with socket.socket(socket.AF_UNIX) as conn:
+                conn.settimeout(5)
+                conn.connect(str(endpoint))
+                self.assertEqual(conn.recv(4, socket.MSG_WAITALL), b"SSH-")
+                box.stop_box(self.layout, name, podman_bin=tools["podman_bin"])
+                while conn.recv(4096):
+                    pass
+            for path in (private, login, agent.parent, runtime / "ssh.pid"):
+                self.assertFalse(path.exists())
+            self.assertTrue(endpoint.is_socket())
+            with socket.socket(socket.AF_UNIX) as refused:
+                refused.settimeout(5)
+                refused.connect(str(endpoint))
+                self.assertEqual(refused.recv(1), b"")
+
+            box.start_box(self.layout, name, **start)
+            for previous, filename in zip(keys, ("login.pub", "known_hosts")):
+                self.assertTrue(previous != (login / filename).read_bytes())
+            # A policy edit and a network refresh do not change a running login.
+            grant(False)
+            box.apply_network(self.layout, name, **tools)
+            self.assertTrue((private / "authorized_keys").exists())
+            self.assertTrue(agent.is_socket())
+            rebuilt = box.rebuild_box(self.layout, name, **start)
+            self.assertFalse(rebuilt["host_ssh"])
+            self.assertFalse(agent.exists())
+            self.assertFalse(private.exists())
+
+            grant(True)
+            box.rebuild_box(self.layout, name, **start)
+            self.assertEqual(box.box_status(self.layout, name, **tools)["host_ssh_agent"], "running")
+            # Do not report success or discard a live agent with a damaged PID record.
+            record = runtime / "ssh.pid"
+            original = record.read_bytes()
+            try:
+                record.write_text("corrupt")
+                with self.assertRaisesRegex(box.BoxError, "valid process record"):
+                    box.stop_box(self.layout, name, podman_bin=tools["podman_bin"])
+                self.assertTrue(agent.is_socket())
+                self.assertFalse((private / "authorized_keys").exists())
+                self.assertEqual(box.box_status(self.layout, name, **tools)["host_ssh_agent"], "unknown")
+                record.unlink()
+                self.assertEqual(box.box_status(self.layout, name, **tools)["host_ssh_agent"], "unknown")
+            finally:
+                record.write_bytes(original)
+            # A damaged registry cannot establish that no live sessions remain.
+            sessions = private / "sessions.json"
+            original = sessions.read_bytes()
+            try:
+                entry = json.loads(original)[0]
+                for data in ("corrupt", json.dumps([dict(entry, starttime=-1)]),
+                             json.dumps([dict(entry, boot_id="invalid")])):
+                    sessions.write_text(data)
+                    with self.assertRaisesRegex(box.BoxError, "SSH session records"):
+                        box.stop_box(self.layout, name, podman_bin=tools["podman_bin"])
+                    self.assertFalse(agent.exists())
+                    self.assertTrue(endpoint.is_socket())
+            finally:
+                sessions.write_bytes(original)
+            box.rebuild_box(self.layout, name, **start)
+            # A failed preflight is not a stop request. An explicit stop
+            # must close SSH even if Podman cannot inspect the container.
+            failed = self.tmp / "failed-podman"
+            failed.write_text("#!/usr/bin/env python3\nraise SystemExit('inspect unavailable')\n")
+            failed.chmod(0o755)
+            with self.assertRaisesRegex(box.BoxError, "pylon box stop privileged"):
+                box.delete_box(self.layout, name, podman_bin=failed)
+            self.assertTrue((private / "authorized_keys").is_file())
+            agent_pid = json.loads(record.read_bytes())["pid"]
+            with self.assertRaisesRegex(box.BoxError, "inspect unavailable"):
+                box.stop_box(self.layout, name, podman_bin=failed)
+            self.assertFalse(private.exists())
+            self.assertFalse(config.pid_alive(agent_pid))
+            status = box.box_status(self.layout, name, **tools)
+            self.assertEqual(status["state"], "running")
+            self.assertEqual(status["host_ssh_agent"], "stopped")
+            box.rebuild_box(self.layout, name, **start)
+            self.assertTrue(agent.is_socket())
+            agent_pid = json.loads(record.read_bytes())["pid"]
+            box.delete_box(self.layout, name, podman_bin=tools["podman_bin"], preflight={})
+            self.assertFalse(config.pid_alive(agent_pid))
+        finally:
+            if self.layout.box_meta(name).exists():
+                box.stop_box(self.layout, name, podman_bin=tools["podman_bin"])
+        self.assertTrue(endpoint.is_socket())
+        self.assertFalse(runtime.exists())
+
     def test_check_box_egress_rules_states(self):
         state_file = self.tmp / "podman-state.json"
         podman_log = self.tmp / "podman-log.jsonl"
@@ -463,7 +717,7 @@ class NetworkIsolationTest(unittest.TestCase):
         nft_inactive = _make_fake_nft(self.tmp / "nft-inactive", ruleset_out, active=False)
         nft_error = _make_fake_nft(self.tmp / "nft-error", ruleset_out, list_fail=True)
 
-        box.create_box(self.layout, "check-box", codex_auth_mode="login")
+        box.create_box(self.layout, "check-box", codex_auth_mode="login", host_home=self.owner_home)
         box.start_box(
             self.layout,
             "check-box",

@@ -4,6 +4,7 @@
 
 负责长期盒子的运行与授权执行，让 agent 在获准边界内工作，本盒的数据和身份跨重建保留。
 每盒对应一件事；范围包括生命周期、挂载、网络、设备、凭据入口、Paseo 接入和服务发布。
+对交给盒子开发的个人公开仓库，也提供由人运行的 GitHub 默认分支保护工具。
 
 级别：能管（operate）。人需要知道盒子能访问什么、秘密由谁保管、失败会影响什么，
 以及如何停止访问、保留数据和恢复。
@@ -14,7 +15,7 @@
 |---|---|
 | 生命周期与持久数据 | 创建、起停、重建、删除和恢复有明确入口；重建保留本盒 HOME、仓库、Paseo 身份和 Podman 数据；删除后专属数据在回收站保留一个月，共享路径原件不随盒子删除 |
 | 授权执行 | 挂载、网络、设备与凭据以生效策略为准；给运行中的盒子应用策略时，逐盒报告执行结果、失败原因和撤销后仍可使用的 token、已打开的文件等，不把部分成功记为完成 |
-| 凭据入口 | GitHub 领取通过每盒 socket 识别调用方，每次领取都核对当前授权；SSH 用本盒专用 agent，Host 只增删自己提供的获准密钥，保留盒内自行添加的密钥；取凭据失败就报告并停止本次请求，不自动换用其他身份；续期、撤销和撤销后仍可使用的 token、尚未结束的会话均有验证证据 |
+| 凭据入口 | GitHub 领取通过每盒 socket 识别调用方，每次领取都核对当前授权；SSH 用本盒专用 agent，宿主在同一次运行期间只增删自己提供的获准密钥，停盒时整个 agent 退出，盒内自加的密钥也从内存中清除；取凭据失败就报告并停止本次请求，不自动换用其他身份；续期、撤销和撤销后仍可使用的 token、尚未结束的会话均有验证证据 |
 | Paseo 与服务访问 | 沿用路线 C，保留本盒身份、状态和完成通知；发布的服务返回宿主电脑与同一局域网手机可用的链接，停止时清理本盒发布 |
 | 软件与运行环境 | 选择固定的软件和输入，维护独立 profile 和 GC root，明确服务何时切换到新软件环境并核对进程实际使用的 generation，保留应用数据；更新和回滚验证与 v1 并存及隔离 |
 
@@ -32,24 +33,104 @@
 - [guix-packages](guix-packages.md)负责包定义和软件本身的运行依赖；boxes 负责选择包、
   组合 profile、管理服务与持久数据，复用[环境组合约定](resources/guix-environment-composition.md)。
 - 正式实现放在 `src/`，命令入口放在 `bin/`，运行配置放在 `env/`，不能依赖实验目录。
-  宿主和远端的特权操作沿用 SSH＋sudo 与审批通道，由目标机的配置和授权管理。
+  [特权盒子登录宿主](boxes/host-ssh-guide.md)已提供 SSH 入口，跨盒转交和管理员操作见[特权盒子设计](projects/261126-contained-agent-v2/privileged-box-design.md)。
 
 ## 用法与接入
 
+人自行决定哪些[个人公开仓库需要人工必审](boxes/github-protection-guide.md)。
+对选中的仓库，在可信宿主上用 `pylon github protect OWNER/REPO` 设置保护，
+确认生效后再给盒子写权限。其他仓库无需操作。
+
+[微信通知和引用追问](boxes/agent-connect-guide.md)由 `pylon agent-connect` 提供。
+默认关闭。人按盒子授权后，盒内会话可主动发文字通知，绑定者可以引用通知或回答接着聊。
+[设计与验证](projects/261216-agent-connect/weixin-design.md)说明定时任务的恢复限制。
+
 `pylon box`（实现位于 `src/python/pylon/box/`，宿/盒双 profile 见
-`env/guix/manifests/box-host.scm` 与 `env/guix/manifests/box-guest.scm`）提供单盒生命周期管理：
-`create`、`start`、`enter`、`rebuild`、`stop`、`list`、`status`、`add-repo`、`sync-auth`、
-`refresh-paseo`、`apply-network`、`publish`、`unpublish`、`ports`。
+`env/guix/manifests/box-host.scm` 与 `env/guix/manifests/box-guest.scm`）提供盒子管理命令：
+`create`、`start`、`autostart`、`enter`、`rebuild`、`stop`、`delete`、`trash`、`restore`、`list`、`status`、`add-repo`、`sync-auth`、
+`sync-policy`、`refresh-paseo`、`apply-network`、`publish`、`unpublish`、`ports`。
+盒子名和策略文件名共用同一规则：1-63 个小写字母或数字，连字符只能出现在字母数字之间
+且不能连续。旧版盒子名还允许末尾或连续连字符，旧版策略文件名也未限制 63 字符；升级前
+须先处理带有这些名称的已有盒子、回收站记录、`[boxes].autostart` 条目和 `agent-policy`
+策略文件。
+
 启动时默认挂载每盒持久 HOME 与 Podman 存储、共享只读 `agent-policy` 快照、`/dev/fuse` 与
-`/dev/net/tun`（嵌套 Podman）及 `/dev/dri/renderD*`（GPU render nodes），并在盒内拉起监听
-`unix:///run/box/paseo.sock` 的 Paseo daemon。启用网络（默认 `pasta`）的盒子在启动后由宿主通过
+`/dev/net/tun`（嵌套 Podman）及 `/dev/dri/renderD*`（GPU render nodes），并按已接受的
+`agent-policy` 中本盒 `boxes/<name>.toml` 及可选的共用 `boxes/_default.toml` 的 `[[shared_paths]]`
+条目（`path`、`mode = "ro" | "rw"`，可选 `allow_git = true`，默认在挂载前检查并拒绝 `.git`）
+将获准宿主目录挂到盒内同路径。默认策略对每个盒子生效，逐盒文件在其基础上追加。
+共享路径不能覆盖整个宿主 `~/.cache`、敏感目录、系统与盒内保留路径，也不能经过符号链接或相互重叠。
+每盒保留独立的 `/tmp`，本盒 Paseo daemon 和 agent 都能读写。需要跨盒传文件时，可以逐盒授权
+宿主上已有的专用子目录，如 `/tmp/pylon-shared`。不能共享 `/tmp` 本身、`/tmp/pylon-gh` 或运行时保留目录。
+
+共享路径变更在下次启动或重建时生效。仅更新策略不会撤销正在运行的挂载。
+`pylon box status` 列出当前生效的共享路径。启动时若策略版本在读取授权、生成快照或启动容器前变化，启动会中止，请在更新完成后重试。
+
+每盒的 session 笔记保存在本盒 HOME 的 `~/.local/state/agents/sessions/`，重建和从回收站恢复后仍在。
+升级时已停止的盒子下次启动就会切换。仍在运行的旧盒子继续共用宿主的
+`$XDG_STATE_HOME/agents`（默认 `~/.local/state/agents`），须停下再启动或重建才会切换。
+`pylon box start` 和 `pylon box rebuild` 都不会沿用上次的启动选项。
+如果原先用 `--no-network` 禁止联网，这次也要显式加上，否则会恢复默认联网。
+旧笔记可能被其他盒子改过，程序不会迁移或删除它们。切换后恢复旧会话时，钩子读不到原来的待办。
+
+启动后在盒内拉起监听
+`unix:///run/box/paseo.sock` 的 Paseo daemon。Paseo v0.21.3 使用这个 Unix socket 作主监听时，
+还会在本盒回环地址 `127.0.0.1:0` 自动分配一个端口，供 `/mcp/agents` 和
+`/api/terminal-activity` 使用。另有独立的 `OpenCodeBridge` 回环服务。
+盒子沿用上游工具组默认值，开启 `orchestration`、`schedules` 和 `changeRequests`，关闭 `browser`。
+
+`box-guest.scm` 提供 [lark-cli 和七个配套 skill](guix-packages/lark-cli-guide.md)。
+建盒和启动时，管理程序把这些 skill 链接到盒内 `~/.agents/skills/`、`~/.claude/skills/`
+和 `~/.qoder/skills/`。
+切换 profile 后只更新或清理仍指向上次记录目标的链接。与全局 skill 同名或路径被本盒文件、
+其他链接占用时，先解决冲突再重试。盒内不会自动取得宿主的 lark-cli 登录状态。
+
+在宿主运行 [`bin/pylon skills update`](skills.md#用法) 即可把获准的全局偏好和 skills
+同步到所有盒子，包括已停止的盒子。运行中的盒子和 Paseo 都不会重启。新会话可以
+读取新版，已有会话加载到上下文里的指令不会自动替换。
+
+- `bin/pylon box sync-policy` 只从宿主已接受的干净 `main` 重新分发，不联网。
+  可以在命令后列出一个或多个盒名，只维护这些盒子 HOME 中的链接。快照始终共享，
+  其他盒子的已有链接也会看到新版内容，已删除的目标可能暂时留下断链。
+- 命令逐盒加锁，遇到盒子忙或本地文件冲突会报告盒名和原因，继续处理其他盒子，
+  最后返回非零。共享快照和成功的盒子保留更新。例如只有 `dev` 盒子忙，等它空闲后
+  运行 `bin/pylon box sync-policy dev` 就能补齐它的链接。也可以直接重跑
+  `bin/pylon skills update`。同步不切换 guest profile，也不更新认证或网络规则。
+- 未登记的本地链接即使指向同一目标，也会报告冲突。若报 `rollback incomplete`，
+  先逐项核对列出的盒内相对路径，移走确认要让给程序管理的入口，再重试。
+- 删除旧链接前，程序会把待删对象移到宿主上 `box.json` 旁边核对。若盒内同时保存了
+  本地文件，程序会尝试放回原处，不覆盖后续保存。放回或清理失败时，请核对报错中
+  的 `.policy-link-*` 和盒内原路径，保留所需内容再重试。核对时不要跟随盒内链接。
+- 启动时即使还没有已接受的来源，也会只读挂载快照目录。若旧版启动的盒子缺少
+  `/run/box-agent-policy` 挂载，链接要等它下次启动才能使用。
+
+启用网络（默认 `pasta`）的盒子在启动后由宿主通过
 `nsenter` 与 `nft` 在盒内 netns 写入 `table inet pylon_box_egress` 规则（失败则回滚停盒），
 规则落地后才释放 `/run/box/.network-ready` 允许盒内初始化脚本拉起 Paseo 等业务进程：
 放行本盒回环、已建立连接的回包（`ct direction reply`）、pasta DNS（`169.254.1.1:53`）、IPv6 邻居发现、公网以及
-`~/.config/pylon/host.toml` 中 `[network].allow_egress` 显式列出的 `<ip>:<port>[/tcp|/udp]`
-端点；其余宿主映射地址（`169.254.1.2`）、私网/链路本地/特殊与 IPv6 过渡网段及本机同链路的全局前缀均被拒绝
-（TCP 返回 `tcp reset`，其他协议返回 ICMP `admin-prohibited`）。修改 `[network].allow_egress` 后可通过 `pylon box apply-network <name>`
-热更新运行中盒子的规则而不中断会话，已撤销端点的存量出站连接在下一次发包时立刻被拒（TCP 收到 `tcp reset`，其他协议收到 ICMP `admin-prohibited`）。
+[盒子策略](projects/261126-contained-agent-v2/box-policy-design.md#字段默认值与拒绝条件)中 `[network].allow_egress` 列出的端点。
+其余宿主映射地址（`169.254.1.2`）、私网、链路本地、特殊与 IPv6 过渡网段及本机同链路的全局前缀均被拒绝。
+
+在 `agent-policy` 的 `boxes/<name>.toml` 按盒名放行。**共用这份策略的各台宿主上，同名盒子都会取得授权。**
+批准前要逐台核对同名盒子和目标地址，同一个内网地址在不同宿主上可能指向不同机器。例如：
+
+```toml
+version = 1
+
+[network]
+allow_egress = ["192.168.10.8:4000", "[fd00::1]:53/udp"]
+```
+
+省略协议表示 TCP。逐盒规则追加到 `boxes/_default.toml` 的共用规则上，空数组不会取消共用规则。
+两处都不填就没有额外放行。`--no-network` 禁用盒子联网，仍允许已获准的特权盒子通过 Unix socket 登录宿主。
+
+首次使用 `network` 或 [`ssh.host`](boxes/host-ssh-guide.md) 前，确保所有共用策略的宿主及其常驻更新进程、受影响盒子的 GitHub 凭据服务
+都支持该字段。不认识该字段的进程会拒绝同步策略或签发凭据。仅更新代码不会让常驻进程重新加载。
+
+宿主用 `pylon skills update` 接受策略后，新启动的盒子使用新规则。运行中的盒子保留旧规则，
+须逐盒执行 `pylon box apply-network <name>`，核对输出的放行清单。修改默认策略时要覆盖所有联网盒子。
+更新失败时不要假定旧授权已撤销。撤销成功后，原本受限的端点在下一次发包时就会被拒绝
+（TCP 返回 `tcp reset`，其他协议返回 ICMP `admin-prohibited`）。
 
 启用网络的盒子同时启动每盒宿主侧服务发布代理（`pylon.box.publish`），向盒内只读挂载
 `/run/box-publish/publish.sock`。盒内 agent 可通过 `pylon box-publish publish <port> [--scope lan|localhost] [--scheme http|https] [--path /...]`、
@@ -61,10 +142,22 @@
 宿主端口优先尝试与盒内同端口（`1024-65535`），冲突时在 `[network].publish_port_range`（默认 `40000-49999`）
 内自动分配空闲主机端口且不覆盖主机或其他盒子的已有监听；支持 HTTP、重定向与 WebSocket，
 重复发布幂等复用原端口，单盒默认限制最多 32 个已发布端口与 256 条并发转发连接，取消发布、容器退出或停盒时立即释放本盒监听。
-修改 `[network].lan_address` 或 `[network].publish_port_range` 需重启盒子生效（`pylon box apply-network` 仅热更新 `allow_egress`）。
+修改 `[network].lan_address` 或 `[network].publish_port_range` 需重启盒子生效（`pylon box apply-network` 不改变发布配置）。
 宿主还可在 `~/.config/pylon/host.toml` 中配置
-`[github_app]`（自动启停每盒凭据服务）与 `[paseo]`（通过 `paseo host add` 幂等登记 connected
-hosts）。
+`[github_app]`（自动启停每盒凭据服务，也供宿主更新策略）与 `[paseo]`（通过 `paseo host add` 幂等登记 connected
+hosts）。配置 `[paseo]` 时，`host`（宿主 daemon 地址）与 `home`（宿主 Paseo 数据目录）
+必须二选一，分别对应 CLI 的 `--host` 和 `--home`。
+
+app 只需与宿主 daemon 配对一次，就能发现它已登记且已识别身份的盒子。多台宿主上有同名盒子时，
+可在各自的 `[paseo]` 下设置 `label_suffix = "-lab"`，让 `dev` 在首次发现时显示为
+`dev-lab`。分隔符写在后缀里。pylon 仍按 `metadata.sourceKey` 中的盒子名匹配已有登记，
+盒子的 `server-id` 不变。
+
+启动盒子或用 `pylon box autostart dev` 核对登记时应用后缀。后者会启动停着的盒子。
+只更新显示名不会断开连接。省略该项时，新登记用盒子名，地址未变的已有登记保留原显示名。
+要恢复为盒子名，显式设为 `label_suffix = ""` 后重新核对登记。
+Paseo v0.21.3 的 [app 会保留已保存的名字](https://github.com/getpaseo/paseo/blob/v0.21.3/packages/app/src/types/host-connection.ts#L374)
+（原名等于 `server-id` 时除外），已有客户端需要在本地改名。
 
 `pylon github-credentials` 提供前台凭据服务和显式领取入口；领取后原生 gh 复用本次盒子
 运行期间的临时登录，Git 使用 gh 自带 helper。用法、OpenSSL 依赖、宿主输入与停止恢复
@@ -72,14 +165,283 @@ hosts）。
 凭据实现位于 `src/python/pylon/credentials/`，从 skills 维护的已接受来源读取授权，并复用盒子策略
 字段检查；不自行批准或推进来源。
 
+### 定时反思
+
+先把全局 skill `reflection` [同步到各盒](skills.md#用法)，再在宿主
+`~/.config/pylon/host.toml` 加入顶层的 `[reflection]`。这项配置跳过 `privileged`，适用于其他盒子，
+不要求配置用于登记 connected hosts 的 `[paseo]`。
+
+```toml
+[reflection]
+provider = "claude"
+mode = "bypassPermissions"
+cron = "0 9 1,15 * *"
+timezone = "Asia/Shanghai"
+cwd = "~"
+```
+
+`provider` 和 `mode` 必填。上例使用默认的时间、时区和目录。每台宿主可以单独选模型。
+下面是 OpenCode 搭配 DeepSeek Flash 的配置示例。
+
+```toml
+[reflection]
+provider = "opencode"
+model = "deepseek/deepseek-flash"
+mode = "build"
+# thinking = "high"
+```
+
+下面是 Codex 搭配 GPT-6 Luna 的配置示例。
+
+```toml
+[reflection]
+provider = "codex"
+model = "gpt-6-luna"
+mode = "full-access"
+# thinking = "medium"
+```
+
+请确认各盒已登录，所选模式能在无人值守时完成反思。所有字段都要用非空的单行可打印
+字符串，首尾不能有空白，开头不能是 `-`。
+
+- `provider` 只写提供方 ID，不能含 `/`。`model` 可选，填写该提供方在 Paseo 中可用的
+  模型 ID，保留 ID 内的 `/`。省略时由 Paseo 自动选择模型（优先选标为默认的模型，否则
+  选目录第一项）；需要固定模型时请显式填写 ID。
+- `thinking` 可选。要指定推理强度，取消注释并填写所选模型支持的选项 ID。省略时
+  新任务不指定推理强度。`provider`、`model` 和 `thinking` 都不能含空白。
+- `cron` 依次指定分、时、日、月和星期。支持数字列表、升序区间、`*` 以及在区间或
+  `*` 后指定步长。星期日可写 `0` 或 `7`，pylon 会把 `7` 换算为 Paseo 使用的 `0`。
+  `timezone` 使用 IANA 时区名，由 Paseo 在创建或更新时核验。默认在每月 1 日和 15 日
+  北京时间 09:00 运行。
+- `cwd` 可写绝对路径、`~` 或 `~/...`，默认从本盒家目录开始。该路径在每个盒子里
+  都必须是已有目录。触发时若目录不存在或路径指向普通文件，Paseo 会把任务标为
+  `completed`，下次 pylon 核对时会报错。
+
+每次触发会新建 agent，按 `reflection` skill 回顾本盒会话，结束后自动归档工作区。
+反思会消耗模型额度，能执行的操作受本盒已有授权限制。
+
+- `start`、`create --start`、`rebuild`、`restore --start` 和 `autostart` 启动盒子时，
+  pylon 等盒内 Paseo 就绪，先核对名为 `reflection` 的任务，再按 `[paseo]` 登记盒子。
+  任一步失败都会中止启动并清理本次启动的容器，已写入盒内家目录的任务会保留。
+  只有 `start`、`rebuild` 和 `restore --start` 接受 `--no-paseo`，此时两步都跳过。
+- 要换模型，修改宿主 `host.toml` 中的 `model`，按需一起修改 `provider` 和 `mode`。
+  已运行的盒子可以重启，也可以在宿主执行 `pylon box autostart <name>`。
+  后者只要盒内 Paseo socket 就绪就会核对任务，失败时报告 `failed`，保留运行中的盒子。
+- 省略 `[reflection]` 时 pylon 不管理反思任务。移除配置不会删除已保存在各盒
+  `~/.paseo/schedules` 的任务。要停用反思，移除配置后还须在各盒核对任务 ID，
+  执行 `paseo schedule delete <id>`。只删除任务而保留配置，下次核对时会重新创建。
+
+请把 `reflection` 这个名字留给反思。任务缺失时 pylon 会创建它，已有任务仅在配置
+变化时原地更新。任务必须以新建 agent（`new-agent`）为目标，状态为 `active` 或
+`paused`，暂停的任务不会自动恢复。pylon 管理提示词、周期、时区和目标配置中的
+`provider`、`model`、`thinkingOptionId`、`modeId`、`cwd`、`archiveOnFinish`。
+核对时，Paseo CLI 返回的模型和推理选项缺失或为 `null` 都按未指定处理；Paseo 0.21.3
+的持久存储不接受这两个字段为 `null`，不要手工在任务文件里写 `null`。以下情况会报错并
+保留原任务。
+
+- 任务已指定模型，但宿主省略了 `model`。请显式填写要用的模型。要恢复由 Paseo 自动选择
+  模型，须删除任务再由 pylon 重建。
+- 任务的 `thinkingOptionId` 与宿主的 `thinking` 不一致。Paseo 0.21.3 的命令行只在创建时
+  接受 `--thinking`，新增、修改或取消这个选项都须删除任务再重建。
+- 有多个同名任务，或任务设有运行次数上限（`maxRuns`）、到期时间（`expiresAt`）或其他
+  额外目标配置。
+
+遇到冲突或 `completed` 时，按以下步骤处理。
+
+1. 若启动已回滚，可先在宿主暂时移除 `[reflection]` 再启动该盒。此期间其他盒子
+   启动时也会跳过核对。
+2. 在盒内运行 `paseo schedule ls --all --json` 查看所有同名任务，包括发给已有 agent 的
+   任务。对 `new-agent` 任务用 `paseo schedule inspect <id> --json` 查看详情。
+3. 保留所需内容，处理重名或移除额外选项。对已完成或设有次数、期限限制的任务，先检查
+   工作目录，再用 `paseo schedule delete <id>` 删除确认要重建的任务。
+4. 恢复宿主配置后运行 `pylon box autostart <name>`，让 pylon 重新核对并补建任务。
+   重建的任务默认为 `active`。若要继续暂停，请在盒内对新任务执行 `paseo schedule pause <id>`。
+
+### 认证与模型路由
+
 Codex 认证初始化使用 `pylon.box.codex_auth`；Claude Code、OpenCode 与 Google Antigravity CLI 认证初始化和显式同步使用
-`pylon.box.agent_auth`。建盒时默认按需从宿主复制认证（Claude Code 仅提取认证与模型配置，不复制宿主
-`hooks`；OpenCode 复制 `auth.json` 与 `opencode.json`；Google Antigravity CLI 从宿主私有 OAuth 文件或已解锁的桌面 Secret Service keyring 导出并写入盒内 `~/.gemini/antigravity-cli/` 文件存储），也可通过 `--codex-auth` / `--claude-auth` /
+`pylon.box.agent_auth`。建盒时默认按需从宿主复制认证。
+
+- Codex 复制 `auth.json`。
+- Claude Code 复制已有的 `.credentials.json`，从 `settings.json` 复制整段 `env`、
+  `model` 和 `skipDangerousModePermissionPrompt`，不复制宿主顶层 `hooks`。
+- OpenCode 2.5.1 从宿主的 `~/.local/share/opencode/opencode.db` 导出凭据，
+  导入本盒的数据库，并复制宿主整份 `~/.config/opencode/opencode.json`（如有）。
+- Google Antigravity CLI 从宿主私有 OAuth 文件或已解锁的桌面 Secret Service keyring
+  导出凭据，写入盒内 `~/.gemini/antigravity-cli/` 文件存储。
+
+也可通过 `--codex-auth` / `--claude-auth` /
 `--opencode-auth` / `--antigravity-auth` 显式选择 `login` 在盒内独立登录；已有认证保留。宿主更新认证后可通过 `pylon box sync-auth <name> --force` 同步进盒子并自动刷新运行中盒子的
 provider/模型快照：仅更新 Claude/Codex/Antigravity 时通过 Paseo WebSocket 发送无损 `refresh_providers_snapshot_request`
 （不重启 daemon，不中断运行中的会话）；更新 OpenCode 时仅在盒内无运行中 agent 时自动执行 `paseo restart`
 以重载 `opencode.json`，若检测到运行中 agent 则降级为无损刷新并提示空闲后执行
 `pylon box refresh-paseo <name>`（盒内直接登录后也可手动执行，`--soft` 仅无损刷新，`--force` 强制重启）。
+
+#### OpenCode 凭据
+
+建盒和同步时，管理程序依次从盒内 profile、宿主 profile 和 `PATH` 查找 `opencode`。
+运行中的盒子使用启动时登记的 guest generation。更新选中的 profile 后，盒子切换版本前仍用原来的命令。
+宿主与盒内的 `opencode.db` 及已有的 `-wal`、`-shm`、`-journal` 文件必须是当前用户拥有的普通文件，
+不能有其他硬链接。宿主数据库权限必须为 `0600`。管理程序只读打开宿主文件，把数据库和日志复制到
+权限为 `0700` 的临时目录，让 SQLite 在副本上重建共享内存索引。管理程序只在这份快照上运行
+`opencode auth export --standalone`，不会写入或迁移宿主数据库。导出结束后清理快照。
+需要导出时，如果找不到命令、复制期间检测到数据库或日志变化，或导出失败，同步就会报错。
+
+- 不加 `--force` 时，只要盒内已有 `opencode.json`（包括符号链接）、`auth.json`
+  或数据库中已有凭据，就保留本盒认证和配置。空数据库本身不阻止同步。导入前或单独复制配置前
+  会再检查盒内登录状态，如果这时已经有人登录，就保留本盒登录，也不写入宿主配置。
+- 执行 `pylon box sync-auth <name> --agent opencode --force` 从宿主数据库更新凭据时，
+  管理程序先导出盒内凭据，再用 `opencode auth logout --standalone` 逐条移除。
+  先移除未激活的凭据，最后移除已激活的凭据，避免 OpenCode 自动切换到同一服务的其他账号。
+  强制替换成功后会删除盒内旧的 `auth.json`。
+- 管理程序通过标准输入把宿主凭据交给 `opencode auth import --standalone`，导入后重新导出，
+  在内存中逐条核对凭据 ID、所属服务、激活状态和凭据内容。如果并发登录等操作导致结果不符，同步会报错，
+  不会自动撤销并发登录。请在盒内核对账号后再决定是否重试。
+- 注销或导入命令失败时，管理程序只清除与本次导入的 ID、服务和内容都匹配的凭据。
+  即使某条清除失败，也会继续恢复不冲突的旧凭据，优先恢复原先激活的账号。
+  恢复后按相同标准与替换前的记录核对。清除、恢复或核对出错时会报告恢复失败。
+  操作中断或恢复失败可能让本盒只剩部分凭据，请在盒内核对登录状态，必要时重新登录或重试同步。
+- 只要宿主有数据库，就以它为准。即使导出为空，也不会读取或复制遗留的 `auth.json`，
+  以免重新启用已经注销的账号。空结果不会清除盒内凭据，宿主的 `opencode.json` 仍可单独同步，
+  内容为 `{}` 时也会复制。
+  只有宿主没有数据库时，管理程序才尝试复制旧版 `auth.json`。
+  OpenCode 只在首次建库时迁移该文件。如果盒内已有数据库，管理程序会拒绝用旧文件更新凭据，
+  即使加了 `--force` 也一样。请在盒内登录，或在宿主用新版 OpenCode 登录后再同步。
+
+#### 模型路由
+
+建盒和执行 `pylon box sync-auth <name>` 时，若宿主有
+`~/.config/agent-collaboration/models.toml`，管理程序会把整份文件复制到盒内同一路径。
+这样，委派 agent 时就能沿用宿主的模型路由和默认列表。每盒可以独立修改这份副本，
+启动和重建都保留本盒修改。宿主没有该文件时跳过同步，盒内已有文件也会保留。
+
+宿主的 `models.toml` 必须是当前用户拥有、大小不超过 1 MiB 的普通文件，文件本身不能是
+符号链接。即使盒内已有副本，宿主文件不符合要求也会导致建盒或同步失败。
+同步时，盒内的 `models.toml` 及其父目录都不能是符号链接。OpenCode 也会检查共用的
+`~/.config` 和它下面的 `opencode` 目录，遇到目录符号链接就停止。
+同步先处理认证。认证同步报错退出时不会覆盖本盒的模型配置。默认全量同步可能将无效的
+Codex 认证记为 `absent` 后继续同步模型配置。如果复制认证后模型配置同步失败，
+命令会提示已复制哪些认证。修复配置后可重试，并按需执行 `pylon box refresh-paseo <name>`。
+
+`sync-auth --agent` 只筛选认证，仍会同步 `models.toml`。加 `--force` 会一并覆盖盒内已有的
+`models.toml`。命令输出中的 `copied`、`retained`、`absent` 分别表示已复制、保留本盒副本、
+宿主没有该文件。只更新这份配置不会刷新或重启 Paseo。
+
+### 删除和恢复
+
+在宿主运行 `pylon box delete <name>`。建议在盒子运行时检查，阅读摘要后输入 `y` 确认，
+直接回车取消。`--yes` 跳过确认，即使发现未保存的工作或检查不完整也会继续。
+
+- `clean` 表示检查范围内没有发现风险。`findings` 列出未提交改动、未跟踪文件、
+  stash、可能未推送的提交、非空 Podman 卷或正在启动和运行的 Paseo agent。
+  Git 只比较本地已有的远端跟踪引用，不联网核实。扫描覆盖已登记仓库、盒内 HOME
+  下带 `.git` 的目录及 Git 列出的关联 worktree，跳过符号链接、Git 内部目录、
+  session 笔记、Podman 存储目录及共享路径。主仓库在共享目录、关联 worktree 在盒内时，仍检查
+  盒内工作文件，跳过共享的分支和 stash；主仓库在盒内、关联 worktree 在共享目录时，仍检查
+  盒内 Git 元数据中的未推送提交和暂存区改动。卷单独检查。
+- `incomplete` 表示有项目无法核实，例如盒子已停、疑似裸仓库、卷不可读或 Paseo
+  无响应。可先取消，启动盒子或排查警告后重试。
+
+确认后会停止本盒、释放发布端口和凭据服务，按宿主配置注销 Paseo host，再把整份专属数据移入
+`$XDG_STATE_HOME/pylon/trash/<id>/box`（默认在 `~/.local/state` 下）。注销失败时盒子已停，
+数据仍在原处，修复后重试。app 中保存的连接需要手动清理。回收站仍含登录状态和会话，
+请像保护盒内 HOME 一样保护它。
+
+用 `pylon box trash` 查看 ID、删除时间和到期时间。保留期 30 天，当前到期仅标记
+`expired`，数据还在就能恢复。`pylon box restore <name-or-id>` 默认恢复到停机状态，
+同名记录有多份时用 ID，已有同名盒子时拒绝覆盖。加 `--start` 可立即启动，沿用原
+`server-id` 和会话，按当前策略授权并按配置重新登记。若恢复已成功但启动失败，
+修复后用 `pylon box start <name>` 重试。需要的服务端口须重新发布。
+
+### 无桌面登录时启动
+
+宿主用 System Shepherd 以目标普通用户运行服务。常驻的 `paseo-host-v2` 执行
+`pylon paseo-host run`，一次性的 `pylon-boxes-autostart` 执行 `pylon box autostart`；
+定时更新入口由 `pylon-auto-update` 服务执行 `pylon auto-update run`，每 5 分钟快进宿主
+受管 pylon 检出并同步 agent-policy，不读写 `~/src/pylon`，不重建或切换 profile，也不重启服务，见
+[skills 的定时更新](skills.md#定时更新)。服务定义和开机创建目录由宿主配置负责；
+`pylon-auto-update` 需要目标用户的 `HOME`、`[github_app]` 配置和可读的私钥。
+`box-host` profile 提供 OpenSSH、Git、`gh`、OpenSSL 和 CA 证书。宿主直接申请
+[只读 App token](skills.md#更新策略用的-github-身份)，无须先启动盒子或登录桌面。
+这个用途不增加盒内可领取的仓库或权限。
+启用[特权盒子登录宿主](boxes/host-ssh-guide.md)时，另由 `pylon-host-ssh` 服务常驻监听专用 Unix socket，
+每次连接以目标普通用户运行一次 `pylon box ssh-session`。
+需要微信收发的宿主单独注册 [`pylon-agent-connect`](boxes/agent-connect-guide.md#接入-system-shepherd)。
+它以同一普通用户运行 `pylon agent-connect serve`，不依赖宿主 Paseo 或桌面登录。
+安装 profile 不会启动服务。Guix Home 的用户
+Shepherd 只管跟桌面会话一起起停的服务。首次从 Secret Service 导出 Google Antigravity CLI
+认证仍须在已解锁的桌面会话里建盒或同步。以后开机沿用盒内家目录中权限为 `0600` 的文件。
+
+宿主 Paseo 使用独立数据目录，默认是 `~/.local/state/pylon/paseo-host`。先由人准备
+`config.json`，保留配对身份，关闭本地 provider。可用以下命令核对启动参数：
+
+```sh
+pylon paseo-host --listen 127.0.0.1:6768 check --json
+```
+
+`--host-profile` 和 `--paseo-home` 可在 `check` 或 `run` 前指定。默认宿主 profile 是
+`~/.local/state/pylon/profiles/box-host`。Paseo 数据目录须与盒子、Podman、策略快照、
+profile、策略来源、宿主的 session 笔记和运行目录分开。`check` 检查程序和 CA 证书，确认
+`config.json` 是 JSON 对象，准备运行目录与容器内的账号、名称解析文件，保留 `paseo.pid`。
+`run` 取得独占锁后登记 GC root、移除旧 PID 文件，以前台方式执行 `bwrap`。
+两个入口都不改写 `config.json`。同一运行目录已有实例时拒绝重复启动。
+DNS 只读挂载宿主的 `/etc/resolv.conf` 文件。宿主替换文件后，容器可能仍读到旧内容。
+
+在 `~/.config/pylon/host.toml` 选择已创建的盒子。以下例子按顺序启动两个盒子，
+并通过与宿主 daemon 一致的地址登记：
+
+```toml
+[paseo]
+host = "127.0.0.1:6768"
+
+[boxes]
+autostart = ["system-dev", "web"]
+```
+
+`pylon box autostart` 对清单和命令行指定的盒子都按首次出现的顺序去重。
+没有目标时直接成功退出。有目标时需要安装宿主 profile，找不到 Podman 或 Paseo 时不会
+从登录环境的 PATH 补选。创建、启动和恢复盒子时，策略快照检查使用所选宿主 profile
+中的 Git。随盒启动的 GitHub 凭据服务在每次核对授权时也使用启动时选定的这一版 Git。
+`pylon box autostart web --wait-paseo 30` 只处理指定的盒子。配置了 `[paseo]` 且有目标时，
+先等宿主 `paseo host ls --json` 成功，默认等 20 秒，超时则整次退出。已运行的盒子保留
+原会话，socket 就绪时按配置重新核对登记和[定时反思](#定时反思)任务。
+逐盒输出 `started`、`already_running` 或 `failed`，
+单盒忙、元数据损坏或启动失败时继续处理后续盒子，最后退出码为 1。修正后可重跑。移出清单只影响下次启动，
+立即停盒用 `pylon box stop <name>`。
+
+### 运行目录与 generation
+
+宿主开机在服务启动前创建目标用户所有、权限为 `0700` 的 `/run/pylon/<uid>`。桌面终端和
+服务共用该目录，不受 elogind 注销时清理 `/run/user/<uid>` 的影响。非空的绝对路径
+`PYLON_RUNTIME_DIR` 优先级最高。没有指定且系统目录不存在时，依次使用绝对路径
+`$XDG_RUNTIME_DIR/pylon`、`/tmp/pylon-runtime-<uid>`。系统目录不安全时拒绝运行。
+
+| 相对路径 | 内容和访问范围 |
+|---|---|
+| `boxes/<name>/` | 盒子的 `rootfs`、`runroot`、凭据与发布代理的 socket、PID 文件和日志，宿主 Paseo 不挂载 |
+| `paseo/<name>/` | 挂到本盒 `/run/box`，用于 `paseo.sock` 和 `.network-ready`。宿主 Paseo 只读挂载整个 `paseo/` |
+| `agent-connect/<name>/` | 微信收发用的 `connect.sock`，只读挂到获准盒子的 `/run/agent-connect` |
+| `xdg-runtime/` | 宿主侧 Podman、pasta 和 Paseo CLI 调用共用的独立 `XDG_RUNTIME_DIR` |
+| `paseo-host-etc/` | 宿主 Paseo 容器的最小账号和名称解析配置 |
+| `gcroots/` | `box-<name>-guest` 和所用的 `box-<name>-host`，另有宿主 daemon 的 `paseo-host` |
+
+启动时用 `register-root.scm` 向 Guix 登记解析后的 store 路径。停盒等容器和辅助进程退出后
+再释放本盒的 GC root。宿主 daemon 的 root 随下次启动替换，重启主机后由启动入口重新登记。
+`pylon box status <name>` 的 `selected_box_profile` 是当前选择，`running_box_profile`
+是运行时登记的盒内 profile。二者不同时，等任务空闲后再用 `pylon box rebuild <name>`
+切换，随后复查。缺少运行记录时显示 `None`，不能据此确认切换成功。
+指定 `rebuild --box-profile` 时，停盒成功后才保存新选择。随后启动失败也会保留这个选择。
+
+停止辅助进程前核对本次开机标识、PID 和进程启动时间。内核支持时通过 `pidfd` 发送信号，
+否则在核实身份后调用 `kill`。起停时清理旧版纯数字或损坏的 PID 文件，不据此发信号。
+`status` 和 `list` 不修改 PID 文件。若无法核实专用 SSH agent 的进程身份，且 socket 仍可连接，
+`status` 显示 `host_ssh_agent: unknown`，停盒会报错。升级前先用原版本停盒，以免留下仍在运行的辅助进程。
+
+主机重启后若 Podman 仍报运行，起停入口会核对容器 PID、conmon 和 `rootfs`。
+检查失败且无法确认容器状态时，保留数据库、文件树和 GC root。
+旧 runroot 和相邻 `rootfs` 都还在时，先回原运行目录停盒再迁移。确认已停止且
+`podman rm` 失败时，只清理外层容器数据库 `~/.local/state/pylon/podman/boxes/<name>`
+和运行目录下的 `runroot`，保留本盒 HOME 和嵌套 Podman 存储。
 
 盒子的边界与生命周期设计见
 [box-design](projects/261126-contained-agent-v2/box-design.md)。实现与验收由
@@ -88,26 +450,72 @@ provider/模型快照：仅更新 Claude/Codex/Antigravity 时通过 Paseo WebSo
 
 ## 影响范围
 
+- **GitHub 默认分支保护。** 人用自己的 `gh` 登录运行 `pylon github protect OWNER/REPO`，
+  关闭指定仓库的自动合并、添加默认分支规则集。工具不保存仓库清单，也不定期同步。
+  中断时已写入的设置仍然有效。给同一条命令加 `--verify` 只读检查，再按[指南](boxes/github-protection-guide.md)
+  恢复。仓库管理员可修改规则，因此不能把管理权限或本人的凭据交给盒子。
+
+- **微信接入。** 宿主以普通用户身份向微信服务收发文字，保管绑定凭据、收件进度和待处理问题。
+  盒内只挂载本盒的接入目录，盒内接收进程能使用本盒 Paseo 的全部权限。
+  授权单位是整个盒子，同盒程序都能调用发送工具、查看或修改本盒的消息关联。
+  绑定者的追问会以原会话权限执行，能够使用该会话可用的工具和数据。只授权可信盒子。
+  单独归档普通会话不会使旧引用失效。工作区未归档、原会话和原目录仍在时，追问能重新打开原会话。
+  归档整个普通工作区会阻止新的追问，但已经通过工作区检查的追问仍可能执行。
+  停止宿主接收程序可停止收发。撤销逐盒授权后，新请求会被拒绝，
+  已投递的问题仍可能执行，已发送的消息和微信端凭据不会自动撤回。
+- **全局 hook。** 新启动的盒子提供 [Codex 系统级 hook](skills.md#盒内-codex-的系统级-hook)
+  和 [OpenCode 插件](skills.md#盒内-opencode-插件)，可自动读取工作目录和本盒待办。
+  [Antigravity CLI 的笔记 hook](skills.md#盒内-antigravity-cli) 还会在本机检查本次会话末尾，
+  避免重复注入。待办和索引会进入模型上下文。Codex 项目 hook 仍需另行信任。升级、停用和恢复见上述说明。
 - **权限与主机。** 管理服务以宿主普通用户运行，操作该用户的盒子容器、获准挂载、
-  网络、设备和每盒凭据 socket。系统部署、服务重启及新增目标机权限须另有人的明确授权。
+  网络、设备和每盒凭据 socket。宿主 Paseo 的 `bwrap` 容器保留宿主网络供回环监听与 relay
+  使用，能访问宿主回环服务。它有独立的临时 HOME，只读访问 store、证书、名称解析文件
+  和盒子 Paseo socket 目录，可写自己的持久数据目录。配对的 app 仍可在该容器里开终端。
+  系统部署、服务重启及新增目标机权限须另有人的明确授权。
 - **数据。** 本盒 HOME、仓库与 worktree、Paseo 身份、Podman 数据和回收站是持久状态。
+  `agent-collaboration/models.toml` 的副本保存在本盒 HOME，权限为 `0600`，不进入共享的
+  `agent-policy` 快照。盒内程序能读取全部内容，请勿在其中存放秘密。
+  `~/.paseo/schedules` 随 HOME 保留。盒内创建的定时任务与 heartbeat 在重启或重建后
+  仍存在，daemon 启动后会恢复调度已启用的任务，可能持续消耗模型额度或执行本盒已获授权的操作。
+  不再需要时须显式删除任务。
   重建与删除分别处理，清理不得删除共享路径原件、其他盒子或仍在使用的数据与 GC root。
+  按 `boxes/<name>.toml` 或 `boxes/_default.toml` 授予的 `rw` 共享路径允许盒内直接修改宿主原目录，多盒同时挂载同一可读写路径时彼此可见并可互相改写；默认策略会同时授权所有盒子和以后新建的盒子，须确认范围并自行隔离写入冲突。
+  `allow_git` 只控制启动前的检查；挂载固定检查过的目录身份，不冻结其内容，其他写入者之后添加的文件会对盒子可见。
+  只共享写入者可信的目录。允许读写 Git 仓库时，其他盒子也能更改其配置与钩子。
   应用数据与秘密不能写入公开 store。
+- **宿主登录。** [特权盒子](boxes/host-ssh-guide.md)通过专用 Unix socket 和每次启动生成的临时密钥登录。
+  登录后继承宿主账号的主组和补充组，能以人的身份读写宿主文件、使用凭据和修改其他盒子。普通盒子没有这两个专用 socket。
+  在宿主执行 `pylon box stop privileged` 断开连接并清理临时密钥和专用 agent，容器异常退出后也用这条命令清理。
+  已经启动的宿主任务可能继续运行，其他登录入口也会保留。
+  要防止下次启动重新开放登录，还须移除并同步 `ssh.host` 授权。
 - **秘密。** App 私钥与公开贡献 PAT 留在宿主，SSH key 由每盒专用 agent 提供签名。
-  Codex、Claude Code、OpenCode 与 Google Antigravity CLI 在首次初始化时默认按需复制宿主认证（本盒与宿主使用相同模型账号和额度；
-  Claude Code 仅提取认证与模型设置，不复制宿主 `hooks`；Google Antigravity CLI 因盒内无 D-Bus 桌面会话，会将宿主私有文件或已解锁 Secret Service 中的 Google OAuth 凭据以 mode `0600` 写入盒内 `~/.gemini/antigravity-cli/`）；选择 `login` 时在盒内单独提供认证。
+  `github.repositories` 同样合并 `boxes/_default.toml`：默认策略里的开发仓库授权自动覆盖
+  所有现有和以后新建的盒子，删除或清空逐盒文件不会撤销默认授权。
+  四个 provider 默认按需复制宿主认证，本盒与宿主共用模型账号和额度。Claude Code 复制
+  整段 `env`，可能带入宿主自定义环境变量和其他秘密。Google Antigravity CLI 因盒内无 D-Bus
+  桌面会话，会将 Google OAuth 凭据以 mode `0600` 写入盒内 `~/.gemini/antigravity-cli/`。
+  选择 `login` 时在盒内单独提供认证。
   已有盒内认证与后续刷新均保留，不回写宿主；仅在显式执行 `pylon box sync-auth --force` 时覆盖。
   盒内取得的 token 和文件登录仍可被同盒程序读取；provider key 与脚本额度 key 的隔离
   尚待项目验证。日志不记录 token、私钥或完整环境，真实凭据目标与获准范围按任务选择。
+- **OpenCode。** 本盒获得宿主导出的全部凭据，包括未激活的凭据。强制替换会移除本盒独有的
+  登录。宿主临时快照包含数据库中的会话，导入盒内的只有凭据。整份 `opencode.json` 可能
+  带入密钥、MCP 服务、插件或权限设置。管理程序用宿主的 `bwrap` 分别隔离两端的认证命令，
+  宿主导出只挂入临时快照，盒内操作挂入本盒数据目录。两端都挂入运行程序所需的文件，
+  不传入宿主的 provider 环境变量。数据路径不允许符号链接。写入凭据时，管理程序将盒内数据目录
+  权限设为 `0700`，导入数据库时将其权限设为 `0600`。提前返回 `retained` 时不会调整这些权限。
 - **网络。** 限制盒子可以主动连接哪些地址，管理 Paseo socket 与已批准的服务发布；
-  `~/.config/pylon/host.toml` 中的 `[network].allow_egress` 当前为宿主级白名单，对该宿主上
-  所有联网盒子统一生效；执行 `pylon box apply-network <name>` 撤销端点后，已建立的出站连接
+  共用同一策略的宿主上，逐盒规则覆盖所有同名盒子，默认规则覆盖所有盒子，包括今后新建的盒子。
+  执行 `pylon box apply-network <name>` 收回内网放行后，已建立的出站连接
   在下一次发包时立刻被拒（TCP 收到 `tcp reset`，其他协议收到 ICMP `admin-prohibited`）。
   默认同时拦截 IPv6 过渡前缀（`::ffff:0:0/96`、`2002::/16`、`64:ff9b:1::/48` 与 `64:ff9b::/96`）：
   拦截 `64:ff9b::/96` 可防止经公用 NAT64 绕过私网限制，代价是纯 IPv6 宿主无法经 NAT64 访问公网。
   动态探测仅覆盖盒内路由表中的同链路前缀；若宿主在其他网卡上还有公网地址（如多网卡服务器或额外公网 IPv6 地址），
   盒内仍可能经 pasta 访问宿主在这些地址上监听的服务。
-  局域网入口可能被同网段其他设备访问。服务发布不同时开放 Paseo 管理接口或未发布端口。
+  局域网入口可能被同网段其他设备访问。正常发布业务服务不会附带暴露 Paseo Unix socket
+  或未发布端口。但发布代理接受盒内任意 `127.0.0.1` 端口，盒内进程若主动发布 Paseo 内部
+  回环端口，代理也能转发 TCP 连接。内部 HTTP 端点仍校验回环 `Host`，MCP 请求还须提供
+  运行时 Bearer 凭据，终端活动上报须提供对应终端的 token。`OpenCodeBridge` 另验自己的 Bearer 凭据。
   凭据服务从宿主通过 HTTPS 查询目标仓库的 App 安装并签发受限 App token，不跟随重定向；
   盒内经每盒 Unix socket 取用，不接触 App 私钥。
 - **失败影响。** 错误授权可能泄漏宿主数据、凭据或扩大访问目标；错误清理可能损坏本盒
@@ -117,5 +525,4 @@ provider/模型快照：仅更新 Claude/Codex/Antigravity 时通过 Paseo WebSo
   最多继续有效一小时，已发 PAT 的到期或平台撤销另管；
   仍打开的文件、尚未结束的 SSH 会话与仍有效的 sudo 授权分别记录，是否重建由人决定。
 - **恢复。** 从保留数据与获准的 profile generation 恢复，先核对当前策略，再恢复授权与发布入口。
-  失败时保留仍在使用的数据和 GC root，报告未恢复的部分；实际停止与恢复命令随正式
-  接入指南提供，不能用删除持久 HOME 代替重建。
+  失败时保留仍在使用的数据和 GC root，报告未恢复的部分；停盒用 `pylon box stop <name>`，误删见[删除和恢复](#删除和恢复)。

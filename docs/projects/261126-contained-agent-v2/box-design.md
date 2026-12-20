@@ -45,24 +45,26 @@ UID 的镜像，盒子里访问发布的端口是透明的。
 [归档 TODO](../../archive/projects/261203-guix-profile-composition/TODO.md#首例验收汇总)；
 下面保留 v2 特有的部署与隔离要求。
 
-12/01 人确认：v2 先用独立 Guix profile 提供软件，配合用户级 Shepherd 服务运行，
+12/16 人确定 v2 由 System Shepherd 以目标普通用户启动，独立 Guix profile 提供软件。
 不以 uraj 的 system/Home 配置或其他模块迁进 pylon 为前提。软件部署和宿主配置分开：
 
 | 部分 | 部署边界 |
 |---|---|
 | 主机上的 v2 软件 | pylon 提供 `box-manager` 及所需软件的包定义和 manifest，装到独立 profile；Podman、passt 和辅助程序使用明确的版本与路径，不依赖主机登录 shell 的 PATH |
 | 盒子里的软件 | 沿用前节的 Guix rootfs 和盒内 profile；与主机管理程序的 profile 分开，保留盒内按需装包的能力 |
-| 用户服务 | pylon 提供管理程序、策略同步定时器等的 Shepherd 定义；profile 分发程序和定义，另由用户 Shepherd 加载、启动 |
+| 用户服务 | 宿主接入 System Shepherd，常驻的 `paseo-host-v2` 运行 `pylon paseo-host run`，可选的 `pylon-host-ssh` 监听专用 Unix socket，一次性的 `pylon-boxes-autostart` 运行 `pylon box autostart`，常驻的 `pylon-auto-update` 运行 `pylon auto-update run`（只更新受管 pylon 检出和策略分发，不读写 `~/src/pylon`，不重建或重启 profile） |
 | 宿主条件 | 主机 Guix daemon、subordinate ID、主机上具备特权的 `newuidmap/newgidmap`、cgroup 委托、设备访问及防火墙配置，由宿主配置提供；profile 不能授予这些权限 |
 
 profile 固定所用的 channel 与包定义提交，可独立于主机系统选择包版本。
 安装可以先加载本地模块，不以 pylon 成为正式 Guix channel 为前提。需要沿用 uraj
 包定义时复用固定版本，不把整个 system/Home 作为部署依赖，不复制共用实现。
 
-初期在主机终端显式加载、启动用户服务；Shepherd 支持 `herd load root …` 加载服务
-定义。自动启动以后接入宿主已有的登录或启动流程，不为 v2 另行激活一套覆盖现有 HOME
-的 Guix Home 配置。主机 Paseo daemon 仍保留已定的 Guix 容器边界，不能因换成 profile
-部署而直接运行在宿主环境中。
+开机先准备目标用户所有的 `/run/pylon/<uid>`（`0700`），再启动宿主 Paseo 和盒子。
+桌面终端和服务优先共用这个目录，Podman 和 pasta 单独用其中的 `xdg-runtime/` 作为
+`XDG_RUNTIME_DIR`，避免 elogind 注销清理影响常驻进程。Guix Home 的用户 Shepherd
+只管桌面会话服务。配置了 `[paseo]` 时，自动启动入口先等宿主 daemon 就绪，再按
+`[boxes].autostart` 逐盒启动或更新登记。入口、目录和恢复见
+[无桌面登录时启动](../../boxes.md#无桌面登录时启动)。
 
 profile 更新或回滚不自动重启服务、不回滚盒子数据。管理服务加载哪个版本、何时
 切换运行中的盒子须显式安排，不能在 profile 更新后自动打断 agent。
@@ -73,10 +75,9 @@ v1 在 v2 稳定前照常运行。v2 的服务名、可变状态和 Podman 存�
 通用的启动、版本与 GC 保留建议见
 [环境组合设计](../../resources/guix-environment-composition.md)，不能代替 v2 实测。
 
-还没实现或验证：正式包和服务入口、完整 channel 锁定、Podman 辅助程序路径、GC root、
-现有宿主条件和 v1 并存。第 3 步从主机终端验证独立安装、加载、起停及版本切换，
-确认不需要整套 system/Home reconfigure，并核对已有的盒子边界、资源限制和服务访问。
-KVM 仍按“设备”一节暂缓。长期盒子的升级和自动启动流程仍见“生命周期的待定项”。
+宿主接入后仍须验证无登录开机、退出桌面后继续运行、版本切换和 GC 保留，核对
+channel 锁定、Podman 辅助程序路径、v1 并存、盒子边界、资源限制和服务访问。
+KVM 仍按“设备”一节暂缓。
 
 ### 从首例复用的约定
 
@@ -87,13 +88,13 @@ KVM 仍按“设备”一节暂缓。长期盒子的升级和自动启动流程�
 | 固定输入 | 记录 pylon 提交、channel 锁文件、manifest 和实际程序路径；包自身携带运行依赖，profile 只选择所需软件 |
 | 宿主边界 | 软件构建和更新不依赖整套 System/Home；账号、subordinate ID、设备、网络及特权 helper 由宿主单独提供 |
 | 启动入口 | 指定用户、HOME、工作目录、所选 profile、PATH 和证书，前台执行；缺失软件或条件时明确失败，不回退到人的其他环境 |
-| 服务管理 | v2 沿用用户 Shepherd，服务只由一个管理者负责；profile 分发的定义由它显式加载，不把包安装当作服务启动 |
+| 服务管理 | 每项服务只由一个管理者负责。System Shepherd 用普通用户身份运行 v2，软件更新与开机启动分开 |
 | generation 切换 | 先构建检查，等任务空闲并暂停新任务，再由管理者停止、切换和启动；等应用就绪后核对实际 worker 的程序与环境 |
-| GC 保留 | 在运行前登记所用 profile/Home 的 root，并由 daemon 核实 root/target；路径与保留方式随 v2 生命周期接入，旧进程及子进程退出前不释放对应 root |
+| GC 保留 | 启动前用 `register-root.scm` 在 `/run/pylon/<uid>/gcroots/` 登记宿主和盒内 profile，旧进程及子进程退出前不释放对应 root。用 `pylon box status` 比对当前选择与运行时登记的盒内 generation |
 | 可变状态 | 身份、登录、配置、会话和盒子数据留在持久可写目录；软件回滚不回滚数据，也不把凭据放入 store |
 
-首例用 Home 提供软件并由独立服务账号的 System Shepherd 管理。v2 使用独立 profile、
-用户 Shepherd 和已定的主机 daemon Guix 容器边界，不直接采用首例的服务定义。
+首例用 Home 提供软件，System Shepherd 以独立服务账号运行程序。v2 使用独立 profile，
+System Shepherd 以盒子所属用户运行入口，宿主 daemon 由 `bwrap` 隔离。
 第 3 步仍须验证服务加载、版本切换、GC 保留、v1 并存、盒子资源与网络边界；
 包能构建或首例可用不能替代这些证据。
 
@@ -123,11 +124,11 @@ KVM 仍按“设备”一节暂缓。长期盒子的升级和自动启动流程�
 由宿主通过 `nsenter` + `nft` 在盒内 netns 原子写入
 `table inet pylon_box_egress`（覆盖 `output` 与 `forward` 链）后再放行启动 Paseo 等业务进程；
 规则放行 `lo`、`ct state established,related ct direction reply`（仅放行入站/转发连接的回包）、
-pasta DNS（`169.254.1.1:53`）、IPv6 邻居发现与 `~/.config/pylon/host.toml` `[network].allow_egress`
-（当前为宿主级白名单，对该宿主所有联网盒子生效）显式列出的 `<ip>:<port>[/tcp|/udp]` 端点；
+pasta DNS（`169.254.1.1:53`）、IPv6 邻居发现与[盒子策略](box-policy-design.md)中
+默认和逐盒 `[network].allow_egress` 列出的端点；
 对私网、链路本地（含 `169.254.1.2`）、IPv6 过渡前缀（`::ffff:0:0/96`、`2002::/16`、`64:ff9b:1::/48`、`64:ff9b::/96`）
 及同链路全局前缀的 TCP 返回 `reject with tcp reset`（非 TCP 返回 `admin-prohibited`），失败回滚停盒，运行中可通过
-`pylon box apply-network <name>` 热更新，撤销端点后已建立的出站连接在下一次发包时立刻被拒（TCP 收到 `tcp reset`，其他协议收到 ICMP `admin-prohibited`）。
+`pylon box apply-network <name>` 热更新。收回原本受限端点的放行后，已有的出站连接在下一次发包时立刻被拒（TCP 收到 `tcp reset`，其他协议收到 ICMP `admin-prohibited`）。
 已实测：盒内与嵌套 Podman 容器经 pasta 出网均受同一规则约束，私网与宿主端口立刻收到 `ECONNREFUSED`，
 撤销白名单后存量长连接立即断开、入站 `pasta -t` 转发回包正常，公网与白名单端点正常，盒内普通用户无法修改规则。
 
@@ -201,13 +202,21 @@ clone 失败如实报错。
 ### 共享路径
 
 有的目录不进盒子的仓库副本，直接把主机上的原目录挂到盒子里的同一路径，例如
-traj-record 的 `instances`、`out`：
+`~/src/public` 或共享数据目录：
 
-- 共享路径是盒子策略里的一类授权，写在 agent-policy 里。仓库里可以放一份默认清单，但
-  只是建议。
-- 下面不能有 `.git`，挂载前检查。
-- 运行中追加，和其他授权一样改盒子策略，见“运行中改授权”。
-- 多个盒子挂同一份时，要按 session 分子目录。
+- 共享路径是盒子策略里的一类授权，逐盒写在 agent-policy 的 `boxes/<盒子名>.toml` 或
+  所有盒子共用的 `boxes/_default.toml` 的 `[[shared_paths]]` 中（`path`、`mode = "ro" | "rw"`，
+  可选 `allow_git = true`）。
+- 默认禁止目录下出现 `.git`，挂载前检查；确需挂载含 Git 仓库的目录（如 `~/src/public`）时，
+  须在该条目显式声明 `allow_git = true`。同时拒绝符号链接、宿主敏感目录与系统/盒内保留路径
+  （盒内继续保持独立 `--tmpfs=/tmp`，因为路线 C 下本盒 Paseo daemon 与 agent 共用同一盒内 `/tmp`）。
+  跨盒中转可逐盒共享 `/tmp/pylon-shared` 之类的专用子目录，不能共享整个 `/tmp` 或宿主 `~/.cache`。
+- 读取授权、发布快照和启动容器前都核对来源与提交，若版本变化就中止启动；最终核对到 Podman 完成
+  启动期间持有来源更新锁。共享目录在 `podman unshare` 中逐级无符号链接打开，核对目录身份并检查
+  `.git`，通过保持打开的目录描述符以非递归方式 bind-mount 进容器。目录之后的内容变化仍会反映到盒内。
+- 挂载在容器启动时生效，修改或移除共享路径后通过重启或重建盒子应用；删前 Git 扫描跳过共享路径挂载点，
+  删盒不触碰宿主原件。
+- 多个盒子挂同一份可读写目录时，要自行按任务或 session 隔离写入冲突。
 
 ## 访问盒子里的服务
 
@@ -228,10 +237,13 @@ agent 在盒子里启动网页或应用后，要给人一个可打开的地址�
 - 保留只向主机 `127.0.0.1:<端口>` 转发的入口；这一范围 agent 可以自己开，不用确认。
   局域网发布限定在盒外配置的主机局域网监听地址，agent 只能请求发布本盒端口，不能
   自选主机监听地址或把接口当作访问其他主机的代理。所选局域网中的其他可达设备也可能
-  访问发布的服务；本次不把端口开放到公网，也不开放主机或盒子的 Paseo 管理接口。
-- 从局域网进入已发布的服务，与盒子主动访问内网是两个方向；继续按“网络”一节限制
-  盒子主动连接的地址。转发的回包要能通过现有规则，具体规则与主机防火墙的配合在
-  第 3 步实测。
+  访问发布的服务。发布代理不接受公网监听地址。
+- 正常发布业务服务不会附带暴露 Paseo Unix socket 或未发布端口。发布代理接受本盒
+  `127.0.0.1` 上任意端口，盒内进程若主动发布 Paseo 内部回环端口，TCP 连接也能转发。
+  内部 HTTP 端点仍校验回环 `Host`，MCP 还要求运行时 Bearer 凭据，终端活动上报需要
+  对应终端的 token。`OpenCodeBridge` 另验自己的 Bearer 凭据。
+- 从局域网进入已发布的服务，与盒子主动访问内网是两个方向。转发的回包可以通过，
+  盒子主动连接的地址仍按“网络”一节限制。
 - 正式实现（`pylon.box.publish`）：采用宿主侧 `asyncio` 转发服务 + `nsenter` netns `SCM_RIGHTS`
   dialer，不新增 `socat` 依赖，也不在盒内 PID namespace 运行额外进程。宿主在 `pylon box start`
   时为每个联网盒子启动独立发布进程，把只读控制目录挂入盒内 `/run/box-publish/publish.sock`；
@@ -249,11 +261,10 @@ agent 在盒子里启动网页或应用后，要给人一个可打开的地址�
   转发；恢复或重新发布时，agent 重新取得当前链接。
 - 以后再做：按域名分发 HTTP 的反向代理，以及从局域网以外访问。
 
-Paseo v0.18.1 已有远端桌面浏览器代理，但[路由判定源码][paseo-browser-routing]明确对
-`routed` 返回 `routed_unsupported`；[上游功能说明][paseo-browser-proxy-pr]也不支持
-手机或外部浏览器。因此不能用它代替路线 C 的服务转发，也不能把 app 经 relay 连接
-成功当作服务 URL 可达的证据。这里给人的局域网链接应能在普通浏览器中打开，不依赖
-Paseo 的内置浏览器。
+Paseo 自 v0.18.3 引入 `routedNetworkTunnel`。v0.21.3 的[桌面浏览器路由判定][paseo-browser-routing]
+已支持经主机 daemon 连接盒子，要求两端 daemon 都支持该能力，盒子还须支持 `networkTunnel`。
+v0.18.1 的 `routed_unsupported` 限制已过时。仍保留局域网发布，是为了给人一个在手机和
+电脑的普通浏览器里都能直接打开的链接，无需使用 Paseo 内置浏览器。
 
 为什么：
 
@@ -273,16 +284,15 @@ Paseo 的内置浏览器。
   链接指向各自内容；重复发布幂等复用原端口；`localhost` 范围不暴露到局域网；停盒释放本盒监听且不影响
   另一盒子；未发布端口与 Paseo Unix socket 均未暴露。
 - 主机防火墙允许选定范围访问，盒子主动连接内网的限制仍有效；只向宿主本机地址发布
-  的服务不能从手机访问，未发布端口和 Paseo 管理接口不因服务发布而暴露。
+  的服务不能从手机访问。上述验收只覆盖业务端口发布，不能据此推断代理会拒绝 Paseo 内部回环端口。
 
 ## 盒子策略
 
 - 放在 agent-policy 的 `boxes/<盒子名>.toml`，一个盒子一个文件（11/28）。没有文件的盒子
-  只有默认授权。
+  本身没有额外授权；所有盒子共用的授权可以放在可选的 `boxes/_default.toml`，默认策略对每个
+  盒子生效，逐盒文件在它基础上追加。默认策略与逐盒文件之间重复或重叠的授权按冲突拒绝。
 - 写的是这个盒子的授权：SSH 目标、GitHub 凭据的范围、设备、网络放行、共享路径等，具体
-  的键迁到各节时定（当前阶段网络放行先使用 `~/.config/pylon/host.toml` 的宿主级 `[network].allow_egress`
-  白名单，后续按需在每盒策略中叠加或迁入）。设备只写 `kvm` 这类名字，实际路径由 `box-manager` 在主机上查。暂不做
-  共用授权，每个盒子把授权直接写在自己的文件里，真要复用时再加一种共用文件。
+  字段见[盒子策略格式](box-policy-design.md)。设备只写 `kvm` 这类名字，实际路径由 `box-manager` 在主机上查。
 - 它采用声明式配置：写明希望允许哪些访问，由盒子管理服务计算并执行所需调整；
   实际权限已经符合配置时不重复修改。全局偏好和 skills 属于所有盒子共用的 agent 策略，
   不在盒子策略里逐盒选择。能加载同一 skill，不代表各盒取得相同的资源权限。
@@ -316,12 +326,20 @@ agent-policy 的新提交要过两道检查才在主机上生效。做在 `bin/p
 删除临时克隆并拒绝。检查与应用使用同一固定提交，
 失败不改已安装文件、链接或 hook，用法与人工恢复边界见 [skills](../../skills.md#来源批准与恢复)。
 盒子策略格式检查共用 `pylon.policy.box_policy`，读取同一提交的 tree 和 blob，拒绝未知字段、
-非法文件和跨来源盒子重名；独立命令可检查待审工作目录。共用全局策略的盒内分发、定时器、
-CI、变更报告与运行中应用盒子策略仍待实现。
+非法文件、跨来源盒子重名或重复默认策略；独立命令可检查待审工作目录。更新来源和创建、启动、恢复盒子时，
+`pylon.box.snapshot` 从已接受的来源准备[共享只读快照](home-init-design.md#agent-策略怎样提供)，
+维护相应盒子的全局偏好与 skill 链接。CI、变更报告与运行中应用盒子策略仍待实现。
 
-触发（11/28）：每台主机上一个 Shepherd 定时器，每分钟用 `git ls-remote` 查一次 `main` 的
-提交号，变了才跑完整的 `update`；没变就只通知 `box-manager` 检查策略版本，已应用过该版本就不重复修改。
-连不上网只记一行日志，下一分钟再试，网络恢复后自动补上。
+触发（12/18）：每台主机上一个常驻入口 `pylon auto-update run`，按 5 分钟固定启动周期
+执行 `pylon auto-update once`：先把独立受管检出 `~/.local/share/pylon/main` 的干净
+`main` 更新到远端（首次缺少时克隆；拒绝稀疏检出和会覆盖本地文件的冲突，不移动其他
+分支，并核对分支、索引和工作树完整；失败保留现场，不自动回滚，等待人工恢复），再用
+常驻进程里同一份策略更新流程执行 `skills update`（不重新加载刚快进的 pylon 代码，取得
+安装锁后核对检出干净完整）。人的 `~/src/pylon` 工作副本不参与自动更新。没有新提交时不请求 GitHub activity API，但仍检查盒子
+策略格式并刷新分发。连不上网或 Git 操作超过 60 秒只记带时间的日志，下一轮再试；手动
+`once` 与周期重叠时也记录本轮跳过并继续；来源批准或格式检查失败保留上一版，宿主安装或
+单盒同步失败不回滚已成功部分；网络恢复后自动补上。入口只更新检出和策略分发，不重建或
+切换 Guix profile，也不重启服务。
 
 `box-manager` 只读这份检出，不读人的工作副本（里面可能有没合并的改动）。它读策略时再校验
 一遍兜底：某个文件不合格，只拒绝那个盒子新的授权操作，已经生效的不动。
@@ -334,8 +352,9 @@ agent-policy 里另有一个 CI workflow：checkout 公开的 pylon，跑同一�
 
 为什么：
 
-- 一个盒子一个文件：PR 的 diff 看文件名就知道动的是哪个盒子，`boxes/` 目录本身就是所有
-  盒子权限的汇总，不用另外生成。
+- 一个盒子一个文件，另有所有盒子共用的可选 `_default.toml`：PR 的 diff 看文件名就知道
+  动的是哪个盒子，`boxes/` 目录本身就是所有盒子权限的汇总，不用另外生成；共用授权只有一份，
+  不必逐盒复制。
 - TOML：标准库能读，不加依赖，也不用手写解析器；能写注释，`no` 这类字符串不会被当成布尔
   值。JSON 不能写注释；YAML 标准库里没有。
 - 校验在 pylon，不在 agent-policy：策略里每个键都要 `box-manager` 去执行，加一个新授权，
@@ -352,7 +371,8 @@ agent-policy 里另有一个 CI workflow：checkout 公开的 pylon，跑同一�
   安全，选最简单的。GitHub webhook 要主机能被访问到；经 Paseo relay 叫醒主机上的监听程序
   能做，但要写 relay 客户端、借用 Paseo 的公共 relay，断网时发来的消息还会丢，最后仍要定时
   查兜底。self-hosted runner 不行：同仓库的 PR 也会在 runner 上跑 PR 分支里的 workflow，
-  等于让 agent 用人的权限在主机上执行代码。
+  等于让 agent 用人的权限在主机上执行代码。第一版只快进检出和分发策略，不自动部署
+  pylon 的 Guix profile，避免合并后的代码绕过人工部署直接进入宿主服务。
 
 代价：
 
@@ -363,10 +383,11 @@ agent-policy 里另有一个 CI workflow：checkout 公开的 pylon，跑同一�
   来源批准代码归 skills，当前不依赖盒子管理服务。
 - agent 暂无 Workflows 写权限，不能发布新的 CI workflow 内容；仍能修改校验代码和被 CI
   调用的脚本，检查是否被削弱要由人读 diff。主机上的检查跑的是本机的 pylon，不受影响。
-- 定时器接入后，合并的偏好、skill、hook 和盒子策略按上述检查自动到各主机；当前仍须
-  手动运行 `update`，未承诺一分钟内同步。人的 token 与 agent 身份仍须分开。
+- 定时器接入后，合并的偏好、skill、hook 和盒子策略按上述检查自动到各主机，按 5 分钟
+  周期触发（单轮超时则跳过错过的周期）；只更新宿主检出和策略分发，不自动重建或切换
+  pylon 的 Guix profile，也不重启服务。人的 token 与 agent 身份仍须分开。
 - 检查失败只记在日志里，有了通知通道才会推给人。
-- 每台主机的 Guix Home 要加一个定时服务。
+- 每台主机要有 `pylon-auto-update` 服务，由宿主 System Shepherd 配置定义和启动。
 - 没核实：activity 记录保留多久，文档没写。查不到时停止更新，由人在宿主核对具体
   提交并建立或快进受管 `main`，以已接受的版本重新开始检查，不能由 agent 自行跳过。
 
@@ -375,10 +396,12 @@ agent-policy 里另有一个 CI workflow：checkout 公开的 pylon，跑同一�
 - 生效时推送通知，等有了通知通道再做。
 - 有 pylon 不读、只属于 agent-policy 的检查（例如偏好或 skill 的写法）时，让 `update` 在
   批准通过后顺带跑 agent-policy 里的检查脚本。
-- 同一流程以后可以接主机上的自动部署（Guix、agent-policy）：拉 `main`、查批准、跑检查，
-  最后一步从快进检出换成部署。
+- 同一流程以后可以扩展成 CI，接主机上的自动部署（Guix、agent-policy）：拉 `main`、查审批、
+  跑检查，最后一步从快进检出换成重建并切换各种软件 profile。
 
 ## 运行中改授权
+
+以下是长期设计。当前共享路径只在启动时应用，更新策略后要重启或重建相应盒子才会增减挂载。
 
 - 盒内 agent 需要权限时向 agent-policy 提 issue（12/01），说明盒子、目标资源、所需权限和
   用途，不在盒子里 clone 策略仓库。人在盒外改盒子策略，经 PR 批准合并；加、撤授权仍以
@@ -410,7 +433,7 @@ agent-policy 里另有一个 CI workflow：checkout 公开的 pylon，跑同一�
 
 代价：
 
-- 慢：要等 issue 被处理、策略 PR 合并，再等最多一分钟的定时器。临时授权的策略变更
+- 慢：要等 issue 被处理、策略 PR 合并，再等最多五分钟的定时器。临时授权的策略变更
   仍需一次加、一次撤。
   以后有了审批通道，可以再加限时的临时授权。
 - skills 的策略同步实现要通知 `box-manager` 应用盒子策略；生效前校验须能独立运行，
@@ -480,9 +503,11 @@ app 只和主机 daemon 配对（11/15）。盒子里的 daemon 直接起 agent�
   自己的。
 - 盒子 daemon 关 relay、不设密码。unix socket 连接不支持密码，访问控制靠 socket 和
   所在目录的权限。
-- 盒子管理服务调 `paseo host add` 在主机 daemon 登记盒子，`sourceKey` 用盒子名来保证
-  重复登记不多建一份；删盒子时 `host rm` 注销。盒子在 app 里是单独的 host，名字用盒子名，
-  新建 workspace 时选这个 host（11/15 接受）。
+- 盒子管理服务按 `metadata.sourceKey` 中的盒子名查找已有登记，找不到才调用
+  `paseo host add` 在主机 daemon 登记盒子。删盒子时用 `host rm` 注销。
+  盒子在 app 里是单独的 host，新建 workspace
+  时选这个 host（11/15 接受）。显示名默认用盒子名，可在[宿主配置](../../boxes.md#用法与接入)
+  中为同一宿主的盒子统一加后缀。
 - 重建盒子保留 `$PASEO_HOME`，包括 `server-id`、会话状态和 worktree；启动新 daemon 前
   删旧的 `paseo.pid`。主机 daemon 按 `server-id` 认出同一个盒子，PID 锁不删会把新进程
   当成旧 daemon，直接退出。
@@ -498,31 +523,68 @@ app 只和主机 daemon 配对（11/15）。盒子里的 daemon 直接起 agent�
 例如 Codex provider 处理 app-server 的 `turn/started`、`turn/completed` 事件，见
 [provider 源码][paseo-codex-provider]。
 
-终端里手动启动的 agent 另靠 hook 向本盒 daemon 的 `/api/terminal-activity` 报告状态，
-`createTerminalActivityUrl` 只为 TCP 监听生成回调地址。这条路径这次不需要，因此盒子
-daemon 直接监听 unix socket，不启用 `daemon.enableTerminalAgentHooks`，也不用为了它
-增加仅监听盒内本机地址的 TCP 入口和 socat。依据见上游的 [bootstrap.ts][paseo-bootstrap] 和
-[终端活动文档][terminal-activity]（11/30 核对 v0.18.1）。
+终端里手动启动的 agent 另靠 hook 向本盒 daemon 的 `/api/terminal-activity` 报告状态。
+`ensure_paseo_config` 只在 `daemon.enableTerminalAgentHooks` 缺省时写入 `false`，保留旧盒
+的显式值。它不写 `daemon.tools`。按 Paseo v0.21.3 的[默认配置][paseo-mcp]，工具总开关
+开启，`orchestration`、`schedules` 和 `changeRequests` 开启，`browser` 关闭。升级旧盒时，
+若未设 `daemon.tools.enabled`，须检查旧的 `daemon.mcp.enabled` 和
+`daemon.mcp.injectIntoAgents`，其中任一为 `false` 仍会关闭工具。
 
-agent 创建 workspace、管理 agent 用 `paseo` CLI 配合 skill，不依赖 MCP 工具
-注入；上游的 [orchestration 文档][paseo-orchestration] 也明确 CLI 不依赖它。CLI 显式传
-`--host unix:///run/box/paseo.sock` 指向本盒 daemon。只监听 unix socket 也不会给 agent
-生成 Paseo MCP 的 URL；这次接受这个限制。
+agent 编排优先使用 Paseo MCP，支持后台 worktree、子 agent 面板、非阻塞 `notifyOnFinish`
+回调与 `send_agent_prompt` 纠偏。保留 `paseo` CLI（显式传 `--host unix:///run/box/paseo.sock`）
+作为兜底。Claude Code 注入 MCP 需要 `>= 2.1.326`，升级与盒内实测见 [TODO](TODO.md)。
+
+Paseo v0.21.3 以 Unix socket 为主监听时，会[自动绑定内部 HTTP 端点][paseo-loopback-endpoint]
+`127.0.0.1:0`，供 `/mcp/agents` 与 `/api/terminal-activity` 使用，校验来源地址和
+`Host` 头均为回环地址。另有独立的 `OpenCodeBridge` 回环服务。本盒有独立的网络命名空间，
+`nftables` 放行本盒回环，无需新增盒外网络权限。这些端口默认只在盒内可达，但可被
+[服务发布代理](#访问盒子里的服务)转发。
+
+所有 workshop 统一沿用 pylon 的 llm-wiki 索引规则。开工、恢复会话和压缩后，
+若仓库根目录有 `llm-wiki/`，就提供索引。没有该目录就静默跳过。
+仓库无需另设开关。盒内 Codex 通过[系统级 hook](../../skills.md#盒内-codex-的系统级-hook)加载，
+OpenCode 通过[全局插件](../../skills.md#盒内-opencode-插件)加载，
+[Antigravity CLI](../../skills.md#盒内-antigravity-cli) 在模型调用前检查是否需要补发。
+若索引未送达，agent 仍按 workshop skill 的指示读取。
+
+> **待议：在 Paseo 里审阅 Codex 项目 hook。** 人不用另开终端。对已信任的项目，
+> Paseo 可在 `thread/start` 或 `thread/resume` 前用 `hooks/list` 检查当前目录。
+> 只为已启用、尚未信任或定义有变的项目 hook 显示审批卡片。等到 `SessionStart`
+> 再询问，就赶不上本次启动。系统管理的全局 hook 不走这张卡片。
+>
+> 卡片先说明在哪个盒子、哪个仓库、什么时候会执行什么，结果会送到哪里。
+> 同时列出配置文件路径、匹配条件、完整命令和本次变更，提醒人信任的是 hook 定义，
+> 它调用的脚本内容仍可能变化。
+>
+> 人可选「信任此版本」「仅本次跳过」或「禁用」。确认时重新核对来源和定义哈希，
+> 有变化就重新展示。信任或禁用由 Codex 保存到本盒 HOME，跳过不写记录。
+> 若在 Paseo 接入审批卡片过于复杂，可考虑复用尚未接入的[手机 passkey 审批通道](#共用审批与重复执行)，
+> 让人确认同一份请求。此处只记录备选方案。
 
 ### 权限边界
 
-- 同一盒子里的 agent 彼此不设防。任何能连本盒 daemon 的进程，都能用 CLI 或 API 建
-  agent、开终端、给别的 agent 发消息、回答同盒其他 agent 的权限请求。设密码也隔不开
-  同用户进程，它们能读 daemon 的本地凭据。所以 Paseo 权限弹窗不能作为盒子授权或主机
-  特权操作的批准；加授权走盒子策略 PR，主机特权操作走[盒外审批通道](#审批通道和-sudo)。
-- 盒子之间的隔离靠文件和网络边界：盒子只拿到自己的 socket，连不到宿主上仅监听回环
-  地址的服务和其他盒子的 daemon，本盒也不登记其他 host。connected hosts 登记不给
-  反向访问，“一跳”限制是额外的约束，不代替这些边界，见上游的 [connected hosts 文档][connected-hosts]。
-- 主机 daemon 不跑 agent、不配 provider、不放项目（11/27）。它仍关在 Guix 容器里，只挂
-  `~/.paseo` 和放盒子 socket 的目录；因为即使不配 provider，app 仍能让它开终端、跑 git，
-  不关起来就等于给配对的 app 人在主机上的 shell。代价是继续维护这层容器服务。
-  v1 退役后不留 agent 直接跑在主机上的那一档；以后真有要主机权限的需求，另起带特权的
-  盒子，现在没有这种需求。登记由 `box-manager` 调 CLI 完成，主机 daemon 不用反过来找它。
+- MCP 为每个 agent 单独签发运行时 Bearer 凭据，daemon 据此识别调用者。
+  通过 MCP 调用 `list_pending_permissions` 和 `respond_to_permission` 时，只能查看和回答后代 agent
+  的权限请求。workspace 不是独立安全域，agent 仍可跨 workspace 创建 agent、发消息。
+  两级委派和检索、审阅时不修改目标工作区等约定靠协作规范落实，MCP 不强制执行。
+- 同盒 agent 彼此不设防。能以同一用户执行命令的进程仍可通过本盒 Unix socket 用
+  CLI 或 API 取得 owner 权限，建 agent、开终端、回答同盒任意 agent 的权限请求。
+  即使设密码，同用户进程也能读取 daemon 的本地凭据。Paseo 权限弹窗不能代替盒外批准。
+  加授权走盒子策略 PR，主机特权操作走[盒外审批通道](#审批通道和-sudo)。
+- 每个普通盒子只拿到自己的 socket，连不到主机上只监听回环地址的服务和其他盒子的 daemon，
+  也不登记其他 host。只有[特权盒子](../../boxes/host-ssh-guide.md)可获准通过专用 Unix socket 登录宿主。
+  登记 connected hosts 不授予反向访问权。上游的[一跳限制][connected-hosts]只能补充这些文件和网络限制。
+- 宿主汇集 daemon（`paseo-host-v2`）不跑本地 agent、不配 provider、不放项目。
+  可按需在宿主配置中显式设置 `daemon.tools.enabled = false` 作为纵深防御。
+  即使不配 provider，配对的 app 仍能让它开终端、跑 git。因此入口用 `bwrap` 创建独立的
+  用户、PID、IPC、UTS 和挂载命名空间，清空继承环境，提供临时 HOME，只读挂载 store、
+  证书和必要的账号与名称解析文件。保留宿主网络供回环监听和 relay 使用。
+  持久可写的挂载只有专用 Paseo 数据目录（默认 `~/.local/state/pylon/paseo-host`）。
+  盒子运行目录中只读挂载 `/run/pylon/<uid>/paseo`，各盒子只挂自己的子目录到
+  `/run/box`。凭据、发布 socket、rootfs 与 runroot 都在另一棵 `boxes/` 目录下。
+  v1 退役后不留 agent 直接跑在主机上的那一档；宿主操作需求由独立的
+  [特权盒子](privileged-box-design.md)承担，不回到宿主用户环境直接运行 agent。
+  登记由 `box-manager` 调 CLI 完成，主机 daemon 不用反过来找它。
 - 盒子里的 agent 不经 v1 的 Paseo broker，盒子本身就是沙箱（11/27）。broker 在 v2 稳定后
   和 v1 一起退役，不迁进 pylon；它的共用 SSH agent 在迁 SSH 时另定。
 
@@ -532,9 +594,10 @@ uraj 的 [路线 C 原型][route-c-measure] 用 Paseo 0.15.4 验证了 TCP 加 s
 盒子、重建后连回同一 `server-id`，以及桌面 app 里的 host 发现、workspace、终端、文件和
 diff。测试主机 daemon 开了 relay，但记录没有确认 app 实际经 relay 还是本机直连。
 原型没装 coding agent 和凭据，也没同时跑嵌套 Podman。
-直接监听挂到主机上的 unix socket 还没测，原型的 TCP 加 socat 不能代替这一项验证。
+当时的原型没有验证直接监听挂到主机上的 Unix socket。正式盒子已采用 Unix socket，
+并完成桌面和手机接入验收。实际进度、验收证据和剩余项以 [TODO](TODO.md) 为准。
 
-第 3 步必须验证：
+以下是原计划第 3 步的历史验收门槛，保留用于对照原型的覆盖范围。
 
 - 盒子 daemon 直接监听 `/run/box/paseo.sock`，主机 daemon 经挂出来的 socket 连接，
   盒子内 CLI 显式传 `--host` 能创建 workspace、管理 agent。
@@ -568,7 +631,7 @@ App token；公开上游贡献用独立机器账号和公开仓库范围的 PAT�
   含义见 [GitHub 权限文档][github-app-permissions]。
 - 每盒列出能领取 App token 的仓库，运行中新增私有仓库或写权限走盒子策略 PR（11/30），和其他
   授权用同一个流程。清单写在盒子策略的 `github.repositories`，每项是 `owner/repo` 全名；
-  没有这一项或清单为空，就不签发用于开发仓库的 App token。公开仓库的只读 clone 不需要 GitHub 凭据，盒子
+  合并默认策略与逐盒文件后清单为空，才不签发用于开发仓库的 App token。公开仓库的只读 clone 不需要 GitHub 凭据，盒子
   已放行公网，不用为此申请授权。
 - 每个盒子都要能向 agent-policy 提授权申请 issue，无须先取得该仓库的代码读取或写入
   权限。主机为这个用途单独签发限定该仓库、只含 Issues 权限的 App token，不混进用于开发
@@ -576,8 +639,10 @@ App token；公开上游贡献用独立机器账号和公开仓库范围的 PAT�
   仓库清单分开，不能因开发清单为空而堵住权限申请。GitHub 的
   [创建 issue 接口][github-issues]要求 Issues 写权限；公开贡献 PAT 不能访问这个私有仓库。
   具体凭据接口在实现时核对，不因此在盒子里 clone agent-policy；主机仍只接受人的批准。
-- 主机特权操作的审批页仓库不向盒子提供有写权限的 App token（uraj 11/16），见
-  [审批通道和 sudo](#审批通道和-sudo)；人的 sudo 与 agent 共用审批后端。
+- 主机特权操作的审批页及其发布链不向盒子提供有写权限的 App token（uraj 11/16），
+  且特权盒子可取得的宿主身份也不能修改审批页及其发布链；见
+  [审批通道和 sudo](#审批通道和-sudo)与[特权盒子设计](privileged-box-design.md)；
+  人的 sudo 与 agent 共用审批后端。
 
 人的其他组织里的私有仓库，沿用同一条 App 授权路径：
 
@@ -602,7 +667,7 @@ App token；公开上游贡献用独立机器账号和公开仓库范围的 PAT�
 经每盒独立的凭据 socket 交给盒子。私钥由宿主的 SOPS 秘密管理提供，不挂进盒子。请求来源由
 挂给哪个盒子的 socket 决定，不信请求里自报的盒子名。
 
-用于开发仓库的 App token 每次签发都读当前生效的盒子策略，显式指定仓库和权限；没有授权或清单为空
+用于开发仓库的 App token 每次签发都读当前生效的盒子策略，合并默认策略与逐盒文件，显式指定仓库和权限；合并后没有授权或清单为空
 就拒绝。申请权限的 issue 用途按上面的独立范围签发；两种用途都不省略参数来退回整个
 安装的范围。GitHub 允许签发时缩小 App token 的仓库和权限，不能扩大到
 App 没有的范围，App token 一小时后过期，见 [GitHub 的签发说明][github-installation-token]。
@@ -758,7 +823,7 @@ hooks，发布进程就可能执行盒子写入的命令。接收进程与持有
   盒子策略已授权仓库的 App token。新 session 沿用盒子授权，不能要求人逐 session 配置。
 - 连续工作超过一小时，Git 和 gh 能续取 App token；同盒不同 session 都可用，其他盒子的 socket
   和获准仓库的 App token 拿不到。
-- 开发仓库未授权或清单为空时拒绝签发用于开发仓库的 App token；缩小策略后新 App token 的范围正确，旧 App token 过期后不能再用，
+- 合并默认策略与逐盒文件后开发仓库未授权或清单为空时拒绝签发用于开发仓库的 App token；缩小策略后新 App token 的范围正确，旧 App token 过期后不能再用，
   也不能按旧范围续签。
 - App 改 `main` 的 activity 操作者和“生效前检查”的拒绝；有 ruleset 的仓库另测推分支、
   提 PR 可用，以及直推 `main`、缺少规则要求的批准时合并被拒绝。普通批准数不代表人的
@@ -775,23 +840,23 @@ hooks，发布进程就可能执行盒子写入的命令。接收进程与持有
 
 ## 审批通道和 sudo
 
-12/01 人确认，当前阶段采用按机器和登录身份委托管理的方案：盒内 agent 经 SSH 登录
-宿主或远端，在目标机器上用 sudo；人的终端 sudo 与 agent 的请求共用审批后端。
-命令使用目标机器的文件系统和工具。目标机器的 sshd 与 sudo 承担执行入口和提权，
-当前不另做通用特权代理，也不要求临时命令先提 PR 或构建 store 产物。
+以下是后续方案。[特权盒子初版](privileged-box-design.md)只用普通账号登录宿主。
 
-为什么：人需要 agent 能连续排查网络、管理本机与远端，不希望逐条命令审查成为瓶颈。
-固定 binary 和软件依赖仍不能证明它来自获批 PR，或保证在不同文件系统与服务状态下
-行为一致。当前选择信任 agent 在授权范围内完成工作，以实际检查和执行后验证判断结果；
-审批、签名和日志均不声称证明命令安全或正确。长期保留的脚本、配置及权限变更仍走 PR。
+12/01 人决定，排查网络等连续操作可以一次批准一段时间。人和 agent 共用审批服务，
+目标机器上的 `sshd` 负责登录，`sudo` 负责授予管理员权限，无须另建通用代理。
+
+临时命令直接使用目标机器的文件和工具。把程序和依赖打包进 Guix store，也不能证明
+它来自获批的 PR，或保证它在不同机器上行为一致。因此临时命令不要求先提 PR 或打包。
+人信任 agent 在授权范围内工作，执行后仍要检查结果。审批、签名和日志都不能保证命令正确。
+长期保留的脚本、配置和权限变更仍走 PR。
 
 ### 三类请求的边界
 
 | 请求 | 批准依据 | 执行方 |
 |---|---|---|
 | 增减盒子的挂载、网络、设备、凭据等授权 | 人批准的盒子策略 PR，经生效前检查 | 用户级 `box-manager` 应用生效的盒子策略 |
-| 建删盒子、从主机本地来源导入仓库 | 盒外确认；审批通道做好前用主机终端 | 用户级 `box-manager`，不能借创建确认增加授权 |
-| 在宿主或远端使用 sudo | 目标机器允许的 sudo 范围，加上有效操作授权 | 目标机器的 sudo；agent 经 SSH 进入，人也可从本机终端进入 |
+| [跨盒转交](privileged-box-design.md#怎样把任务交给另一个盒子)、建删盒子、从主机本地来源导入仓库 | 盒外确认；审批通道做好前用主机终端 | 宿主在目标盒创建主 agent，建删和导入由用户级 `box-manager` 处理 |
+| 在宿主或远端使用 sudo | 目标机器允许的 sudo 范围和有效的操作授权 | 目标机器的 sudo，agent 经 SSH 进入，人也可从本机终端进入 |
 
 `box-manager` 保持普通用户服务，不代执行目标机器的 root 命令。SSH 目标、相应凭据和
 网络放行仍由盒子策略管理，批准 sudo 不顺带增加这些权限。授权给某台机器上的 root，
@@ -806,14 +871,15 @@ hooks，发布进程就可能执行盒子写入的命令。接收进程与持有
                                        共用审批后端
 ```
 
-宿主也作为 SSH 目标，连接宿主管理地址；盒内 `localhost` 指盒子自己，不能用来表示
-宿主。这条连接的地址、端口、凭据及网络放行须明确配置，不能开放整个内网作为替代。
+普通盒子可以登录获准的远端机器。只有[特权盒子](privileged-box-design.md#只让专用盒子连上宿主)
+可以登录宿主。System Shepherd 常驻监听专用 Unix socket。特权盒子启动时取得挂载和临时身份，
+停盒时断开 SSH 连接并清理本次密钥。无需映射宿主回环地址或放行网络端口。
 SSH 登录本身不授予 root，sudo 继续检查目标机器的规则和操作授权。OpenSSH 的
 [服务端文档][openssh-sshd]说明，命令由服务端通过登录用户的 shell 执行。
 
-登录身份必须能由目标机器核实，人的授权与 agent 的授权分别识别。不能只相信请求里
-自报的盒子名；若多个盒子共用同一个远端账号，须说明目标机器实际能按什么身份区分
-授权，不能宣称已有每盒隔离。账号、SSH 凭据与盒子怎样对应，在首个接入原型中确认。
+目标机器要能[核实登录身份](privileged-box-design.md#人怎么知道是谁在申请)。
+如果多个盒子共用一个远端账号，必须说明目标机器靠什么区分它们。
+账号、SSH 凭据与盒子怎样对应，要用原型验证。
 
 ### 跨机器配置与临时授权
 
@@ -823,12 +889,12 @@ SSH 登录本身不授予 root，sudo 继续检查目标机器的规则和操作
 - **临时授权由共用后端管理。** 人批准目标机器、可核实的登录身份、sudo 范围和期限，
   有效期内可重复使用。目标机的 sudo 审批接入核对授权，缺少授权时发起请求；手机批准
   不逐次重写 sudoers。具体 PAM 接入方式、后端通信和机器身份认证须通过原型验证。
-- **目标机器负责实际放行。** sudoers 管允许的提权范围，PAM 等审批接入核对批准；不能
-  让另一层 sudo 身份验证缓存绕过到期或撤销检查。到期阻止新的未获授权提权，不自动
-  终止已启动的 root 进程、撤销已取得的权限或恢复系统改动；这不是对恶意 root 的隔离。
+- **目标机器决定是否放行。** 每次调用都要同时符合本机的 sudoers 规则和有效授权。
+  来源不明、审批服务不可用、授权过期或被撤销时一律拒绝。
+  [认证与缓存设置](privileged-box-design.md#怎样防止审批被绕过)必须保证这一步不会被跳过。
+  到期只能阻止新的提权，不能停止已启动的 root 进程、收回已有权限或撤销系统改动。
 
-实现先从一台测试机开始，分别验证盒内 SSH 回宿主、SSH 到远端的路径，再接其他机器。
-现有主机配置不因本设计确认而自动修改；实际部署仍须人在当前 session 明确要求。
+先在一台测试机验证，再接其他机器。实际部署须由人在当前 session 明确要求。
 
 ### 共用审批与重复执行
 
@@ -838,13 +904,14 @@ SSH 登录本身不授予 root，sudo 继续检查目标机器的规则和操作
 
 请求放在静态页 URL 的 fragment 中；页面展示内容，以原始请求字节的 SHA-256 作
 WebAuthn challenge，通过通知回复通道返回签名。验签按 [W3C 步骤][webauthn-verification]
-检查 credential、challenge、origin、RP ID 和用户在场、用户验证条件。审批页、登记公钥
-及信任配置由盒外管理，不给盒子审批页仓库有写权限的 App token。页面显示与实际签名内容必须一致。
+检查 credential、challenge、origin、RP ID 和用户在场、用户验证条件。
+页面显示与实际签名内容必须一致，审批页和登记公钥都要[防止盒子篡改](privileged-box-design.md#怎样防止审批被绕过)。
 
 fragment 不随页面 HTTP 请求送到托管方，但页面脚本和承载链接的通知中转仍可读取；
 它不是保密机制，见 [RFC 3986][uri-fragment]。沿用 uraj 11/16–11/17 的决定：请求内容
 可明文经 ntfy.sh，不包含秘密；拒绝不签名，无效回复忽略。通知送达另行验证，不能把
-盒内权限弹窗当作人的批准。手机通道未接好时，人在目标机器的终端按现有方式授权。
+盒内权限弹窗当作人的批准。部署前由人在目标机器的终端按现有方式授权。
+部署后若另设物理控制台应急入口，须由人单独决定并留下审计记录，特权盒子的 SSH 会话不能使用。
 
 临时需求可直接申请，不要求先登记长期能力。能力可保留在清单里，同时要求逐次批准
 或仅允许临时授权；长期授权只覆盖已批准的范围和参数。通用 sudo 的操作授权明确表示
@@ -876,14 +943,14 @@ SSH＋sudo 路径完成已授权工作。Guix store 打包保留为独立实验�
 期限及审计存储仍需实现时细化。原型和测试机尚未接入；已有手机实测仅为 uraj 11/17 的
 [记录][sudo-tiers-progress]：Firefox 登记、批准与拒绝通过，ntfy 后台通知收不到。
 
-首个接入原型至少验证：
+后续 sudo 审批接入时，首个原型至少验证：
 
-- 同一目标机的规则能覆盖人的本机终端和 agent 的 SSH 登录，授权互不误用；来源机器
-  和账号可核实，不能通过改请求里的名字申请另一个身份的权限。
-- 分别走通盒内 SSH 回宿主和 SSH 到远端；命令在目标机器执行，盒子只获得已批准的
-  连接能力，原有其他内网限制继续有效。
+- 在一台测试机上[核实请求来源](privileged-box-design.md#人怎么知道是谁在申请)，确认人和 agent 不能互用授权。
+- 复验特权盒子能登录宿主，普通盒子拿不到宿主登录 socket 和临时密钥，但仍能登录获准的远端。
+  命令在目标机器执行，其他内网限制继续有效。
 - 手机批准后，授权有效期内连续 sudo 无须反复确认；换目标、身份或超出实际授权范围
-  时重新申请。缓存不能绕过到期与撤销；旧签名重放不能新建或延长授权。
+  时重新申请。禁用 sudo 时间戳缓存且不配置 `NOPASSWD` 后，每次提权仍核对有效授权，
+  撤销或到期后下一次 sudo 必须失败；旧签名重放不能新建或延长授权。
 - SSH 断线、后端或通知重启时不误发新授权，不自动重做已经执行的命令；已有 root
   进程和系统改动的处理范围如实说明，不把授权到期描述成完整回收 root。
 - 用真实排错或部署任务核对工作是否顺畅，审批、调用与结果可关联；临时命令不以 PR
@@ -902,10 +969,14 @@ Paseo workspace 提 PR。
 workspace 沿用本盒授权，由 agent 自己建，不再确认。旧请求中的 area、topic、space
 属性不再使用。
 
+宿主通过各盒专用的管理 socket 识别普通盒子，不信请求自报的名字。
+[特权盒子](privileged-box-design.md#怎样把任务交给另一个盒子)能直接运行宿主命令，
+也必须遵守下面的确认和删除规则，但操作系统无法强制它遵守。
+
 ### 新建
 
-- agent 可以请求新建盒子，但确认必须在盒外（uraj 11/15 定）。审批通道与 sudo 共用，
-  做好之前由人在主机终端确认；人在主机上直接建盒子，不再另发手机确认。
+- 普通盒子里的 agent 可以请求新建盒子，但确认必须在盒外（uraj 11/15 定）。审批通道与
+  sudo 共用，做好之前由人在主机终端确认；人在主机上直接建盒子，不再另发手机确认。
   盒子里的 Paseo 权限框不能代替这个确认，原因见[权限边界](#权限边界)。
 - 额外授权仍只走盒子策略 PR。创建确认只批准新建这件事，不能顺带批准请求中的挂载、
   设备或仓库写权限；管理服务只用已通过生效前检查的策略，没有策略文件就用默认授权。
@@ -915,18 +986,16 @@ workspace 沿用本盒授权，由 agent 自己建，不再确认。旧请求中
   从远端 URL 或获准的本地来源 clone 仓库，起盒子 daemon，再向主机 daemon 登记 host。仓库也可以
   在盒子运行后加入；主机不在盒子仓库上运行 git，登记用盒子名作 `sourceKey`。
 
-请求与确认摘要的具体内容仍是建议：每盒独立的管理 socket 确定请求来源，不信请求
-自报的盒子名；请求带新盒子名、待加入的仓库列表及目的说明。每项用 `source` 写远端
-URL 或本地路径及起始引用；本地来源的 `target` 可省略，默认与来源同路径，路径支持
+请求和确认摘要的内容还在讨论。建议请求带新盒子名、待加入的仓库列表和目的说明。
+每项用 `source` 写远端 URL 或本地路径及起始引用；本地来源的 `target` 可省略，默认与来源同路径，路径支持
 `~/...`。摘要展示展开后的来源与实际目标、当前生效策略及其提交号，本地来源另列
 核对过的源目录及所需 Git 数据，把 agent 自述单列。请求标识、
 有效期、待确认请求上限及失败后的重试和清理方式，实施前仍需定清。
 
 ### 删除和恢复
 
-- agent 只能请求删除自己所在的盒子，删别的盒子只能由人在主机上做（uraj 11/15 定，
-  11/16 起对象从 workspace 改为盒子）。来源仍由本盒管理 socket 确定；盒内请求不能把
-  目标改成别的盒子。
+- agent 只能请求删除自己所在的盒子，删别的盒子只能由人在主机上做
+  （uraj 11/15 定，11/16 起对象从 workspace 改为盒子）。普通盒子的删除目标由本盒管理 socket 确定。
 - 删除前检查盒子内所有仓库及 worktree 的未推送提交、stash、未提交改动、未跟踪文件，
   以及非空 Podman 卷和运行中的 agent（uraj 11/15 定）。检查在盒子里做；检查干净时
   一次确认，有内容时列出后仍可由人确认删除。检查失败或结果不全不能显示成“干净”。
@@ -935,10 +1004,12 @@ URL 或本地路径及起始引用；本地来源的 `target` 可省略，默认
   盒内家目录、`$PASEO_HOME` 和盒子内 Podman 的卷等持久数据；主机共享路径的原件不删。
 - 恢复沿用原来的 `server-id` 和会话状态，按重建流程去掉旧 PID 锁，
   并重新登记；启动时仍按当前生效策略授权，不因恢复而重新获得已撤销的权限。
+  恢复[特权盒子](privileged-box-design.md#只让专用盒子连上宿主)时还须核实原来的身份和用途。
 
-一个月保留期是避免误删的缓冲，不替代删前检查；对没有 upstream 的本地分支、多远端
-仓库及 Paseo 未登记的仓库，具体怎样找到并判断“未推送”还没实现，确认摘要要说明检查
-覆盖范围。
+一个月保留期是避免误删的缓冲，不替代删前检查。宿主 CLI 的[检查范围](../../boxes.md#删除和恢复)
+随确认摘要显示。分支有远端 upstream 时只跟它比较，upstream 丢失则提示。
+没有远端 upstream 的分支和 detached HEAD 对照所有本地远端跟踪引用，报告没有任何引用
+覆盖的提交。没有配置远端的本地分支即使有残留的跟踪引用也会提示。
 
 ### 删除后的 app 记录
 
@@ -957,7 +1028,7 @@ app 里的旧 host 自动消失，也不能把 app 仍保存的连接记录当�
   摘要，让 agent 请求、人在主机确认，要实现请求标识、有效期和待确认队列；B：第一版
   只提供人的主机命令，agent 准备参数，少做请求队列，但每次要人操作。建议 A，沿用
   agent 代加的方向，具体字段和失败处理先定清。
-- profile 和 Paseo 的升级、开机自动启动、worktree 与 Podman 镜像和卷的空间回收，
+- profile 和 Paseo 的升级、worktree 与 Podman 镜像和卷的空间回收，
   旧设计只提出了需求，没有定流程。重建须保住状态和 `server-id`，不能把它当成删除。
   建议先明确手动创建、删除和恢复，再单独讨论升级和自动回收。
 
@@ -976,7 +1047,8 @@ app 里的旧 host 自动消失，也不能把 app 仍保存的连接记录当�
 - 本地来源省略 `target` 时落到盒内同一绝对路径；`source` 和 `target` 的 `~`、`~/...`
   均按盒子所属人的 HOME 展开，服务进程 HOME 不同也不改变结果。确认摘要展示实际路径，
   授权检查不因缩写或默认目标而跳过，目标冲突仍拒绝覆盖。
-- 两盒不能伪造对方的请求来源；盒内只能请求删除本盒，不能借创建确认扩大授权。
+- 普通盒子不能冒用别盒身份、申请删除别盒或借创建确认扩大授权。
+  恢复同名旧普通盒子时，验证它拿不到宿主 SSH 授权。
 - 删前检查覆盖多个仓库和 worktree；有未推送提交、stash、脏文件、非空卷、运行中 agent
   或检查失败时如实显示。测试使用专门的测试盒子和可丢弃数据。
 - 删除后盒子停止、主机 host 注销、共享路径原件仍在；保留期内恢复仓库、worktree、卷和
@@ -1017,16 +1089,14 @@ agent 沿用 11/30 的取舍，不增加终端 hooks；Paseo 的状态和完成�
 [podman-cgroupfs]: https://github.com/podman-container-tools/podman/discussions/21578
 [route-design]: https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/paseo-route-design-20261115.md
 [route-c-measure]: https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/route-c-measure-20261115.md
-[paseo-bootstrap]: https://github.com/getpaseo/paseo/blob/v0.18.1/packages/server/src/server/bootstrap.ts#L229-L248
-[terminal-activity]: https://github.com/getpaseo/paseo/blob/v0.18.1/docs/terminal-activity.md
-[paseo-orchestration]: https://github.com/getpaseo/paseo/blob/v0.18.1/public-docs/orchestration.md
+[paseo-loopback-endpoint]: https://github.com/getpaseo/paseo/blob/v0.21.3/packages/server/src/server/loopback-agent-endpoint.ts
+[paseo-mcp]: https://github.com/getpaseo/paseo/blob/v0.21.3/public-docs/mcp.md
 [connected-hosts]: https://github.com/getpaseo/paseo/blob/v0.18.1/docs/connected-hosts.md
 [paseo-host-discovery]: https://github.com/getpaseo/paseo/blob/v0.18.1/packages/app/src/runtime/host-runtime.ts#L2613-L2661
 [paseo-host-remove]: https://github.com/getpaseo/paseo/blob/v0.18.1/packages/app/src/runtime/host-runtime.ts#L2399-L2433
 [podman-exec]: https://docs.podman.io/en/latest/markdown/podman-exec.1.html
 [paseo-codex-provider]: https://github.com/getpaseo/paseo/blob/v0.18.1/packages/server/src/server/agent/providers/codex-app-server-agent.ts#L2829-L2851
-[paseo-browser-routing]: https://github.com/getpaseo/paseo/blob/v0.18.1/packages/app/src/desktop/browser/proxy/internal/classify.ts#L130-L182
-[paseo-browser-proxy-pr]: https://github.com/getpaseo/paseo/pull/10944
+[paseo-browser-routing]: https://github.com/getpaseo/paseo/blob/v0.21.3/packages/app/src/desktop/browser/proxy/internal/classify.ts#L167-L203
 [github-installation-auth]: https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/authenticating-as-a-github-app-installation
 [github-app-permissions]: https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/choosing-permissions-for-a-github-app
 [github-installation-token]: https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app

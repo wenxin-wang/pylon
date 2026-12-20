@@ -2,6 +2,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import traceback
 import unittest
 from unittest import mock
 
@@ -9,8 +10,8 @@ from pylon.policy import box_policy, skills
 
 
 class PolicyTest(unittest.TestCase):
-    def parse(self, text):
-        return box_policy.parse(text.encode(), source="example", path="boxes/task.toml")
+    def parse(self, text, path="boxes/task.toml"):
+        return box_policy.parse(text.encode(), source="example", path=path)
 
     def test_empty_development_and_canonical_repositories(self):
         for text in ["version = 1", "version = 1\n[github]",
@@ -31,6 +32,14 @@ class PolicyTest(unittest.TestCase):
             with self.subTest(text=text), self.assertRaises(box_policy.Error):
                 self.parse(text)
 
+    def test_weixin_requires_an_explicit_per_box_boolean(self):
+        for fields in ("", "[agent_connect]", "[agent_connect]\nweixin = false"):
+            self.assertIs(self.parse("version = 1\n" + fields).weixin, False)
+        for fields in ("agent_connect = true", "agent_connect.other = true",
+                       "agent_connect.weixin = 1", 'agent_connect.weixin = "true"'):
+            with self.subTest(fields=fields), self.assertRaisesRegex(box_policy.Error, "agent_connect"):
+                self.parse("version = 1\n" + fields)
+
     def test_repositories_reject_urls_paths_wildcards_suffixes_and_duplicates(self):
         for name in ["owner/*", "https://github.com/owner/repo", "/tmp/repo", "owner/",
                      "/repo", "owner/repo.git", "owner/Repo.GIT", "owner/.", "owner/..",
@@ -43,17 +52,310 @@ class PolicyTest(unittest.TestCase):
     def test_no_raw_input_values_in_errors(self):
         for data in [b'version = "private-value"', b'version = \xff',
                      b'password = "private-value', b'version = 1\n[github]\n'
-                     b'repositories = ["private-value"]']:
+                     b'repositories = ["private-value"]',
+                     b'version = 1\n[[shared_paths]]\npath = "private-value"\nmode = "rw"']:
             with self.assertRaises(box_policy.Error) as error:
                 box_policy.parse(data, source="example", path="boxes/task.toml")
             self.assertIn("example: boxes/task.toml:", str(error.exception))
             self.assertNotIn("private-value", str(error.exception))
+
+    def test_parse_egress_rule_valid_and_invalid(self):
+        policy = self.parse(
+            'version = 1\n[network]\nallow_egress = ['
+            '"192.168.10.8:4000", "192.168.1.5:53/udp", '
+            '"[fd00:0000::1]:443/tcp", "[2001:db8::2]:8080/udp"]'
+        )
+        self.assertEqual(policy.allow_egress, (
+            box_policy.EgressRule("192.168.10.8", 4, 4000, "tcp"),
+            box_policy.EgressRule("192.168.1.5", 4, 53, "udp"),
+            box_policy.EgressRule("fd00::1", 6, 443, "tcp"),
+            box_policy.EgressRule("2001:db8::2", 6, 8080, "udp"),
+        ))
+        self.assertEqual([rule.format_spec() for rule in policy.allow_egress], [
+            "192.168.10.8:4000", "192.168.1.5:53/udp",
+            "[fd00::1]:443", "[2001:db8::2]:8080/udp",
+        ])
+
+        invalid_entries = [
+            "",
+            " 192.168.10.8:4000",
+            "relay.local:4000",
+            "192.168.10.0/24:4000",
+            "127.0.0.1:8080",
+            "[::1]:8080",
+            "0.0.0.0:80",
+            "[::]:80",
+            "224.0.0.1:5353/udp",
+            "255.255.255.255:67/udp",
+            "[::ffff:192.168.10.8]:4000",
+            "[fe80::1%eth0]:4000",
+            "192.168.10.8:0",
+            "192.168.10.8:65536",
+            "192.168.10.8:080",
+            "192.168.10.8:²",
+            "192.168.10.8:８０",
+            "192.168.10.8:4000/icmp",
+            "192.168.10.8:4000/TCP",
+            "fd00::1:4000",
+            "[192.168.10.8]:4000",
+            12345,
+        ]
+        for bad in invalid_entries:
+            with self.subTest(bad=bad):
+                with self.assertRaises(box_policy.Error) as error:
+                    self.parse(f"version = 1\n[network]\nallow_egress = [{bad!r}]")
+                self.assertIn("example: boxes/task.toml: network.allow_egress[0]:", str(error.exception))
+
+    def test_network_types_unknown_fields_and_redacted_errors(self):
+        for document, field in [
+            ("allow_egress = []", "document"),
+            ("network = false", "network"),
+            ("[[network]]", "network"),
+            ('[network]\nprivate-value = true', "network"),
+            ('[network]\nlan_address = "private-value"', "network"),
+            ('[network]\nallow_egress = "private-value"', "network.allow_egress"),
+            ('[network]\nallow_egress = [false]', "network.allow_egress[0]"),
+            ('[[network.allow_egress]]', "network.allow_egress[0]"),
+            ('[network]\nallow_egress = ["private-value:80"]', "network.allow_egress[0]"),
+            ('[network]\nallow_egress = ["192.168.10.8:' + '9' * 5000 + '"]', "network.allow_egress[0]"),
+        ]:
+            with self.subTest(field=field):
+                with self.assertRaises(box_policy.Error) as error:
+                    self.parse("version = 1\n" + document)
+                self.assertIn(f"example: boxes/task.toml: {field}:", str(error.exception))
+                message = "".join(traceback.format_exception(error.exception))
+                for value in ("private-value", "192.168.10.8", "999999"):
+                    self.assertNotIn(value, message)
+        with self.assertRaises(box_policy.Error):
+            self.parse("version = 1\n[network]\nallow_egress = [" + "9" * 5000 + "]")
+
+    def test_duplicate_egress_rules_after_normalization(self):
+        for first, second in [
+            ("192.168.10.8:4000", "192.168.10.8:4000/tcp"),
+            ("[fd00:0000::1]:53/udp", "[fd00::1]:53/udp"),
+        ]:
+            with self.subTest(first=first):
+                with self.assertRaises(box_policy.Error) as error:
+                    self.parse(f'version = 1\n[network]\nallow_egress = ["{first}", "{second}"]')
+                self.assertIn("network.allow_egress[1]: duplicate", str(error.exception))
+                self.assertNotIn(second, str(error.exception))
+
+    def test_default_egress_rules_are_inherited_and_extended_per_box(self):
+        default = self.parse('version = 1\n[network]\nallow_egress = ["[fd00::1]:65535"]')
+        task = self.parse('version = 1\n[network]\nallow_egress = ["[fd00::1]:65535/udp"]')
+        empty = self.parse("version = 1\n[network]\nallow_egress = []")
+        self.assertEqual(empty, box_policy.Policy())
+        self.assertEqual(self.parse("version = 1\n[network]"), empty)
+        combined = box_policy.combine([
+            ("one", {"_default": default}),
+            ("two", {"task": task, "empty": empty}),
+        ], box="undeclared")
+        self.assertEqual(combined, {
+            "task": box_policy.Policy(allow_egress=default.allow_egress + task.allow_egress),
+            "empty": default,
+            "undeclared": default,
+        })
+
+        duplicate = self.parse('version = 1\n[network]\nallow_egress = ["[fd00:0::1]:65535/tcp"]')
+        with self.assertRaises(box_policy.Error) as error:
+            box_policy.combine([("one", {"_default": default}), ("two", {"task": duplicate})])
+        self.assertIn("two: boxes/task.toml: network.allow_egress:", str(error.exception))
+        self.assertIn("duplicates boxes/_default.toml from one", str(error.exception))
+        self.assertNotIn("fd00", str(error.exception))
+
+    def test_ssh_host_is_optional_and_strictly_boolean(self):
+        path = "boxes/privileged.toml"
+        for document in ["", "[ssh]", "[ssh]\nhost = false"]:
+            self.assertIs(self.parse("version = 1\n" + document, path).host_ssh, False)
+        enabled = self.parse("version = 1\n[ssh]\nhost = true", path)
+        self.assertIs(enabled.host_ssh, True)
+        self.assertEqual(enabled.allow_egress, ())
+        for document, field in [
+            ("ssh = false", "ssh"),
+            ("[[ssh]]", "ssh"),
+            ("[ssh]\nprivate-value = true", "ssh"),
+            ("[ssh]\nhost = 0", "ssh.host"),
+            ("[ssh]\nhost = 1", "ssh.host"),
+            ('[ssh]\nhost = "private-value"', "ssh.host"),
+        ]:
+            with self.subTest(document=document), self.assertRaises(box_policy.Error) as error:
+                self.parse("version = 1\n" + document, path)
+            self.assertIn(f"example: {path}: {field}:", str(error.exception))
+            self.assertNotIn("private-value", str(error.exception))
+
+    def test_only_privileged_can_declare_ssh_host(self):
+        for path in ["boxes/_default.toml", "boxes/task.toml"]:
+            for value in ["false", "true"]:
+                with self.subTest(path=path, value=value), self.assertRaisesRegex(
+                        box_policy.Error, r"ssh\.host: only allowed in boxes/privileged\.toml"):
+                    self.parse(f"version = 1\n[ssh]\nhost = {value}", path)
+
+    def test_ssh_host_and_network_rules_are_independent(self):
+        network = '[network]\nallow_egress = ["169.254.1.3:2222", "169.254.1.3:2222/udp"]'
+        rules = (box_policy.EgressRule("169.254.1.3", 4, 2222),
+                 box_policy.EgressRule("169.254.1.3", 4, 2222, "udp"))
+        for path, ssh, enabled in [
+            ("boxes/_default.toml", "", False),
+            ("boxes/task.toml", "", False),
+            ("boxes/privileged.toml", "[ssh]\nhost = false", False),
+            ("boxes/privileged.toml", "[ssh]\nhost = true", True),
+        ]:
+            with self.subTest(path=path, ssh=ssh):
+                policy = self.parse(f"version = 1\n{ssh}\n{network}", path)
+                self.assertIs(policy.host_ssh, enabled)
+                self.assertEqual(policy.allow_egress, rules)
+        with self.assertRaisesRegex(box_policy.Error, r"network\.allow_egress\[0\]"):
+            self.parse('version = 1\n[ssh]\nhost = true\n[network]\nallow_egress = ["127.0.0.1:22"]',
+                       "boxes/privileged.toml")
+
+    def test_valid_shared_paths_and_defaults(self):
+        parsed = self.parse(
+            'version = 1\n'
+            '[[shared_paths]]\n'
+            'path = "~/src/public"\n'
+            'mode = "rw"\n'
+            'allow_git = true\n'
+            '[[shared_paths]]\n'
+            'path = "/tmp/pylon-shared"\n'
+            'mode = "ro"\n'
+        )
+        self.assertEqual(
+            parsed,
+            box_policy.Policy(
+                repositories=(),
+                shared_paths=(
+                    box_policy.SharedPath(path="~/src/public", mode="rw", allow_git=True),
+                    box_policy.SharedPath(path="/tmp/pylon-shared", mode="ro", allow_git=False),
+                ),
+            ),
+        )
+        self.assertEqual(self.parse("version = 1\nshared_paths = []\n"), box_policy.Policy())
+
+    def test_shared_paths_reject_invalid_types_modes_and_reserved_paths(self):
+        bad_docs = [
+            'version = 1\nshared_paths = "nope"',
+            'version = 1\nshared_paths = ["~/src/public"]',
+            'version = 1\n[[shared_paths]]\npath = "~/src/public"\nmode = "rw"\nextra = 1',
+            'version = 1\n[[shared_paths]]\npath = "~/src/public"',
+            'version = 1\n[[shared_paths]]\npath = "~/src/public"\nmode = "read"',
+            'version = 1\n[[shared_paths]]\npath = "~/src/public"\nmode = "rw"\nallow_git = "yes"',
+            'version = 1\n[[shared_paths]]\npath = "~/src/public"\nmode = "rw"\nallow_git = 1',
+            'version = 1\n[[shared_paths]]\npath = ""\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "relative/dir"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~other/dir"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "/"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/src/public/"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/src//public"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/src/../public"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/src/./public"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "/tmp"\nmode = "rw"',
+            'version = 1\n[[shared_paths]]\npath = "/tmp/pylon-gh"\nmode = "rw"',
+            'version = 1\n[[shared_paths]]\npath = "/tmp/pylon-gh/sub"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "/tmp/pylon-runtime-1000"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "/home"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "/run/box"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "/gnu/store"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "/etc/passwd"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/.ssh"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/.cache"\nmode = "rw"',
+            'version = 1\n[[shared_paths]]\npath = "~/.ssh/keys"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/.codex"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/.claude"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/.config/opencode"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/.config/agent-collaboration"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/.local/share/keyrings"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/.local/share/opencode"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/.gemini"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/.qoder"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/.agents"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/.lark-cli"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/.local/share/lark-cli"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/.local/bin"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/src/a,b"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = \'~/src/a"b\'\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/.config"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/.config/pylon"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/.local"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/.local/state/pylon"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/.local/share/agent-policies"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/.local/share/containers/storage"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/.local/state/agents"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/.local/state/agent-connect"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/.paseo"\nmode = "ro"',
+            (
+                'version = 1\n'
+                '[[shared_paths]]\npath = "~/src/public"\nmode = "ro"\n'
+                '[[shared_paths]]\npath = "~/src/public"\nmode = "rw"\n'
+            ),
+            (
+                'version = 1\n'
+                '[[shared_paths]]\npath = "~/src/public"\nmode = "ro"\n'
+                '[[shared_paths]]\npath = "~/src/public/sub"\nmode = "rw"\n'
+            ),
+        ]
+        for text in bad_docs:
+            with self.subTest(text=text), self.assertRaises(box_policy.Error):
+                self.parse(text)
+
+    def test_shared_box_name_validation(self):
+        for name in ("a", "a0-b1", "system-dev", "a" * 63):
+            self.assertTrue(box_policy.valid_box_name(name))
+        for name in ("", "Upper", "-lead", "trail-", "a--b", "has space", "a/b", "a_b",
+                     "a" * 64, None, 1):
+            self.assertFalse(box_policy.valid_box_name(name))
 
     def test_duplicate_boxes_never_merge_even_equal_or_empty_grants(self):
         empty = {"task": box_policy.Policy()}
         self.assertEqual(box_policy.combine([("one", empty), ("two", {})]), empty)
         with self.assertRaisesRegex(box_policy.Error, "also declared by one"):
             box_policy.combine([("one", empty), ("two", empty)])
+
+    def test_default_policy_is_merged_into_every_box(self):
+        default = box_policy.Policy(
+            repositories=("owner/shared",),
+            shared_paths=(box_policy.SharedPath("~/src/public", "rw", True),),
+        )
+        task = box_policy.Policy(
+            repositories=("owner/task",),
+            shared_paths=(box_policy.SharedPath("~/data", "ro"),),
+        )
+        combined = box_policy.combine([
+            ("one", {"_default": default}),
+            ("two", {"task": task, "empty": box_policy.Policy()}),
+        ])
+        self.assertEqual(combined, {
+            "task": box_policy.Policy(
+                repositories=("owner/shared", "owner/task"),
+                shared_paths=(
+                    box_policy.SharedPath("~/src/public", "rw", True),
+                    box_policy.SharedPath("~/data", "ro"),
+                ),
+            ),
+            "empty": default,
+        })
+
+    def test_default_policy_conflicts_and_duplicates_are_rejected(self):
+        with self.assertRaisesRegex(box_policy.Error, "agent_connect.weixin"):
+            box_policy.combine([("one", {"_default": box_policy.Policy(weixin=True)})], box="task")
+        default = box_policy.Policy(("owner/shared",), (
+            box_policy.SharedPath("~/src/public", "rw"),
+        ))
+        conflicts = [
+            box_policy.Policy(("owner/shared",)),
+            box_policy.Policy(shared_paths=(box_policy.SharedPath("~/src/public", "ro"),)),
+            box_policy.Policy(shared_paths=(box_policy.SharedPath("~/src/public/sub", "ro"),)),
+            box_policy.Policy(shared_paths=(box_policy.SharedPath("~/src", "ro"),)),
+        ]
+        for policy in conflicts:
+            with self.subTest(policy=policy), self.assertRaisesRegex(
+                    box_policy.Error, "boxes/task.toml: (github.repositories|shared_paths): .*_default"):
+                box_policy.combine([("one", {"_default": default, "task": policy})])
+        with self.assertRaisesRegex(box_policy.Error, "also declared by one"):
+            box_policy.combine([
+                ("one", {"_default": default}),
+                ("two", {"_default": box_policy.Policy()}),
+            ])
 
 
 class ReaderTest(unittest.TestCase):
@@ -83,6 +385,112 @@ class ReaderTest(unittest.TestCase):
     def test_local_and_committed_readers_return_the_same_canonical_policy(self):
         self.assertEqual(self.read_both(), ({"task": box_policy.Policy(("owner/repo",))},) * 2)
 
+    def test_weixin_grant_survives_default_merge_only_for_named_box(self):
+        (self.boxes / "_default.toml").write_text("version = 1\n[agent_connect]\nweixin = false\n")
+        self.policy.write_text("version = 1\n[agent_connect]\nweixin = true\n")
+        for found in self.read_both():
+            policies = box_policy.combine([("source", found)], box="other")
+            self.assertIs(policies["task"].weixin, True)
+            self.assertIs(policies["other"].weixin, False)
+
+    def test_default_cannot_enable_weixin(self):
+        (self.boxes / "_default.toml").write_text("version = 1\n[agent_connect]\nweixin = true\n")
+        commit = self.commit()
+        for read in [lambda: box_policy.from_directory(self.source),
+                     lambda: box_policy.from_git(self.source, commit, only="other")]:
+            with self.assertRaisesRegex(box_policy.Error, r"_default\.toml: agent_connect\.weixin"):
+                read()
+
+    def test_privileged_host_ssh_survives_default_merge_in_both_readers(self):
+        (self.boxes / "_default.toml").write_text(
+            'version = 1\n[network]\nallow_egress = ["192.168.1.5:22"]'
+        )
+        (self.boxes / "privileged.toml").write_text("version = 1\n[ssh]\nhost = true")
+        for found in self.read_both():
+            combined = box_policy.combine([("source", found)])
+            self.assertIs(combined["task"].host_ssh, False)
+            self.assertIs(combined["privileged"].host_ssh, True)
+            self.assertEqual(combined["privileged"].allow_egress, (
+                box_policy.EgressRule("192.168.1.5", 4, 22),
+            ))
+
+    def test_default_policy_is_read_and_applied_to_each_box(self):
+        default_text = (
+            'version = 1\n'
+            '[[shared_paths]]\npath = "~/src/public"\nmode = "rw"\nallow_git = true\n'
+        )
+        default = box_policy.Policy(shared_paths=(
+            box_policy.SharedPath("~/src/public", "rw", True),
+        ))
+        (self.boxes / "_default.toml").write_text(default_text, encoding="utf-8")
+        commit = self.commit()
+        expected = {"_default": default, "task": box_policy.Policy(("owner/repo",))}
+        self.assertEqual(box_policy.from_directory(self.source), expected)
+        self.assertEqual(box_policy.from_git(self.source, commit), expected)
+        combined = box_policy.combine([
+            ("source", box_policy.from_git(self.source, commit, only="task")),
+        ], box="task")
+        self.assertEqual(combined, {
+            "task": box_policy.Policy(("owner/repo",), default.shared_paths),
+        })
+
+    def test_default_policy_applies_to_box_without_its_own_file(self):
+        self.policy.unlink()
+        (self.boxes / "_default.toml").write_text(
+            'version = 1\n[github]\nrepositories = ["Owner/Shared"]\n', encoding="utf-8"
+        )
+        commit = self.commit()
+        default = box_policy.Policy(("owner/shared",))
+        self.assertEqual(box_policy.from_directory(self.source), {"_default": default})
+        self.assertEqual(box_policy.from_git(self.source, commit), {"_default": default})
+        self.assertEqual(
+            box_policy.from_git(self.source, commit, only="task"), {"_default": default}
+        )
+        combined = box_policy.combine([
+            ("source", box_policy.from_git(self.source, commit, only="task")),
+        ], box="task")
+        self.assertEqual(combined, {"task": default})
+
+    def test_runtime_single_box_read_merges_default_from_another_source(self):
+        default_text = (
+            'version = 1\n'
+            '[[shared_paths]]\npath = "~/src/public"\nmode = "rw"\nallow_git = true\n'
+        )
+        other = self.root / "other"
+        (other / "boxes").mkdir(parents=True)
+        (other / "boxes/_default.toml").write_text(default_text, encoding="utf-8")
+        skills.git(other, "init", "-q", "-b", "main")
+        skills.git(other, "config", "user.name", "synthetic human")
+        skills.git(other, "config", "user.email", "human@example.invalid")
+        skills.git(other, "add", "-A")
+        skills.git(other, "commit", "-qm", "synthetic default policy")
+        other_commit = skills.git(other, "rev-parse", "HEAD")
+        task_commit = self.commit()
+        default = box_policy.Policy(shared_paths=(
+            box_policy.SharedPath("~/src/public", "rw", True),
+        ))
+        expected = {"task": box_policy.Policy(("owner/repo",), default.shared_paths)}
+        for found in [
+            [
+                ("common", box_policy.from_git(other, other_commit, source="common", only="task")),
+                ("source", box_policy.from_git(self.source, task_commit, source="source", only="task")),
+            ],
+            [
+                ("source", box_policy.from_git(self.source, task_commit, source="source", only="task")),
+                ("common", box_policy.from_git(other, other_commit, source="common", only="task")),
+            ],
+        ]:
+            self.assertEqual(found[0 if found[0][0] == "common" else 1][1], {"_default": default})
+            self.assertEqual(box_policy.combine(found, box="task"), expected)
+
+    def test_invalid_default_policy_is_rejected(self):
+        (self.boxes / "_default.toml").write_text("version = 2\n", encoding="utf-8")
+        commit = self.commit()
+        for read in [lambda: box_policy.from_directory(self.source),
+                     lambda: box_policy.from_git(self.source, commit)]:
+            with self.assertRaises(box_policy.Error):
+                read()
+
     def test_missing_or_empty_boxes_directory(self):
         self.policy.unlink()
         self.boxes.rmdir()
@@ -93,7 +501,7 @@ class ReaderTest(unittest.TestCase):
 
     def test_bad_names_and_nested_directories(self):
         for name in ["Task.toml", "-task.toml", "task--one.toml", "task-.toml", ".toml",
-                     "task.txt", "task.TOML", "a_b.toml", "a\nb.toml"]:
+                     "task.txt", "task.TOML", "a_b.toml", "a\nb.toml", "a" * 64 + ".toml"]:
             path = self.boxes / name
             self.policy.rename(path)
             try:
@@ -131,6 +539,15 @@ class ReaderTest(unittest.TestCase):
                      lambda: box_policy.from_git(self.source, commit)]:
             with self.assertRaises(box_policy.Error):
                 read()
+
+    def test_maximum_length_box_name_is_accepted(self):
+        name = "a" * 63
+        path = self.boxes / f"{name}.toml"
+        self.policy.rename(path)
+        commit = self.commit()
+        expected = {name: box_policy.Policy(("owner/repo",))}
+        self.assertEqual(box_policy.from_directory(self.source), expected)
+        self.assertEqual(box_policy.from_git(self.source, commit), expected)
 
     def test_boxes_file_invalid_encoding_and_invalid_toml(self):
         for data in [b"\xff", b"version = 1\n[[", b""]:
@@ -234,6 +651,12 @@ class ReaderTest(unittest.TestCase):
         result = run(self.source, self.source)
         self.assertEqual(result.returncode, 1)
         self.assertIn("also declared", result.stderr)
+        self.policy.unlink()
+        (self.boxes / "_default.toml").write_text("version = 1\n", encoding="utf-8")
+        result = run(self.source)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "box policy format valid: 0 box(es), default policy present")
+        (self.boxes / "_default.toml").unlink()
         self.policy.write_text('version = "private-value"')
         result = run(self.source)
         self.assertEqual(result.returncode, 1)

@@ -45,9 +45,13 @@ class Credential:
     token: str = field(repr=False)
     expires_at: float
 
+    @staticmethod
+    def valid_token(token):
+        return (isinstance(token, str) and 0 < len(token) < MAX_MESSAGE // 2
+                and all(33 <= ord(char) <= 126 for char in token))
+
     def valid(self, now):
-        return (isinstance(self.token, str) and 0 < len(self.token) < MAX_MESSAGE // 2
-                and all(33 <= ord(char) <= 126 for char in self.token)
+        return (self.valid_token(self.token)
                 and type(self.expires_at) in (int, float) and math.isfinite(self.expires_at)
                 and self.expires_at > now)
 
@@ -175,7 +179,7 @@ class PublishedPolicy:
     """
 
     def __init__(self, root, box, app_id, *, permission_issue=None, sources=None):
-        if not box_policy.BOX_NAME.fullmatch(box):
+        if not box_policy.valid_box_name(box):
             raise CredentialError("invalid_policy")
         self.root, self.box, self.app_id = Path(root), box, str(app_id)
         self.sources = skills.SOURCES if sources is None else sources
@@ -194,7 +198,7 @@ class PublishedPolicy:
                 skills.require_clean_main(checkout)
                 if skills.git(checkout, "rev-parse", "HEAD") != commit:
                     raise CredentialError("policy_changed")
-            policies = box_policy.combine(found)
+            policies = box_policy.combine(found, box=self.box)
         except (skills.Error, box_policy.Error, OSError):
             raise CredentialError("invalid_policy") from None
         allowed = frozenset(policies.get(self.box, box_policy.Policy()).repositories)

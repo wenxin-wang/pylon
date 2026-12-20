@@ -16,6 +16,7 @@
              (gnu packages version-control)
              (gnu packages virtualization)
              (guix profiles)
+             (pylon packages lark)
              (pylon packages llm)
              (pylon packages pylon))
 
@@ -26,6 +27,7 @@
        codex
        opencode
        paseo
+       lark-cli
        github-cli
        git
        openssh

@@ -1,24 +1,36 @@
 """Box lifecycle operations: create, start, stop, rebuild, enter, status, list and add-repo."""
 
+import csv
+import ctypes
 from datetime import datetime, timezone
+import errno
+import io
+import json
 import os
+import re
 from pathlib import Path
 import shutil
 import signal
+import socket
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 
 from pylon.box import (
     agent_auth,
     codex_auth,
+    host_ssh,
     network as box_network,
     paseo as box_paseo,
     publish as box_publish,
     rootfs as box_rootfs,
+    shared_paths as box_shared_paths,
     snapshot as box_snapshot,
 )
 from pylon.box.config import (
+    AGENT_CONNECT_MOUNT,
     BOX_HELPERS_MOUNT,
     BOX_RUN_MOUNT,
     BoxError,
@@ -36,17 +48,22 @@ from pylon.box.config import (
     box_lock,
     container_name,
     container_state,
+    ensure_private_dir,
     expand_owner_path,
     is_remote_url,
     load_meta,
     parse_repo_spec,
+    pid_alive,
     podman_base_cmd,
     podman_env,
     read_host_config,
     resolve_tool,
+    trash_lock,
     validate_box_name,
     validate_codex_seed,
 )
+from pylon.box.gc_roots import register_runtime_gc_root
+from pylon.policy import box_policy, skills
 
 
 def _check_target_overlap(target, owner_home, existing_targets):
@@ -56,11 +73,38 @@ def _check_target_overlap(target, owner_home, existing_targets):
             raise BoxError(f"repository target {target} overlaps with {other}")
 
 
+def _remove_tree_fd(fd):
+    for name in os.listdir(fd):
+        info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        if stat.S_ISDIR(info.st_mode):
+            child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            try:
+                _remove_tree_fd(child)
+            finally:
+                os.close(child)
+            os.rmdir(name, dir_fd=fd)
+        else:
+            os.unlink(name, dir_fd=fd)
+
+
+def _rename_noreplace(src_dir_fd, src_name, dst_dir_fd, dst_name):
+    libc = ctypes.CDLL(None, use_errno=True)
+    renameat2 = getattr(libc, "renameat2", None)
+    if renameat2 is None:
+        raise OSError(errno.ENOSYS, os.strerror(errno.ENOSYS))
+    renameat2.argtypes = [
+        ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint,
+    ]
+    renameat2.restype = ctypes.c_int
+    if renameat2(
+        src_dir_fd, os.fsencode(src_name), dst_dir_fd, os.fsencode(dst_name), 1
+    ) != 0:
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code))
+
+
 def _clone_repository(git_bin, home, owner_home, source, is_remote, target):
-    destination = home / target.relative_to(owner_home)
-    if destination.exists():
-        raise BoxError(f"repository destination already exists: {target}")
-    destination.parent.mkdir(parents=True, exist_ok=True)
+    parts = target.relative_to(owner_home).parts
     env = {
         "PATH": str(git_bin.parent),
         "HOME": str(home),
@@ -68,17 +112,28 @@ def _clone_repository(git_bin, home, owner_home, source, is_remote, target):
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_CONFIG_GLOBAL": "/dev/null",
     }
-
-    def run_git(*args, check=True):
-        result = subprocess.run(
-            [str(git_bin), *map(str, args)],
-            env=env, capture_output=True, text=True, timeout=300,
-        )
-        if check and result.returncode != 0:
-            raise BoxError(f"git {' '.join(map(str, args[:3]))} failed: {result.stderr.strip()}")
-        return result
-
+    name = parts[-1]
+    home_fd = parent_fd = staging_fd = staging_parent_fd = None
+    staging_name = None
+    published = False
     try:
+        staging_parent_fd = os.open(home.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        staging_path = Path(tempfile.mkdtemp(prefix=".repo-staging-", dir=home.parent))
+        staging_name = staging_path.name
+        staging_fd = os.open(
+            staging_name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=staging_parent_fd
+        )
+        destination = f"/proc/self/fd/{staging_fd}"
+
+        def run_git(*args, check=True):
+            result = subprocess.run(
+                [str(git_bin), *map(str, args)],
+                env=env, capture_output=True, text=True, timeout=300, pass_fds=(staging_fd,),
+            )
+            if check and result.returncode != 0:
+                raise BoxError(f"git {' '.join(map(str, args[:3]))} failed: {result.stderr.strip()}")
+            return result
+
         if is_remote:
             run_git("clone", "--", source, destination)
         else:
@@ -92,25 +147,61 @@ def _clone_repository(git_bin, home, owner_home, source, is_remote, target):
                 run_git("-C", destination, "remote", "set-url", "origin", url)
             else:
                 run_git("-C", destination, "remote", "remove", "origin", check=False)
-    except BaseException:
-        shutil.rmtree(destination, ignore_errors=True)
+
+        try:
+            home_fd = box_snapshot._open_box_home_fd(home)
+            parent_fd = box_snapshot._open_dir_chain(home_fd, parts[:-1], create=True)
+        except BoxError as error:
+            raise BoxError(
+                f"repository target traverses a symlink or non-directory: {target}: {error}"
+            ) from None
+        try:
+            _rename_noreplace(staging_parent_fd, staging_name, parent_fd, name)
+        except OSError as error:
+            if error.errno == errno.EEXIST:
+                try:
+                    info = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    raise BoxError(f"repository destination changed during add: {target}") from None
+                if stat.S_ISLNK(info.st_mode):
+                    raise BoxError(f"repository target is a symlink: {target}")
+                raise BoxError(f"repository destination already exists: {target}")
+            raise BoxError(
+                f"cannot publish repository target {target}: {error.strerror}"
+            ) from None
+        published = True
+        try:
+            check_fd = box_snapshot._open_dir_chain(home_fd, parts, create=False)
+        except BoxError as error:
+            raise BoxError(f"repository target changed during clone: {target}: {error}") from None
+        if check_fd is None:
+            raise BoxError(f"repository target changed during clone: {target}")
+        try:
+            if not os.path.samestat(os.fstat(check_fd), os.fstat(staging_fd)):
+                raise BoxError(f"repository target changed during clone: {target}")
+        finally:
+            os.close(check_fd)
+    except BaseException as error:
+        if not published:
+            if staging_fd is not None:
+                try:
+                    _remove_tree_fd(staging_fd)
+                except OSError:
+                    pass
+            if staging_parent_fd is not None and staging_name is not None:
+                try:
+                    os.rmdir(staging_name, dir_fd=staging_parent_fd)
+                except OSError:
+                    pass
+        else:
+            error.add_note(
+                f"published repository target {target} was preserved; check before retrying"
+            )
         raise
-
-
-def _pid_alive(pid):
-    try:
-        waited, _ = os.waitpid(pid, os.WNOHANG)
-        if waited == pid:
-            return False
-    except ChildProcessError:
-        pass
-    try:
-        os.kill(pid, 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
+    finally:
+        for fd in (staging_fd, staging_parent_fd, parent_fd, home_fd):
+            if fd is not None:
+                os.close(fd)
 
 
 def _resolve_pylon_cmd(layout, *, pylon_bin=None, host_profile=None):
@@ -125,6 +216,88 @@ def _resolve_pylon_cmd(layout, *, pylon_bin=None, host_profile=None):
     return [str(resolve_tool("pylon", profile, allow_path=True))]
 
 
+def current_boot_id():
+    return Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip()
+
+
+def proc_starttime(pid):
+    # comm can itself contain spaces and parentheses. Field 3 follows its final ')'.
+    fields = Path(f"/proc/{pid}/stat").read_bytes().rsplit(b")", 1)[1].split()
+    return int(fields[19])
+
+
+def _helper_record(pid):
+    return {"pid": pid, "starttime": proc_starttime(pid), "boot_id": current_boot_id()}
+
+
+def record_helper(pid_path, pid):
+    atomic_write_json(pid_path, _helper_record(pid))
+
+
+def _record_child(pid_path, process):
+    try:
+        record_helper(pid_path, process.pid)
+    except BaseException:
+        # The direct child is still ours to reap, even if its identity could not be saved.
+        process.kill()
+        process.wait()
+        raise
+
+
+def _helper_alive(record):
+    pid = record["pid"]
+    try:
+        return (record["boot_id"] == current_boot_id()
+                and record["starttime"] == proc_starttime(pid)
+                and pid_alive(pid))
+    except (FileNotFoundError, ProcessLookupError):
+        return False
+
+
+def _valid_record(record):
+    return (isinstance(record, dict) and type(record.get("pid")) is int and 0 < record["pid"] < 2**31
+            and type(record.get("starttime")) is int and record["starttime"] >= 0
+            and isinstance(record.get("boot_id"), str)
+            and re.fullmatch(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", record["boot_id"]) is not None)
+
+
+def _live_helper(pid_path, *, cleanup=True):
+    try:
+        with pid_path.open(encoding="utf-8") as stream:
+            record = json.load(stream)
+        if _valid_record(record) and _helper_alive(record):
+            return record
+    except FileNotFoundError:
+        return None
+    except ValueError:
+        pass
+    if cleanup:
+        pid_path.unlink(missing_ok=True)
+    return None
+
+
+def _signal_helper(record, sig):
+    pid = record["pid"]
+    fd = None
+    pidfd_open = getattr(os, "pidfd_open", None)
+    if pidfd_open is not None:
+        try:
+            fd = pidfd_open(pid, 0)
+        except OSError as error:
+            if error.errno not in (errno.ENOSYS, errno.EOPNOTSUPP):
+                raise
+    try:
+        # Verify again after opening the pidfd, in case the PID was just reused.
+        if _helper_alive(record):
+            if fd is not None:
+                signal.pidfd_send_signal(fd, sig)
+            else:
+                os.kill(pid, sig)
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
 def _start_credentials_server(layout, name, app_cfg, *, pylon_bin=None, host_profile=None):
     runtime = layout.box_runtime(name)
     cred_dir = runtime / "credentials"
@@ -134,14 +307,9 @@ def _start_credentials_server(layout, name, app_cfg, *, pylon_bin=None, host_pro
     pid_path = runtime / "credentials.pid"
     log_path = runtime / "credentials.log"
 
-    if pid_path.is_file():
-        try:
-            old_pid = int(pid_path.read_text(encoding="utf-8").strip())
-        except ValueError:
-            old_pid = None
-        if old_pid and _pid_alive(old_pid):
-            raise BoxError(f"GitHub credentials service for {name!r} is already running (pid {old_pid})")
-        pid_path.unlink(missing_ok=True)
+    old = _live_helper(pid_path)
+    if old:
+        raise BoxError(f"GitHub credentials service for {name!r} is already running (pid {old['pid']})")
     if sock_path.exists() or sock_path.is_symlink():
         raise BoxError(f"stale credentials socket exists at {sock_path}; run 'pylon box stop {name}' or remove it")
 
@@ -168,6 +336,8 @@ def _start_credentials_server(layout, name, app_cfg, *, pylon_bin=None, host_pro
     try:
         process = subprocess.Popen(
             cmd,
+            # Policy checks invoke Git both at startup and for every request.
+            env=dict(os.environ, PATH=str(profile / "bin")) if profile else None,
             stdin=subprocess.DEVNULL,
             stdout=log_file,
             stderr=log_file,
@@ -176,7 +346,7 @@ def _start_credentials_server(layout, name, app_cfg, *, pylon_bin=None, host_pro
     finally:
         log_file.close()
 
-    pid_path.write_text(f"{process.pid}\n", encoding="utf-8")
+    _record_child(pid_path, process)
     deadline = time.monotonic() + 5.0
     while time.monotonic() < deadline:
         if sock_path.exists():
@@ -192,31 +362,128 @@ def _start_credentials_server(layout, name, app_cfg, *, pylon_bin=None, host_pro
     raise BoxError("timed out waiting for GitHub credentials socket")
 
 
-def _stop_credentials_server(layout, name):
-    runtime = layout.box_runtime(name)
-    pid_path = runtime / "credentials.pid"
-    sock_path = runtime / "credentials/credentials.sock"
-    if pid_path.is_file():
-        try:
-            pid = int(pid_path.read_text(encoding="utf-8").strip())
-        except ValueError:
-            pid = None
-        if pid and _pid_alive(pid):
+def _stop_helper(pid_path, sock_path):
+    record = _live_helper(pid_path)
+    if record:
+        for sig in (signal.SIGTERM, signal.SIGKILL):
             try:
-                os.kill(pid, signal.SIGTERM)
+                _signal_helper(record, sig)
             except ProcessLookupError:
-                pass
+                break
             deadline = time.monotonic() + 5.0
-            while time.monotonic() < deadline and _pid_alive(pid):
+            while time.monotonic() < deadline and _helper_alive(record):
                 time.sleep(0.05)
-            if _pid_alive(pid):
+            if not _helper_alive(record):
+                break
+        else:
+            raise BoxError(f"helper {pid_path} (pid {record['pid']}) is still running")
+        pid_path.unlink(missing_ok=True)
+    sock_path.unlink(missing_ok=True)
+
+
+def _ssh_sessions(private):
+    try:
+        records = json.loads((private / "sessions.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise BoxError("cannot read host SSH session records") from None
+    if not isinstance(records, list) or not all(map(_valid_record, records)):
+        raise BoxError("invalid host SSH session records")
+    return [record for record in records if _helper_alive(record)]
+
+
+def ssh_session(layout, *, host_profile=None):
+    """System Shepherd hands one accepted stream to this unprivileged process."""
+    if not layout.uid or layout.uid != os.getuid():
+        raise BoxError("host SSH requires the non-root box owner")
+    if os.getpid() != os.getsid(0):
+        raise BoxError("host SSH requires a dedicated Shepherd session")
+    with socket.socket(fileno=os.dup(0)) as conn:
+        if conn.family != socket.AF_UNIX or conn.type != socket.SOCK_STREAM:
+            raise BoxError("host SSH requires a Unix stream socket")
+        conn.getpeername()
+    private = layout.box_runtime("privileged") / "ssh-private"
+    with host_ssh.session_lock(private):
+        if not (private / "authorized_keys").is_file():
+            raise BoxError("host SSH disabled")
+        command = host_ssh.server_command(layout, host_profile)
+        # exec preserves the recorded PID and start time. The lock is
+        # close-on-exec, so stop sees this connection or denies admission.
+        sessions = _ssh_sessions(private)
+        sessions.append(_helper_record(os.getpid()))
+        atomic_write_json(private / "sessions.json", sessions)
+        os.execve(command[0], [*command, "-i"], {})
+
+
+def _check_host_ssh_runtime(layout, name, metadata):
+    saved = metadata.get("host_ssh_runtime")
+    if saved is None:
+        return
+    if not isinstance(saved, str) or not Path(saved).is_absolute():
+        raise BoxError("invalid host SSH runtime in box metadata")
+    # After a host reboot the old runtime may have disappeared altogether.
+    if saved != str(layout.box_runtime(name).resolve()) and Path(saved).exists():
+        raise BoxError("host SSH uses a different runtime; check PYLON_RUNTIME_DIR")
+
+
+def _close_ssh_sessions(runtime):
+    private = runtime / "ssh-private"
+    with host_ssh.session_lock(private):
+        (private / "authorized_keys").unlink(missing_ok=True)
+        (private / "host").unlink(missing_ok=True)
+        sessions = _ssh_sessions(private)
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            for record in sessions:
+                # sshd-auth also holds the connection during authentication.
+                # Each Shepherd child leads its own process group.
+                pid = record["pid"]
                 try:
-                    os.kill(pid, signal.SIGKILL)
+                    if os.getpgid(pid) == pid and _helper_alive(record):
+                        os.killpg(pid, sig)
                 except ProcessLookupError:
                     pass
-        pid_path.unlink(missing_ok=True)
-    if sock_path.exists() or sock_path.is_symlink():
-        sock_path.unlink(missing_ok=True)
+            deadline = time.monotonic() + 5
+            while sessions and time.monotonic() < deadline:
+                sessions = [record for record in sessions if _helper_alive(record)]
+                if sessions:
+                    time.sleep(0.05)
+            if not sessions:
+                return
+        raise BoxError("could not stop all host SSH sessions")
+
+
+def _ssh_agent_state(runtime):
+    if _live_helper(runtime / "ssh.pid", cleanup=False):
+        return "running"
+    agent = runtime / "ssh/agent.sock"
+    if not agent.exists():
+        return "stopped"
+    # A stale socket may outlive the agent. A reachable socket alone
+    # cannot identify the process we would have to stop.
+    with socket.socket(socket.AF_UNIX) as probe:
+        probe.settimeout(1)
+        try:
+            probe.connect(str(agent))
+        except (ConnectionRefusedError, FileNotFoundError):
+            return "stopped"
+        except OSError:
+            return "unknown"
+    return "unknown"
+
+
+def _stop_host_ssh(runtime):
+    try:
+        if (runtime / "ssh-private").exists():
+            _close_ssh_sessions(runtime)
+    finally:
+        if _ssh_agent_state(runtime) == "unknown":
+            raise BoxError("cannot confirm SSH agent stopped without a valid process record")
+        _stop_helper(runtime / "ssh.pid", runtime / "ssh/agent.sock")
+    host_ssh.cleanup(runtime)
+
+
+def _stop_credentials_server(layout, name):
+    runtime = layout.box_runtime(name)
+    _stop_helper(runtime / "credentials.pid", runtime / "credentials/credentials.sock")
 
 
 def _start_publish_server(
@@ -237,14 +504,9 @@ def _start_publish_server(
     pid_path = runtime / "publish.pid"
     log_path = runtime / "publish.log"
 
-    if pid_path.is_file():
-        try:
-            old_pid = int(pid_path.read_text(encoding="utf-8").strip())
-        except ValueError:
-            old_pid = None
-        if old_pid and _pid_alive(old_pid):
-            raise BoxError(f"publish service for {name!r} is already running (pid {old_pid})")
-        pid_path.unlink(missing_ok=True)
+    old = _live_helper(pid_path)
+    if old:
+        raise BoxError(f"publish service for {name!r} is already running (pid {old['pid']})")
     if sock_path.exists() or sock_path.is_symlink():
         sock_path.unlink(missing_ok=True)
 
@@ -277,7 +539,7 @@ def _start_publish_server(
     finally:
         log_file.close()
 
-    pid_path.write_text(f"{process.pid}\n", encoding="utf-8")
+    _record_child(pid_path, process)
     deadline = time.monotonic() + 5.0
     while time.monotonic() < deadline:
         if sock_path.exists():
@@ -295,29 +557,23 @@ def _start_publish_server(
 
 def _stop_publish_server(layout, name):
     runtime = layout.box_runtime(name)
-    pid_path = runtime / "publish.pid"
-    sock_path = runtime / "publish" / PUBLISH_SOCKET_NAME
-    if pid_path.is_file():
-        try:
-            pid = int(pid_path.read_text(encoding="utf-8").strip())
-        except ValueError:
-            pid = None
-        if pid and _pid_alive(pid):
-            try:
-                os.kill(pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
-            deadline = time.monotonic() + 5.0
-            while time.monotonic() < deadline and _pid_alive(pid):
-                time.sleep(0.05)
-            if _pid_alive(pid):
-                try:
-                    os.kill(pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-        pid_path.unlink(missing_ok=True)
-    if sock_path.exists() or sock_path.is_symlink():
-        sock_path.unlink(missing_ok=True)
+    _stop_helper(runtime / "publish.pid", runtime / "publish" / PUBLISH_SOCKET_NAME)
+
+
+def _sync_models(layout, name, host_home, *, force=False):
+    try:
+        return agent_auth.sync_models(
+            layout.box_home(name), host_home=layout.owner_home if host_home is None else host_home, force=force,
+        )
+    except (OSError, ValueError) as error:
+        raise BoxError(f"agent-collaboration models.toml sync failed: {error}") from None
+
+
+def _opencode_bin(guest_profile, host_profile):
+    try:
+        return resolve_tool("opencode", guest_profile, host_profile, allow_path=True)
+    except BoxError:
+        return None
 
 
 def create_box(
@@ -325,6 +581,7 @@ def create_box(
     name,
     *,
     repos=(),
+    privileged=False,
     codex_auth_mode=None,
     codex_config=None,
     claude_auth_mode=None,
@@ -336,6 +593,10 @@ def create_box(
     git_bin=None,
 ):
     validate_box_name(name)
+    if privileged != (name == "privileged"):
+        raise BoxError("the name 'privileged' is reserved for --privileged, which cannot use another name")
+    if privileged and repos:
+        raise BoxError("create privileged with an empty HOME before adding repositories")
     auth_mode = codex_auth_mode if codex_auth_mode is not None else "copy-host"
     if auth_mode not in codex_auth.MODES:
         raise BoxError(f"invalid codex auth mode {auth_mode!r}; expected one of {codex_auth.MODES}")
@@ -362,6 +623,12 @@ def create_box(
         _check_target_overlap(target, layout.owner_home, targets)
         parsed_repos.append((source, is_remote, target))
         targets.append(target)
+    if targets:
+        policy, _ = box_shared_paths.load_box_policy(layout, name, host_profile=host_profile)
+        box_shared_paths.check_repo_shared_path_conflicts(
+            targets,
+            [box_shared_paths.expand_policy_path(layout, item.path) for item in policy.shared_paths],
+        )
 
     profile_path = (
         expand_owner_path(box_profile, layout.owner_home)
@@ -370,21 +637,24 @@ def create_box(
 
     layout.boxes_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     box_dir = layout.box_dir(name)
-    if box_dir.exists():
-        raise BoxError(f"box {name!r} already exists")
-
     git = (Path(git_bin) if git_bin else resolve_tool(
         "git", host_profile or (layout.host_profile if layout.host_profile.exists() else None),
         allow_path=True,
     ))
 
-    box_dir.mkdir(mode=0o700)
+    # Do not claim the name while a delete could still roll back or a
+    # restore is about to publish its box directory.
+    with trash_lock(layout):
+        if os.path.lexists(box_dir):
+            raise BoxError(f"box {name!r} already exists")
+        box_dir.mkdir(mode=0o700)
     try:
         home = layout.box_home(name)
         home.mkdir(mode=0o700)
         layout.box_podman_dir(name).mkdir(mode=0o700)
         for rel in (".codex", ".claude", ".agents/skills", ".claude/skills",
-                    ".config/opencode", ".local/share/opencode", ".gemini/antigravity-cli",
+                    ".qoder/skills", ".config/opencode", ".local/share/opencode",
+                    ".gemini/antigravity-cli",
                     ".local/state/agents", ".local/bin", ".local/share/containers/storage", ".paseo"):
             (home / rel).mkdir(mode=0o700, parents=True, exist_ok=True)
 
@@ -410,7 +680,9 @@ def create_box(
 
         try:
             opencode_result = agent_auth.initialize_opencode(
-                home, opencode_mode, host_home=host_home, allow_missing=(opencode_auth_mode is None)
+                home, opencode_mode, host_home=host_home, allow_missing=(opencode_auth_mode is None),
+                opencode_bin=_opencode_bin(profile_path, host_profile or layout.host_profile),
+                host_profile=host_profile or layout.host_profile,
             )
         except (OSError, ValueError) as error:
             raise BoxError(f"OpenCode auth initialization failed: {error}") from None
@@ -425,11 +697,7 @@ def create_box(
         except (OSError, ValueError) as error:
             raise BoxError(f"Antigravity auth initialization failed: {error}") from None
 
-        managed_links = []
-        snapshot = box_snapshot.sync_agent_policy_snapshot(layout)
-        if snapshot is not None:
-            skill_names, has_preferences = snapshot
-            managed_links = box_snapshot.sync_box_policy_links(home, (), skill_names, has_preferences)
+        models_result = _sync_models(layout, name, host_home)
 
         repo_records = []
         for source, is_remote, target in parsed_repos:
@@ -454,10 +722,20 @@ def create_box(
             "opencode_auth_result": opencode_result,
             "antigravity_auth": antigravity_mode,
             "antigravity_auth_result": antigravity_result,
+            "models_result": models_result,
             "repositories": repo_records,
-            "managed_policy_links": managed_links,
+            "privileged": privileged,
         }
-        atomic_write_json(layout.box_meta(name), metadata)
+        with skills.source_lock(layout.sources_root, shared=True):
+            snapshot = box_snapshot.sync_agent_policy_snapshot(
+                layout, host_profile=host_profile
+            ) or (None, False)
+            managed_links, guest_links = box_snapshot.sync_box_policy_links(
+                home, (), *snapshot, guest_profile=profile_path
+            )
+            box_snapshot.record_links(metadata, managed_links)
+            metadata["managed_guest_skill_links"] = guest_links
+            atomic_write_json(layout.box_meta(name), metadata)
         return metadata
     except BaseException:
         shutil.rmtree(box_dir, ignore_errors=True)
@@ -473,6 +751,18 @@ def add_repo(layout, name, source, *, target=None, host_profile=None, git_bin=No
         )
         existing_targets = [Path(entry["target"]) for entry in metadata.get("repositories", [])]
         _check_target_overlap(parsed_target, layout.owner_home, existing_targets)
+        policy, _ = box_shared_paths.load_box_policy(layout, name, host_profile=host_profile)
+        declared_shared = [
+            box_shared_paths.expand_policy_path(layout, item.path) for item in policy.shared_paths
+        ]
+        box_shared_paths.check_repo_shared_path_conflicts([parsed_target], declared_shared)
+        previous = box_shared_paths.shared_destinations_from_metadata(metadata)
+        norm_target = os.path.normpath(str(parsed_target))
+        if (
+            any(box_policy.paths_overlap(norm_target, dest) for dest in previous)
+            and container_state(layout, name, host_profile=host_profile) == "running"
+        ):
+            box_shared_paths.check_repo_shared_path_conflicts([parsed_target], previous)
 
         git = (Path(git_bin) if git_bin else resolve_tool(
             "git", host_profile or (layout.host_profile if layout.host_profile.exists() else None),
@@ -489,6 +779,103 @@ def add_repo(layout, name, source, *, target=None, host_profile=None, git_bin=No
         })
         atomic_write_json(layout.box_meta(name), metadata)
         return metadata
+
+
+def _configure_box_paseo(layout, name, host_cfg, sock, *, paseo_bin, host_profile, guest_profile):
+    if name != "privileged" and host_cfg.reflection is not None:
+        box_paseo.ensure_reflection_schedule(
+            layout, sock, host_cfg.reflection,
+            paseo_bin=paseo_bin, host_profile=host_profile, guest_profile=guest_profile,
+        )
+    if host_cfg.paseo is not None:
+        return box_paseo.register_paseo_host(
+            layout, name, host_cfg.paseo, sock, paseo_bin=paseo_bin, host_profile=host_profile,
+        )
+
+
+def autostart_boxes(
+    layout,
+    *,
+    names=None,
+    wait_paseo_timeout=20.0,
+    host_profile=None,
+    podman_bin=None,
+    pylon_bin=None,
+    paseo_bin=None,
+    nft_bin=None,
+    nsenter_bin=None,
+):
+    host_cfg = read_host_config(layout.host_config, layout.owner_home)
+    targets = tuple(dict.fromkeys(names or (host_cfg.boxes.autostart if host_cfg.boxes else ())))
+    if not targets:
+        return []
+    if host_profile is None:
+        if layout.host_profile.exists():
+            host_profile = layout.host_profile
+        elif podman_bin is None or (host_cfg.paseo and paseo_bin is None):
+            raise BoxError(f"host profile not found: {layout.host_profile}")
+    if host_cfg.paseo:
+        box_paseo.wait_for_host_paseo(
+            layout, host_cfg.paseo, timeout=wait_paseo_timeout,
+            paseo_bin=paseo_bin, host_profile=host_profile,
+        )
+    results = []
+    for name in targets:
+        try:
+            validate_box_name(name)
+            with box_lock(layout, name):
+                metadata = load_meta(layout, name)
+                state = container_state(layout, name, podman_bin=podman_bin, host_profile=host_profile)
+                if state == "running":
+                    sock = layout.box_run_dir(name) / PASEO_SOCKET_NAME
+                    if (host_cfg.paseo or host_cfg.reflection) and box_paseo.paseo_socket_ready(sock):
+                        running = layout.gcroots_dir / f"box-{name}-guest"
+                        _configure_box_paseo(
+                            layout, name, host_cfg, sock,
+                            paseo_bin=paseo_bin, host_profile=host_profile,
+                            guest_profile=running if running.is_dir() else Path(metadata["box_profile"]),
+                        )
+                    results.append({"name": name, "status": "already_running"})
+                else:
+                    _start_box_locked(
+                        layout, name, metadata, state, host_profile=host_profile, podman_bin=podman_bin,
+                        pylon_bin=pylon_bin, paseo_bin=paseo_bin, nft_bin=nft_bin, nsenter_bin=nsenter_bin,
+                    )
+                    results.append({"name": name, "status": "started"})
+        except (BoxError, OSError) as error:
+            detail = "\n".join([str(error), *getattr(error, "__notes__", ())])
+            results.append({"name": name, "status": "failed", "error": detail})
+    return results
+
+
+def _discard_container_db(layout, name, *, podman_bin, host_profile):
+    # Only the outer --rootfs container lives here. Nested storage is in box_dir.
+    for path in (layout.box_podman_root(name), layout.box_runtime(name) / "runroot"):
+        box_rootfs.remove_tree(path, layout, podman_bin=podman_bin, host_profile=host_profile)
+        if path.exists() or path.is_symlink():
+            raise BoxError(f"failed to remove disposable Podman state: {path}")
+
+
+def _remove_container(layout, name, state, *, podman_bin, host_profile):
+    """Return False only for a stopped container whose DB needs manual removal."""
+    if state == "absent":
+        return True
+    cmd = podman_base_cmd(layout, name, podman_bin=podman_bin, host_profile=host_profile)
+    result = subprocess.run(
+        [*cmd, "rm", "-f", "-t", "5", container_name(name)],
+        env=podman_env(layout, host_profile=host_profile), capture_output=True, text=True,
+    )
+    if result.returncode and state != "stopped":
+        raise BoxError(f"podman rm failed: {result.stderr.strip()}")
+    return result.returncode == 0
+
+
+def _release_box_roots(layout, name):
+    if not layout.gcroots_dir.exists():
+        return
+    ensure_private_dir(layout.gcroots_dir, layout.uid)
+    for role in ("guest", "host"):
+        (layout.gcroots_dir / f"box-{name}-{role}").unlink(missing_ok=True)
 
 
 def start_box(
@@ -512,298 +899,421 @@ def start_box(
     with box_lock(layout, name):
         metadata = load_meta(layout, name)
         state = container_state(layout, name, podman_bin=podman_bin, host_profile=host_profile)
-        if state == "running":
-            raise BoxError(f"box {name!r} is already running")
-        _stop_publish_server(layout, name)
-        if state == "stopped":
-            cmd = podman_base_cmd(layout, name, podman_bin=podman_bin, host_profile=host_profile)
-            subprocess.run(
-                [*cmd, "rm", "-f", container_name(name)],
-                env=podman_env(layout, host_profile=host_profile),
-                capture_output=True, text=True,
-            )
-
-        guest_profile = Path(metadata["box_profile"])
-        if not guest_profile.is_dir():
-            raise BoxError(f"guest profile not found: {guest_profile}")
-
-        python_bin = resolve_tool("python3", guest_profile)
-        paseo_guest_bin = resolve_tool("paseo", guest_profile) if paseo else None
-        sleep_bin = None if paseo else resolve_tool("sleep", guest_profile)
-        newuidmap_bin = newgidmap_bin = setcap_bin = fuse_overlayfs_bin = None
-        if nested_podman:
-            newuidmap_bin = resolve_tool("newuidmap", guest_profile)
-            newgidmap_bin = resolve_tool("newgidmap", guest_profile)
-            setcap_bin = resolve_tool("setcap", guest_profile, subdirs=("bin", "sbin"))
-            fuse_overlayfs_bin = resolve_tool("fuse-overlayfs", guest_profile)
-        resolved_nft = resolved_nsenter = None
-        if network:
-            resolved_nft, resolved_nsenter = box_network.resolve_network_tools(
-                layout, host_profile=host_profile, nft_bin=nft_bin, nsenter_bin=nsenter_bin
-            )
-
-        home = layout.box_home(name)
-        (home / ".local/share/containers/storage").mkdir(mode=0o700, parents=True, exist_ok=True)
-        layout.box_podman_dir(name).mkdir(mode=0o700, parents=True, exist_ok=True)
-        if paseo:
-            box_paseo.ensure_paseo_config(home)
-
-        snapshot = box_snapshot.sync_agent_policy_snapshot(layout)
-        if snapshot is not None:
-            skill_names, has_preferences = snapshot
-            managed = box_snapshot.sync_box_policy_links(
-                home, metadata.get("managed_policy_links", []), skill_names, has_preferences
-            )
-            if managed != metadata.get("managed_policy_links", []):
-                metadata["managed_policy_links"] = managed
-                atomic_write_json(layout.box_meta(name), metadata)
-
-        layout.session_notes_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-        runtime = layout.box_runtime(name)
-        runtime.mkdir(mode=0o700, parents=True, exist_ok=True)
-        run_dir = runtime / "run"
-        run_dir.mkdir(mode=0o700, exist_ok=True)
-        paseo_sock = run_dir / PASEO_SOCKET_NAME
-        paseo_sock.unlink(missing_ok=True)
-        network_ready = run_dir / NETWORK_READY_NAME
-        network_ready.unlink(missing_ok=True)
-        rootfs = runtime / "rootfs"
-
-        gpu_devices, gpu_sysfs_mounts = box_rootfs.discover_gpu_mounts() if gpu else ([], [])
-        ca_bundle = box_rootfs.find_ca_bundle(guest_profile) if network else None
-        init_script = box_rootfs.render_box_init_script(
-            uid=layout.uid,
-            gid=layout.gid,
-            owner_home=layout.owner_home,
-            nested_podman=nested_podman,
-            wait_for_network=network,
-            newuidmap_bin=newuidmap_bin,
-            newgidmap_bin=newgidmap_bin,
-            setcap_bin=setcap_bin,
-            paseo_bin=paseo_guest_bin,
-            sleep_bin=sleep_bin,
-        )
-        box_rootfs.build_rootfs(
-            rootfs,
-            guest_profile,
-            layout,
-            ca_bundle=ca_bundle,
-            podman_bin=podman_bin,
-            host_profile=host_profile,
-            nested_podman=nested_podman,
-            fuse_overlayfs_bin=fuse_overlayfs_bin,
-            init_script=init_script,
-            extra_mount_dirs=[dst for _, dst, _ in gpu_sysfs_mounts],
-            chown_root_files=nested_podman,
+        return _start_box_locked(
+            layout, name, metadata, state, network=network, publish=publish,
+            github_credentials=github_credentials, paseo=paseo, nested_podman=nested_podman, gpu=gpu,
+            host_profile=host_profile, podman_bin=podman_bin, pylon_bin=pylon_bin,
+            paseo_bin=paseo_bin, nft_bin=nft_bin, nsenter_bin=nsenter_bin,
         )
 
+
+def _start_box_locked(
+    layout,
+    name,
+    metadata,
+    state,
+    *,
+    network=True,
+    publish=True,
+    github_credentials=True,
+    paseo=True,
+    nested_podman=True,
+    gpu=True,
+    host_profile=None,
+    podman_bin=None,
+    pylon_bin=None,
+    paseo_bin=None,
+    nft_bin=None,
+    nsenter_bin=None,
+):
+    _check_host_ssh_runtime(layout, name, metadata)
+    if state == "running":
+        raise BoxError(f"box {name!r} is already running")
+    if host_profile is None and layout.host_profile.exists():
+        host_profile = layout.host_profile
+    if host_profile is not None:
+        host_profile = Path(host_profile).resolve(strict=True)
+    _stop_publish_server(layout, name)
+    _stop_credentials_server(layout, name)
+    if name == "privileged":
+        _stop_host_ssh(layout.box_runtime(name))
+    if state == "stopped":
+        if not _remove_container(layout, name, state, podman_bin=podman_bin, host_profile=host_profile):
+            _discard_container_db(layout, name, podman_bin=podman_bin, host_profile=host_profile)
+
+    guest_profile = Path(metadata["box_profile"])
+    if not guest_profile.is_dir():
+        raise BoxError(f"guest profile not found: {guest_profile}")
+
+    # Use the same generation for executables, PATH and bundled skills.
+    guest_profile = guest_profile.resolve(strict=True)
+    python_bin = resolve_tool("python3", guest_profile)
+    paseo_guest_bin = resolve_tool("paseo", guest_profile) if paseo else None
+    sleep_bin = None if paseo else resolve_tool("sleep", guest_profile)
+    newuidmap_bin = newgidmap_bin = setcap_bin = fuse_overlayfs_bin = None
+    if nested_podman:
+        newuidmap_bin = resolve_tool("newuidmap", guest_profile)
+        newgidmap_bin = resolve_tool("newgidmap", guest_profile)
+        setcap_bin = resolve_tool("setcap", guest_profile, subdirs=("bin", "sbin"))
+        fuse_overlayfs_bin = resolve_tool("fuse-overlayfs", guest_profile)
+    resolved_nft = resolved_nsenter = None
+    if network:
+        resolved_nft, resolved_nsenter = box_network.resolve_network_tools(
+            layout, host_profile=host_profile, nft_bin=nft_bin, nsenter_bin=nsenter_bin
+        )
+
+    home = layout.box_home(name)
+    (home / ".local/share/containers/storage").mkdir(mode=0o700, parents=True, exist_ok=True)
+    layout.box_podman_dir(name).mkdir(mode=0o700, parents=True, exist_ok=True)
+    if paseo:
+        box_paseo.ensure_paseo_config(home)
+
+    with skills.source_lock(layout.sources_root, shared=True):
         host_cfg = read_host_config(layout.host_config, layout.owner_home)
-        cred_dir = None
+        policy, revisions = box_shared_paths.load_box_policy(layout, name, host_profile=host_profile)
+        if policy.host_ssh:
+            if name != "privileged" or metadata.get("privileged") is not True:
+                raise BoxError("host SSH requires a fresh box created with 'pylon box create --privileged'")
+            resolve_tool("ssh", guest_profile)
+        resolved_shared = box_shared_paths.resolve_shared_paths(layout, policy, host_cfg=host_cfg)
+        extra_mount_dirs = box_shared_paths.prepare_box_mount_points(
+            layout, home, resolved_shared, repositories=metadata.get("repositories", ()),
+        )
+        snapshot = box_snapshot.sync_agent_policy_snapshot(
+            layout, host_profile=host_profile, expected_revisions=revisions
+        )
+        _sync_box_links(layout, name, metadata, snapshot, guest_profile=guest_profile)
+
+    runtime = layout.box_runtime(name)
+    runtime.mkdir(mode=0o700, parents=True, exist_ok=True)
+    ensure_private_dir(layout.paseo_sockets_dir, layout.uid)
+    run_dir = ensure_private_dir(layout.box_run_dir(name), layout.uid)
+    paseo_sock = run_dir / PASEO_SOCKET_NAME
+    paseo_sock.unlink(missing_ok=True)
+    network_ready = run_dir / NETWORK_READY_NAME
+    network_ready.unlink(missing_ok=True)
+    connect_dir = connect_bin = None
+    if paseo and policy.weixin:
+        connect_bin = resolve_tool("pylon", guest_profile)
+        connect_dir = layout.agent_connect_dir / name
+        for directory in (layout.agent_connect_dir, connect_dir):
+            ensure_private_dir(directory, layout.uid, strict_existing_mode=True)
+            if stat.S_IMODE(directory.lstat().st_mode) != 0o700:
+                raise BoxError(f"unsafe runtime directory {directory}: expected mode 0700")
+        extra_mount_dirs.append(AGENT_CONNECT_MOUNT)
+    rootfs = runtime / "rootfs"
+
+    if policy.host_ssh:
+        extra_mount_dirs.extend((host_ssh.MOUNT, host_ssh.LOGIN, host_ssh.ENDPOINT, "/etc/ssh"))
+    gpu_devices, gpu_sysfs_mounts = box_rootfs.discover_gpu_mounts() if gpu else ([], [])
+    ca_bundle = box_rootfs.find_ca_bundle(guest_profile) if network else None
+    init_script = box_rootfs.render_box_init_script(
+        uid=layout.uid,
+        gid=layout.gid,
+        owner_home=layout.owner_home,
+        nested_podman=nested_podman,
+        wait_for_network=network or policy.host_ssh,
+        newuidmap_bin=newuidmap_bin,
+        newgidmap_bin=newgidmap_bin,
+        setcap_bin=setcap_bin,
+        paseo_bin=paseo_guest_bin,
+        agent_connect_bin=connect_bin,
+        sleep_bin=sleep_bin,
+    )
+    box_rootfs.build_rootfs(
+        rootfs,
+        guest_profile,
+        layout,
+        ca_bundle=ca_bundle,
+        podman_bin=podman_bin,
+        host_profile=host_profile,
+        nested_podman=nested_podman,
+        fuse_overlayfs_bin=fuse_overlayfs_bin,
+        init_script=init_script,
+        extra_mount_dirs=[*[dst for _, dst, _ in gpu_sysfs_mounts], *extra_mount_dirs],
+        chown_root_files=nested_podman,
+    )
+
+    cred_dir = None
+    publish_dir = None
+    cred_attempted = container_attempted = publish_attempted = False
+    publish_sock = None
+    try:
+        register_runtime_gc_root(layout.gcroots_dir / f"box-{name}-guest", guest_profile)
+        if host_profile is not None:
+            register_runtime_gc_root(layout.gcroots_dir / f"box-{name}-host", host_profile)
+
         if github_credentials and host_cfg.github_app is not None:
+            cred_attempted = True
             cred_dir = _start_credentials_server(
                 layout, name, host_cfg.github_app,
                 pylon_bin=pylon_bin, host_profile=host_profile,
             )
 
-        publish_dir = None
         if network and publish:
             publish_dir = runtime / "publish"
             publish_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
             os.chmod(publish_dir, 0o700)
             (publish_dir / PUBLISH_SOCKET_NAME).unlink(missing_ok=True)
 
-        container_started = False
-        publish_sock = None
-        try:
-            mounts = [
-                (Path("/gnu/store"), "/gnu/store", True),
-                (home.resolve(), str(layout.owner_home), False),
-                (layout.box_podman_dir(name).resolve(),
-                 str(layout.owner_home / ".local/share/containers/storage"), False),
-                (layout.session_notes_dir.resolve(), str(layout.owner_home / ".local/state/agents"), False),
-                (run_dir.resolve(), str(BOX_RUN_MOUNT), False),
-            ]
-            if layout.policy_snapshot_dir.is_dir() and (layout.policy_snapshot_dir / "current").is_symlink():
-                mounts.append((layout.policy_snapshot_dir.resolve(), str(POLICY_MOUNT), True))
-            if cred_dir is not None:
-                mounts.append((cred_dir.resolve(), str(CREDENTIALS_MOUNT), True))
-            if publish_dir is not None:
-                mounts.append((publish_dir.resolve(), str(PUBLISH_MOUNT), True))
-            if ca_bundle is not None:
-                mounts.append((ca_bundle, "/etc/ssl/certs/ca-certificates.crt", True))
-            mounts.extend(gpu_sysfs_mounts)
+        mounts = [
+            (Path("/gnu/store"), "/gnu/store", True),
+            (home.resolve(), str(layout.owner_home), False),
+            (layout.box_podman_dir(name).resolve(),
+             str(layout.owner_home / ".local/share/containers/storage"), False),
+            (run_dir.resolve(), str(BOX_RUN_MOUNT), False),
+        ]
+        if policy.host_ssh:
+            process = host_ssh.launch(runtime, layout.uid, host_profile)
+            _record_child(runtime / "ssh.pid", process)
+            host_ssh.prepare(layout, runtime, host_profile, process, python_bin)
+            mounts.append(((runtime / "ssh").resolve(), str(host_ssh.MOUNT), True))
+            mounts.append(((runtime / "ssh-login").resolve(), str(host_ssh.LOGIN), True))
+            mounts.append((host_ssh.socket_dir(layout.uid), str(host_ssh.ENDPOINT), True))
+            (rootfs / "etc/ssh/ssh_config").symlink_to(host_ssh.LOGIN / "config")
+        # Even the first policy update must be visible without restarting the box.
+        layout.policy_snapshot_dir.mkdir(mode=0o755, exist_ok=True)
+        mounts.append((layout.policy_snapshot_dir.resolve(), str(POLICY_MOUNT), True))
+        if cred_dir is not None:
+            mounts.append((cred_dir.resolve(), str(CREDENTIALS_MOUNT), True))
+        if connect_dir is not None:
+            mounts.append((connect_dir.resolve(), str(AGENT_CONNECT_MOUNT), True))
+        if publish_dir is not None:
+            mounts.append((publish_dir.resolve(), str(PUBLISH_MOUNT), True))
+        if ca_bundle is not None:
+            mounts.append((ca_bundle, "/etc/ssl/certs/ca-certificates.crt", True))
+        mounts.extend(gpu_sysfs_mounts)
 
-            path_entries = [str(layout.owner_home / ".local/bin")]
-            if nested_podman:
-                path_entries.append(str(BOX_HELPERS_MOUNT))
-            path_entries.append(str(guest_profile.resolve() / "bin"))
+        path_entries = [str(layout.owner_home / ".local/bin")]
+        if nested_podman:
+            path_entries.append(str(BOX_HELPERS_MOUNT))
+        path_entries.append(str(guest_profile / "bin"))
 
-            box_env = {
-                "HOME": str(layout.owner_home),
-                "USER": layout.owner_name,
-                "PATH": ":".join(path_entries),
-                "GH_CONFIG_DIR": GH_CONFIG_DIR,
-                "PYLON_BOX_NAME": name,
-                "PASEO_HOME": str(layout.owner_home / ".paseo"),
-                "PASEO_LISTEN": PASEO_LISTEN_URI,
-                "TERM": os.environ.get("TERM", "xterm-256color"),
-            }
-            if ca_bundle is not None:
-                box_env["SSL_CERT_FILE"] = "/etc/ssl/certs/ca-certificates.crt"
-                box_env["GIT_SSL_CAINFO"] = "/etc/ssl/certs/ca-certificates.crt"
+        box_env = {
+            "HOME": str(layout.owner_home),
+            "USER": layout.owner_name,
+            "PATH": ":".join(path_entries),
+            "GH_CONFIG_DIR": GH_CONFIG_DIR,
+            "PYLON_BOX_NAME": name,
+            "PASEO_HOME": str(layout.owner_home / ".paseo"),
+            "PASEO_LISTEN": PASEO_LISTEN_URI,
+            "TERM": os.environ.get("TERM", "xterm-256color"),
+        }
+        if policy.host_ssh:
+            box_env["SSH_AUTH_SOCK"] = str(host_ssh.MOUNT / "agent.sock")
+        if ca_bundle is not None:
+            box_env["SSL_CERT_FILE"] = "/etc/ssl/certs/ca-certificates.crt"
+            box_env["GIT_SSL_CAINFO"] = "/etc/ssl/certs/ca-certificates.crt"
 
-            cmd = podman_base_cmd(layout, name, podman_bin=podman_bin, host_profile=host_profile)
-            argv = [
-                *cmd, "run", "-d", "--init",
-                "--name", container_name(name),
-                "--userns=keep-id",
-                "--group-add=keep-groups",
-                f"--network={'pasta' if network else 'none'}",
-                "--cgroups=disabled",
-                "--read-only",
-                "--tmpfs=/tmp:rw,mode=1777",
-                "--tmpfs=/var/tmp:rw,mode=1777",
-                "--tmpfs=/run:rw,mode=755",
-            ]
-            if nested_podman:
-                argv += [
-                    "--user=0:0",
-                    "--cap-drop=ALL",
-                    "--cap-add=SETUID",
-                    "--cap-add=SETGID",
-                    "--cap-add=SETFCAP",
-                    "--cap-add=CHOWN",
-                    "--cap-add=DAC_OVERRIDE",
-                    "--security-opt=seccomp=unconfined",
-                    "--security-opt=unmask=/proc/*",
-                    f"--tmpfs={BOX_HELPERS_MOUNT}:rw,suid,exec,mode=755",
-                ]
-                if Path("/dev/fuse").exists():
-                    argv += ["--device=/dev/fuse"]
-                if Path("/dev/net/tun").exists():
-                    argv += ["--device=/dev/net/tun"]
-            else:
-                argv += [
-                    f"--user={layout.uid}:{layout.gid}",
-                    "--cap-drop=ALL",
-                    "--security-opt=no-new-privileges",
-                ]
-            for device in gpu_devices:
-                argv += [f"--device={device}"]
-            for src, dst, readonly in mounts:
-                spec = f"type=bind,source={src},destination={dst}"
-                if readonly:
-                    spec += ",readonly=true"
-                argv += ["--mount", spec]
-            for key, value in box_env.items():
-                argv += ["--env", f"{key}={value}"]
+        cmd = podman_base_cmd(layout, name, podman_bin=podman_bin, host_profile=host_profile)
+        network_mode = "pasta" if network else "none"
+        argv = [
+            "-d", "--init",
+            "--name", container_name(name),
+            "--userns=keep-id",
+            "--group-add=keep-groups",
+            f"--network={network_mode}",
+            "--cgroups=disabled",
+            "--read-only",
+            "--tmpfs=/tmp:rw,mode=1777",
+            "--tmpfs=/var/tmp:rw,mode=1777",
+            "--tmpfs=/run:rw,mode=755",
+        ]
+        if nested_podman:
             argv += [
-                "--workdir", str(layout.owner_home),
-                "--rootfs", str(rootfs),
-                str(python_bin), "/etc/pylon-box-init.py",
+                "--user=0:0",
+                "--cap-drop=ALL",
+                "--cap-add=SETUID",
+                "--cap-add=SETGID",
+                "--cap-add=SETFCAP",
+                "--cap-add=CHOWN",
+                "--cap-add=DAC_OVERRIDE",
+                "--security-opt=seccomp=unconfined",
+                "--security-opt=unmask=/proc/*",
+                f"--tmpfs={BOX_HELPERS_MOUNT}:rw,suid,exec,mode=755",
             ]
-            result = subprocess.run(
-                argv,
-                env=podman_env(layout, host_profile=host_profile),
-                capture_output=True, text=True,
+            if Path("/dev/fuse").exists():
+                argv += ["--device=/dev/fuse"]
+            if Path("/dev/net/tun").exists():
+                argv += ["--device=/dev/net/tun"]
+        else:
+            argv += [
+                f"--user={layout.uid}:{layout.gid}",
+                "--cap-drop=ALL",
+                "--security-opt=no-new-privileges",
+            ]
+        for device in gpu_devices:
+            argv += [f"--device={device}"]
+        for src, dst, readonly in mounts:
+            fields = ["type=bind", f"source={src}", f"destination={dst}"]
+            if readonly:
+                fields.append("readonly=true")
+            buf = io.StringIO()
+            csv.writer(buf, lineterminator="").writerow(fields)
+            argv += ["--mount", buf.getvalue()]
+        for key, value in box_env.items():
+            argv += ["--env", f"{key}={value}"]
+        argv += [
+            "--workdir", str(layout.owner_home),
+            "--rootfs", str(rootfs),
+            str(python_bin), "/etc/pylon-box-init.py",
+        ]
+        shared_meta = [item.to_metadata() for item in resolved_shared]
+        ssh_runtime = str(runtime.resolve()) if policy.host_ssh else None
+        if (metadata.get("shared_paths", []) != shared_meta
+                or metadata.get("host_ssh_runtime") != ssh_runtime):
+            metadata["shared_paths"] = shared_meta
+            if ssh_runtime:
+                metadata["host_ssh_runtime"] = ssh_runtime
+            else:
+                metadata.pop("host_ssh_runtime", None)
+            atomic_write_json(layout.box_meta(name), metadata)
+        with skills.source_lock(layout.sources_root, shared=True):
+            _, current = box_snapshot.accepted_revisions(layout, host_profile=host_profile)
+            if current != revisions:
+                raise BoxError("agent-policy changed before container start; retry")
+            container_attempted = True
+            result = box_shared_paths.run_container(
+                cmd, argv, resolved_shared, podman_env(layout, host_profile=host_profile)
             )
             if result.returncode != 0:
                 raise BoxError(f"podman run failed: {result.stderr.strip()}")
-            container_started = True
 
             network_result = None
             if network:
-                allow_egress = host_cfg.network.allow_egress if host_cfg.network is not None else ()
                 network_result = box_network.apply_box_egress_rules(
                     layout,
                     name,
-                    allow_egress=allow_egress,
+                    allow_egress=policy.allow_egress,
                     podman_bin=podman_bin,
                     host_profile=host_profile,
                     nft_bin=resolved_nft,
                     nsenter_bin=resolved_nsenter,
                 )
-                if publish:
-                    publish_sock = _start_publish_server(
-                        layout,
-                        name,
-                        network_result["pid"],
-                        host_cfg.network,
-                        nsenter_bin=resolved_nsenter,
-                        pylon_bin=pylon_bin,
-                        host_profile=host_profile,
-                    )
-                network_ready.touch(mode=0o600)
-
-            paseo_registered = None
-            if paseo:
-                box_paseo.wait_for_paseo_socket(
-                    layout, name, paseo_sock,
-                    podman_bin=podman_bin, host_profile=host_profile,
+            if policy.host_ssh:
+                host_ssh.enable(layout, runtime)
+        if network or policy.host_ssh:
+            if network and publish:
+                publish_attempted = True
+                publish_sock = _start_publish_server(
+                    layout,
+                    name,
+                    network_result["pid"],
+                    host_cfg.network,
+                    nsenter_bin=resolved_nsenter,
+                    pylon_bin=pylon_bin,
+                    host_profile=host_profile,
                 )
-                if host_cfg.paseo is not None:
-                    paseo_registered = box_paseo.register_paseo_host(
-                        layout, name, host_cfg.paseo, paseo_sock,
-                        paseo_bin=paseo_bin, host_profile=host_profile,
-                    )
+            network_ready.touch(mode=0o600, exist_ok=False)
 
-            return {
-                "name": name,
-                "container": container_name(name),
-                "network": "pasta" if network else "none",
-                "network_isolated": network_result is not None,
-                "allow_egress": network_result["allow_egress"] if network_result is not None else [],
-                "publish": publish_sock is not None,
-                "publish_socket": str(publish_sock) if publish_sock is not None else None,
-                "github_credentials": cred_dir is not None,
-                "paseo": paseo,
-                "paseo_socket": str(paseo_sock) if paseo else None,
-                "paseo_registered": paseo_registered,
-                "nested_podman": nested_podman,
-                "gpu_devices": [str(d) for d in gpu_devices],
-                "box_profile": str(guest_profile),
-            }
-        except BaseException:
-            if publish_sock is not None or publish_dir is not None:
+        paseo_registered = None
+        if paseo:
+            box_paseo.wait_for_paseo_socket(
+                layout, name, paseo_sock,
+                podman_bin=podman_bin, host_profile=host_profile,
+            )
+            paseo_registered = _configure_box_paseo(
+                layout, name, host_cfg, paseo_sock,
+                paseo_bin=paseo_bin, host_profile=host_profile, guest_profile=guest_profile,
+            )
+
+        return {
+            "name": name,
+            "container": container_name(name),
+            "network": network_mode,
+            "host_ssh": policy.host_ssh,
+            "network_isolated": network_result is not None,
+            "allow_egress": network_result["allow_egress"] if network_result is not None else [],
+            "publish": publish_sock is not None,
+            "publish_socket": str(publish_sock) if publish_sock is not None else None,
+            "github_credentials": cred_dir is not None,
+            "paseo": paseo,
+            "paseo_socket": str(paseo_sock) if paseo else None,
+            "paseo_registered": paseo_registered,
+            "nested_podman": nested_podman,
+            "gpu_devices": [str(d) for d in gpu_devices],
+            "shared_paths": shared_meta,
+            "box_profile": metadata["box_profile"],
+        }
+    except BaseException as start_error:
+        processes_stopped = True
+        if policy.host_ssh:
+            try:
+                _stop_host_ssh(runtime)
+            except BaseException as error:
+                processes_stopped = False
+                start_error.add_note(f"failed to stop host SSH: {error}")
+        if publish_attempted:
+            try:
                 _stop_publish_server(layout, name)
-            if container_started:
-                cmd = podman_base_cmd(layout, name, podman_bin=podman_bin, host_profile=host_profile)
-                subprocess.run(
-                    [*cmd, "rm", "-f", "-t", "5", container_name(name)],
-                    env=podman_env(layout, host_profile=host_profile),
-                    capture_output=True, text=True,
-                )
-            if cred_dir is not None:
+            except BaseException as error:
+                processes_stopped = False
+                start_error.add_note(f"failed to stop publish service: {error}")
+        if container_attempted:
+            try:
+                current = container_state(layout, name, podman_bin=podman_bin, host_profile=host_profile)
+                if current != "absent" and not _remove_container(
+                    layout, name, current, podman_bin=podman_bin, host_profile=host_profile,
+                ):
+                    raise BoxError(f"podman rm failed for box {name!r}")
+            except BaseException as error:
+                processes_stopped = False
+                start_error.add_note(f"failed to remove container: {error}")
+        if cred_attempted:
+            try:
                 _stop_credentials_server(layout, name)
+            except BaseException as error:
+                processes_stopped = False
+                start_error.add_note(f"failed to stop credentials service: {error}")
+        try:
             network_ready.unlink(missing_ok=True)
-            raise
+        except BaseException as error:
+            start_error.add_note(f"failed to clear network readiness: {error}")
+        if processes_stopped:
+            try:
+                if metadata.get("shared_paths") or "host_ssh_runtime" in metadata:
+                    metadata.pop("host_ssh_runtime", None)
+                    metadata["shared_paths"] = []
+                    atomic_write_json(layout.box_meta(name), metadata)
+            except BaseException as error:
+                start_error.add_note(f"failed to clear shared_paths metadata: {error}")
+            try:
+                _release_box_roots(layout, name)
+            except BaseException as error:
+                start_error.add_note(f"failed to release GC roots: {error}")
+        raise
 
 
 def stop_box(layout, name, *, host_profile=None, podman_bin=None):
     validate_box_name(name)
     with box_lock(layout, name):
-        load_meta(layout, name)
-        _stop_publish_server(layout, name)
-        state = container_state(layout, name, podman_bin=podman_bin, host_profile=host_profile)
-        if state != "absent":
-            cmd = podman_base_cmd(layout, name, podman_bin=podman_bin, host_profile=host_profile)
-            result = subprocess.run(
-                [*cmd, "rm", "-f", "-t", "5", container_name(name)],
-                env=podman_env(layout, host_profile=host_profile),
-                capture_output=True, text=True,
-            )
-            if result.returncode != 0:
-                raise BoxError(f"podman rm failed: {result.stderr.strip()}")
-        _stop_credentials_server(layout, name)
-        runtime = layout.box_runtime(name)
-        (runtime / "run" / PASEO_SOCKET_NAME).unlink(missing_ok=True)
-        (runtime / "run" / NETWORK_READY_NAME).unlink(missing_ok=True)
-        box_rootfs.remove_tree(runtime / "rootfs", layout, podman_bin=podman_bin, host_profile=host_profile)
-        box_rootfs.remove_tree(runtime / "runroot", layout, podman_bin=podman_bin, host_profile=host_profile)
-        box_rootfs.remove_tree(
-            layout.box_podman_root(name), layout, podman_bin=podman_bin, host_profile=host_profile
-        )
-        return {"name": name, "stopped": state != "absent"}
+        return _stop_box_locked(layout, name, host_profile=host_profile, podman_bin=podman_bin)
+
+
+def _stop_box_locked(layout, name, *, host_profile=None, podman_bin=None):
+    metadata = load_meta(layout, name)
+    _check_host_ssh_runtime(layout, name, metadata)
+    if name == "privileged":
+        _stop_host_ssh(layout.box_runtime(name))
+    state = container_state(layout, name, podman_bin=podman_bin, host_profile=host_profile)
+    _stop_publish_server(layout, name)
+    _remove_container(layout, name, state, podman_bin=podman_bin, host_profile=host_profile)
+    _stop_credentials_server(layout, name)
+    # Also covers a failed rm of a confirmed stopped container. A failed
+    # rm of a running container raised above, leaving all its roots intact.
+    _discard_container_db(layout, name, podman_bin=podman_bin, host_profile=host_profile)
+    _release_box_roots(layout, name)
+    run_dir = layout.box_run_dir(name)
+    (run_dir / PASEO_SOCKET_NAME).unlink(missing_ok=True)
+    (run_dir / NETWORK_READY_NAME).unlink(missing_ok=True)
+    box_rootfs.remove_tree(
+        layout.box_runtime(name) / "rootfs", layout, podman_bin=podman_bin, host_profile=host_profile
+    )
+    if metadata.get("shared_paths") or "host_ssh_runtime" in metadata:
+        metadata.pop("host_ssh_runtime", None)
+        metadata["shared_paths"] = []
+        atomic_write_json(layout.box_meta(name), metadata)
+    return {"name": name, "stopped": state != "absent"}
 
 
 def rebuild_box(
@@ -825,29 +1335,20 @@ def rebuild_box(
     nsenter_bin=None,
 ):
     validate_box_name(name)
-    if box_profile is not None:
-        resolved_profile = expand_owner_path(box_profile, layout.owner_home)
-        with box_lock(layout, name):
-            metadata = load_meta(layout, name)
+    resolved_profile = expand_owner_path(box_profile, layout.owner_home) if box_profile is not None else None
+    with box_lock(layout, name):
+        _stop_box_locked(layout, name, host_profile=host_profile, podman_bin=podman_bin)
+        metadata = load_meta(layout, name)
+        if resolved_profile is not None:
             metadata["box_profile"] = str(resolved_profile)
             atomic_write_json(layout.box_meta(name), metadata)
-    stop_box(layout, name, host_profile=host_profile, podman_bin=podman_bin)
-    return start_box(
-        layout,
-        name,
-        network=network,
-        publish=publish,
-        github_credentials=github_credentials,
-        paseo=paseo,
-        nested_podman=nested_podman,
-        gpu=gpu,
-        host_profile=host_profile,
-        podman_bin=podman_bin,
-        pylon_bin=pylon_bin,
-        paseo_bin=paseo_bin,
-        nft_bin=nft_bin,
-        nsenter_bin=nsenter_bin,
-    )
+        state = container_state(layout, name, podman_bin=podman_bin, host_profile=host_profile)
+        return _start_box_locked(
+            layout, name, metadata, state, network=network, publish=publish,
+            github_credentials=github_credentials, paseo=paseo, nested_podman=nested_podman, gpu=gpu,
+            host_profile=host_profile, podman_bin=podman_bin, pylon_bin=pylon_bin,
+            paseo_bin=paseo_bin, nft_bin=nft_bin, nsenter_bin=nsenter_bin,
+        )
 
 
 def enter_box(
@@ -905,17 +1406,17 @@ def apply_network(
         state = container_state(layout, name, podman_bin=podman_bin, host_profile=host_profile)
         if state != "running":
             raise BoxError(f"box {name!r} is not running; start it before applying network rules")
-        host_cfg = read_host_config(layout.host_config, layout.owner_home)
-        allow_egress = host_cfg.network.allow_egress if host_cfg.network is not None else ()
-        applied = box_network.apply_box_egress_rules(
-            layout,
-            name,
-            allow_egress=allow_egress,
-            podman_bin=podman_bin,
-            host_profile=host_profile,
-            nft_bin=nft_bin,
-            nsenter_bin=nsenter_bin,
-        )
+        with skills.source_lock(layout.sources_root, shared=True):
+            policy, _ = box_shared_paths.load_box_policy(layout, name, host_profile=host_profile)
+            applied = box_network.apply_box_egress_rules(
+                layout,
+                name,
+                allow_egress=policy.allow_egress,
+                podman_bin=podman_bin,
+                host_profile=host_profile,
+                nft_bin=nft_bin,
+                nsenter_bin=nsenter_bin,
+            )
         return {"name": name, **applied}
 
 
@@ -962,32 +1463,22 @@ def box_status(
 ):
     validate_box_name(name)
     metadata = load_meta(layout, name)
+    _check_host_ssh_runtime(layout, name, metadata)
     try:
         state = container_state(layout, name, podman_bin=podman_bin, host_profile=host_profile)
     except BoxError:
         state = "unknown"
-    pid_path = layout.box_runtime(name) / "credentials.pid"
-    cred_running = False
-    if pid_path.is_file():
-        try:
-            cred_running = _pid_alive(int(pid_path.read_text(encoding="utf-8").strip()))
-        except ValueError:
-            cred_running = False
-    pub_pid_path = layout.box_runtime(name) / "publish.pid"
-    pub_sock = layout.box_runtime(name) / "publish" / PUBLISH_SOCKET_NAME
-    pub_running = False
-    if pub_pid_path.is_file():
-        try:
-            pub_running = _pid_alive(int(pub_pid_path.read_text(encoding="utf-8").strip()))
-        except ValueError:
-            pub_running = False
+    runtime = layout.box_runtime(name)
+    cred_running = _live_helper(runtime / "credentials.pid", cleanup=False) is not None
+    pub_running = _live_helper(runtime / "publish.pid", cleanup=False) is not None
+    pub_sock = runtime / "publish" / PUBLISH_SOCKET_NAME
     published_ports = []
     if pub_running and pub_sock.exists():
         try:
             published_ports = box_publish.list_ports(socket_path=pub_sock)["forwards"]
         except BoxError:
             published_ports = []
-    paseo_sock = layout.box_runtime(name) / "run" / PASEO_SOCKET_NAME
+    paseo_sock = layout.box_run_dir(name) / PASEO_SOCKET_NAME
     net_isolation = (
         box_network.check_box_egress_rules(
             layout,
@@ -1000,20 +1491,27 @@ def box_status(
         if state == "running"
         else "stopped"
     )
+    selected = Path(metadata["box_profile"])
+    running = layout.gcroots_dir / f"box-{name}-guest"
     return {
         "name": name,
         "state": state,
         "box_profile": metadata["box_profile"],
+        "selected_box_profile": str(selected.resolve()) if selected.exists() else None,
+        "running_box_profile": str(running.resolve()) if state == "running" and running.is_symlink() else None,
         "codex_auth": metadata.get("codex_auth"),
         "claude_auth": metadata.get("claude_auth"),
         "opencode_auth": metadata.get("opencode_auth"),
         "antigravity_auth": metadata.get("antigravity_auth"),
         "github_credentials_running": cred_running,
+        "host_ssh_enabled": (runtime / "ssh-private/authorized_keys").is_file(),
+        "host_ssh_agent": _ssh_agent_state(runtime) if name == "privileged" else "stopped",
         "publish_running": pub_running and pub_sock.exists(),
         "published_ports": published_ports,
         "paseo_ready": state == "running" and paseo_sock.exists(),
         "paseo_socket": str(paseo_sock),
         "network_isolation": net_isolation,
+        "shared_paths": metadata.get("shared_paths", []) if state == "running" else [],
         "repositories": metadata.get("repositories", []),
     }
 
@@ -1037,7 +1535,7 @@ def refresh_paseo(
         state = container_state(layout, name, podman_bin=podman_bin, host_profile=host_profile)
         if state != "running":
             raise BoxError(f"box {name!r} is not running; start it before refreshing Paseo")
-        paseo_sock = layout.box_runtime(name) / "run" / PASEO_SOCKET_NAME
+        paseo_sock = layout.box_run_dir(name) / PASEO_SOCKET_NAME
         if not paseo_sock.exists():
             raise BoxError(f"in-box Paseo socket not found for {name!r}: {paseo_sock}")
         guest_profile = Path(metadata["box_profile"])
@@ -1076,7 +1574,7 @@ def sync_auth(
     podman_bin=None,
     paseo_bin=None,
 ):
-    """Copy updated host credentials into an existing box and safely refresh Paseo."""
+    """Sync model routing and credentials, refreshing Paseo for copied credentials."""
     validate_box_name(name)
     if agents is None:
         selected = agent_auth.AGENTS
@@ -1108,8 +1606,19 @@ def sync_auth(
                         home, "copy-host", host_home=host_home, force=force, allow_missing=allow_missing,
                     )
                 elif agent == "opencode":
+                    guest_profile = metadata["box_profile"]
+                    running = layout.gcroots_dir / f"box-{name}-guest"
+                    registered = running.is_symlink()
+                    if registered or (layout.box_runtime(name) / "rootfs").is_dir():
+                        state = container_state(layout, name, podman_bin=podman_bin, host_profile=host_profile)
+                        if state == "running":
+                            if not registered or not running.is_dir():
+                                raise BoxError(f"cannot determine running guest profile for box {name!r}")
+                            guest_profile = running.resolve(strict=True)
                     results["opencode"] = agent_auth.initialize_opencode(
                         home, "copy-host", host_home=host_home, force=force, allow_missing=allow_missing,
+                        opencode_bin=_opencode_bin(guest_profile, host_profile or layout.host_profile),
+                        host_profile=host_profile or layout.host_profile,
                     )
                 elif agent == "antigravity":
                     results["antigravity"] = agent_auth.initialize_antigravity(
@@ -1120,15 +1629,23 @@ def sync_auth(
 
         for agent, status in results.items():
             metadata[f"{agent}_auth_result"] = status
+        copied_agents = [agent for agent, status in results.items() if status == "copied"]
+        try:
+            models_result = _sync_models(layout, name, host_home, force=force)
+        except BoxError as error:
+            if copied_agents:
+                atomic_write_json(layout.box_meta(name), metadata)
+                error.add_note(f"Already copied auth for {', '.join(copied_agents)}. Paseo was not refreshed.")
+            raise
+        metadata["models_result"] = models_result
         atomic_write_json(layout.box_meta(name), metadata)
 
-        copied_agents = [agent for agent, status in results.items() if status == "copied"]
         paseo_refreshed = False
         refresh_mode = "skipped"
         running_agents = []
         providers = None
         if refresh_paseo_daemon and copied_agents:
-            paseo_sock = layout.box_runtime(name) / "run" / PASEO_SOCKET_NAME
+            paseo_sock = layout.box_run_dir(name) / PASEO_SOCKET_NAME
             state = container_state(layout, name, podman_bin=podman_bin, host_profile=host_profile)
             if state == "running" and paseo_sock.exists():
                 guest_profile = Path(metadata["box_profile"])
@@ -1186,6 +1703,7 @@ def sync_auth(
         return {
             "name": name,
             "agents": results,
+            "models_result": models_result,
             "paseo_refreshed": paseo_refreshed,
             "paseo_refresh_mode": refresh_mode,
             "running_agents": running_agents,
@@ -1193,11 +1711,65 @@ def sync_auth(
         }
 
 
-def list_boxes(layout, *, host_profile=None, podman_bin=None):
+def _box_names(layout):
     if not layout.boxes_dir.is_dir():
         return []
-    result = []
-    for entry in sorted(layout.boxes_dir.iterdir()):
-        if entry.is_dir() and (entry / "box.json").is_file():
-            result.append(box_status(layout, entry.name, host_profile=host_profile, podman_bin=podman_bin))
-    return result
+    return sorted(entry.name for entry in layout.boxes_dir.iterdir()
+                  if entry.is_dir() and (entry / "box.json").is_file())
+
+
+def list_boxes(layout, *, host_profile=None, podman_bin=None):
+    return [box_status(layout, name, host_profile=host_profile, podman_bin=podman_bin)
+            for name in _box_names(layout)]
+
+
+def _sync_box_links(layout, name, metadata, snapshot, *, guest_profile=None):
+    # A pre-upgrade box has no fixed interpreter for global hooks. Install them
+    # when the next start builds the new rootfs, never via a guest PATH.
+    if guest_profile is None and snapshot and not (
+        layout.box_runtime(name) / "rootfs/usr/bin/python3"
+    ).is_symlink():
+        snapshot = snapshot[:2]
+    previous = box_snapshot.managed_links(metadata)
+    previous_guest = metadata.get("managed_guest_skill_links", {})
+
+    def save(managed, guest_links):
+        if managed != previous or guest_links != previous_guest:
+            box_snapshot.record_links(metadata, managed)
+            metadata["managed_guest_skill_links"] = guest_links
+            atomic_write_json(layout.box_meta(name), metadata)
+
+    box_snapshot.sync_box_policy_links(
+        layout.box_home(name), previous, *(snapshot or (None, False)),
+        guest_profile=guest_profile, previous_guest_links=previous_guest, save=save,
+    )
+
+
+def sync_policy(layout, names=(), *, host_profile=None, expected_revisions=None,
+                git_timeout=None, git_env=None):
+    """Publish one shared snapshot and reconcile selected HOME links without Podman."""
+    targets = list(dict.fromkeys(names)) if names else _box_names(layout)
+    if not targets:
+        return []
+    for name in targets:
+        validate_box_name(name)
+    if not any(layout.box_meta(name).is_file() for name in targets):
+        raise BoxError("no such box: " + ", ".join(targets))
+
+    results = []
+    with skills.source_lock(layout.sources_root, shared=True):
+        snapshot = box_snapshot.sync_agent_policy_snapshot(
+            layout, host_profile=host_profile, expected_revisions=expected_revisions,
+            git_timeout=git_timeout, git_env=git_env,
+        )
+        if snapshot is None:
+            raise BoxError("no accepted agent-policy source; run 'pylon skills update' first")
+        for name in targets:
+            try:
+                with box_lock(layout, name):
+                    metadata = load_meta(layout, name)
+                    _sync_box_links(layout, name, metadata, snapshot)
+                results.append({"name": name, "status": "synced"})
+            except (BoxError, OSError, ValueError) as error:
+                results.append({"name": name, "status": "failed", "error": str(error)})
+    return results

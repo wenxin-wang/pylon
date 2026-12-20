@@ -3,15 +3,14 @@
 范围：整个 workshop。
 
 人已确定 contained-agent-v2 是当前首要项目：v1 的不便影响日常使用，也阻塞后续想做的事。
-目前只确定这一项优先；其他预期结果尚未排出完整顺序。
+其他预期结果尚未排出完整顺序。
 
 ## 当前推进
 
 1. **[contained-agent-v2：日常可用的盒子](projects/261126-contained-agent-v2/README.md#近期结果)。**
    解决 v1 的使用不便，让 agent 能以 Bot 身份审查 PR，新 Workspace 的 GitHub 权限也能
    顺畅配置和使用。近期范围与验收标准的提议见项目 README，进度见
-   [TODO](projects/261126-contained-agent-v2/TODO.md)。身份与权限涉及的
-   [agent-policy 第 2 步](projects/261120-agent-policy/TODO.md)随 v2 一起推进。
+   [TODO](projects/261126-contained-agent-v2/TODO.md)。
 
 v2 的部署接入复用[环境组合约定](resources/guix-environment-composition.md)，
 不等 uraj 整体迁移，也不把其他系统服务的全面改组提前到 v2 之前。
@@ -27,12 +26,14 @@ v2 的部署接入复用[环境组合约定](resources/guix-environment-composit
 
 ## 已有的暂缓安排
 
+- [私有仓库的代码托管平台选型](projects/261220-forge-selection/README.md#近期)优先级较低。
+  现有盒子可以继续使用 GitHub，先解决 v2 的日常使用问题，再全面比较其他平台。
 - [uraj-migration](projects/261119-uraj-migration/TODO.md)：整仓迁移继续暂缓；先推进 v2，
   其余模块的去向、领域级别和顺序以后再定。
 - [跨主机的服务归属](resources/guix-environment-composition.md#跨主机的服务归属)：
-  常驻用户 Shepherd、桌面登录与退出的配合继续暂缓，独立服务账号的首例不替其他主机作决定。
-- [agent-policy 的权限策略](projects/261120-agent-policy/TODO.md)：与 v2 一起做，
-  不给 v1 另加一套策略来源。
+  非桌面常驻用户服务统一由 System Shepherd 以目标用户运行，使用独立于 elogind 的
+  `/run` 目录。Guix Home 的用户 Shepherd 只管桌面会话服务。v2 先接入，其他服务的
+  全面迁移继续暂缓。
 
 ## 时间窗口
 
