@@ -196,24 +196,3 @@ def check(full_name, *, apply=False):
         if spec["name"] not in found:
             problems.append(f"missing {spec['name']}")
     return problems
-
-
-def create(name):
-    valid_name(name)
-    login = identity()["login"]
-    full_name = f"{login}/{name}"
-    info = api("user/repos", "POST", {"name": name, "private": False, "auto_init": False})
-    if info["full_name"] != full_name or info["visibility"] != "public":
-        raise Error("unexpected repository created. Check GitHub before continuing.")
-    # Only initialize a brand-new repository. Never write files to an existing one.
-    print(f"Created {full_name}. If interrupted, inspect it before retrying with protect.")
-    content = base64.b64encode(f"* @{login}\n".encode()).decode()
-    api(f"repos/{full_name}/contents/.github/CODEOWNERS", "PUT",
-        {"message": "Set the repository code owner", "content": content})
-    return full_name
-
-
-def public_repositories():
-    login = identity()["login"]
-    repos = api(f"users/{login}/repos?type=owner&per_page=100", pages=True)
-    return [item["full_name"] for item in repos if item["visibility"] == "public"]

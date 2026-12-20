@@ -37,12 +37,6 @@ class ProtectionTest(unittest.TestCase):
             self.writes.append((method, path, body))
         if path == "user":
             return self.who
-        if path == "user/repos" and method == "POST":
-            self.assertEqual(body, {"name": "demo", "private": False, "auto_init": False})
-            return self.info
-        if path == "users/human/repos?type=owner&per_page=100":
-            self.assertTrue(pages)
-            return [self.info, {"visibility": "private"}]
         base = "repos/human/demo"
         self.assertTrue(path.startswith(base))
         suffix = path[len(base):]
@@ -51,9 +45,6 @@ class ProtectionTest(unittest.TestCase):
                 self.assertEqual(body, {"allow_auto_merge": False})
                 self.info.update(body)
             return deepcopy(self.info)
-        if suffix == "/contents/.github/CODEOWNERS" and method == "PUT":
-            self.content = base64.b64decode(body["content"])
-            return {}
         if suffix == "/rulesets" and method == "POST":
             index = len(self.rules) + 1
             self.rules[index] = {**deepcopy(body), "id": index}
@@ -80,12 +71,10 @@ class ProtectionTest(unittest.TestCase):
             return self.pulls
         self.fail((method, path))
 
-    def test_create_and_repeat(self):
-        self.content = None
-        full_name = github.create("demo")
-        self.assertEqual(self.content, b"* @human\n")
+    def test_protect_and_repeat(self):
+        full_name = "human/demo"
         self.assertEqual(github.check(full_name, apply=True), [])
-        self.assertEqual([verb for verb, _, _ in self.writes], ["POST", "PUT", "PATCH", "POST", "POST"])
+        self.assertEqual([verb for verb, _, _ in self.writes], ["PATCH", "POST", "POST"])
         update, review = self.rules.values()
         self.assertEqual(update["conditions"]["ref_name"], {"include": ["~DEFAULT_BRANCH"], "exclude": []})
         self.assertEqual(update["bypass_actors"], [
@@ -166,7 +155,6 @@ class ProtectionTest(unittest.TestCase):
 
     def test_read_only_audit_missing_auto_merge_and_preserve_other_rules(self):
         self.rules[1] = {"id": 1, "name": "unrelated"}
-        self.assertEqual(github.public_repositories(), ["human/demo"])
         del self.info["allow_auto_merge"]
         self.assertIn("auto-merge", str(github.check("human/demo")))
         with self.assertRaises(github.Error):
@@ -187,29 +175,28 @@ class ProtectionTest(unittest.TestCase):
             github.check("human/demo", apply=True)
         for name in ("bad/name", "..", "a?b"):
             with self.assertRaises(github.Error):
-                github.create(name)
+                github.check(f"human/{name}", apply=True)
         self.assertEqual(self.writes, [])
 
 
 class ClientTest(unittest.TestCase):
-    def test_only_explicit_public_audit_can_list_repositories(self):
+    def test_cli_only_protect_writes_and_only_to_the_named_repository(self):
         cli = Path(__file__).resolve().parents[3] / "bin/pylon"
         main = runpy.run_path(str(cli))["main"]
-        with patch.object(github, "api") as api, patch.object(github, "public_repositories", return_value=[]) as listing:
-            for action in ("protect", "audit"):
-                with patch.object(sys, "argv", ["pylon", "github", action, ""]), redirect_stderr(StringIO()):
+        for action in ("audit", "protect"):
+            with patch.object(sys, "argv", ["pylon", "github", action, "human/demo"]):
+                with patch.object(github, "check", return_value=[]) as check, redirect_stdout(StringIO()):
+                    self.assertEqual(main(), 0)
+                check.assert_called_once_with("human/demo", apply=action == "protect")
+            with patch.object(sys, "argv", ["pylon", "github", action, ""]):
+                with patch.object(github, "api") as api, redirect_stderr(StringIO()):
                     self.assertNotEqual(main(), 0)
-            listing.assert_not_called()
-            api.assert_not_called()
-            with patch.object(sys, "argv", ["pylon", "github", "audit", "--public"]), redirect_stdout(StringIO()) as out:
-                self.assertEqual(main(), 0)
-            listing.assert_called_once()
-            self.assertIn("0 public repositories", out.getvalue())
+                api.assert_not_called()
 
     @patch("subprocess.run")
     def test_paginate_and_pin_host(self, run):
         run.return_value.stdout = json.dumps([[1], [2]])
-        self.assertEqual(github.api("user/repos", pages=True), [1, 2])
+        self.assertEqual(github.api("repos/human/demo/rulesets", pages=True), [1, 2])
         command = run.call_args.args[0]
         self.assertIn("--paginate", command)
         self.assertIn("--slurp", command)
@@ -219,13 +206,15 @@ class ClientTest(unittest.TestCase):
     def test_do_not_repeat_or_echo_failed_write(self, run):
         run.side_effect = subprocess.CalledProcessError(1, "gh", stderr="private error")
         with self.assertRaises(github.Error) as caught:
-            github.api("user/repos", "POST", {"name": "demo"})
+            github.api("repos/human/demo/rulesets", "POST", {"name": "demo"})
         self.assertNotIn("private error", str(caught.exception))
         run.assert_called_once()
 
-    def test_cli_requires_explicit_public_flag_and_audit_target(self):
+    def test_cli_requires_exactly_one_repository(self):
         cli = Path(__file__).resolve().parents[3] / "bin/pylon"
-        for args in (["create", "demo"], ["audit"], ["audit", "human/demo", "--public"]):
+        for args in (["create", "demo", "--public"], ["audit"], ["protect"],
+                     ["audit", "--public"], ["protect", "--public"],
+                     ["audit", "human/a", "human/b"], ["protect", "human/a", "human/b"]):
             result = subprocess.run([sys.executable, cli, "github", *args],
                                     capture_output=True, env={"PATH": "/nonexistent"})
             self.assertEqual(result.returncode, 2, result.stderr)

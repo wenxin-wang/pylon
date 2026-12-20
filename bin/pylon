@@ -73,29 +73,14 @@ def box_policy_command(args):
 
 def github_command(args):
     try:
-        if args.action == "create":
-            repositories = [github.create(args.name)]
-        elif args.action == "audit" and args.public:
-            repositories = github.public_repositories()
-            if not repositories:
-                print("0 public repositories found")
-        else:
-            repositories = [args.repository]
+        problems = github.check(args.repository, apply=args.action == "protect")
     except (github.Error, KeyError, TypeError, ValueError) as error:
-        print(f"github {args.action} failed: {error}", file=sys.stderr)
+        problems = [str(error)]
+    if problems:
+        print(f"{args.repository}: INCOMPLETE", *problems, sep="\n  ", file=sys.stderr)
         return 1
-    failed = False
-    for name in repositories:
-        try:
-            problems = github.check(name, apply=args.action in ("create", "protect"))
-        except (github.Error, KeyError, TypeError, ValueError) as error:
-            problems = [str(error)]
-        if problems:
-            failed = True
-            print(f"{name}: INCOMPLETE", *problems, sep="\n  ", file=sys.stderr)
-        else:
-            print(f"{name}: PASS")
-    return int(failed)
+    print(f"{args.repository}: PASS")
+    return 0
 
 
 def github_credentials_command(args):
@@ -519,18 +504,13 @@ def main():
     policy.add_argument("sources", nargs="+", type=Path)
     policy.set_defaults(run=box_policy_command)
 
-    github_group = commands.add_parser("github", help="protect personal public GitHub repositories")
+    github_group = commands.add_parser("github", help="manage owner review for one personal public repo")
     github_group.set_defaults(run=github_command)
     github_actions = github_group.add_subparsers(dest="action", required=True)
-    create = github_actions.add_parser("create", allow_abbrev=False, help="create and protect a public repo")
-    create.add_argument("name")
-    create.add_argument("--public", action="store_true", required=True)
-    protect = github_actions.add_parser("protect", help="apply missing rules as the repository owner")
+    protect = github_actions.add_parser("protect", help="require owner review and owner-only merges")
     protect.add_argument("repository", metavar="OWNER/REPO")
-    audit = github_actions.add_parser("audit", allow_abbrev=False, help="read-only check of protection")
-    targets = audit.add_mutually_exclusive_group(required=True)
-    targets.add_argument("repository", metavar="OWNER/REPO", nargs="?")
-    targets.add_argument("--public", action="store_true", help="all public repos of the logged-in user")
+    audit = github_actions.add_parser("audit", help="check the same rules without changing settings")
+    audit.add_argument("repository", metavar="OWNER/REPO")
 
     credentials = commands.add_parser("github-credentials", help="serve and use per-box GitHub credentials")
     credentials.set_defaults(run=github_credentials_command)

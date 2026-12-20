@@ -2,32 +2,26 @@
 
 领域： [boxes](../boxes.md)。
 
-保护完成后，只有仓库所有者本人能合并 PR 来更新默认分支。每次合并都需要本人
-批准当前改动。普通的一次批准可能来自有写权限的 GitHub App，因此还要指定本人
-为所有文件的唯一代码所有者，并强制要求代码所有者批准。
+人按仓库决定是否开启人工必审。新仓库照常创建，需要保护的仓库按下面的步骤设置一次。
+不需要人工必审的仓库无需操作。工具一次只处理指定的个人公开仓库，不保存清单。
 
 人在可信宿主上从自己审过的 pylon 版本运行命令，用 `gh` 登录 github.com。
 不要把个人登录或仓库管理权限交给 agent。保护完成后再给盒子写权限。
 规则跟随默认分支，不限制其他分支、标签或发布。如果部署固定从 `main` 取代码，
 先确认它仍是默认分支。另行检查 Pages 的发布来源和发布凭据。
 
-## 新建或接入仓库
+## 设置一个仓库
 
-新建时，把 `NAME` 换成仓库名。以下命令在个人账号下创建**公开**仓库，
-用 `.github/CODEOWNERS` 作为初始提交并开启保护。先确认 App 没有自动获得新仓库写权限。
-
-```sh
-pylon github create NAME --public
-```
-
-已有个人公开仓库用下面的命令。`OWNER` 是本人的 GitHub 用户名，`REPO` 是仓库名。
+把 `OWNER/REPO` 换成自己的 GitHub 用户名和仓库名。仓库要已有默认分支。
+先用 `audit` 只读检查缺少哪些保护，决定启用时运行 `protect`。
 
 ```sh
+pylon github audit OWNER/REPO
 pylon github protect OWNER/REPO
 ```
 
-命令关闭仓库的自动合并（auto-merge），分两阶段保护默认分支。它保留其他规则，
-不会合并或关闭已有 PR。
+`protect` 关闭仓库的自动合并（auto-merge），分两阶段保护默认分支。它保留其他规则，
+不会写入仓库文件、合并或关闭 PR。
 
 1. **第一阶段限制更新。** `pylon-owner-merge` 只允许本人账号通过 PR 更新默认分支。禁止直接推送、
    强推和删除默认分支。此时还没有强制人工批准，**保护尚未完成**。
@@ -35,7 +29,8 @@ pylon github protect OWNER/REPO
    本人批准一次即可满足两项要求。新提交改变 diff 时，旧批准失效。包括本人在内，
    任何账号和 App 都不能绕过审批。
 
-只有下面两项都满足，才能开启第二阶段。处理完后重跑 `pylon github protect OWNER/REPO`。
+如果 `protect` 报告 `INCOMPLETE`，第一阶段可能已经生效。第二阶段需要满足下面两项。
+按输出处理后重跑同一条 `protect` 命令，直到显示 `PASS`。
 
 - 默认分支的 `.github/CODEOWNERS` 只能有一行 `* @OWNER`，覆盖文件自身。
   缺少文件或内容不符时，通过 PR 补齐或修正，由人检查并合并。
@@ -58,12 +53,11 @@ gh pr create --repo OWNER/REPO --base main --head docs/setup \
 
 ## 检查与恢复
 
-`pylon github audit OWNER/REPO` 只读检查一个仓库，`pylon github audit --public`
-只读检查本人的公开仓库。用所有者身份检查，其他身份可能看不到绕过名单或自动合并设置。
+`pylon github audit OWNER/REPO` 可以随时复查。用所有者身份检查，其他身份可能看不到绕过名单或自动合并设置。
 `PASS` 表示读回的配置满足本工具的要求。退出码非零时，逐项处理报告的问题。
-创建或保护中断不会自动回滚。核对 GitHub 上的实际结果，空仓库先由人初始化，
+设置中断不会自动回滚。核对 GitHub 上的实际结果，空仓库先由人初始化，
 同名规则有冲突时在 Settings → Rules → Rulesets 下检查，工具不会覆盖。
-仓库已存在时，排除故障后重跑 `protect`，再跑 `audit`。要停用保护，先撤回 agent 的写权限，
+排除故障后重跑 `protect`，再跑 `audit`。要停用保护，先撤回 agent 的写权限，
 确认已发出的凭据失效，再由人在设置中停用这两个规则集。
 
 ## 验收

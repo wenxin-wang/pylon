@@ -37,8 +37,9 @@
 
 ## 用法与接入
 
-人用 `pylon github` 创建、保护或检查[个人公开仓库](boxes/github-protection-guide.md)。
-先在可信宿主上确认保护生效，再给盒子写权限。盒内的 `github-credentials` 只提供开发身份。
+人自行决定哪些[个人公开仓库需要人工必审](boxes/github-protection-guide.md)。
+对选中的仓库，在可信宿主上用 `pylon github protect OWNER/REPO` 设置保护，
+确认生效后再给盒子写权限。其他仓库无需操作。
 
 [微信通知和引用追问](boxes/agent-connect-guide.md)由 `pylon agent-connect` 提供。
 默认关闭。人按盒子授权后，盒内会话可主动发文字通知，绑定者可以引用通知或回答接着聊。
@@ -449,8 +450,8 @@ autostart = ["system-dev", "web"]
 
 ## 影响范围
 
-- **GitHub 默认分支保护。** 人用自己的 `gh` 登录运行 `github create` 会新建公开仓库并初始化
-  代码所有者文件。`create` 和 `protect` 会关闭目标仓库自动合并、添加默认分支规则集。
+- **GitHub 默认分支保护。** 人用自己的 `gh` 登录运行 `pylon github protect OWNER/REPO`，
+  关闭指定仓库的自动合并、添加默认分支规则集。工具不保存仓库清单，也不定期同步。
   中断时已写入的设置仍然有效。先用 `github audit` 查明状态，再按[指南](boxes/github-protection-guide.md)
   恢复。仓库管理员可修改规则，因此不能把管理权限或本人的凭据交给盒子。
 
