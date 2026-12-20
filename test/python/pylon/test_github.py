@@ -109,6 +109,11 @@ class ProtectionTest(unittest.TestCase):
         self.assertEqual([body["name"] for _, _, body in self.writes], ["pylon-owner-review"])
         self.assertEqual(github.check("human/demo"), [])
 
+    def test_fork_with_explicitly_disabled_upstream_sync(self):
+        self.info["fork"] = True
+        self.assertEqual(github.check("human/demo", apply=True), [])
+        self.assertEqual(github.check("human/demo"), [])
+
     def test_ambiguous_or_enabled_upstream_sync_never_passes(self):
         self.omit_update_parameters = True
         self.info["fork"] = True
