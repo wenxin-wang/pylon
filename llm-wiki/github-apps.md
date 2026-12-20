@@ -31,7 +31,9 @@ sources:
   - https://raw.githubusercontent.com/cli/cli/v2.102.0/internal/config/config.go
   - https://docs.github.com/en/rest/repos/repos#list-repository-activities
   - https://cli.github.com/manual/gh_api
-checked: 2026-12-07
+  - https://docs.github.com/en/rest/repos/rules?apiVersion=2026-03-10
+  - https://docs.github.com/en/pull-requests/how-tos/review-pull-requests/approving-a-pull-request-with-required-reviews
+checked: 2026-12-20
 ---
 
 # GitHub App installation tokens
@@ -186,6 +188,16 @@ can satisfy approval, so agent identities must not be included among eligible ow
 Dismiss stale approvals when the diff changes if approval must cover the current
 contents. Merely adding CODEOWNERS without enabling required owner review is
 insufficient; actual rule behavior and all available identities need integration tests.
+
+Checked on 2026-12-20: [PR authors cannot approve their own PRs](https://docs.github.com/en/pull-requests/how-tos/review-pull-requests/approving-a-pull-request-with-required-reviews).
+An installation can open a PR from a user's existing branch. Requiring approval
+by someone other than the last pusher would also block a sole owner who pushed
+the commits. The [rules API](https://docs.github.com/en/rest/repos/rules?apiVersion=2026-03-10)
+lists `User` with an actor ID and `pull_request` bypass mode for branch rulesets.
+Bypass applies to the actor performing the operation, regardless of PR authorship.
+The single-ruleset GET can omit `bypass_actors` without write access to the
+ruleset. An absent field cannot establish an empty bypass list. These are
+documentation checks. Enforcement with a personal account still needs testing.
 
 ## Actions secrets and plan limits
 

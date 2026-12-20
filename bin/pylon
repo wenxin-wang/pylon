@@ -11,7 +11,7 @@ import threading
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src/python"))
 
-from pylon import box, process as pylon_process, update as host_update  # noqa: E402
+from pylon import box, github, process as pylon_process, update as host_update  # noqa: E402
 from pylon.agent_connect import cli as agent_connect  # noqa: E402
 from pylon.box import BoxError, Layout, paseo_host, publish as box_publish  # noqa: E402
 from pylon.box.config import TRASH_RETENTION_DAYS  # noqa: E402
@@ -68,6 +68,18 @@ def box_policy_command(args):
     default = any(box_policy.DEFAULT_POLICY_NAME in entries for _, entries in found)
     suffix = ", default policy present" if default else ""
     print(f"box policy format valid: {len(policies)} box(es){suffix}")
+    return 0
+
+
+def github_protect_command(args):
+    try:
+        problems = github.check(args.repository, apply=not args.verify)
+    except (github.Error, KeyError, TypeError, ValueError) as error:
+        problems = [str(error)]
+    if problems:
+        print(f"{args.repository}: INCOMPLETE", *problems, sep="\n  ", file=sys.stderr)
+        return 1
+    print(f"{args.repository}: PASS")
     return 0
 
 
@@ -491,6 +503,14 @@ def main():
     policy.add_argument("command", choices=["check"])
     policy.add_argument("sources", nargs="+", type=Path)
     policy.set_defaults(run=box_policy_command)
+
+    github_group = commands.add_parser("github", help="manage owner review for one personal public repo")
+    github_actions = github_group.add_subparsers(dest="action", required=True)
+    protect = github_actions.add_parser("protect", allow_abbrev=False,
+                                        help="require owner review and owner-only merges")
+    protect.set_defaults(run=github_protect_command)
+    protect.add_argument("repository", metavar="OWNER/REPO")
+    protect.add_argument("--verify", action="store_true", help="check protection without changing settings")
 
     credentials = commands.add_parser("github-credentials", help="serve and use per-box GitHub credentials")
     credentials.set_defaults(run=github_credentials_command)
