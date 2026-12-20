@@ -24,7 +24,7 @@
    合并前检查，说明盒子凭据和策略来源检查要改什么。分别列出代码、议题和审查记录
    能否迁出，哪些需要额外备份。
 
-先查官方资料，再做小范围实测。候选包括 GitHub、GitLab.com、Azure DevOps、Bitbucket
+全面比较时先查官方资料，再对入围者实测。候选包括 GitHub、GitLab.com、Azure DevOps、Bitbucket
 Cloud、Gitee、腾讯云 CODING、阿里云 Codeup、极狐 GitLab、Codeberg 和其他提供托管的
 Forgejo 实例。先核对服务是否仍向个人开放。纳入比较不代表已同意将私有代码交给该平台。
 调研不迁仓，不改现有权限，也不接入生产环境。
