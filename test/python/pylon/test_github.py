@@ -1,9 +1,12 @@
 """Model the GitHub endpoints used by the owner. Never use a real login here."""
 
 import base64
+from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
+from io import StringIO
 import json
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import unittest
@@ -23,6 +26,7 @@ class ProtectionTest(unittest.TestCase):
         self.pulls = [{"user": {"id": 91}}]
         self.content = b"* @human\n"
         self.mode = "100644"
+        self.empty = False
         self.writes = []
         fake = patch.object(github, "api", side_effect=self.response)
         fake.start()
@@ -60,6 +64,8 @@ class ProtectionTest(unittest.TestCase):
         if suffix.startswith("/rulesets/"):
             return self.rules[int(suffix.split("/")[-1])]
         if suffix == "/branches/current":
+            if self.empty:
+                raise github.Error("default branch missing")
             return {"commit": {"commit": {"tree": {"sha": "root"}}}}
         if suffix == "/git/trees/root":
             return {"truncated": False, "tree": [
@@ -120,6 +126,29 @@ class ProtectionTest(unittest.TestCase):
             self.assertTrue(github.check("human/demo", apply=True))
             self.assertEqual(list(self.rules), [1])
 
+    def test_github_login_case_does_not_change_the_owner(self):
+        self.content = b"* @Human\n"
+        self.assertFalse(github.check("human/demo", apply=True))
+
+    def test_empty_repository_stops_before_writing(self):
+        self.empty = True
+        with self.assertRaisesRegex(github.Error, "default branch"):
+            github.check("human/demo", apply=True)
+        self.assertEqual(self.writes, [])
+
+    def test_conflicting_or_duplicate_rule_blocks_audit_and_all_writes(self):
+        github.check("human/demo", apply=True)
+        self.writes.clear()
+        self.info["allow_auto_merge"] = True
+        rules = self.rules[2]["rules"]
+        for extra in ({"type": "update"}, deepcopy(rules[0])):
+            rules.append(extra)
+            for apply in (False, True):
+                with self.assertRaisesRegex(github.Error, "pylon-owner-review"):
+                    github.check("human/demo", apply=apply)
+            self.assertEqual(self.writes, [])
+            rules.pop()
+
     def test_drift_and_hidden_bypass_do_not_pass_or_get_overwritten(self):
         github.check("human/demo", apply=True)
         self.writes.clear()
@@ -163,6 +192,20 @@ class ProtectionTest(unittest.TestCase):
 
 
 class ClientTest(unittest.TestCase):
+    def test_only_explicit_public_audit_can_list_repositories(self):
+        cli = Path(__file__).resolve().parents[3] / "bin/pylon"
+        main = runpy.run_path(str(cli))["main"]
+        with patch.object(github, "api") as api, patch.object(github, "public_repositories", return_value=[]) as listing:
+            for action in ("protect", "audit"):
+                with patch.object(sys, "argv", ["pylon", "github", action, ""]), redirect_stderr(StringIO()):
+                    self.assertNotEqual(main(), 0)
+            listing.assert_not_called()
+            api.assert_not_called()
+            with patch.object(sys, "argv", ["pylon", "github", "audit", "--public"]), redirect_stdout(StringIO()) as out:
+                self.assertEqual(main(), 0)
+            listing.assert_called_once()
+            self.assertIn("0 public repositories", out.getvalue())
+
     @patch("subprocess.run")
     def test_paginate_and_pin_host(self, run):
         run.return_value.stdout = json.dumps([[1], [2]])

@@ -77,6 +77,8 @@ def matches(actual, expected):
         if actual.get(key) != expected[key]:
             return False
     rules = {rule["type"]: rule.get("parameters", {}) for rule in actual["rules"]}
+    if len(actual["rules"]) != len(expected["rules"]) or len(rules) != len(actual["rules"]):
+        return False
     for rule in expected["rules"]:
         params = rules.get(rule["type"])
         if params is None or any(params.get(k) != v for k, v in rule.get("parameters", {}).items()):
@@ -118,8 +120,8 @@ def has_codeowners(repo, branch, login):
     blob = api(f"{repo}/git/blobs/{sha}")
     if blob["encoding"] != "base64":
         raise Error("cannot read CODEOWNERS")
-    line = f"* @{login}".encode()
-    return base64.b64decode(blob["content"]) in (line, line + b"\n", line + b"\r\n")
+    line = f"* @{login}".lower().encode()
+    return base64.b64decode(blob["content"]).lower() in (line, line + b"\n", line + b"\r\n")
 
 
 def prerequisites(repo, branch, owner):
@@ -172,6 +174,9 @@ def check(full_name, *, apply=False):
     updates, review = rulesets(owner["id"])
     found = installed(repo, [updates, review])
     if apply:
+        # Do not change settings on an empty repository. Read the current tree
+        # again after restricting updates, before enabling mandatory review.
+        api(f"{repo}/branches/{quote(info['default_branch'], safe='')}")
         if info["allow_auto_merge"]:
             api(repo, "PATCH", {"allow_auto_merge": False})
         if updates["name"] not in found:
