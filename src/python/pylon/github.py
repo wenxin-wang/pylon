@@ -70,23 +70,32 @@ def rulesets(owner_id):
     return updates, review
 
 
-def matches(actual, expected):
+def verify_ruleset(actual, expected, *, fork):
     # GitHub adds IDs, links and optional defaults. It can hide bypass_actors
     # from read-only callers. Missing evidence must not count as an empty list.
+    name = expected["name"]
     for key in ("target", "enforcement", "conditions", "bypass_actors", "name"):
         if actual.get(key) != expected[key]:
-            return False
-    rules = {rule["type"]: rule.get("parameters", {}) for rule in actual["rules"]}
-    if len(actual["rules"]) != len(expected["rules"]) or len(rules) != len(actual["rules"]):
-        return False
+            raise Error(f"{name}: {key} differs or is unavailable. Inspect it as owner.")
+    rules = {rule["type"]: rule for rule in actual["rules"]}
+    if len(rules) != len(actual["rules"]) or rules.keys() != {r["type"] for r in expected["rules"]}:
+        raise Error(f"{name}: unexpected, missing or duplicate rules")
     for rule in expected["rules"]:
-        params = rules.get(rule["type"])
-        if params is None or any(params.get(k) != v for k, v in rule.get("parameters", {}).items()):
-            return False
-    return True
+        kind = rule["type"]
+        current = rules[kind]
+        # GitHub can return a bare update rule on a non-fork. There is no
+        # upstream to sync in that case. Never infer this for a fork.
+        if kind == "update" and fork is False and "parameters" not in current:
+            continue
+        params = current.get("parameters", {})
+        if not isinstance(params, dict):
+            raise Error(f"{name}: invalid {kind} parameters")
+        for key, value in rule.get("parameters", {}).items():
+            if type(params.get(key)) is not type(value) or params[key] != value:
+                raise Error(f"{name}: {kind}.{key} differs or is unavailable")
 
 
-def installed(repo, expected):
+def installed(repo, expected, *, fork):
     found = {}
     names = {item["name"] for item in expected}
     for item in api(f"{repo}/rulesets?per_page=100", pages=True):
@@ -99,8 +108,8 @@ def installed(repo, expected):
         found[name] = api(f"{repo}/rulesets/{item['id']}")
     for spec in expected:
         name = spec["name"]
-        if name in found and not matches(found[name], spec):
-            raise Error(f"{name} differs or bypass list unavailable. Inspect it as owner.")
+        if name in found:
+            verify_ruleset(found[name], spec, fork=fork)
     return found
 
 
@@ -147,11 +156,10 @@ def identity():
     return user
 
 
-def install(repo, spec):
+def install(repo, spec, *, fork):
     created = api(f"{repo}/rulesets", "POST", spec)
     # Never proceed to the next stage on just a successful POST.
-    if not matches(api(f"{repo}/rulesets/{created['id']}"), spec):
-        raise Error(f"could not confirm {spec['name']}")
+    verify_ruleset(api(f"{repo}/rulesets/{created['id']}"), spec, fork=fork)
 
 
 def check(full_name, *, apply=False):
@@ -172,7 +180,8 @@ def check(full_name, *, apply=False):
         if type(info.get("allow_auto_merge")) is not bool:
             raise Error("cannot inspect auto-merge setting")
     updates, review = rulesets(owner["id"])
-    found = installed(repo, [updates, review])
+    fork = info.get("fork")
+    found = installed(repo, [updates, review], fork=fork)
     if apply:
         # Do not change settings on an empty repository. Read the current tree
         # again after restricting updates, before enabling mandatory review.
@@ -180,14 +189,14 @@ def check(full_name, *, apply=False):
         if info["allow_auto_merge"]:
             api(repo, "PATCH", {"allow_auto_merge": False})
         if updates["name"] not in found:
-            install(repo, updates)
+            install(repo, updates, fork=fork)
         if api(repo).get("allow_auto_merge") is not False:
             raise Error("could not confirm auto-merge is disabled")
 
     problems = prerequisites(repo, info["default_branch"], owner)
     if apply:
         if not problems and review["name"] not in found:
-            install(repo, review)
+            install(repo, review, fork=fork)
         return check(full_name)
 
     if info.get("allow_auto_merge") is not False:

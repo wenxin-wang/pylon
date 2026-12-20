@@ -20,13 +20,14 @@ class ProtectionTest(unittest.TestCase):
         self.owner = {"login": "human", "id": 17, "type": "User"}
         self.info = {"owner": self.owner, "full_name": "human/demo", "visibility": "public",
                      "permissions": {"admin": True}, "archived": False,
-                     "allow_auto_merge": True, "default_branch": "current"}
+                     "allow_auto_merge": True, "default_branch": "current", "fork": False}
         self.who = self.owner
         self.rules = {}
         self.pulls = [{"user": {"id": 91}}]
         self.content = b"* @human\n"
         self.mode = "100644"
         self.empty = False
+        self.omit_update_parameters = False
         self.writes = []
         fake = patch.object(github, "api", side_effect=self.response)
         fake.start()
@@ -48,6 +49,10 @@ class ProtectionTest(unittest.TestCase):
         if suffix == "/rulesets" and method == "POST":
             index = len(self.rules) + 1
             self.rules[index] = {**deepcopy(body), "id": index}
+            if self.omit_update_parameters:
+                for rule in self.rules[index]["rules"]:
+                    if rule["type"] == "update":
+                        del rule["parameters"]
             return {"id": index}
         if suffix == "/rulesets?per_page=100":
             self.assertTrue(pages)
@@ -89,6 +94,37 @@ class ProtectionTest(unittest.TestCase):
         self.assertEqual(options["required_approving_review_count"], 1)
         self.writes.clear()
         self.assertEqual(github.check(full_name, apply=True), [])
+        self.assertEqual(self.writes, [])
+
+    def test_bare_update_on_non_fork_after_creation_and_on_retry(self):
+        self.omit_update_parameters = True
+        self.content = None
+        self.assertIn("CODEOWNERS", str(github.check("human/demo", apply=True)))
+        self.assertEqual(self.rules[1]["rules"][0], {"type": "update"})
+        self.content = b"* @human"
+        self.writes.clear()
+        self.assertEqual(github.check("human/demo"), ["missing pylon-owner-review"])
+        self.assertEqual(self.writes, [])
+        self.assertEqual(github.check("human/demo", apply=True), [])
+        self.assertEqual([body["name"] for _, _, body in self.writes], ["pylon-owner-review"])
+        self.assertEqual(github.check("human/demo"), [])
+
+    def test_ambiguous_or_enabled_upstream_sync_never_passes(self):
+        self.omit_update_parameters = True
+        self.info["fork"] = True
+        with self.assertRaisesRegex(github.Error, "pylon-owner-merge.*update"):
+            github.check("human/demo", apply=True)
+        self.assertEqual(list(self.rules), [1])
+        self.writes.clear()
+        del self.info["fork"]
+        with self.assertRaisesRegex(github.Error, "update"):
+            github.check("human/demo", apply=True)
+        self.info["fork"] = False
+        for params in ({}, None, {"update_allows_fetch_and_merge": True}):
+            self.rules[1]["rules"][0]["parameters"] = params
+            for apply in (False, True):
+                with self.assertRaisesRegex(github.Error, "update"):
+                    github.check("human/demo", apply=apply)
         self.assertEqual(self.writes, [])
 
     def test_missing_file_and_self_authored_pr_delay_review_only(self):

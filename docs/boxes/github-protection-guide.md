@@ -62,6 +62,9 @@ gh pr create --repo OWNER/REPO --base main --head docs/setup \
 `PASS` 表示读回的配置满足本工具的要求。退出码非零时，逐项处理报告的问题。
 设置中断不会自动回滚。核对 GitHub 上的实际结果，空仓库先由人初始化，
 同名规则有冲突时在 Settings → Rules → Rulesets 下检查，工具不会覆盖。
+若创建后校验失败，保留已创建的规则集，用 `--verify` 确认哪一项不符。
+例如 `bypass_actors` 表示绕过名单不符或不可见。GitHub 有时省略更新限制的参数，
+只有确认仓库不是 fork 时，工具才接受省略整组参数的 `update` 规则。
 排除故障后重跑不带 `--verify` 的命令，工具会自动读回设置。要停用保护，先撤回 agent 的写权限，
 确认已发出的凭据失效，再由人在设置中停用这两个规则集。
 

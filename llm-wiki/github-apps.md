@@ -199,6 +199,13 @@ The single-ruleset GET can omit `bypass_actors` without write access to the
 ruleset. An absent field cannot establish an empty bypass list. These are
 documentation checks. Enforcement with a personal account still needs testing.
 
+On 2026-12-20, the REST ruleset GET and effective branch rules GET both returned
+`{"type":"update"}` for a public non-fork after creation with
+`update_allows_fetch_and_merge: false`. The [rules API](https://docs.github.com/en/rest/repos/rules?apiVersion=2026-03-10)
+describes this flag as upstream synchronization. The [GitHub Terraform provider](https://github.com/integrations/terraform-provider-github/blob/main/docs/resources/repository_ruleset.md)
+notes that it only applies to forks. The observation does not establish what
+omitted parameters mean on a fork.
+
 ## Actions secrets and plan limits
 
 Someone who can write executable workflows can make them consume repository secrets.
