@@ -125,7 +125,7 @@ class ProtectionTest(unittest.TestCase):
             github.check("human/demo", apply=True)
         self.assertEqual(self.writes, [])
 
-    def test_conflicting_or_duplicate_rule_blocks_audit_and_all_writes(self):
+    def test_conflicting_or_duplicate_rule_blocks_verification_and_all_writes(self):
         github.check("human/demo", apply=True)
         self.writes.clear()
         self.info["allow_auto_merge"] = True
@@ -153,7 +153,7 @@ class ProtectionTest(unittest.TestCase):
             github.check("human/demo")
         self.assertEqual(self.writes, [])
 
-    def test_read_only_audit_missing_auto_merge_and_preserve_other_rules(self):
+    def test_verify_missing_auto_merge_and_preserve_other_rules(self):
         self.rules[1] = {"id": 1, "name": "unrelated"}
         del self.info["allow_auto_merge"]
         self.assertIn("auto-merge", str(github.check("human/demo")))
@@ -178,17 +178,30 @@ class ProtectionTest(unittest.TestCase):
                 github.check(f"human/{name}", apply=True)
         self.assertEqual(self.writes, [])
 
-
-class ClientTest(unittest.TestCase):
-    def test_cli_only_protect_writes_and_only_to_the_named_repository(self):
+    def test_cli_verify_never_changes_settings(self):
         cli = Path(__file__).resolve().parents[3] / "bin/pylon"
         main = runpy.run_path(str(cli))["main"]
-        for action in ("audit", "protect"):
-            with patch.object(sys, "argv", ["pylon", "github", action, "human/demo"]):
-                with patch.object(github, "check", return_value=[]) as check, redirect_stdout(StringIO()):
-                    self.assertEqual(main(), 0)
-                check.assert_called_once_with("human/demo", apply=action == "protect")
-            with patch.object(sys, "argv", ["pylon", "github", action, ""]):
+        command = ["pylon", "github", "protect"]
+        with patch.object(sys, "argv", [*command, "human/demo", "--verify"]), redirect_stderr(StringIO()) as err:
+            self.assertEqual(main(), 1)
+            self.assertIn("INCOMPLETE", err.getvalue())
+        self.assertEqual(self.writes, [])
+        with patch.object(sys, "argv", [*command, "human/demo"]), redirect_stdout(StringIO()):
+            self.assertEqual(main(), 0)
+        self.assertEqual(len(self.rules), 2)
+        self.writes.clear()
+        with patch.object(sys, "argv", [*command, "--verify", "human/demo"]), redirect_stdout(StringIO()) as out:
+            self.assertEqual(main(), 0)
+            self.assertIn("PASS", out.getvalue())
+        self.assertEqual(self.writes, [])
+
+
+class ClientTest(unittest.TestCase):
+    def test_empty_repository_never_calls_github(self):
+        cli = Path(__file__).resolve().parents[3] / "bin/pylon"
+        main = runpy.run_path(str(cli))["main"]
+        for flags in ([], ["--verify"]):
+            with patch.object(sys, "argv", ["pylon", "github", "protect", "", *flags]):
                 with patch.object(github, "api") as api, redirect_stderr(StringIO()):
                     self.assertNotEqual(main(), 0)
                 api.assert_not_called()
@@ -212,10 +225,10 @@ class ClientTest(unittest.TestCase):
 
     def test_cli_requires_exactly_one_repository(self):
         cli = Path(__file__).resolve().parents[3] / "bin/pylon"
-        for args in (["create", "demo", "--public"], ["audit"], ["protect"],
-                     ["audit", "--public"], ["protect", "--public"],
-                     ["audit", "human/a", "human/b"], ["protect", "human/a", "human/b"]):
-            result = subprocess.run([sys.executable, cli, "github", *args],
+        for args in (["create", "demo", "--public"], ["audit", "human/demo"], ["protect"],
+                     ["protect", "--verify"], ["protect", "--public"], ["protect", "human/a", "--ver"],
+                     ["protect", "human/a", "human/b"], ["protect", "--verify", "human/a", "human/b"]):
+            result = subprocess.run([sys.executable, "-B", cli, "github", *args],
                                     capture_output=True, env={"PATH": "/nonexistent"})
             self.assertEqual(result.returncode, 2, result.stderr)
 

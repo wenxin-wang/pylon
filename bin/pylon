@@ -71,9 +71,9 @@ def box_policy_command(args):
     return 0
 
 
-def github_command(args):
+def github_protect_command(args):
     try:
-        problems = github.check(args.repository, apply=args.action == "protect")
+        problems = github.check(args.repository, apply=not args.verify)
     except (github.Error, KeyError, TypeError, ValueError) as error:
         problems = [str(error)]
     if problems:
@@ -505,12 +505,12 @@ def main():
     policy.set_defaults(run=box_policy_command)
 
     github_group = commands.add_parser("github", help="manage owner review for one personal public repo")
-    github_group.set_defaults(run=github_command)
     github_actions = github_group.add_subparsers(dest="action", required=True)
-    protect = github_actions.add_parser("protect", help="require owner review and owner-only merges")
+    protect = github_actions.add_parser("protect", allow_abbrev=False,
+                                        help="require owner review and owner-only merges")
+    protect.set_defaults(run=github_protect_command)
     protect.add_argument("repository", metavar="OWNER/REPO")
-    audit = github_actions.add_parser("audit", help="check the same rules without changing settings")
-    audit.add_argument("repository", metavar="OWNER/REPO")
+    protect.add_argument("--verify", action="store_true", help="check protection without changing settings")
 
     credentials = commands.add_parser("github-credentials", help="serve and use per-box GitHub credentials")
     credentials.set_defaults(run=github_credentials_command)

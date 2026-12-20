@@ -13,10 +13,15 @@
 ## 设置一个仓库
 
 把 `OWNER/REPO` 换成自己的 GitHub 用户名和仓库名。仓库要已有默认分支。
-先用 `audit` 只读检查缺少哪些保护，决定启用时运行 `protect`。
+加 `--verify` 可以先只读检查两套规则和自动合并设置。
 
 ```sh
-pylon github audit OWNER/REPO
+pylon github protect OWNER/REPO --verify
+```
+
+决定启用保护时，去掉 `--verify`。
+
+```sh
 pylon github protect OWNER/REPO
 ```
 
@@ -53,11 +58,11 @@ gh pr create --repo OWNER/REPO --base main --head docs/setup \
 
 ## 检查与恢复
 
-`pylon github audit OWNER/REPO` 可以随时复查。用所有者身份检查，其他身份可能看不到绕过名单或自动合并设置。
+`pylon github protect OWNER/REPO --verify` 可以随时复查。用所有者身份检查，其他身份可能看不到绕过名单或自动合并设置。
 `PASS` 表示读回的配置满足本工具的要求。退出码非零时，逐项处理报告的问题。
 设置中断不会自动回滚。核对 GitHub 上的实际结果，空仓库先由人初始化，
 同名规则有冲突时在 Settings → Rules → Rulesets 下检查，工具不会覆盖。
-排除故障后重跑 `protect`，再跑 `audit`。要停用保护，先撤回 agent 的写权限，
+排除故障后重跑不带 `--verify` 的命令，工具会自动读回设置。要停用保护，先撤回 agent 的写权限，
 确认已发出的凭据失效，再由人在设置中停用这两个规则集。
 
 ## 验收

@@ -452,7 +452,7 @@ autostart = ["system-dev", "web"]
 
 - **GitHub 默认分支保护。** 人用自己的 `gh` 登录运行 `pylon github protect OWNER/REPO`，
   关闭指定仓库的自动合并、添加默认分支规则集。工具不保存仓库清单，也不定期同步。
-  中断时已写入的设置仍然有效。先用 `github audit` 查明状态，再按[指南](boxes/github-protection-guide.md)
+  中断时已写入的设置仍然有效。给同一条命令加 `--verify` 只读检查，再按[指南](boxes/github-protection-guide.md)
   恢复。仓库管理员可修改规则，因此不能把管理权限或本人的凭据交给盒子。
 
 - **微信接入。** 宿主以普通用户身份向微信服务收发文字，保管绑定凭据、收件进度和待处理问题。
