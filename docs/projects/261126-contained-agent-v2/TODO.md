@@ -90,6 +90,7 @@
      按[初版验收提议](privileged-box-design.md#初版怎样验收提议)核对结果。后续另做 [sudo 审批试点](privileged-box-design.md#试点还要决定什么)。
    - **待 Dev Box 独立验证 [Arbiter 的通用审批机制](arbiter-handoff.md)。** 用本地样例核对展示、
      签名和回传。跨盒转交和 sudo 由 pylon 分别接入，不阻塞页面开发。
+     [Firefox 插件](arbiter-handoff.md#待讨论的-firefox-插件)的用途另行讨论。
    - **待补各盒共用的提示词。** 说明特权盒子能做什么、哪些任务需要[跨盒转交](privileged-box-design.md#怎样把任务交给另一个盒子)。
      按任务所需权限判断。已单独获准开发策略仓库的普通盒子可提 PR 交人审批，只有提 issue
      权限的盒子仍走授权申请。需要登录宿主运行管理命令时，普通盒子申请转交。
