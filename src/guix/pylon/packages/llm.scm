@@ -15,7 +15,42 @@
   #:use-module (nonguix build-system chromium-binary)
   #:use-module ((nonguix licenses) #:prefix nonguix-license:)
   #:use-module (pylon packages chromium-binary)
-  #:export (antigravity-cli claude-code codex opencode paseo qoder-cli))
+  #:export (antigravity-cli cc-connect claude-code codex opencode paseo qoder-cli))
+
+(define-public cc-connect
+  (package
+    (name "cc-connect")
+    (version "1.5.5")
+    (source
+     (origin
+       (method url-fetch)
+       (uri (string-append
+             "https://github.com/chenhg5/cc-connect/releases/download/v"
+             version "/cc-connect-v" version "-linux-amd64.tar.gz"))
+       (sha256
+        (base32 "0khi7y15s7709l8an0c83wjhy8ik3mzgki53dwfcqrw1jclmgk4g"))))
+    (build-system copy-build-system)
+    (supported-systems '("x86_64-linux"))
+    (arguments
+     (list
+      #:strip-binaries? #f
+      #:install-plan
+      #~'((#$(string-append "cc-connect-v" version "-linux-amd64")
+           "bin/cc-connect"))
+      #:phases
+      #~(modify-phases %standard-phases
+          ;; The archive contains only the static Go executable.
+          (delete 'install-license-files)
+          (add-after 'install 'check-version
+            (lambda _
+              (invoke (string-append #$output "/bin/cc-connect") "--version"))))))
+    (home-page "https://github.com/chenhg5/cc-connect")
+    (synopsis "Connect messaging platforms to local coding agents")
+    (description
+     "CC-Connect routes chat messages to command-line agents such as Codex
+and Google Antigravity.  Install the selected agents separately on PATH.")
+    ;; Upstream declares MIT in README.md and npm/package.json.
+    (license license:expat)))
 
 (define-public antigravity-cli
   (package

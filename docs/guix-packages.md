@@ -46,6 +46,26 @@ sandbox probe 使用的 `unshare`、`findmnt`；不逐处改写上游脚本的�
 需将所选 profile 的 `bin` 加入 PATH，Home 入口会明确设置；直接执行 store 中的
 Paseo 入口仍需调用者准备 PATH。新增命令依赖按包声明。
 
+### 微信扫码
+
+宿主首次绑定或换绑微信时，`pylon agent-connect login` 需要在 PATH 里找到
+[cc-connect](https://github.com/chenhg5/cc-connect) 1.5.5。已有这个版本可直接使用。
+也可以在宿主的交互终端从仓库根目录构建，确认版本后仅在本次终端中加入 PATH。
+
+```sh
+out=$(guix time-machine -C env/guix/channels-lock.scm -- build -L src/guix \
+  -e '(@ (pylon packages llm) cc-connect)') &&
+  "$out/bin/cc-connect" --version &&
+  export PATH="$out/bin:$PATH"
+```
+
+按[微信指南](boxes/agent-connect-guide.md#启用一个盒子)扫码。包只安装静态可执行文件。
+宿主收件服务和盒内程序都不需要安装它。更新时核对[发行页](https://github.com/chenhg5/cc-connect/releases)
+的 `checksums.txt` 和 Linux amd64 压缩包的 SHA-256，同步版本与 Guix 哈希。
+还要验证登录命令能显示二维码，生成的配置能让 pylon 识别唯一的绑定者。
+
+### 飞书与浏览器
+
 `(pylon packages lark)` 提供 `lark-cli` 1.0.101，固定官方 Linux amd64 静态发行包，
 从同版本 Git 标签安装 `lark-doc`、`lark-base`、`lark-sheets`、`lark-wiki`、
 `lark-im`、`lark-event` 和 `lark-shared`。入口默认关闭 CLI 和 skill 更新提醒。独立构建：
@@ -116,6 +136,8 @@ Paseo 更新需覆盖 CLI、provider 发现、terminal worker 以及 agent 工�
 - **数据与秘密。** 包输入是公开源代码或发行包、哈希与构建声明；store 内容可被本机
   其他用户读取，凭据和个人配置不能作为输入。Guix 保存构建日志，项目检查脚本另将
   日志与结果留在指定输出目录；使用方运行软件时产生的身份和应用数据由使用方管理。
+- **cc-connect。** 构建不绑定账号，也不启动服务。扫码时它以宿主普通用户身份联网，
+  将微信凭据写入私有配置目录。停用和解除绑定见[微信指南](boxes/agent-connect-guide.md#停止恢复和撤权)。
 - **浏览器运行。** `browser-profile` 默认写 `~/.local/state/agent-browser`，任务副本
   可能包含登录 cookies，普通用户进程之间没有额外隔离；`finish` 关闭浏览器并删除
   该任务，快照不随任务变更。人执行 `login`/`publish` 管理持久身份。浏览器可联网，
@@ -135,6 +157,7 @@ Paseo 更新需覆盖 CLI、provider 发现、terminal worker 以及 agent 工�
 
 ## 项目
 
+- [agent-connect](projects/261216-agent-connect/README.md)：使用 cc-connect 扫码绑定个人微信。
 - [guix-profile-composition](archive/projects/261203-guix-profile-composition/README.md)：首例的
   归档设计与验收；当前示例和操作指南见上方入口。
 - [contained-agent-v2](projects/261126-contained-agent-v2/README.md)：按自己的 profile、服务

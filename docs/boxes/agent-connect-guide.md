@@ -16,7 +16,7 @@ Paseo 的普通问答、工具输出和审批都留在 Paseo。
 1. 先更新宿主 `box-host` 和盒内 `box-guest` profile。共用策略的所有宿主、常驻更新进程
    和受影响的 GitHub 凭据服务都要先能读懂 `[agent_connect]`，否则可能拒绝同步或签发凭据。
    切换 profile 后，常驻进程仍需单独重启才能使用新版。
-   扫码时宿主还需在 `PATH` 提供 [cc-connect 1.5.5](https://github.com/chenhg5/cc-connect/releases/tag/v1.5.5)。
+   仅扫码时宿主需在 `PATH` 提供 [cc-connect 1.5.5](../guix-packages.md#微信扫码)。
    它只负责生成绑定配置。一个账号只运行一个收件程序，已有绑定重新扫码可能失效。
 2. 在[盒子策略](../projects/261126-contained-agent-v2/box-policy-design.md)的
    `boxes/research.toml` 中加入下面的表，按既有流程批准和同步。

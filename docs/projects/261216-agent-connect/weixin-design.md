@@ -1,6 +1,6 @@
 # 每日调研的查找和微信追问
 
-[agent-connect](https://github.com/wenxin-wang/pylon/blob/b99c340cdbf349a398613404c87f5331672d9564/docs/projects/261216-agent-connect/README.md)
+[agent-connect](README.md)
 让人从一条调研通知回到做这份调研的 Paseo 会话。没有微信也能按日期找回同一个会话。
 两种入口共用盒内 Paseo 保存的运行记录。
 
@@ -73,7 +73,6 @@ Paseo 没有给出归档原因。以归档时间是否在运行区间内排除�
 实机原型用定时任务发送摘要。人引用通知后，原工作区回到活动列表。
 接收程序停止约半小时后，人又引用了第一轮回答。用此前保存的收件进度补收，
 两轮问答进入同一个会话。消息只在服务端等待约一分钟，无法推断更长时间的保留期限。
-长期无人回复时的主动通知也还需验证。
 
 正式代码可在仓库根目录做[隔离检查](../../../test/python/pylon/agent_connect/check_paseo.py)。
 需要 Linux 用户和网络命名空间、Python 3.12、Paseo 0.21.3 和 Codex CLI 0.177.3。
@@ -85,5 +84,4 @@ PYTHONPATH=src/python python3 test/python/pylon/agent_connect/check_paseo.py
 
 检查用临时 HOME、盒内外两个进程和独立的 Paseo daemon。用本地模型服务代替真实模型，
 在任务运行期间调用发送命令，用模拟微信和已授权策略验证重启、同文通知、并发、重复收件、
-目录消失、普通会话单独归档和调研再次归档。真实部署还需人确认扫码、手机显示、
-长期推送和盒子重建后的追问。
+目录消失、普通会话单独归档和调研再次归档。正式版本的手机实测结果和待验项见[项目进度](TODO.md)。
