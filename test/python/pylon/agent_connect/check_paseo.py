@@ -305,6 +305,38 @@ def check(root, model):
         assert "调研摘要" in model.histories[-1]
         print("PASS  收到通知立即引用，等待原任务结束和自动归档后再恢复追问")
 
+        paseo.cli("archive", first["agentId"])
+        assert "手动恢复" in phone.ask(14, a[0], "继续")[1]
+        assert len(model.histories) == 7
+        print("PASS  调研会话单独再归档后，引用通知仍需手动恢复")
+
+        ordinary = root / "ordinary"
+        ordinary.mkdir()
+        model.reply = publish
+        original = paseo.cli("run", "--new-workspace", "local", "--cwd", str(ordinary),
+                             "--provider", "codex", "original-agent")["agentId"]
+        notice, _ = phone.outgoing.get(timeout=3)
+        workspace = next(r["workspaceId"] for r in paseo.cli("ls", "--global") if r["id"] == original)
+        model.reply = lambda history: "第一轮回答"
+        reply, text = phone.ask(15, notice, "第一问")
+        assert "第一轮回答" in text, text
+        paseo.cli("run", "--workspace", workspace, "--provider", "codex", "other-agent")
+        paseo.cli("archive", original)
+        assert original not in {r["id"] for r in paseo.cli("ls", "--global")}
+        model.reply = lambda history: "第二轮回答"
+        _, text = phone.ask(16, reply, "第二问")
+        assert "第二轮回答" in text, text
+        assert all(t in model.histories[-1] for t in ("original-agent", "第一问", "第一轮回答", "第二问"))
+        assert "other-agent" not in model.histories[-1]
+        assert original in {r["id"] for r in paseo.cli("ls", "--global")}
+        print("PASS  引用回答只接续单独归档的原普通会话，保留上下文")
+
+        count = len(model.histories)
+        paseo.cli("workspace", "archive", workspace)
+        assert "无法直接取消归档" in phone.ask(17, notice, "重试")[1]
+        assert len(model.histories) == count
+        print("PASS  整个普通工作区归档后，引用通知不会恢复工作区")
+
 
 def main():
     net = os.readlink("/proc/self/ns/net")

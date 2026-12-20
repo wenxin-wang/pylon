@@ -202,8 +202,12 @@ class Paseo:
         if recovery["workspaceId"] != target.workspace:
             raise Unavailable("工作区不匹配。")
         archived = row.get("archivedAt")
-        if not archived and recovery.get("reason") == "workspace_not_archived":
-            return
+        if recovery.get("reason") == "workspace_not_archived":
+            # Sending to the original agent also unarchives it. Keep that
+            # implicit recovery limited to ordinary sessions.
+            if not archived or (target.schedule is None and target.run is None):
+                return
+            raise Unavailable("定时任务会话已归档，请到 Paseo 手动恢复。")
         if (not archived or not target.schedule or recovery.get("action") != "unarchive"
                 or recovery["kind"] != "recoverable"):
             raise Unavailable("无法直接取消归档，请到 Paseo 查看。")
