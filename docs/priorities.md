@@ -3,7 +3,7 @@
 范围：整个 workshop。
 
 人已确定 contained-agent-v2 是当前首要项目：v1 的不便影响日常使用，也阻塞后续想做的事。
-目前只确定这一项优先；其他预期结果尚未排出完整顺序。
+其他预期结果尚未排出完整顺序。
 
 ## 当前推进
 
@@ -26,6 +26,8 @@ v2 的部署接入复用[环境组合约定](resources/guix-environment-composit
 
 ## 已有的暂缓安排
 
+- [私有仓库的代码托管平台选型](projects/261220-forge-selection/README.md#近期)优先级较低。
+  现有盒子可以继续使用 GitHub，先解决 v2 的日常使用问题，再全面比较其他平台。
 - [uraj-migration](projects/261119-uraj-migration/TODO.md)：整仓迁移继续暂缓；先推进 v2，
   其余模块的去向、领域级别和顺序以后再定。
 - [跨主机的服务归属](resources/guix-environment-composition.md#跨主机的服务归属)：
