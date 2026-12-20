@@ -4,6 +4,7 @@
 
 负责长期盒子的运行与授权执行，让 agent 在获准边界内工作，本盒的数据和身份跨重建保留。
 每盒对应一件事；范围包括生命周期、挂载、网络、设备、凭据入口、Paseo 接入和服务发布。
+对交给盒子开发的个人公开仓库，也提供由人运行的 GitHub 默认分支保护工具。
 
 级别：能管（operate）。人需要知道盒子能访问什么、秘密由谁保管、失败会影响什么，
 以及如何停止访问、保留数据和恢复。
@@ -35,6 +36,9 @@
   [特权盒子登录宿主](boxes/host-ssh-guide.md)已提供 SSH 入口，跨盒转交和管理员操作见[特权盒子设计](projects/261126-contained-agent-v2/privileged-box-design.md)。
 
 ## 用法与接入
+
+人用 `pylon github` 创建、保护或检查[个人公开仓库](boxes/github-protection-guide.md)。
+先在可信宿主上确认保护生效，再给盒子写权限。盒内的 `github-credentials` 只提供开发身份。
 
 [微信通知和引用追问](boxes/agent-connect-guide.md)由 `pylon agent-connect` 提供。
 默认关闭。人按盒子授权后，盒内会话可主动发文字通知，绑定者可以引用通知或回答接着聊。
@@ -444,6 +448,11 @@ autostart = ["system-dev", "web"]
 只记在其 [TODO](projects/261126-contained-agent-v2/TODO.md)。
 
 ## 影响范围
+
+- **GitHub 默认分支保护。** 人用自己的 `gh` 登录运行 `github create` 会新建公开仓库并初始化
+  代码所有者文件。`create` 和 `protect` 会关闭目标仓库自动合并、添加默认分支规则集。
+  中断时已写入的设置仍然有效。先用 `github audit` 查明状态，再按[指南](boxes/github-protection-guide.md)
+  恢复。仓库管理员可修改规则，因此不能把管理权限或本人的凭据交给盒子。
 
 - **微信接入。** 宿主以普通用户身份向微信服务收发文字，保管绑定凭据、收件进度和待处理问题。
   盒内只挂载本盒的接入目录，盒内接收进程能使用本盒 Paseo 的全部权限。

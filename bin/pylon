@@ -11,7 +11,7 @@ import threading
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src/python"))
 
-from pylon import box, process as pylon_process, update as host_update  # noqa: E402
+from pylon import box, github, process as pylon_process, update as host_update  # noqa: E402
 from pylon.agent_connect import cli as agent_connect  # noqa: E402
 from pylon.box import BoxError, Layout, paseo_host, publish as box_publish  # noqa: E402
 from pylon.box.config import TRASH_RETENTION_DAYS  # noqa: E402
@@ -69,6 +69,31 @@ def box_policy_command(args):
     suffix = ", default policy present" if default else ""
     print(f"box policy format valid: {len(policies)} box(es){suffix}")
     return 0
+
+
+def github_command(args):
+    try:
+        if args.action == "create":
+            repositories = [github.create(args.name)]
+        elif args.repository:
+            repositories = [args.repository]
+        else:
+            repositories = github.public_repositories()
+    except (github.Error, KeyError, TypeError, ValueError) as error:
+        print(f"github {args.action} failed: {error}", file=sys.stderr)
+        return 1
+    failed = False
+    for name in repositories:
+        try:
+            problems = github.check(name, apply=args.action != "audit")
+        except (github.Error, KeyError, TypeError, ValueError) as error:
+            problems = [str(error)]
+        if problems:
+            failed = True
+            print(f"{name}: INCOMPLETE", *problems, sep="\n  ", file=sys.stderr)
+        else:
+            print(f"{name}: PASS")
+    return int(failed)
 
 
 def github_credentials_command(args):
@@ -491,6 +516,19 @@ def main():
     policy.add_argument("command", choices=["check"])
     policy.add_argument("sources", nargs="+", type=Path)
     policy.set_defaults(run=box_policy_command)
+
+    github_group = commands.add_parser("github", help="protect personal public GitHub repositories")
+    github_group.set_defaults(run=github_command)
+    github_actions = github_group.add_subparsers(dest="action", required=True)
+    create = github_actions.add_parser("create", allow_abbrev=False, help="create and protect a public repo")
+    create.add_argument("name")
+    create.add_argument("--public", action="store_true", required=True)
+    protect = github_actions.add_parser("protect", help="apply missing rules as the repository owner")
+    protect.add_argument("repository", metavar="OWNER/REPO")
+    audit = github_actions.add_parser("audit", allow_abbrev=False, help="read-only check of protection")
+    targets = audit.add_mutually_exclusive_group(required=True)
+    targets.add_argument("repository", metavar="OWNER/REPO", nargs="?")
+    targets.add_argument("--public", action="store_true", help="all public repos of the logged-in user")
 
     credentials = commands.add_parser("github-credentials", help="serve and use per-box GitHub credentials")
     credentials.set_defaults(run=github_credentials_command)

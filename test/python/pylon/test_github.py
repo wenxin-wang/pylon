@@ -1,0 +1,192 @@
+"""Model the GitHub endpoints used by the owner. Never use a real login here."""
+
+import base64
+from copy import deepcopy
+import json
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+from unittest.mock import patch
+
+from pylon import github
+
+
+class ProtectionTest(unittest.TestCase):
+    def setUp(self):
+        self.owner = {"login": "human", "id": 17, "type": "User"}
+        self.info = {"owner": self.owner, "full_name": "human/demo", "visibility": "public",
+                     "permissions": {"admin": True}, "archived": False,
+                     "allow_auto_merge": True, "default_branch": "current"}
+        self.who = self.owner
+        self.rules = {}
+        self.pulls = [{"user": {"id": 91}}]
+        self.content = b"* @human\n"
+        self.mode = "100644"
+        self.writes = []
+        fake = patch.object(github, "api", side_effect=self.response)
+        fake.start()
+        self.addCleanup(fake.stop)
+
+    def response(self, path, method="GET", body=None, *, pages=False):
+        if method != "GET":
+            self.writes.append((method, path, body))
+        if path == "user":
+            return self.who
+        if path == "user/repos" and method == "POST":
+            self.assertEqual(body, {"name": "demo", "private": False, "auto_init": False})
+            return self.info
+        if path == "users/human/repos?type=owner&per_page=100":
+            self.assertTrue(pages)
+            return [self.info, {"visibility": "private"}]
+        base = "repos/human/demo"
+        self.assertTrue(path.startswith(base))
+        suffix = path[len(base):]
+        if suffix == "":
+            if method == "PATCH":
+                self.assertEqual(body, {"allow_auto_merge": False})
+                self.info.update(body)
+            return deepcopy(self.info)
+        if suffix == "/contents/.github/CODEOWNERS" and method == "PUT":
+            self.content = base64.b64decode(body["content"])
+            return {}
+        if suffix == "/rulesets" and method == "POST":
+            index = len(self.rules) + 1
+            self.rules[index] = {**deepcopy(body), "id": index}
+            return {"id": index}
+        if suffix == "/rulesets?per_page=100":
+            self.assertTrue(pages)
+            return list(self.rules.values())
+        if suffix.startswith("/rulesets/"):
+            return self.rules[int(suffix.split("/")[-1])]
+        if suffix == "/branches/current":
+            return {"commit": {"commit": {"tree": {"sha": "root"}}}}
+        if suffix == "/git/trees/root":
+            return {"truncated": False, "tree": [
+                {"type": "tree", "path": ".github", "mode": "040000", "sha": "dir"}]}
+        if suffix == "/git/trees/dir":
+            entry = {"type": "blob", "path": "CODEOWNERS", "mode": self.mode, "sha": "file"}
+            return {"truncated": False, "tree": [entry] if self.content is not None else []}
+        if suffix == "/git/blobs/file":
+            return {"encoding": "base64", "content": base64.b64encode(self.content).decode()}
+        if suffix == "/pulls?state=open&base=current&per_page=100":
+            self.assertTrue(pages)
+            return self.pulls
+        self.fail((method, path))
+
+    def test_create_and_repeat(self):
+        self.content = None
+        full_name = github.create("demo")
+        self.assertEqual(self.content, b"* @human\n")
+        self.assertEqual(github.check(full_name, apply=True), [])
+        self.assertEqual([verb for verb, _, _ in self.writes], ["POST", "PUT", "PATCH", "POST", "POST"])
+        update, review = self.rules.values()
+        self.assertEqual(update["conditions"]["ref_name"], {"include": ["~DEFAULT_BRANCH"], "exclude": []})
+        self.assertEqual(update["bypass_actors"], [
+            {"actor_id": 17, "actor_type": "User", "bypass_mode": "pull_request"}])
+        self.assertEqual({r["type"] for r in update["rules"]}, {"update", "deletion", "non_fast_forward"})
+        self.assertEqual(review["bypass_actors"], [])
+        self.assertEqual(review["rules"][0]["type"], "pull_request")
+        options = review["rules"][0]["parameters"]
+        self.assertTrue(options["require_code_owner_review"])
+        self.assertTrue(options["dismiss_stale_reviews_on_push"])
+        self.assertFalse(options["require_last_push_approval"])
+        self.assertEqual(options["required_approving_review_count"], 1)
+        self.writes.clear()
+        self.assertEqual(github.check(full_name, apply=True), [])
+        self.assertEqual(self.writes, [])
+
+    def test_missing_file_and_self_authored_pr_delay_review_only(self):
+        self.content = None
+        self.pulls.append({"user": self.owner, "html_url": "PR-42"})
+        problems = github.check("human/demo", apply=True)
+        self.assertIn("PR-42", str(problems))
+        self.assertIn("CODEOWNERS", str(problems))
+        self.assertFalse(self.info["allow_auto_merge"])
+        self.assertEqual(list(self.rules), [1])
+        self.content = b"* @human"
+        self.assertTrue(github.check("human/demo", apply=True))
+        self.assertEqual(list(self.rules), [1])
+        self.pulls.pop()
+        self.assertFalse(github.check("human/demo", apply=True))
+        self.writes.clear()
+        self.pulls.append({"user": self.owner, "html_url": "PR-43"})
+        self.assertTrue(github.check("human/demo", apply=True))
+        self.assertEqual(self.writes, [])
+
+    def test_codeowners_must_be_regular_file_without_exceptions(self):
+        for content, mode in [(b"* @human\n/script @bot\n", "100644"), (b"* @human", "120000")]:
+            self.content, self.mode = content, mode
+            self.assertTrue(github.check("human/demo", apply=True))
+            self.assertEqual(list(self.rules), [1])
+
+    def test_drift_and_hidden_bypass_do_not_pass_or_get_overwritten(self):
+        github.check("human/demo", apply=True)
+        self.writes.clear()
+        original = deepcopy(self.rules)
+        for key, value in [("enforcement", "disabled"), ("conditions", {}), ("rules", []),
+                           ("bypass_actors", [{"actor_type": "Integration"}])]:
+            self.rules = deepcopy(original)
+            self.rules[2][key] = value
+            with self.assertRaises(github.Error):
+                github.check("human/demo", apply=True)
+        del self.rules[2]["bypass_actors"]
+        with self.assertRaises(github.Error):
+            github.check("human/demo")
+        self.assertEqual(self.writes, [])
+
+    def test_read_only_audit_missing_auto_merge_and_preserve_other_rules(self):
+        self.rules[1] = {"id": 1, "name": "unrelated"}
+        self.assertEqual(github.public_repositories(), ["human/demo"])
+        del self.info["allow_auto_merge"]
+        self.assertIn("auto-merge", str(github.check("human/demo")))
+        with self.assertRaises(github.Error):
+            github.check("human/demo", apply=True)
+        self.assertEqual(self.writes, [])
+        self.info["allow_auto_merge"] = False
+        self.assertFalse(github.check("human/demo", apply=True))
+        self.assertEqual(self.rules[1], {"id": 1, "name": "unrelated"})
+
+    def test_no_writes_for_wrong_identity_repository_or_visibility(self):
+        for change in ({"visibility": "private"}, {"archived": True},
+                       {"permissions": {"admin": False}}, {"full_name": "human/other"},
+                       {"owner": {"type": "Organization"}}):
+            with patch.dict(self.info, change), self.assertRaises(github.Error):
+                github.check("human/demo", apply=True)
+        self.who = {"type": "User", "id": 18}
+        with self.assertRaises(github.Error):
+            github.check("human/demo", apply=True)
+        for name in ("bad/name", "..", "a?b"):
+            with self.assertRaises(github.Error):
+                github.create(name)
+        self.assertEqual(self.writes, [])
+
+
+class ClientTest(unittest.TestCase):
+    @patch("subprocess.run")
+    def test_paginate_and_pin_host(self, run):
+        run.return_value.stdout = json.dumps([[1], [2]])
+        self.assertEqual(github.api("user/repos", pages=True), [1, 2])
+        command = run.call_args.args[0]
+        self.assertIn("--paginate", command)
+        self.assertIn("--slurp", command)
+        self.assertEqual(command[command.index("--hostname") + 1], "github.com")
+
+    @patch("subprocess.run")
+    def test_do_not_repeat_or_echo_failed_write(self, run):
+        run.side_effect = subprocess.CalledProcessError(1, "gh", stderr="private error")
+        with self.assertRaises(github.Error) as caught:
+            github.api("user/repos", "POST", {"name": "demo"})
+        self.assertNotIn("private error", str(caught.exception))
+        run.assert_called_once()
+
+    def test_cli_requires_explicit_public_flag_and_audit_target(self):
+        cli = Path(__file__).resolve().parents[3] / "bin/pylon"
+        for args in (["create", "demo"], ["audit"], ["audit", "human/demo", "--public"]):
+            result = subprocess.run([sys.executable, cli, "github", *args],
+                                    capture_output=True, env={"PATH": "/nonexistent"})
+            self.assertEqual(result.returncode, 2, result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
