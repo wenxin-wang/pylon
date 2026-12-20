@@ -14,7 +14,6 @@ GitHub 的 installation access token 首次写英文全名，后文简称 App to
 |---|---|
 | 人（the human） | 本仓库的主人，审阅并合并 PR。文档里不用“我”指人，也不用“我”指 agent |
 | agent | 写代码和文档的 AI，不论哪个工具、哪个 session |
-| cc-connect | 将聊天消息转给本地 agent 的程序。pylon 只用它生成微信绑定配置 |
 | agent-connect | 让盒内的 Paseo 会话按需发送微信通知，并把绑定者的引用追问送回原会话的程序 |
 | agent 协作（agent collaboration） | agent 之间分工、交接和审查彼此工作的过程 |
 | 主 agent（main agent） | 当前与人直接交互、负责拆解任务、核实委派结果并向人解释最终效果与关键设计的 agent |
