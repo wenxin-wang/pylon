@@ -107,6 +107,7 @@ class HostNetwork:
 @dataclass(frozen=True)
 class HostBoxes:
     autostart: tuple[str, ...] = ()
+    roles: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -548,13 +549,23 @@ def read_host_config(path, owner_home):
         raw_boxes = data["boxes"]
         if not isinstance(raw_boxes, dict):
             raise BoxError(f"[boxes] in {path} must be a table")
-        unknown = set(raw_boxes) - {"autostart"}
+        unknown = set(raw_boxes) - {"autostart", "roles"}
         if unknown:
             raise BoxError(f"unknown keys in [boxes]: {', '.join(sorted(unknown))}")
         names = raw_boxes.get("autostart", [])
         if not isinstance(names, list):
             raise BoxError("[boxes].autostart must be an array of box names")
-        boxes = HostBoxes(autostart=tuple(dict.fromkeys(validate_box_name(name) for name in names)))
+        roles = raw_boxes.get("roles", {})
+        if not isinstance(roles, dict):
+            raise BoxError(f"[boxes.roles] in {path} must be a table")
+        for name, role in roles.items():
+            validate_box_name(name)
+            if not isinstance(role, str) or not role.strip() or not role.isprintable():
+                raise BoxError(f"[boxes.roles].{name} must be a non-blank printable string")
+        boxes = HostBoxes(
+            autostart=tuple(dict.fromkeys(validate_box_name(name) for name in names)),
+            roles=tuple(roles.items()),
+        )
 
     github_app = None
     raw_app = data.get("github_app")
@@ -641,14 +652,17 @@ def read_host_config(path, owner_home):
 
 
 def atomic_write_json(path, data):
+    atomic_write_text(path, json.dumps(data, indent=2, sort_keys=True) + "\n")
+
+
+def atomic_write_text(path, text):
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(
         mode="w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}.", delete=False
     ) as stream:
         tmp = Path(stream.name)
         try:
-            json.dump(data, stream, indent=2, sort_keys=True)
-            stream.write("\n")
+            stream.write(text)
             stream.flush()
             os.fsync(stream.fileno())
             tmp.replace(path)

@@ -19,6 +19,7 @@ import tempfile
 import textwrap
 import threading
 import time
+import tomllib
 import unittest
 from unittest import mock
 
@@ -756,6 +757,49 @@ class BoxManagerTest(unittest.TestCase):
         self.layout.host_config.write_text("unknown = 1\n", encoding="utf-8")
         with self.assertRaises(config.BoxError):
             config.read_host_config(self.layout.host_config, self.owner_home)
+
+    def test_host_roles_update_without_changing_global_policy(self):
+        host = self.layout.host_config
+        host.parent.mkdir(parents=True)
+        host.write_text(
+            '[paseo]\nhome = "~/.paseo"\nlabel_suffix = "-private"\n'
+            '[boxes]\nautostart = ["dev"]\n[boxes.roles]\n'
+            "dev = '开发 \"工具\" 🧰 C:\\src'\nsystem-dev = \"检查日志\"\n",
+            encoding="utf-8",
+        )
+        published = self.layout.policy_snapshot_dir / "box-roles.toml"
+        # The host can supply roles even before the first global policy update.
+        box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
+        self.assertEqual(tomllib.loads(published.read_text(encoding="utf-8")), {
+            "boxes": {"roles": {"dev": r'开发 "工具" 🧰 C:\src', "system-dev": "检查日志"}},
+        })
+        _make_git_repo(self.layout.sources_root / skills.POLICY, remote=skills.SOURCES[skills.POLICY])
+        box.sync_policy(self.layout)
+        current = self.layout.policy_snapshot_dir / "current"
+        generation = current.readlink()
+        host.write_text('[boxes.roles]\ndev = "New role"\n')
+        box.sync_policy(self.layout, ["dev"])
+        self.assertEqual(tomllib.loads(published.read_text()), {"boxes": {"roles": {"dev": "New role"}}})
+        self.assertEqual(current.readlink(), generation)
+        self.assertFalse((current / published.name).exists())
+        host.write_text('[boxes]\nautostart = ["dev"]\n')
+        box.sync_policy(self.layout)
+        self.assertFalse(published.exists())
+
+    def test_invalid_host_roles_leave_last_published_file_intact(self):
+        host = self.layout.host_config
+        host.parent.mkdir(parents=True)
+        host.write_text('[boxes.roles]\ndev = "Tools"\n')
+        snapshot.sync_agent_policy_snapshot(self.layout)
+        published = self.layout.policy_snapshot_dir / "box-roles.toml"
+        before = published.read_bytes()
+        for roles in ('roles = []', 'roles."bad.name" = "X"', 'roles.dev = 3',
+                      'roles.dev = "  "', 'roles.dev = "one\\ntwo"', 'roles.dev.extra = "X"'):
+            with self.subTest(roles=roles):
+                host.write_text(f"[boxes]\n{roles}\n")
+                with self.assertRaises(box.BoxError):
+                    snapshot.sync_agent_policy_snapshot(self.layout)
+                self.assertEqual(published.read_bytes(), before)
 
     def test_policy_snapshot_does_not_fall_back_to_login_git(self):
         _make_git_repo(self.layout.sources_root / skills.POLICY)

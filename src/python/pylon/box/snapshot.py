@@ -11,7 +11,7 @@ import stat
 import uuid
 from pathlib import Path
 
-from pylon.box.config import BoxError, POLICY_MOUNT, resolve_tool
+from pylon.box.config import BoxError, POLICY_MOUNT, atomic_write_text, read_host_config, resolve_tool
 from pylon.policy import box_policy, skills
 
 
@@ -123,10 +123,21 @@ def sync_agent_policy_snapshot(layout, *, sources=None, host_profile=None,
                                             git_timeout=git_timeout, git_env=git_env)
         if expected_revisions is not None and revisions != expected_revisions:
             raise BoxError("agent-policy changed before snapshot; retry")
-        if not revisions:
-            return None
         return _publish_snapshot(layout, revisions, git, git_timeout=git_timeout,
                                  git_env=git_env)
+
+
+def _publish_box_roles(layout):
+    """Expose only the host's role descriptions, outside versioned policy data."""
+    path = layout.policy_snapshot_dir / "box-roles.toml"
+    boxes = read_host_config(layout.host_config, layout.owner_home).boxes
+    if not boxes or not boxes.roles:
+        path.unlink(missing_ok=True)
+        return
+    # Valid box names are bare TOML keys. Printable strings need only quote
+    # and backslash escaping, shared by JSON and TOML basic strings.
+    lines = [f"{name} = {json.dumps(role, ensure_ascii=False)}\n" for name, role in boxes.roles]
+    atomic_write_text(path, "[boxes.roles]\n" + "".join(lines))
 
 
 def _publish_snapshot(layout, revisions, git, *, git_timeout=None, git_env=None):
@@ -135,6 +146,9 @@ def _publish_snapshot(layout, revisions, git, *, git_timeout=None, git_env=None)
     with layout.policy_snapshot_lock.open("r+") as lock_file:
         fcntl.flock(lock_file, fcntl.LOCK_EX)
         try:
+            _publish_box_roles(layout)
+            if not revisions:
+                return None
             snapshot_dir = layout.policy_snapshot_dir
             versions_dir = snapshot_dir / "versions"
             versions_dir.mkdir(mode=0o755, parents=True, exist_ok=True)
