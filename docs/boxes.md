@@ -165,6 +165,28 @@ Paseo v0.21.3 的 [app 会保留已保存的名字](https://github.com/getpaseo/
 凭据实现位于 `src/python/pylon/credentials/`，从 skills 维护的已接受来源读取授权，并复用盒子策略
 字段检查；不自行批准或推进来源。
 
+### 本机盒子分工
+
+不同机器可以用不同的盒子做同一类工作。需要让 agent 知道这台机器上的任务该交给谁时，
+可在宿主的 `~/.config/pylon/host.toml` 中按盒名写一句分工。先更新本机读取此文件的
+pylon 和常驻更新进程，旧版本会拒绝未知字段。
+
+```toml
+[boxes.roles]
+tools = "维护开发工具"
+lab = "复现实验，分析获准共享的日志"
+```
+
+每项使用合法盒名和非空的单行可打印文字。盒内用 `PYLON_BOX_NAME` 确认当前盒名。
+分工由人维护，不会随盒子创建、改名或删除自动更新。它不证明盒子存在、正在运行或具有某项权限，
+也不改变自启动和授权。分工不清时先问人。
+
+有已接受的策略来源和已创建的盒子时，在宿主运行 `pylon box sync-policy` 即可刷新。
+创建、启动、恢复盒子和 `pylon skills update` 同步盒子时也会刷新。即使只同步一个盒子，
+本机共用该挂载的盒子重新读取 `/run/box-agent-policy/box-roles.toml` 时都能看到新表。
+删除或清空 `[boxes.roles]` 后再同步就会移除该文件。配置解析失败时保留上次的表，
+修正后重新同步。核对结果时直接看盒内文件，已有会话可能还记着旧分工。
+
 ### 定时反思
 
 先把全局 skill `reflection` [同步到各盒](skills.md#用法)，再在宿主
@@ -473,6 +495,8 @@ autostart = ["system-dev", "web"]
   和盒子 Paseo socket 目录，可写自己的持久数据目录。配对的 app 仍可在该容器里开终端。
   系统部署、服务重启及新增目标机权限须另有人的明确授权。
 - **数据。** 本盒 HOME、仓库与 worktree、Paseo 身份、Podman 数据和回收站是持久状态。
+  [本机盒子分工](#本机盒子分工)只导出 `[boxes.roles]`，本机所有盒子都能读到，
+  包括特权盒子。不要写入秘密或只供某一个盒子看的信息。
   `agent-collaboration/models.toml` 的副本保存在本盒 HOME，权限为 `0600`，不进入共享的
   `agent-policy` 快照。盒内程序能读取全部内容，请勿在其中存放秘密。
   `~/.paseo/schedules` 随 HOME 保留。盒内创建的定时任务与 heartbeat 在重启或重建后
