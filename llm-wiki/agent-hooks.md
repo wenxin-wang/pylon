@@ -92,6 +92,24 @@ followed the environment. The official Hooks guide limits PreModelRequest to
 diagnostics. Neither event offers a way to move those instructions ahead of
 the heading.
 
+In a second loopback check, SessionStart output persisted in history.
+Starting with A, changing the file to B and sending another prompt still
+showed A. Resuming the thread across two app-server restarts produced
+A+B and then A+B+B. Returning nothing on resume did not clear old text.
+Manual compaction with a fixed summary that omitted the markers left
+only the new compact hook output in the next turn. When the fixture
+instead returned the old text as the summary, the next request carried
+both versions (old in user context, new in developer context). A fork
+also inherited prior hook text and ran SessionStart again. UserPromptSubmit
+already accumulated A+B on the second prompt. Neither replaces prior
+context like [OpenCode's request hook](opencode.md).
+
+A 7,928-byte command output arrived intact. Prepending a 2,643-byte
+index to the same handler triggered a preview at the default limit.
+Both boundary markers survived even though the middle was truncated.
+Setting `additionalContextLimit` to 5,000 delivered this sample intact.
+These byte counts are observations, not thresholds.
+
 In a trusted project's `.codex/config.toml`, `developer_instructions` reached
 the request before the heading, replacing the user config's value for that
 key. It also placed text in a developer message while repository instructions

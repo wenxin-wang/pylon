@@ -6,6 +6,7 @@ sources:
   - https://github.com/anomalyco/opencode
   - https://opencode.ai/docs/instructions/
   - https://opencode.ai/docs/plugins/
+  - https://opencode.ai/docs/build/plugins/server/#hooks
   - https://api-docs.deepseek.com/guides/kv_cache/
 checked: 2026-12-21
 ---
@@ -23,11 +24,25 @@ checked: 2026-12-21
 In a standalone run against a local Chat Completions fixture, global rules
 preceded the project file path, project rules and environment. Two global
 instruction paths symlinked to the same file yielded one copy in this test.
-A project plugin in `.opencode/plugins/` could insert text through
-`api.session.hook("context", ...)` before the first `ctx.system` block
-containing the project rules path. Appending to the array put the text after
-the environment. A single block can also contain Code Mode and global rules.
-Treat block boundaries as version-specific.
+The heading used the resolved target path of a symlink.
+
+- `api.session.hook("context", ...)` edits a single outgoing agent-loop call.
+  Checkpoint summaries use `compaction` separately. A local server test
+  omitted an insertion during manual compaction and saw it again on the
+  first regular request after the summary. Titles and transient generation
+  have their own hooks.
+- A system text part can combine Code Mode, skill guidance, rules, date
+  and environment. Its `metadata.experimental.instructions` lists copies
+  of the sources. In 2.5.1, `core/instructions` held global and project
+  files together. To preserve everything before the first project path,
+  locate the exact global heading and file within that source and edit
+  the matching `part.text`, leaving other plugins' edits intact. Inserting
+  before the entire part also precedes tool guidance. Check boundaries
+  again on upgrade.
+- A nested directory's rules can precede the repository root's rules.
+  After replacing the root `AGENTS.md`, two further prompts in an existing session
+  still exposed its old text to the hook. A fresh session saw the change.
+  Check the file too before relying on a declaration to enable a plugin.
 
 With DeepSeek usage reporting 5,555 prompt tokens, 2,048 cache hits and 3,507
 misses, the assistant message stored 3,507 in `tokens.input` and 2,048 in
