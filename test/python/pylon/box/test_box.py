@@ -1253,13 +1253,16 @@ class BoxManagerTest(unittest.TestCase):
         _make_git_repo(policy_repo, remote=skills.SOURCES[skills.POLICY])
         (policy_repo / "preferences.md").write_text("be concise\n", encoding="utf-8")
         skill_dir = policy_repo / "skills/workshop"
-        skill_dir.mkdir(parents=True)
-        (skill_dir / "SKILL.md").write_text("# workshop\n", encoding="utf-8")
+        (skill_dir / "references").mkdir(parents=True)
+        (skill_dir / "SKILL.md").write_text("[Guide](references/guide.md)\n", encoding="utf-8")
+        (skill_dir / "references/guide.md").write_text("# Guide\n", encoding="utf-8")
         _run_git(policy_repo, "add", ".")
         _run_git(policy_repo, "commit", "-m", "add policy")
 
         first = snapshot.sync_agent_policy_snapshot(self.layout)
         self.assertEqual(first, (["workshop"], True, []))
+        guide = self.layout.policy_snapshot_dir / "current/skills/workshop/references/guide.md"
+        self.assertEqual(guide.read_text(encoding="utf-8"), "# Guide\n")
         gen1 = os.readlink(self.layout.policy_snapshot_dir / "current")
 
         # Unchanged source reuses existing generation.
