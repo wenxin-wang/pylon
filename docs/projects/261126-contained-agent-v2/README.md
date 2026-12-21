@@ -286,6 +286,8 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
   删除先停机、注销登记，专属数据留在盒子回收站一个月，可恢复；agent 只能
   请求删自己所在盒子。独立进入入口用 `podman exec`，可开 shell 或直接起 coding agent。
   见[生命周期和进入入口](box-design.md#建盒子和删盒子)。
+- 12/21：手机上的批准和拒绝都要用 passkey 签名，丢消息只能算超时。网页展示和签名，
+  [Arbiter 专用 Firefox 扩展](arbiter-handoff.md#手机怎样发回决定)负责回传。
 - 12/20：[Arbiter](arbiter-handoff.md) 只提供通用的展示、签名和回传机制。
   跨盒转交和 sudo 的审批规则与执行留在 [pylon](box-design.md#审批通道和-sudo)。
   盒子生命周期由人或特权盒子在宿主按原规则办理，不接入 Arbiter。

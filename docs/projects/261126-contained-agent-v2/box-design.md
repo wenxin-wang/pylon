@@ -908,14 +908,17 @@ pylon 核实来源，生成包含请求标识和有效期的完整请求，验�
   重复收到同一批准不再创建。改宿主配置或使用 sudo 仍需相应批准。
 - sudo 请求写明目标机器、登录身份、授权范围和期限。人的通用 sudo 授权不自动成为盒子的授权。
 
-请求放在静态页 URL 的 fragment 中；页面展示内容，以原始请求字节的 SHA-256 作
-WebAuthn challenge，通过 ntfy.sh 返回签名。验签按 [W3C 步骤][webauthn-verification]
-检查 credential、challenge、origin、RP ID 和用户在场、用户验证条件。
+请求放在静态页 URL 的 fragment 中。页面展示请求，人用通行密钥签署批准或拒绝，
+由 Arbiter 专用 Firefox 扩展经 ntfy.sh 回传。pylon 用请求原文和[决定类型](arbiter-handoff.md#手机怎样发回决定)
+重新计算 WebAuthn challenge，按 [W3C 步骤][webauthn-verification]检查 credential、
+challenge、origin、RP ID 和用户在场、用户验证条件。每次请求只采纳有效期内第一份验签
+通过的决定。拒绝结束等待，只有批准能授予权限。未签名、验签失败或请求标识不符的回复
+一律忽略，截止时没有有效决定就记为超时。
 页面显示与实际签名内容必须一致，审批页和登记公钥都要[防止盒子篡改](privileged-box-design.md#怎样防止审批被绕过)。
 
 fragment 不随页面 HTTP 请求送到托管方，但页面脚本和承载链接的通知中转仍可读取；
 它不是保密机制，见 [RFC 3986][uri-fragment]。沿用 uraj 11/16–11/17 的决定：请求内容
-可明文经 ntfy.sh，不包含秘密；拒绝不签名，无效回复忽略。通知送达另行验证，不能把
+可明文经 ntfy.sh，不包含秘密。通知送达另行验证，不能把
 盒内权限弹窗当作人的批准。部署前由人在目标机器的终端按现有方式授权。
 部署后若另设物理控制台应急入口，须由人单独决定并留下审计记录，特权盒子的 SSH 会话不能使用。
 
