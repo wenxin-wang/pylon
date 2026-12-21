@@ -101,3 +101,11 @@ describes automatic routing from GPT-5.6 and later. Implicit caching can
 reuse the boundary after the initial consecutive developer messages.
 A loopback test cannot identify
 a hosted cache boundary or predict reuse.
+
+In five sequential fresh hosted Codex threads (0.177.3, GPT-6.3 Astra),
+both baseline requests and all three with the same extra ~2,000 tokens in
+`developer_instructions` reported 9,856 cached input tokens on the first
+request. Moving static text there did not extend reuse in this sample.
+This does not establish a fixed limit or identify a server checkpoint.
+Measure a SessionStart preload separately by counting requests and uncached
+input through the first request that contains the complete required text.
