@@ -80,9 +80,13 @@ agent 自己判断，pylon 下几天里只记了 4 条），而是靠 hook：人
 
 ## session 笔记
 
-每个 session 一份 session 笔记，只放待办（`todo.md`）：这个 session 里冒出来的事，觉得
-“快做完了”时回来看一遍。hook 管三件事：开工时清掉旧笔记，压缩后把待办打出来，压缩前提醒
-摘要保留还没写进去的待办。
+每个 session 一份笔记（`todo.md`），只放本次会话的待办。hook 提供文件路径、已有待办和
+记事提醒。agent 随时写下新待办，收尾前重读文件，核对还有什么没做。只读任务把待办
+留在上下文里。hook 不会代写待办。
+
+拿到可用路径就能开始记事，第一条待办写入前可以没有文件。缺少笔记上下文、读写失败
+或维护 hook 时才需要查阅 `session-notes`。如果 hook 没有运行也没有报错，agent 可能察觉
+不到，没写入文件的待办在压缩后可能丢失。
 
 为什么不放 worktree 的 `tmp/`：压缩后要靠 agent 自己记得去读，worktree 删掉就没了。
 
@@ -98,9 +102,10 @@ v1 的笔记随临时家目录一起消失，11/26 决定不再补。v2 把笔�
 开工时，hook 会自动清理超过 30 天没有修改的笔记。读取笔记不会延长保留期。
 
 Claude Code 和盒内 Codex 的 SessionStart 事件都提供 session id。盒内 Codex 通过
-[只读快照加载系统级 hook](../../skills.md#盒内-codex-的系统级-hook)。OpenCode 的全局插件在
-构建模型请求和压缩摘要时按会话 ID 读取。只有 Claude Code 用 PreCompact 的输出提醒
-摘要保留未记录的待办。
+[只读快照加载系统级 hook](../../skills.md#盒内-codex-的系统级-hook)。只有 Claude Code 用
+PreCompact 的输出提醒摘要保留未记录的待办。盒内 [OpenCode](../../skills.md#盒内-opencode-插件)
+在构建模型请求和压缩摘要时按会话 ID 读取。[Antigravity CLI](../../skills.md#盒内-antigravity-cli)
+在模型调用前检查待办，首次加载、内容变化或压缩后补发。
 
 代码放在策略仓库里，做成全局 skill `session-notes`：`SKILL.md` 写 agent 怎么用笔记，hook
 脚本放在它的 `scripts/` 下，和 llm-wiki 的索引脚本一样。skills 模块会把它装好，路径固定、
