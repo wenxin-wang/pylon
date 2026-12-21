@@ -4,11 +4,10 @@ A public repo: host configs, sandboxes for coding agents, and the tools around t
 Mostly developed by agents; a human reviews and merges on GitHub. It will gradually
 replace uraj (`wenxin-wang/uraj`).
 
-pylon is a workshop. **Before any work, read `workshop/SKILL.md` in full.**
-Read its linked rules when the entry file calls for them. Look for the skill in
-`~/.claude/skills/` or `~/.agents/skills/`, then in
-`~/.local/share/agent-policies/agent-policy/skills/`. If the entry file is missing
-from all three, stop and ask the human. This file takes precedence over the skill.
+pylon is a workshop. **Before any work, read the global `workshop`
+skill's `SKILL.md` in full.** Read its linked rules when the entry
+file calls for them. If the skill is unavailable, stop and ask the
+human. This file takes precedence over the skill.
 
 ## Entry points
 
