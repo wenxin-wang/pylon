@@ -1,5 +1,5 @@
 ---
-description: Claude Code and Codex hooks that feed context to the agent (SessionStart, PreCompact), and limits
+description: Claude Code and Codex hooks, Codex request order and prompt cache boundaries
 category: agents
 sources:
   - https://code.claude.com/docs/en/hooks
@@ -9,7 +9,9 @@ sources:
   - https://learn.chatgpt.com/docs/app-server
   - https://www.turboai.dev/docs/codex/hooks
   - https://codex.danielvaughan.com/2026/04/15/codex-cli-hooks-complete-guide-events-policy-patterns/
-checked: 2026-12-03
+  - https://learn.chatgpt.com/docs/config-file/config-sample
+  - https://developers.openai.com/api/docs/guides/prompt-caching/
+checked: 2026-12-21
 ---
 
 # Agent hooks
@@ -81,3 +83,21 @@ details above retain their earlier source basis.
 - A loopback Responses fixture can check these client behaviours without provider
   credentials, model fees or assertions about model reasoning. It does not test
   authentication, automatic compaction, or the quality of a generated summary.
+
+### Codex request order (0.177.3)
+
+A local app-server Responses fixture showed the worktree path in the
+`AGENTS.md` heading before even the global instructions. SessionStart output
+followed the environment. The official Hooks guide limits PreModelRequest to
+diagnostics. Neither event offers a way to move those instructions ahead of
+the heading.
+
+In a trusted project's `.codex/config.toml`, `developer_instructions` reached
+the request before the heading, replacing the user config's value for that
+key. It also placed text in a developer message while repository instructions
+remained in a user message. Check precedence before moving any guidance.
+Fresh threads had distinct `prompt_cache_key` values. The OpenAI API guide
+describes automatic routing from GPT-5.6 and later. Implicit caching can
+reuse the boundary after the initial consecutive developer messages.
+A loopback test cannot identify
+a hosted cache boundary or predict reuse.
