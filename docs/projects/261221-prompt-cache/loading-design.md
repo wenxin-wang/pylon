@@ -10,13 +10,13 @@
 仓库只维护一份 `AGENTS.md`，不要求客户端提供同名事件或相同的缓存效果。
 
 隔离试验在根 `AGENTS.md` 第一行放 `<!-- workshop:v1 -->`，只给明确采用新约定
-的仓库加载入口。旧仓库仍按原文读文件。建议下一次模型试验用以下开工要求：
+的仓库加载入口。下一次试验直接沿用 [pylon 的开工要求](../../../AGENTS.md)。
+仓库要求遵守全局 `workshop`，不指定如何加载入口。任务也只交代要做的事。
 
-> Before any work, read the global `workshop` skill's `SKILL.md` in full.
-> Use the complete, current copy supplied by the hook for this repository.
-> If it is missing, truncated, superseded, or uncertain, open the file yourself.
-> If it is unavailable, stop and ask the human. Follow linked rules when
-> the entry calls for them. This AGENTS.md takes precedence over the skill.
+OpenCode 2.5.1 和 DeepSeek Flash 的 48 个新会话都收到了完整入口。任务点名通读入口时，
+只回复 OK 的 12 次中有 8 次重读，查项目版本的 12 次中有 2 次重读。去掉这句后，
+两类任务各 12 次都没有重读，但有一次查版本漏了入口要求的核对码。试验中的仓库规则
+都要求通读和缺失时补读，尚未验证简化后的仓库规则。
 
 两端只从获准的全局来源取正文。试验用 `BEGIN_WORKSHOP`、空格、正文的 SHA-256
 十六进制值和换行开头，在保留末尾换行的正文后加 `END_WORKSHOP`。版本随内容变化，
@@ -28,7 +28,7 @@
 2026-12-21 用临时 HOME、本机模拟端点和同一份仓库规则检查实际请求。使用全局偏好、
 7,836 字节的真实入口和 23 页 wiki 的索引，保留原有待办和索引 hook。首请求中两端
 各有一份偏好、项目规则、完整入口、待办路径和索引。普通仓库只提到 workshop，仍有
-偏好，没有入口。以下结果能验证客户端交付，模型是否重读、遵守规则和服务端命中仍待测。
+偏好，没有入口。以下模拟端点的结果只验证客户端交付，无法判断模型行为和服务端命中。
 
 ### OpenCode 的插入位置
 
