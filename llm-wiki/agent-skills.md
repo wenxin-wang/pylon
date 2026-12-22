@@ -3,6 +3,11 @@ description: Codex and OpenCode skill discovery, skipped loads and discarded SKI
 category: agents
 sources:
   - https://learn.chatgpt.com/docs/build-skills
+  - https://github.com/openai/codex/pull/65812
+  - https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/ext/skills/src/render.rs#L85-L96
+  - https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/ext/skills/src/invocation.rs#L40-L109
+  - https://github.com/openai/codex/issues/67374
+  - https://agentskills.io/client-implementation/adding-skills-support
   - https://opencode.ai/docs/skills/#loading
   - https://github.com/wenxin-wang/pylon/pull/159
 checked: 2026-12-22
@@ -25,6 +30,33 @@ The repository's `AGENTS.md` asked the agent to follow the skill by name.
 
 The fixtures stopped at the first request. They did not test a subsequent
 tool call or selecting a mention in an interactive client.
+
+## How Codex CLI chooses a skill without descriptions
+
+The Agent Skills client guide recommends showing names and descriptions at
+discovery time. Codex CLI deliberately diverges here. [PR #65812](https://github.com/openai/codex/pull/65812)
+enabled omission by default even for small catalogs. OpenAI cites shorter
+prompts and fewer unrelated triggers. A task-specific name can still suggest
+the right skill to the model. Conditions found only in the description are
+invisible in that list. The CLI picker can still display the description.
+
+The 0.177.3 [renderer](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/ext/skills/src/render.rs#L85-L96)
+returns an empty description when omission is on. The
+[implicit invocation detector](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/ext/skills/src/invocation.rs#L40-L109)
+identifies skill files or scripts referenced by a command. It does not match
+user requests against hidden descriptions or verify that the model saw the body.
+
+Compare `codex debug prompt-input` with `codex debug prompt-input --disable omit_skill_descriptions`.
+On 0.177.3 the latter restored the local skill description without a model
+turn. For a persistent change, [Build skills](https://learn.chatgpt.com/docs/build-skills)
+documents setting `omit_skill_descriptions = false` under `[features]` in
+`~/.codex/config.toml` and restarting Codex. Descriptions share the catalog
+budget and can still be shortened.
+
+In [issue #67374](https://github.com/openai/codex/issues/67374), a user reported
+that the model read a camera skill on neither of two tasks by default and on
+both with descriptions restored. Both settings produced correct answers.
+This small comparison does not establish a general activation rate.
 
 ## When a named skill never reaches the model
 
