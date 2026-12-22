@@ -272,6 +272,7 @@ def build_rootfs(
     # publish the same skill files but know nothing about Codex.
     hooks = codex_hooks(layout.policy_snapshot_dir / "current")
     _write_rootfs_file(rootfs / "etc/codex/hooks.json", json.dumps(hooks, indent=2) + "\n")
+    _write_rootfs_file(rootfs / "etc/codex/config.toml", "[features]\nomit_skill_descriptions = false\n")
     (rootfs / "usr/bin/python3").symlink_to((guest_profile / "bin/python3").resolve())
 
     env_bin = guest_profile / "bin/env"

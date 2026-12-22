@@ -1770,6 +1770,9 @@ class BoxManagerTest(unittest.TestCase):
         hooks = rootfs / "etc/codex/hooks.json"
         self.assertEqual(json.loads(hooks.read_text()), {"hooks": {}})
         self.assertEqual(stat.S_IMODE(hooks.stat().st_mode), 0o644)
+        codex_config = rootfs / "etc/codex/config.toml"
+        self.assertIs(tomllib.loads(codex_config.read_text())["features"]["omit_skill_descriptions"], False)
+        self.assertEqual(stat.S_IMODE(codex_config.stat().st_mode), 0o644)
         self.assertEqual((rootfs / "usr/bin/python3").readlink(),
                          (self.layout.guest_profile / "bin/python3").resolve())
         self.assertEqual(
