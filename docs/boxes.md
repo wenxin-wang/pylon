@@ -85,6 +85,15 @@
 切换 profile 后只更新或清理仍指向上次记录目标的链接。与全局 skill 同名或路径被本盒文件、
 其他链接占用时，先解决冲突再重试。盒内不会自动取得宿主的 lark-cli 登录状态。
 
+所有盒子启动时都会在只读的 `/etc/codex/config.toml` 中设置
+`features.omit_skill_descriptions = false`。盒内命令行和 Paseo 启动的 Codex 默认会在
+初始列表中向模型提供 [skill 描述](https://learn.chatgpt.com/docs/build-skills)，方便模型按用途选择。
+列表超出预算时，Codex 先缩短描述，仍然放不下时会省略部分 skill。
+此设置不加载正文，也不改宿主或盒内的用户配置。
+用户、受信任项目和命令行的显式设置[优先](https://learn.chatgpt.com/docs/config-file/config-basic)。
+宿主更新 pylon 后，已运行的盒子需要停下再启动或重建，单独同步策略不会生效。
+在盒内运行 `codex features list | grep omit_skill_descriptions` 可核对生效值，默认应为 `false`。
+
 在宿主运行 [`bin/pylon skills update`](skills.md#用法) 即可把获准的全局偏好和 skills
 同步到所有盒子，包括已停止的盒子。运行中的盒子和 Paseo 都不会重启。新会话可以
 读取新版，已有会话加载到上下文里的指令不会自动替换。
