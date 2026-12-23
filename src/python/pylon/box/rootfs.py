@@ -213,8 +213,16 @@ def codex_hooks(current):
         script = POLICY_MOUNT / "current" / path.relative_to(current)
         # A skill can disappear between box starts. Never copy a shell command
         # from a skill or look up a user-writable executable on PATH.
-        command = f"if [ -f {script} ]; then PYLON_HOOK_HARNESS=codex /usr/bin/python3 -I {script}; fi"
-        handlers.append({"type": "command", "command": command})
+        env = "PYLON_HOOK_HARNESS=codex"
+        handler = {"type": "command"}
+        if name == "workshop":
+            # The entry and wiki index share one handler. Policy updates also
+            # reach boxes that still have the old, smaller registration.
+            limit = 5000
+            handler["additionalContextLimit"] = limit
+            env += f" PYLON_CODEX_CONTEXT_LIMIT={limit}"
+        handler["command"] = f"if [ -f {script} ]; then {env} /usr/bin/python3 -I {script}; fi"
+        handlers.append(handler)
     return {"hooks": {"SessionStart": [{"hooks": handlers}]} if handlers else {}}
 
 

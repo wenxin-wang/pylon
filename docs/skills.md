@@ -122,18 +122,47 @@ skill 提供 `scripts/pylon-codex.py` 时，才会注册为系统级 SessionStar
   新会话只有路径、没有待办是正常的。如果连路径也没有，先在 `/hooks` 检查系统项。
   不要把秘密写入待办或索引。
 
+workshop 入口和 wiki 索引共用一个处理器。生成注册文件时，只给 workshop 设置
+`additionalContextLimit = 5000`，同时用 `PYLON_CODEX_CONTEXT_LIMIT=5000` 告知脚本。
+两个值必须一起更新。只同步脚本的旧盒子仍使用默认限额，脚本也沿用较小的输出预算。
+新注册需要用新版 pylon 再次启动盒子。其他处理器和宿主 Codex 不受影响。
+
 ### 盒内 OpenCode 插件
 
 获准的全局 skill 提供 `scripts/pylon-opencode.js` 时，快照同步会创建
 `~/.config/opencode/plugins/pylon-<skill>.js`，链接到只读快照。OpenCode 2.5.1
-会在构建模型请求和压缩摘要时调用插件。每次按原生会话 ID 读取待办，用当前项目
-目录生成 wiki 索引。没有 `llm-wiki/` 时只送待办。自动起标题不带这些内容。
+会在构建模型请求和压缩摘要时调用会话笔记插件。它按原生会话 ID 读取待办，用当前项目
+目录生成 wiki 索引。没有 `llm-wiki/` 时该插件只送待办。自动起标题不带这些内容。
+
+当来源提供 workshop 插件时，普通请求还会核对根目录 `AGENTS.md` 与客户端已加载的规则。
+两处都确认启用才发送全局入口。压缩摘要不会额外加入这份入口。
 
 插件的受管记录单独保存在 `box.json` 的 `managed_hook_links`。旧版定时更新只会
 重写自己认识的 skill 和偏好记录。链接位置被本地文件或未登记链接占用时会保留并报错。
 核对路径和目标，备份并移走冲突项后重跑 `pylon skills update`。
 来源删除插件时同步会移除受管链接。切换版本后要让 OpenCode 服务重新加载插件。
 旧版运行中的盒子缺少 `/usr/bin/python3`，定时更新暂不添加插件，下次启动盒子时安装。
+
+### 升级客户端前检查 workshop
+
+测试仓库在根目录 `AGENTS.md` 单独写一行 “demo is a workshop. Follow the global `workshop` skill.”。
+仅在文档里提到 workshop 不会启用。检查用的规则和入口都在临时目录中。
+
+更新 [Codex 或 OpenCode 包](../src/guix/pylon/packages/llm.scm)时，在盒内把待测版本放到
+`PATH` 前面，确认 `codex --version` 和 `opencode --version`。在 pylon 根目录运行：
+
+```sh
+PYTHONPATH=src/python python3 test/python/pylon/box/check_workshop_hooks.py
+```
+
+检查使用盒内获准的 workshop 脚本，需同时具备两个客户端的入口。分发前可用
+`--workshop` 指定已核对的可信 skill 目录。脚本会实际执行该目录中的代码。
+检查用 Bubblewrap 隔离网络、临时 HOME、测试规则和本地模拟端点，不调用线上模型。
+
+- 启用的测试仓库应在首个任务请求收到一份完整的 12 KiB 测试正文。普通仓库不应收到。
+- OpenCode 的正文应在全局偏好之后、项目路径之前。无法定位偏好边界时应追加到末尾。
+- 失败时先核对待测版本、脚本和报错项，再检查 Codex 的处理器限额或 OpenCode 的规则格式。
+  通过检查只说明候选配置能交付全文，运行中盒子的注册和插件仍要单独核对。
 
 ### 盒内 Antigravity CLI
 

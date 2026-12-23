@@ -1241,6 +1241,19 @@ class BoxManagerTest(unittest.TestCase):
         (scripts / "pylon-codex.py").unlink()
         self.assertEqual(publish(), {})
 
+    def test_only_workshop_gets_the_larger_codex_context(self):
+        for name in ("workshop", "session-notes"):
+            scripts = self.tmp / "skills" / name / "scripts"
+            scripts.mkdir(parents=True)
+            (scripts / "pylon-codex.py").touch()
+        hooks = box_rootfs.codex_hooks(self.tmp)["hooks"]["SessionStart"][0]["hooks"]
+        notes, workshop = hooks
+        self.assertNotIn("additionalContextLimit", notes)
+        self.assertNotIn("PYLON_CODEX_CONTEXT_LIMIT", notes["command"])
+        self.assertEqual(workshop["additionalContextLimit"], 5000)
+        self.assertIn("PYLON_CODEX_CONTEXT_LIMIT=5000 ", workshop["command"])
+        self.assertIn("/workshop/scripts/pylon-codex.py", workshop["command"])
+
     def test_codex_ignores_non_command_names(self):
         current = self.tmp / "unsafe"
         scripts = current / "skills/oops; echo more/scripts"
