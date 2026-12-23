@@ -101,6 +101,27 @@ OpenCode 的默认全局指令入口是 `~/.config/opencode/AGENTS.md`，Google 
 不回显策略内容。检查期间观察到本地文件或目录变化就停止；此检查不批准来源，也不替代
 `update` 对提交的检查。
 
+### 在盒内启用 workshop
+
+盒内的 [Codex 系统级 hook](#盒内-codex-的系统级-hook) 和 [OpenCode 插件](#盒内-opencode-插件)
+可以把全局 `workshop/SKILL.md` 全文发给模型。只改仓库规则不能保证 agent 读到全文。
+简化开工要求前，先在目标工作树新开会话，确认所用客户端已收到完整入口。
+
+在 Git 根目录的 [`AGENTS.md`](../AGENTS.md) 开头顶格写下这两句，把 `demo` 换成仓库名
+（只用英文字母、数字、点、连字符或下划线）。两句放在同一行，写在首个围栏代码块
+或 HTML 注释之前。按任务决定是否加载的仓库可省去这行。
+
+```text
+demo is a workshop. Follow the global `workshop` skill.
+```
+
+- Codex 在启动和压缩后发送全文。恢复或分叉会话时，历史里可能有旧版，因此只提醒
+  agent 重读当前文件。根目录有 `AGENTS.override.md` 时，即使文件为空也不自动发送。
+- OpenCode 只在普通请求中发送全文。修改声明或移除 hook 后，两端都要新开会话，
+  以免继续沿用旧规则。
+- 入口超过 16 KiB 时，hook 会提示 agent 自行读文件。旧注册的 Codex 上限为 8 KiB，
+  入口和索引放不下时，索引会缩成分类和页数。入口不可用时，正常运行的 hook 会提示停下询问人。
+
 ### 盒内 Codex 的系统级 hook
 
 盒子启动时，pylon 在只读根文件系统写入 `/etc/codex/hooks.json`。只有获准的全局
