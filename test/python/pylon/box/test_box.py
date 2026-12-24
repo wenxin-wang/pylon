@@ -544,23 +544,40 @@ class BoxManagerTest(unittest.TestCase):
         self.assertEqual((self.layout.box_home("a") / rel).read_text(), "# a local")
         self.assertEqual((self.layout.box_home("b") / rel).read_text(), "# b local")
 
-        # An unreadable box directory must fail only that box regardless of target order.
+        # An unreadable box directory must fail only that box regardless of target order,
+        # even if Path.is_file()/Path.exists() swallow OSError (Python 3.14 behavior).
+        def py314_false_on_oserror(orig):
+            def wrapped(path):
+                try:
+                    return orig(path)
+                except OSError:
+                    return False
+            return wrapped
+
         box_a_dir = self.layout.box_dir("a")
         box_a_mode = stat.S_IMODE(box_a_dir.stat().st_mode)
         box_a_dir.chmod(0o000)
         try:
-            for names, expected_order in (
-                ((), ["a", "ab", "b"]),
-                (("a", "b"), ["a", "b"]),
-                (("b", "a"), ["b", "a"]),
+            with (
+                mock.patch.object(Path, "is_file", py314_false_on_oserror(Path.is_file)),
+                mock.patch.object(Path, "is_dir", py314_false_on_oserror(Path.is_dir)),
+                mock.patch.object(Path, "exists", py314_false_on_oserror(Path.exists)),
             ):
-                source.write_text(f"# host {expected_order}")
-                results = box.sync_models(self.layout, names, force=True, host_home=self.owner_home)
-                self.assertEqual([item["name"] for item in results], expected_order)
-                by_name = {item["name"]: item for item in results}
-                self.assertEqual(by_name["a"]["status"], "failed")
-                self.assertEqual(by_name["b"]["status"], "copied")
-                self.assertEqual((self.layout.box_home("b") / rel).read_text(), f"# host {expected_order}")
+                for names, expected_order in (
+                    ((), ["a", "ab", "b"]),
+                    (("a", "b"), ["a", "b"]),
+                    (("b", "a"), ["b", "a"]),
+                    (("a",), ["a"]),
+                ):
+                    source.write_text(f"# host {expected_order}")
+                    results = box.sync_models(self.layout, names, force=True, host_home=self.owner_home)
+                    self.assertEqual([item["name"] for item in results], expected_order)
+                    by_name = {item["name"]: item for item in results}
+                    self.assertEqual(by_name["a"]["status"], "failed")
+                    self.assertNotIn("does not exist", by_name["a"]["error"])
+                    if "b" in by_name:
+                        self.assertEqual(by_name["b"]["status"], "copied")
+                        self.assertEqual((self.layout.box_home("b") / rel).read_text(), f"# host {expected_order}")
         finally:
             box_a_dir.chmod(box_a_mode)
 

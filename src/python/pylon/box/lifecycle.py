@@ -1780,31 +1780,43 @@ def _sync_box_links(layout, name, metadata, snapshot, *, guest_profile=None):
     )
 
 
+def _box_meta_exists_or_inaccessible(path):
+    try:
+        return stat.S_ISREG(os.stat(path).st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+
+
 def _sync_model_targets(layout, names):
     if isinstance(names, (str, bytes)):
         return [names]
     if names:
         return list(dict.fromkeys(names))
-    if not layout.boxes_dir.is_dir():
+    try:
+        entries = sorted(layout.boxes_dir.iterdir(), key=lambda item: item.name)
+    except FileNotFoundError:
         return []
     targets = []
-    for entry in sorted(layout.boxes_dir.iterdir(), key=lambda item: item.name):
-        if not entry.is_dir():
+    for entry in entries:
+        try:
+            is_dir = stat.S_ISDIR(os.stat(entry).st_mode)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            is_dir = box_policy.valid_box_name(entry.name)
+        if not is_dir:
             continue
         try:
-            has_meta = (entry / "box.json").is_file()
+            has_meta = stat.S_ISREG(os.stat(entry / "box.json").st_mode)
+        except (FileNotFoundError, NotADirectoryError):
+            has_meta = False
         except OSError:
             has_meta = box_policy.valid_box_name(entry.name)
         if has_meta:
             targets.append(entry.name)
     return targets
-
-
-def _box_meta_exists_or_inaccessible(layout, name):
-    try:
-        return layout.box_meta(name).is_file()
-    except OSError:
-        return True
 
 
 def sync_models(layout, names=(), *, force=False, host_home=None):
@@ -1814,7 +1826,7 @@ def sync_models(layout, names=(), *, force=False, host_home=None):
         return []
     for name in targets:
         validate_box_name(name)
-    if not any(_box_meta_exists_or_inaccessible(layout, name) for name in targets):
+    if not any(_box_meta_exists_or_inaccessible(layout.box_meta(name)) for name in targets):
         raise BoxError("no such box: " + ", ".join(targets))
 
     source_home = layout.owner_home if host_home is None else host_home
