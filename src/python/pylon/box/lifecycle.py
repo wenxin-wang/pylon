@@ -907,6 +907,37 @@ def start_box(
         )
 
 
+def _resolve_schedule_guard_bin(guest_profile):
+    """Return guest pylon binary when it supports schedule-guard, else warn and return None."""
+    try:
+        pylon_bin = resolve_tool("pylon", guest_profile)
+    except BoxError:
+        print(
+            f"warning: guest profile {guest_profile} does not provide 'pylon'; "
+            "starting Paseo without schedule-guard",
+            file=sys.stderr,
+        )
+        return None
+    try:
+        probe = subprocess.run(
+            [str(pylon_bin), "schedule-guard", "--help"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        probe = None
+    if probe is None or probe.returncode != 0:
+        print(
+            f"warning: guest 'pylon' in {guest_profile} does not support 'schedule-guard'; "
+            "starting Paseo without schedule-guard",
+            file=sys.stderr,
+        )
+        return None
+    return pylon_bin
+
+
 def _start_box_locked(
     layout,
     name,
@@ -994,9 +1025,9 @@ def _start_box_locked(
     network_ready.unlink(missing_ok=True)
     connect_dir = connect_bin = guard_bin = None
     if paseo:
-        guard_bin = resolve_tool("pylon", guest_profile)
+        guard_bin = _resolve_schedule_guard_bin(guest_profile)
     if paseo and policy.weixin:
-        connect_bin = guard_bin
+        connect_bin = resolve_tool("pylon", guest_profile)
         connect_dir = layout.agent_connect_dir / name
         for directory in (layout.agent_connect_dir, connect_dir):
             ensure_private_dir(directory, layout.uid, strict_existing_mode=True)
@@ -1231,6 +1262,7 @@ def _start_box_locked(
             "publish_socket": str(publish_sock) if publish_sock is not None else None,
             "github_credentials": cred_dir is not None,
             "paseo": paseo,
+            "schedule_guard": guard_bin is not None,
             "paseo_socket": str(paseo_sock) if paseo else None,
             "paseo_registered": paseo_registered,
             "nested_podman": nested_podman,

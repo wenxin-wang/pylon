@@ -3,6 +3,7 @@
 from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 import fcntl
+import math
 import os
 from pathlib import Path
 import signal
@@ -11,19 +12,21 @@ import stat
 import sys
 import threading
 
-from pylon.agent_connect.paseo import BEIJING, Target, Unavailable, connect, local_time
+from pylon.agent_connect.paseo import BEIJING, RequestError, Target, Unavailable, connect, local_time
 
 
 DEFAULT_PASEO_SOCKET = Path("/run/box/paseo.sock")
 DEFAULT_STATE_DIR = Path.home() / ".local/state/pylon/schedule-guard"
 DEFAULT_INTERVAL = 60.0
-ARCHIVE_GRACE = timedelta(seconds=60)
+MAX_INTERVAL = 86400.0
+RESTART_ARCHIVE_GRACE = timedelta(seconds=60)
 RETENTION = timedelta(days=90)
 MAX_NOTE = 80
 MAX_TITLE = 64
 MAX_TITLE_NOTE = 20
 
-PENDING_STATUSES = ("open", "failed")
+ACTIVE_STATUSES = ("open", "failed", "restoring")
+MUTABLE_BY_AGENT = ("open", "failed", "done")
 TERMINAL_STATUSES = ("done", "restored", "already_open", "dropped")
 
 
@@ -70,13 +73,18 @@ def _open_db(state_dir: Path):
                 status TEXT NOT NULL,
                 note TEXT NOT NULL DEFAULT '',
                 detail TEXT NOT NULL DEFAULT '',
+                archive_stamp TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             )
         """)
+        columns = {row["name"] for row in db.execute("PRAGMA table_info(runs)").fetchall()}
+        if "archive_stamp" not in columns:
+            db.execute("ALTER TABLE runs ADD COLUMN archive_stamp TEXT NOT NULL DEFAULT ''")
+        db.execute("DROP INDEX IF EXISTS runs_pending")
         db.execute(
-            "CREATE INDEX IF NOT EXISTS runs_pending ON runs(status, updated_at) "
-            "WHERE status IN ('open', 'failed')"
+            "CREATE INDEX IF NOT EXISTS runs_active ON runs(status, updated_at) "
+            "WHERE status IN ('open', 'failed', 'restoring')"
         )
     return closing(db)
 
@@ -88,7 +96,8 @@ def _file_lock(state_dir: Path, name: str, *, nonblocking: bool = False):
     if path.is_symlink():
         raise Unavailable(f"锁文件不能是符号链接：{name}。")
     flags = fcntl.LOCK_EX | (fcntl.LOCK_NB if nonblocking else 0)
-    with path.open("a+") as handle:
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "a+") as handle:
         try:
             fcntl.flock(handle.fileno(), flags)
         except BlockingIOError:
@@ -125,25 +134,27 @@ def _current_scheduled_run(client):
 
 
 def record_status(state_dir: Path, paseo_socket: Path, status: str, *, note: str | None = None) -> dict:
-    if status not in ("open", "failed", "done"):
+    if status not in MUTABLE_BY_AGENT:
         raise Unavailable("无效的状态值。")
     cleaned_note = _validate_note(note)
     with connect(paseo_socket) as client:
         target, schedule_name = _current_scheduled_run(client)
     stamp = _now_utc().isoformat()
     with _open_db(state_dir) as db, db:
-        existing = db.execute("SELECT note FROM runs WHERE run_id=?", (target.run,)).fetchone()
+        existing = db.execute("SELECT status, note FROM runs WHERE run_id=?", (target.run,)).fetchone()
         final_note = (
             cleaned_note if cleaned_note is not None
             else (existing["note"] if existing else "")
         )
         if existing:
+            if existing["status"] not in MUTABLE_BY_AGENT:
+                raise Unavailable("当前定时运行已进入恢复或终态，不能再修改登记状态。")
             db.execute(
                 """
                 UPDATE runs
                 SET server=?, schedule_id=?, schedule_name=?, workspace_id=?, agent_id=?,
                     directory=?, status=?, note=?, detail='', updated_at=?
-                WHERE run_id=?
+                WHERE run_id=? AND status IN ('open', 'failed', 'done')
                 """,
                 (target.server, target.schedule, schedule_name, target.workspace, target.agent,
                  target.directory, status, final_note, stamp, target.run),
@@ -153,8 +164,8 @@ def record_status(state_dir: Path, paseo_socket: Path, status: str, *, note: str
                 """
                 INSERT INTO runs (
                     run_id, server, schedule_id, schedule_name, workspace_id, agent_id,
-                    directory, status, note, detail, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)
+                    directory, status, note, detail, archive_stamp, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', ?, ?)
                 """,
                 (target.run, target.server, target.schedule, schedule_name, target.workspace,
                  target.agent, target.directory, status, final_note, stamp, stamp),
@@ -196,13 +207,31 @@ def _build_restored_title(
     return (prefix + base)[:MAX_TITLE]
 
 
-def _update_row(db, run_id: str, status: str, detail: str) -> None:
+def _update_row(db, run_id: str, status: str, detail: str, *, expected_statuses=ACTIVE_STATUSES) -> bool:
+    stamp = _now_utc().isoformat()
+    placeholders = ",".join("?" for _ in expected_statuses)
+    with db:
+        cursor = db.execute(
+            f"UPDATE runs SET status=?, detail=?, updated_at=? "
+            f"WHERE run_id=? AND status IN ({placeholders})",
+            (status, detail, stamp, run_id, *expected_statuses),
+        )
+    return cursor.rowcount > 0
+
+
+def _claim_restoring(db, run_id: str, archive_stamp: str, origin_status: str) -> bool:
+    """Persist restoring state and observed archivedAt atomically before sending restore RPC."""
     stamp = _now_utc().isoformat()
     with db:
-        db.execute(
-            "UPDATE runs SET status=?, detail=?, updated_at=? WHERE run_id=?",
-            (status, detail, stamp, run_id),
+        cursor = db.execute(
+            """
+            UPDATE runs
+            SET status='restoring', archive_stamp=?, detail=?, updated_at=?
+            WHERE run_id=? AND status IN ('open', 'failed')
+            """,
+            (archive_stamp, origin_status, stamp, run_id),
         )
+    return cursor.rowcount > 0
 
 
 def _prune_old(db) -> None:
@@ -215,8 +244,52 @@ def _prune_old(db) -> None:
         )
 
 
-def _process_one(client, db, entry, known_schedules: set[str]) -> str:
-    run_id = entry["run_id"]
+def _is_daemon_restart_failure(run: dict) -> bool:
+    error = run.get("error")
+    return run.get("status") == "failed" and isinstance(error, str) and error.startswith("Daemon restarted")
+
+
+def _apply_restored_title(
+    client,
+    *,
+    workspace_id: str,
+    origin_status: str,
+    run_status: str,
+    schedule_name: str,
+    started_at: str,
+    project: dict,
+    note: str,
+) -> bool:
+    title = _build_restored_title(
+        row_status=origin_status,
+        run_status=run_status,
+        schedule_name=schedule_name,
+        started_at=started_at,
+        workspace_name=project.get("workspaceName", ""),
+        project_name=project.get("projectName", ""),
+        note=note,
+    )
+    if not title:
+        return True
+    try:
+        res = client.call("workspace.title.set.request", workspaceId=workspace_id, title=title)
+        if res.get("accepted") is True and res.get("workspaceId") == workspace_id:
+            return True
+    except Unavailable:
+        pass
+    print(
+        f"schedule-guard: restored workspace {workspace_id} but failed to update title",
+        file=sys.stderr,
+        flush=True,
+    )
+    return False
+
+
+def _process_one(client, db, run_id: str, known_schedules: set[str]) -> str:
+    entry = db.execute("SELECT * FROM runs WHERE run_id=?", (run_id,)).fetchone()
+    if not entry or entry["status"] not in ACTIVE_STATUSES:
+        return "skipped"
+
     target = Target(
         server=entry["server"],
         workspace=entry["workspace_id"],
@@ -247,6 +320,12 @@ def _process_one(client, db, entry, known_schedules: set[str]) -> str:
     if run_status == "running":
         return "running"
 
+    # Re-read the row now that the run has finished so a late `done` or `fail --note`
+    # recorded before run completion is never overwritten by a stale sweep snapshot.
+    entry = db.execute("SELECT * FROM runs WHERE run_id=?", (run_id,)).fetchone()
+    if not entry or entry["status"] not in ACTIVE_STATUSES:
+        return "skipped"
+
     data = client.call("fetch_agent_request", agentId=target.agent)
     agent_row = data.get("agent")
     project = data.get("project") or {}
@@ -275,10 +354,39 @@ def _process_one(client, db, entry, known_schedules: set[str]) -> str:
     archived = agent_row.get("archivedAt")
     if recovery.get("reason") == "workspace_not_archived":
         if not archived:
+            if entry["status"] == "restoring":
+                origin_status = entry["detail"] if entry["detail"] in ("open", "failed") else "open"
+                title_ok = _apply_restored_title(
+                    client,
+                    workspace_id=target.workspace,
+                    origin_status=origin_status,
+                    run_status=run_status,
+                    schedule_name=record.get("name") or entry["schedule_name"],
+                    started_at=run.get("startedAt") or "",
+                    project=project,
+                    note=entry["note"],
+                )
+                suffix = "" if title_ok else "，标题未更新"
+                _update_row(
+                    db, run_id, "restored",
+                    f"已自动取消归档（原状态：{origin_status}/{run_status}{suffix}）",
+                    expected_statuses=("restoring",),
+                )
+                return "restored"
             _update_row(db, run_id, "already_open", "工作区当前未归档")
             return "already_open"
         _update_row(db, run_id, "dropped", "工作区未归档但会话已单独归档")
         return "dropped"
+
+    # If a previous restore attempt lost confirmation after Paseo executed it, and the
+    # human already re-archived the workspace, archivedAt will differ from archive_stamp.
+    if entry["status"] == "restoring":
+        if not entry["archive_stamp"] or archived != entry["archive_stamp"]:
+            _update_row(
+                db, run_id, "dropped", "恢复确认中断后工作区已被重新归档",
+                expected_statuses=("restoring",),
+            )
+            return "dropped"
 
     config = record["target"].get("config", {})
     ended_at = run.get("endedAt")
@@ -307,9 +415,19 @@ def _process_one(client, db, entry, known_schedules: set[str]) -> str:
         _update_row(db, run_id, "dropped", "归档或运行时间缺少时区")
         return "dropped"
 
-    if not (started_dt <= archived_dt <= ended_dt + ARCHIVE_GRACE):
+    # Normal runs archive in Paseo's finally block before endedAt is recorded.
+    # Only daemon-restart interruptions record endedAt before archiving.
+    upper_bound = ended_dt + RESTART_ARCHIVE_GRACE if _is_daemon_restart_failure(run) else ended_dt
+    if not (started_dt <= archived_dt <= upper_bound):
         _update_row(db, run_id, "dropped", "非自动归档或会话后来又归档了")
         return "dropped"
+
+    if entry["status"] == "restoring":
+        origin_status = entry["detail"] if entry["detail"] in ("open", "failed") else "open"
+    else:
+        origin_status = entry["status"]
+        if not _claim_restoring(db, run_id, archived, origin_status):
+            return "skipped"
 
     result = client.call("workspace.recovery.restore.request", workspaceId=target.workspace)
     current, agent_row, restored_project = client.identify(target.agent, target.workspace)
@@ -319,25 +437,22 @@ def _process_one(client, db, entry, known_schedules: set[str]) -> str:
         or current != target
         or agent_row.get("archivedAt")
     ):
-        raise Unavailable("Paseo 未确认原会话恢复。")
+        raise RequestError("Paseo 未确认原会话恢复。")
 
-    title = _build_restored_title(
-        row_status=entry["status"],
+    title_ok = _apply_restored_title(
+        client,
+        workspace_id=target.workspace,
+        origin_status=origin_status,
         run_status=run_status,
         schedule_name=record.get("name") or entry["schedule_name"],
         started_at=started_at,
-        workspace_name=(restored_project or project).get("workspaceName", ""),
-        project_name=(restored_project or project).get("projectName", ""),
+        project=restored_project or project,
         note=entry["note"],
     )
-    if title:
-        try:
-            client.call("workspace.title.set.request", workspaceId=target.workspace, title=title)
-        except Unavailable:
-            pass
 
-    detail = f"已自动取消归档（原状态：{entry['status']}/{run_status}）"
-    _update_row(db, run_id, "restored", detail)
+    suffix = "" if title_ok else "，标题未更新"
+    detail = f"已自动取消归档（原状态：{origin_status}/{run_status}{suffix}）"
+    _update_row(db, run_id, "restored", detail, expected_statuses=("restoring",))
     return "restored"
 
 
@@ -347,7 +462,8 @@ def sweep(state_dir: Path, paseo_socket: Path) -> list[dict]:
     with _file_lock(state_dir, "sweep.lock"), _open_db(state_dir) as db:
         _prune_old(db)
         pending = db.execute(
-            "SELECT * FROM runs WHERE status IN ('open', 'failed') ORDER BY created_at ASC"
+            "SELECT run_id, workspace_id FROM runs WHERE status IN ('open', 'failed', 'restoring') "
+            "ORDER BY created_at ASC"
         ).fetchall()
         if not pending:
             return results
@@ -357,22 +473,39 @@ def sweep(state_dir: Path, paseo_socket: Path) -> list[dict]:
                 if isinstance(s, dict) and s.get("id")
             }
             for entry in pending:
+                run_id = entry["run_id"]
+                workspace_id = entry["workspace_id"]
                 try:
-                    outcome = _process_one(client, db, entry, known_schedules)
-                    results.append({
-                        "run_id": entry["run_id"],
-                        "workspace_id": entry["workspace_id"],
-                        "outcome": outcome,
-                    })
-                except Unavailable as error:
+                    outcome = _process_one(client, db, run_id, known_schedules)
+                    if outcome != "skipped":
+                        results.append({
+                            "run_id": run_id,
+                            "workspace_id": workspace_id,
+                            "outcome": outcome,
+                        })
+                except RequestError as error:
                     print(
-                        f"schedule-guard: run {entry['run_id']} deferred: {error}",
+                        f"schedule-guard: run {run_id} deferred (rpc): {error}",
                         file=sys.stderr,
                         flush=True,
                     )
                     results.append({
-                        "run_id": entry["run_id"],
-                        "workspace_id": entry["workspace_id"],
+                        "run_id": run_id,
+                        "workspace_id": workspace_id,
+                        "outcome": "deferred",
+                    })
+                    # Connection is still alive; continue to remaining runs so one bad
+                    # workspace cannot starve all subsequent runs.
+                    continue
+                except Unavailable as error:
+                    print(
+                        f"schedule-guard: run {run_id} deferred: {error}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    results.append({
+                        "run_id": run_id,
+                        "workspace_id": workspace_id,
                         "outcome": "deferred",
                     })
                     break
@@ -385,15 +518,16 @@ def list_runs(state_dir: Path, *, include_all: bool = False) -> list[dict]:
             rows = db.execute("SELECT * FROM runs ORDER BY updated_at DESC").fetchall()
         else:
             rows = db.execute(
-                "SELECT * FROM runs ORDER BY CASE WHEN status IN ('open', 'failed') THEN 0 ELSE 1 END, "
+                "SELECT * FROM runs ORDER BY "
+                "CASE WHEN status IN ('open', 'failed', 'restoring') THEN 0 ELSE 1 END, "
                 "updated_at DESC LIMIT 20"
             ).fetchall()
     return [dict(row) for row in rows]
 
 
 def serve(state_dir: Path, paseo_socket: Path, *, interval: float = DEFAULT_INTERVAL) -> int:
-    if interval < 1.0:
-        raise Unavailable("轮询间隔不能小于 1 秒。")
+    if not math.isfinite(interval) or interval < 1.0 or interval > MAX_INTERVAL:
+        raise Unavailable(f"轮询间隔须在 1 到 {int(MAX_INTERVAL)} 秒之间。")
     stop = threading.Event()
 
     def _handle_signal(signum, frame):

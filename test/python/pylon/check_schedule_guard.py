@@ -90,7 +90,7 @@ def check(root, model):
                 workspaces = paseo.cli("workspace", "ls")
                 reopened = next(w for w in workspaces if w["workspaceId"] == failed_agent["workspace"])
                 assert reopened["name"].startswith("【失败·微信未送达】"), reopened
-                print("PASS  标记失败的定时任务自动取消归档并带上失败标题")
+                print("PASS  主动标记失败的定时任务自动取消归档并带上失败标题")
 
                 # 3. Human re-archives it -> service never reopens it again.
                 paseo.cli("workspace", "archive", failed_agent["workspace"])

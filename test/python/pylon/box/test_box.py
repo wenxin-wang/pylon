@@ -1,10 +1,12 @@
 """Unit tests for pylon.box."""
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stderr
 from dataclasses import replace
 import errno
 import fcntl
 import http.server
+import io
 import json
 import os
 from pathlib import Path
@@ -1983,6 +1985,38 @@ class BoxManagerTest(unittest.TestCase):
                 mock.call.spawn([str(pylon), "schedule-guard", "serve"], stdin=subprocess.DEVNULL),
                 mock.call.execute(str(self.guest_profile / "bin/paseo"), mock.ANY),
             ])
+
+    def test_schedule_guard_degrades_gracefully_for_missing_or_old_guest_pylon(self):
+        box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
+        pylon = self.guest_profile / "bin/pylon"
+
+        # Missing pylon in guest profile still starts Paseo without schedule-guard.
+        pylon.unlink()
+        err = io.StringIO()
+        with mock.patch.object(paseo, "wait_for_paseo_socket"), redirect_stderr(err):
+            started = box.start_box(
+                self.layout, "dev", network=False, paseo=True,
+                nested_podman=False, gpu=False, podman_bin=self.fake_podman,
+            )
+        self.assertFalse(started["schedule_guard"])
+        self.assertIn("does not provide 'pylon'", err.getvalue())
+        init = self.layout.box_runtime("dev") / "rootfs/etc/pylon-box-init.py"
+        self.assertIn("SCHEDULE_GUARD_BIN = None", init.read_text(encoding="utf-8"))
+        box.stop_box(self.layout, "dev", podman_bin=self.fake_podman)
+
+        # Older pylon lacking schedule-guard subcommand (exits 2) also degrades cleanly.
+        pylon.write_text("#!/bin/sh\nexit 2\n", encoding="utf-8")
+        pylon.chmod(0o755)
+        err = io.StringIO()
+        with mock.patch.object(paseo, "wait_for_paseo_socket"), redirect_stderr(err):
+            started = box.start_box(
+                self.layout, "dev", network=False, paseo=True,
+                nested_podman=False, gpu=False, podman_bin=self.fake_podman,
+            )
+        self.assertFalse(started["schedule_guard"])
+        self.assertIn("does not support 'schedule-guard'", err.getvalue())
+        init = self.layout.box_runtime("dev") / "rootfs/etc/pylon-box-init.py"
+        self.assertIn("SCHEDULE_GUARD_BIN = None", init.read_text(encoding="utf-8"))
 
     def test_weixin_rejects_missing_guest_binary_and_unsafe_directories(self):
         self._grant_weixin("dev")

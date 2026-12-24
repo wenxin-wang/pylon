@@ -293,7 +293,8 @@ def box_command(args):
                 print(
                     f"started box {started['name']} (network={started['network']}, "
                     f"isolated={started['network_isolated']}, "
-                    f"paseo={started['paseo']}, nested_podman={started['nested_podman']}, "
+                    f"paseo={started['paseo']}, schedule_guard={started['schedule_guard']}, "
+                    f"nested_podman={started['nested_podman']}, "
                     f"gpu={len(started['gpu_devices'])}, github_credentials={started['github_credentials']})"
                 )
         elif args.action == "start":
@@ -310,7 +311,8 @@ def box_command(args):
             print(
                 f"started box {started['name']} (network={started['network']}, "
                 f"isolated={started['network_isolated']}, "
-                f"paseo={started['paseo']}, nested_podman={started['nested_podman']}, "
+                f"paseo={started['paseo']}, schedule_guard={started['schedule_guard']}, "
+                f"nested_podman={started['nested_podman']}, "
                 f"gpu={len(started['gpu_devices'])}, github_credentials={started['github_credentials']})"
             )
         elif args.action == "stop":

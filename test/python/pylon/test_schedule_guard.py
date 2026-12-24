@@ -1,5 +1,6 @@
 """Unit tests for pylon.schedule_guard."""
 
+import argparse
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 import io
@@ -11,7 +12,7 @@ import unittest
 from unittest.mock import patch
 
 from pylon import schedule_guard
-from pylon.agent_connect.paseo import Target, Unavailable
+from pylon.agent_connect.paseo import RequestError, Target, Unavailable
 
 
 class FakePaseo:
@@ -24,6 +25,8 @@ class FakePaseo:
         self.restored = []
         self.titles = []
         self.fail_on = {}
+        self.on_call = {}
+        self.title_accepted = True
 
     def add_run(
         self,
@@ -34,6 +37,7 @@ class FakePaseo:
         workspace_id="wks_1",
         agent_id="agt_1",
         run_status="running",
+        run_error=None,
         archived_at=None,
         started_at="2026-12-24T01:00:00+00:00",
         ended_at=None,
@@ -65,6 +69,7 @@ class FakePaseo:
             "startedAt": started_at,
             "endedAt": ended_at,
             "status": run_status,
+            "error": run_error,
             "agentId": agent_id,
             "workspaceId": workspace_id,
         })
@@ -126,8 +131,15 @@ class FakePaseo:
         return record, run
 
     def call(self, method, **fields):
+        hook = self.on_call.get(method)
+        if hook:
+            hook(fields)
         if method in self.fail_on:
-            raise self.fail_on[method]
+            err = self.fail_on[method]
+            if callable(err):
+                err(fields)
+            else:
+                raise err
         if method == "schedule/list":
             return {"schedules": [{"id": sid} for sid in self.schedules]}
         if method == "schedule/inspect":
@@ -154,6 +166,8 @@ class FakePaseo:
         if method == "workspace.title.set.request":
             ws_id = fields["workspaceId"]
             title = fields["title"]
+            if not self.title_accepted:
+                return {"accepted": False, "workspaceId": ws_id}
             self.titles.append((ws_id, title))
             for data in self.agents.values():
                 if data["agent"]["workspaceId"] == ws_id:
@@ -195,16 +209,13 @@ class ScheduleGuardTests(unittest.TestCase):
             info = schedule_guard.record_status(self.state, self.sock, "open", note="每日调研")
             self.assertEqual(info["status"], "open")
             self.assertEqual(self._row()["note"], "每日调研")
-            # Running run is left open on sweep
             self.assertEqual(schedule_guard.sweep(self.state, self.sock), [
                 {"run_id": "run_1", "workspace_id": "wks_1", "outcome": "running"},
             ])
-            # Mark done preserves existing note when omitted
             schedule_guard.record_status(self.state, self.sock, "done")
             self.assertEqual(self._row()["status"], "done")
             self.assertEqual(self._row()["note"], "每日调研")
 
-        # Even after Paseo archives it, sweep has no pending rows and does not connect
         self.paseo.add_run(
             run_status="succeeded",
             archived_at="2026-12-24T01:01:00+00:00",
@@ -232,7 +243,6 @@ class ScheduleGuardTests(unittest.TestCase):
         self.assertEqual(self.paseo.titles, [("wks_1", "【未完成】每日调研 · 2026-12-24")])
         self.assertEqual(self._row()["status"], "restored")
 
-        # Human re-archives later: subsequent sweep never restores a second time
         self.paseo.add_run(
             run_status="succeeded",
             started_at="2026-12-24T01:00:00+00:00",
@@ -243,14 +253,91 @@ class ScheduleGuardTests(unittest.TestCase):
             self.assertEqual(schedule_guard.sweep(self.state, self.sock), [])
         self.assertEqual(self.paseo.restored, ["wks_1"])
 
-    def test_explicit_fail_with_note_and_daemon_restart_grace(self):
+    def test_done_committed_during_sweep_is_not_overwritten(self):
+        self.paseo.add_run(run_status="running")
+        with self._connected():
+            schedule_guard.record_status(self.state, self.sock, "open")
+
+        self.paseo.add_run(
+            run_status="succeeded",
+            started_at="2026-12-24T01:00:00+00:00",
+            archived_at="2026-12-24T01:01:00+00:00",
+            ended_at="2026-12-24T01:01:02+00:00",
+        )
+
+        # Simulate agent committing `done` right after sweep reads initial pending list.
+        def commit_done_mid_sweep(_fields):
+            with sqlite3.connect(self.state / "runs.sqlite3") as db, db:
+                db.execute("UPDATE runs SET status='done' WHERE run_id='run_1'")
+
+        self.paseo.on_call["schedule/list"] = commit_done_mid_sweep
+        with self._connected():
+            res = schedule_guard.sweep(self.state, self.sock)
+        self.assertEqual(res, [])
+        self.assertEqual(self.paseo.restored, [])
+        self.assertEqual(self._row()["status"], "done")
+
+    def test_single_run_rpc_rejection_does_not_block_later_runs(self):
+        self.paseo.add_run(
+            run_id="run_1", agent_id="agt_1", workspace_id="wks_1", run_status="running",
+        )
+        self.paseo.add_run(
+            run_id="run_2", agent_id="agt_2", workspace_id="wks_2", run_status="running",
+        )
+        with self._connected({"PASEO_AGENT_ID": "agt_1", "PASEO_WORKSPACE_ID": "wks_1"}):
+            schedule_guard.record_status(self.state, self.sock, "open")
+        with self._connected({"PASEO_AGENT_ID": "agt_2", "PASEO_WORKSPACE_ID": "wks_2"}):
+            schedule_guard.record_status(self.state, self.sock, "open")
+
+        self.paseo.add_run(
+            run_id="run_1", agent_id="agt_1", workspace_id="wks_1", run_status="succeeded",
+            archived_at="2026-12-24T01:01:00+00:00", ended_at="2026-12-24T01:01:02+00:00",
+        )
+        self.paseo.add_run(
+            run_id="run_2", agent_id="agt_2", workspace_id="wks_2", run_status="succeeded",
+            archived_at="2026-12-24T01:01:00+00:00", ended_at="2026-12-24T01:01:02+00:00",
+        )
+
+        def reject_first(fields):
+            if fields["workspaceId"] == "wks_1":
+                raise RequestError("Paseo 无法完成请求，请到原会话查看。")
+
+        self.paseo.fail_on["workspace.recovery.restore.request"] = reject_first
+        with self._connected(), redirect_stderr(io.StringIO()):
+            res = schedule_guard.sweep(self.state, self.sock)
+        self.assertEqual(res, [
+            {"run_id": "run_1", "workspace_id": "wks_1", "outcome": "deferred"},
+            {"run_id": "run_2", "workspace_id": "wks_2", "outcome": "restored"},
+        ])
+        self.assertEqual(self.paseo.restored, ["wks_2"])
+        self.assertEqual(self._row("run_2")["status"], "restored")
+
+    def test_normal_run_rearchived_shortly_after_end_is_dropped(self):
+        self.paseo.add_run(run_status="running")
+        with self._connected():
+            schedule_guard.record_status(self.state, self.sock, "open")
+
+        # Normal run re-archived 19s after endedAt must not be restored.
+        self.paseo.add_run(
+            run_status="succeeded",
+            started_at="2026-12-24T01:00:00+00:00",
+            ended_at="2026-12-24T01:01:00+00:00",
+            archived_at="2026-12-24T01:01:19+00:00",
+        )
+        with self._connected():
+            res = schedule_guard.sweep(self.state, self.sock)
+        self.assertEqual(res[0]["outcome"], "dropped")
+        self.assertEqual(self.paseo.restored, [])
+        self.assertIn("后来又归档", self._row()["detail"])
+
+    def test_daemon_restart_grace_allows_archive_shortly_after_ended_at(self):
         self.paseo.add_run(run_status="running", workspace_name="工具动态 · 2026-12-24")
         with self._connected():
             schedule_guard.record_status(self.state, self.sock, "failed", note="微信发送失败")
 
-        # Simulate daemon restart archiving 3 seconds after endedAt
         self.paseo.add_run(
             run_status="failed",
+            run_error="Daemon restarted before the scheduled run completed",
             workspace_name="工具动态 · 2026-12-24",
             started_at="2026-12-24T01:00:00+00:00",
             ended_at="2026-12-24T01:02:00+00:00",
@@ -261,7 +348,7 @@ class ScheduleGuardTests(unittest.TestCase):
         self.assertEqual(res[0]["outcome"], "restored")
         self.assertEqual(self.paseo.titles, [("wks_1", "【失败·微信发送失败】工具动态 · 2026-12-24")])
 
-    def test_manual_rearchive_past_grace_is_dropped(self):
+    def test_lost_restore_confirmation_does_not_double_restore_after_rearchive(self):
         self.paseo.add_run(run_status="running")
         with self._connected():
             schedule_guard.record_status(self.state, self.sock, "open")
@@ -269,14 +356,92 @@ class ScheduleGuardTests(unittest.TestCase):
         self.paseo.add_run(
             run_status="succeeded",
             started_at="2026-12-24T01:00:00+00:00",
-            ended_at="2026-12-24T01:01:00+00:00",
-            archived_at="2026-12-24T01:05:00+00:00",
+            archived_at="2026-12-24T01:01:00+00:00",
+            ended_at="2026-12-24T01:01:02+00:00",
+        )
+
+        # Simulate Paseo executing restore, then connection drops before confirmation fetch.
+        def drop_after_restore(_fields):
+            self.paseo.restored.append("wks_1")
+            self.paseo.agents["agt_1"]["agent"]["archivedAt"] = None
+            self.paseo.recovery["wks_1"] = {
+                "workspaceId": "wks_1", "kind": "unavailable", "reason": "workspace_not_archived",
+            }
+            raise Unavailable("Paseo 连接已断开，请到原会话查看。")
+
+        self.paseo.fail_on["workspace.recovery.restore.request"] = drop_after_restore
+        with self._connected(), redirect_stderr(io.StringIO()):
+            res = schedule_guard.sweep(self.state, self.sock)
+        self.assertEqual(res[0]["outcome"], "deferred")
+        self.assertEqual(self._row()["status"], "restoring")
+        self.assertEqual(self._row()["archive_stamp"], "2026-12-24T01:01:00+00:00")
+        self.assertEqual(self.paseo.restored, ["wks_1"])
+
+        # Human re-archives with a new archivedAt -> next sweep must drop, never double-restore.
+        self.paseo.fail_on.clear()
+        self.paseo.add_run(
+            run_status="succeeded",
+            started_at="2026-12-24T01:00:00+00:00",
+            archived_at="2026-12-24T01:01:05+00:00",
+            ended_at="2026-12-24T01:01:02+00:00",
         )
         with self._connected():
             res = schedule_guard.sweep(self.state, self.sock)
         self.assertEqual(res[0]["outcome"], "dropped")
-        self.assertEqual(self.paseo.restored, [])
-        self.assertIn("后来又归档", self._row()["detail"])
+        self.assertEqual(self.paseo.restored, ["wks_1"])
+        self.assertIn("重新归档", self._row()["detail"])
+
+    def test_lost_restore_confirmation_finalizes_when_workspace_is_open(self):
+        self.paseo.add_run(run_status="running")
+        with self._connected():
+            schedule_guard.record_status(self.state, self.sock, "failed", note="微信被拒")
+
+        self.paseo.add_run(
+            run_status="succeeded",
+            started_at="2026-12-24T01:00:00+00:00",
+            archived_at="2026-12-24T01:01:00+00:00",
+            ended_at="2026-12-24T01:01:02+00:00",
+        )
+
+        def drop_after_restore(_fields):
+            self.paseo.restored.append("wks_1")
+            self.paseo.agents["agt_1"]["agent"]["archivedAt"] = None
+            self.paseo.recovery["wks_1"] = {
+                "workspaceId": "wks_1", "kind": "unavailable", "reason": "workspace_not_archived",
+            }
+            raise Unavailable("Paseo 连接已断开，请到原会话查看。")
+
+        self.paseo.fail_on["workspace.recovery.restore.request"] = drop_after_restore
+        with self._connected(), redirect_stderr(io.StringIO()):
+            schedule_guard.sweep(self.state, self.sock)
+
+        self.paseo.fail_on.clear()
+        with self._connected():
+            res = schedule_guard.sweep(self.state, self.sock)
+        self.assertEqual(res[0]["outcome"], "restored")
+        self.assertEqual(self.paseo.restored, ["wks_1"])
+        self.assertEqual(self.paseo.titles, [("wks_1", "【失败·微信被拒】每日调研 · 2026-12-24")])
+        self.assertEqual(self._row()["status"], "restored")
+
+    def test_title_update_rejection_keeps_restored_and_records_warning(self):
+        self.paseo.add_run(run_status="running")
+        with self._connected():
+            schedule_guard.record_status(self.state, self.sock, "open")
+
+        self.paseo.add_run(
+            run_status="succeeded",
+            started_at="2026-12-24T01:00:00+00:00",
+            archived_at="2026-12-24T01:01:00+00:00",
+            ended_at="2026-12-24T01:01:02+00:00",
+        )
+        self.paseo.title_accepted = False
+        err = io.StringIO()
+        with self._connected(), redirect_stderr(err):
+            res = schedule_guard.sweep(self.state, self.sock)
+        self.assertEqual(res[0]["outcome"], "restored")
+        self.assertEqual(self._row()["status"], "restored")
+        self.assertIn("标题未更新", self._row()["detail"])
+        self.assertIn("failed to update title", err.getvalue())
 
     def test_transient_paseo_error_defers_instead_of_dropping(self):
         self.paseo.add_run(run_status="running")
@@ -295,7 +460,6 @@ class ScheduleGuardTests(unittest.TestCase):
         self.assertEqual(res[0]["outcome"], "deferred")
         self.assertEqual(self._row()["status"], "open")
 
-        # Next sweep succeeds once Paseo recovers
         self.paseo.fail_on.clear()
         with self._connected():
             res = schedule_guard.sweep(self.state, self.sock)
@@ -303,7 +467,6 @@ class ScheduleGuardTests(unittest.TestCase):
         self.assertEqual(self._row()["status"], "restored")
 
     def test_already_open_missing_dir_deleted_schedule_and_server_change(self):
-        # Already open
         self.paseo.add_run(run_id="r_open", agent_id="a_open", workspace_id="w_open", run_status="running")
         with self._connected({"PASEO_AGENT_ID": "a_open", "PASEO_WORKSPACE_ID": "w_open"}):
             schedule_guard.record_status(self.state, self.sock, "open")
@@ -314,7 +477,6 @@ class ScheduleGuardTests(unittest.TestCase):
         self.assertEqual(res[0]["outcome"], "already_open")
         self.assertEqual(self._row("r_open")["status"], "already_open")
 
-        # Missing directory
         self.paseo.add_run(run_id="r_dir", agent_id="a_dir", workspace_id="w_dir", run_status="running")
         with self._connected({"PASEO_AGENT_ID": "a_dir", "PASEO_WORKSPACE_ID": "w_dir"}):
             schedule_guard.record_status(self.state, self.sock, "open")
@@ -327,7 +489,6 @@ class ScheduleGuardTests(unittest.TestCase):
         self.assertEqual(self.paseo.restored, [])
         self.workdir.mkdir()
 
-        # Deleted schedule
         self.paseo.add_run(run_id="r_del", agent_id="a_del", workspace_id="w_del", run_status="running")
         with self._connected({"PASEO_AGENT_ID": "a_del", "PASEO_WORKSPACE_ID": "w_del"}):
             schedule_guard.record_status(self.state, self.sock, "open")
@@ -337,7 +498,6 @@ class ScheduleGuardTests(unittest.TestCase):
         self.assertEqual(res[0]["outcome"], "dropped")
         self.assertEqual(self._row("r_del")["detail"], "找不到原定时任务")
 
-        # Server identity changed
         self.paseo.add_run(run_id="r_srv", agent_id="a_srv", workspace_id="w_srv", run_status="running")
         with self._connected({"PASEO_AGENT_ID": "a_srv", "PASEO_WORKSPACE_ID": "w_srv"}):
             schedule_guard.record_status(self.state, self.sock, "open")
@@ -347,8 +507,7 @@ class ScheduleGuardTests(unittest.TestCase):
         self.assertEqual(res[0]["outcome"], "dropped")
         self.assertEqual(self._row("r_srv")["detail"], "Paseo 身份已变化")
 
-    def test_register_rejections(self):
-        # Non-scheduled session
+    def test_register_rejections_and_serve_interval_bounds(self):
         self.paseo.agents["agt_plain"] = {
             "agent": {"id": "agt_plain", "workspaceId": "wks_plain", "cwd": str(self.workdir),
                       "archivedAt": None, "labels": {}},
@@ -358,29 +517,29 @@ class ScheduleGuardTests(unittest.TestCase):
             with self.assertRaisesRegex(Unavailable, "定时任务会话"):
                 schedule_guard.record_status(self.state, self.sock, "open")
 
-        # Finished run
         self.paseo.add_run(run_status="succeeded", ended_at="2026-12-24T01:01:00+00:00")
         with self._connected():
             with self.assertRaisesRegex(Unavailable, "已结束"):
                 schedule_guard.record_status(self.state, self.sock, "open")
 
-        # Worktree isolation
         self.paseo.add_run(run_status="running", isolation="worktree", worktree=True)
         with self._connected():
             with self.assertRaisesRegex(Unavailable, "worktree"):
                 schedule_guard.record_status(self.state, self.sock, "open")
 
-        # archiveOnFinish disabled
         self.paseo.add_run(run_status="running", archive_on_finish=False)
         with self._connected():
             with self.assertRaisesRegex(Unavailable, "未开启完成后自动归档"):
                 schedule_guard.record_status(self.state, self.sock, "open")
 
-        # Invalid note
         self.paseo.add_run(run_status="running")
         with self._connected():
             with self.assertRaisesRegex(Unavailable, "单行"):
                 schedule_guard.record_status(self.state, self.sock, "open", note="line1\nline2")
+
+        for bad in (float("nan"), float("inf"), float("-inf"), 0.5, 90000.0):
+            with self.assertRaisesRegex(Unavailable, "轮询间隔"):
+                schedule_guard.serve(self.state, self.sock, interval=bad)
 
     def test_state_permissions_and_duplicate_serve_lock(self):
         self.state.mkdir(mode=0o755)
@@ -404,7 +563,6 @@ class ScheduleGuardTests(unittest.TestCase):
         self.assertIsNone(self._row("run_1"))
 
     def test_cli_status_and_sweep(self):
-        import argparse
         parser = argparse.ArgumentParser()
         sub = parser.add_subparsers(dest="group", required=True)
         schedule_guard.configure(sub)
@@ -428,6 +586,21 @@ class ScheduleGuardTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertIn("open\t", out.getvalue())
             self.assertIn("note=早报", out.getvalue())
+
+        self.paseo.add_run(
+            run_status="succeeded",
+            started_at="2026-12-24T01:00:00+00:00",
+            archived_at="2026-12-24T01:01:00+00:00",
+            ended_at="2026-12-24T01:01:02+00:00",
+        )
+        with self._connected():
+            out = io.StringIO()
+            with redirect_stdout(out):
+                rc = schedule_guard.run(parser.parse_args([
+                    "schedule-guard", "sweep", "--state", str(self.state), "--paseo", str(self.sock),
+                ]))
+            self.assertEqual(rc, 0)
+            self.assertIn("restored\trun=run_1\tworkspace=wks_1", out.getvalue())
 
 
 if __name__ == "__main__":
