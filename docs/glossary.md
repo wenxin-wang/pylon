@@ -15,6 +15,7 @@ GitHub 的 installation access token 首次写英文全名，后文简称 App to
 | 人（the human） | 本仓库的主人，审阅并合并 PR。文档里不用“我”指人，也不用“我”指 agent |
 | agent | 写代码和文档的 AI，不论哪个工具、哪个 session |
 | agent-connect | 让盒内的 Paseo 会话按需发送微信通知，并把绑定者的引用追问送回原会话的程序 |
+| schedule-guard | 盒内登记和巡检 Paseo 定时运行的程序与服务，在任务未标记完成就被自动归档时重新取消归档 |
 | agent 协作（agent collaboration） | agent 之间分工、交接和审查彼此工作的过程 |
 | 主 agent（main agent） | 当前与人直接交互、负责拆解任务、核实委派结果并向人解释最终效果与关键设计的 agent |
 | 委派 agent（delegated agent） | 受主 agent 经独立编排通道（如 Paseo）委派完成指定任务的协作 agent：改代码任务在独立隐藏 worktree 中进行，代码检索与独立审阅不改动目标工作区（审阅允许跑单测及在 `/tmp` 做验证实验，每轮新起实例，最多两轮）；保持最多两级的树状主从关系、不再向下委派，区别于单个 harness 内置调度的 subagent |

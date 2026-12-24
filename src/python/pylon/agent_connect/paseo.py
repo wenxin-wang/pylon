@@ -23,6 +23,10 @@ class Unavailable(Exception):
     """A safe, actionable explanation. Do not expose daemon errors to chat."""
 
 
+class RequestError(Unavailable):
+    """Paseo replied with an RPC error on an otherwise live connection."""
+
+
 def local_time(stamp):
     value = datetime.fromisoformat(stamp)
     if value.tzinfo is None:
@@ -121,7 +125,7 @@ class Paseo:
             kind, data = self.receive(deadline)
             if data.get("requestId") == request:
                 if kind != response or data.get("error"):
-                    raise Unavailable("Paseo 无法完成请求，请到原会话查看。")
+                    raise RequestError("Paseo 无法完成请求，请到原会话查看。")
                 return data
 
     def schedule(self, sid):

@@ -1,10 +1,12 @@
 """Unit tests for pylon.box."""
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stderr
 from dataclasses import replace
 import errno
 import fcntl
 import http.server
+import io
 import json
 import os
 from pathlib import Path
@@ -92,7 +94,7 @@ def _assert_waits_for_policy_update(case, operation):
 def _make_fake_guest_profile(path):
     bin_dir = path / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
-    for name in ("bash", "sh", "env", "sleep", "python3", "paseo",
+    for name in ("bash", "sh", "env", "sleep", "python3", "paseo", "pylon",
                  "newuidmap", "newgidmap", "fuse-overlayfs"):
         target = bin_dir / name
         target.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
@@ -1938,8 +1940,6 @@ class BoxManagerTest(unittest.TestCase):
         pylon = self.guest_profile / "bin/pylon"
         for name in ("other", "offline", "dev"):
             box.create_box(self.layout, name, codex_auth_mode="login", host_home=self.owner_home)
-            if name == "dev":
-                shutil.copy(self.guest_profile / "bin/sleep", pylon)
             with mock.patch.object(paseo, "wait_for_paseo_socket"):
                 box.start_box(self.layout, name, network=False, paseo=name != "offline",
                               nested_podman=False, gpu=False, podman_bin=self.fake_podman)
@@ -1957,10 +1957,20 @@ class BoxManagerTest(unittest.TestCase):
                     mock.patch.object(subprocess, "Popen", calls.spawn), \
                     mock.patch.object(os, "execv", calls.execute), self.assertRaises(SystemExit):
                 runpy.run_path(str(init), run_name="__main__")
-            if name != "dev":
+            if name == "offline":
                 self.assertFalse(root.exists())
                 self.assertEqual(mounts, [])
                 calls.spawn.assert_not_called()
+                continue
+            if name == "other":
+                self.assertFalse(root.exists())
+                self.assertEqual(mounts, [])
+                self.assertEqual(calls.mock_calls, [
+                    mock.call.setgid(self.layout.gid),
+                    mock.call.setuid(self.layout.uid),
+                    mock.call.spawn([str(pylon), "schedule-guard", "serve"], stdin=subprocess.DEVNULL),
+                    mock.call.execute(str(self.guest_profile / "bin/paseo"), mock.ANY),
+                ])
                 continue
             for path in (root, root / name):
                 self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o700)
@@ -1972,12 +1982,46 @@ class BoxManagerTest(unittest.TestCase):
                 mock.call.setgid(self.layout.gid),
                 mock.call.setuid(self.layout.uid),
                 mock.call.spawn([str(pylon), "agent-connect", "listen"], stdin=subprocess.DEVNULL),
+                mock.call.spawn([str(pylon), "schedule-guard", "serve"], stdin=subprocess.DEVNULL),
                 mock.call.execute(str(self.guest_profile / "bin/paseo"), mock.ANY),
             ])
+
+    def test_schedule_guard_degrades_gracefully_for_missing_or_old_guest_pylon(self):
+        box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
+        pylon = self.guest_profile / "bin/pylon"
+
+        # Missing pylon in guest profile still starts Paseo without schedule-guard.
+        pylon.unlink()
+        err = io.StringIO()
+        with mock.patch.object(paseo, "wait_for_paseo_socket"), redirect_stderr(err):
+            started = box.start_box(
+                self.layout, "dev", network=False, paseo=True,
+                nested_podman=False, gpu=False, podman_bin=self.fake_podman,
+            )
+        self.assertFalse(started["schedule_guard"])
+        self.assertIn("does not provide 'pylon'", err.getvalue())
+        init = self.layout.box_runtime("dev") / "rootfs/etc/pylon-box-init.py"
+        self.assertIn("SCHEDULE_GUARD_BIN = None", init.read_text(encoding="utf-8"))
+        box.stop_box(self.layout, "dev", podman_bin=self.fake_podman)
+
+        # Older pylon lacking schedule-guard subcommand (exits 2) also degrades cleanly.
+        pylon.write_text("#!/bin/sh\nexit 2\n", encoding="utf-8")
+        pylon.chmod(0o755)
+        err = io.StringIO()
+        with mock.patch.object(paseo, "wait_for_paseo_socket"), redirect_stderr(err):
+            started = box.start_box(
+                self.layout, "dev", network=False, paseo=True,
+                nested_podman=False, gpu=False, podman_bin=self.fake_podman,
+            )
+        self.assertFalse(started["schedule_guard"])
+        self.assertIn("does not support 'schedule-guard'", err.getvalue())
+        init = self.layout.box_runtime("dev") / "rootfs/etc/pylon-box-init.py"
+        self.assertIn("SCHEDULE_GUARD_BIN = None", init.read_text(encoding="utf-8"))
 
     def test_weixin_rejects_missing_guest_binary_and_unsafe_directories(self):
         self._grant_weixin("dev")
         box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
+        (self.guest_profile / "bin/pylon").unlink()
 
         def start():
             box.start_box(self.layout, "dev", network=False, nested_podman=False, gpu=False,
