@@ -438,43 +438,156 @@ class ScheduleGuardTests(unittest.TestCase):
             with self.assertRaisesRegex(Unavailable, "已标记完成"):
                 schedule_guard.record_status(self.state, self.sock, "failed", note="后报错")
 
-        # Concurrent status transition between SELECT and UPDATE must fail (rowcount == 0).
+        # Concurrent status transition with BEGIN IMMEDIATE prevents another connection
+        # from sneaking a write between SELECT and UPDATE.
         self.paseo.add_run(run_id="run_race", agent_id="agt_race", workspace_id="wks_race", run_status="running")
         with self._connected({"PASEO_AGENT_ID": "agt_race", "PASEO_WORKSPACE_ID": "wks_race"}):
             schedule_guard.record_status(self.state, self.sock, "open")
             real_open = schedule_guard._open_db
 
-            class RacingConnection:
-                def __init__(self, inner):
+            class ContendingConnection:
+                def __init__(self, inner, db_path):
                     self._inner = inner
+                    self._path = db_path
 
-                def __enter__(self):
-                    self._inner.__enter__()
-                    return self
-
-                def __exit__(self, *exc):
-                    return self._inner.__exit__(*exc)
+                @property
+                def in_transaction(self):
+                    return self._inner.in_transaction
 
                 def close(self):
                     self._inner.close()
 
                 def execute(self, sql, params=()):
                     if sql.strip().startswith("UPDATE runs"):
-                        with sqlite3.connect(self._path) as other, other:
-                            other.execute("UPDATE runs SET status='restoring' WHERE run_id='run_race'")
+                        # Because BEGIN IMMEDIATE already holds the RESERVED write lock,
+                        # a second connection attempting to write must fail with OperationalError.
+                        other = sqlite3.connect(self._path, timeout=0.01, isolation_level=None)
+                        try:
+                            with self.assertRaises_locked(other):
+                                other.execute("BEGIN IMMEDIATE")
+                        finally:
+                            other.close()
                     return self._inner.execute(sql, params)
 
-            @contextmanager
-            def racing_open(path):
-                with real_open(path) as db:
-                    wrapped = RacingConnection(db)
-                    wrapped._path = path / "runs.sqlite3"
-                    yield wrapped
+                @contextmanager
+                def assertRaises_locked(self, _other):
+                    try:
+                        yield
+                    except sqlite3.OperationalError as err:
+                        if "locked" not in str(err).lower():
+                            raise
+                        return
+                    raise AssertionError("expected second writer to be blocked by BEGIN IMMEDIATE")
 
-            with patch.object(schedule_guard, "_open_db", side_effect=racing_open):
-                with self.assertRaisesRegex(Unavailable, "并发变化"):
-                    schedule_guard.record_status(self.state, self.sock, "done")
-        self.assertEqual(self._row("run_race")["status"], "restoring")
+            @contextmanager
+            def contending_open(path):
+                with real_open(path) as db:
+                    yield ContendingConnection(db, path / "runs.sqlite3")
+
+            with patch.object(schedule_guard, "_open_db", side_effect=contending_open):
+                schedule_guard.record_status(self.state, self.sock, "done")
+        self.assertEqual(self._row("run_race")["status"], "done")
+
+    def test_retry_of_restoring_row_rejected_reverts_so_manual_open_is_already_open(self):
+        self.paseo.add_run(run_status="running")
+        with self._connected():
+            schedule_guard.record_status(self.state, self.sock, "open", note="原备注")
+        self.paseo.add_run(
+            run_status="succeeded",
+            started_at="2026-12-24T01:00:00+00:00",
+            archived_at="2026-12-24T01:01:00+00:00",
+            ended_at="2026-12-24T01:01:02+00:00",
+        )
+        # Sweep 1: transport disconnect leaves row in 'restoring' without executing restore.
+        self.paseo.fail_on["workspace.recovery.restore.request"] = Unavailable("连接断开")
+        with self._connected(), redirect_stderr(io.StringIO()):
+            schedule_guard.sweep(self.state, self.sock)
+        self.assertEqual(self._row()["status"], "restoring")
+
+        # Sweep 2: explicit RequestError on retry must revert 'restoring' back to 'open'.
+        self.paseo.fail_on["workspace.recovery.restore.request"] = RequestError("rejected")
+        with self._connected(), redirect_stderr(io.StringIO()):
+            schedule_guard.sweep(self.state, self.sock)
+        self.assertEqual(self._row()["status"], "open")
+        self.assertEqual(self._row()["archive_stamp"], "")
+
+        # Human manually reopens and renames workspace -> sweep marks already_open, never rewrites title.
+        self.paseo.fail_on.clear()
+        self.paseo.add_run(
+            run_status="succeeded",
+            started_at="2026-12-24T01:00:00+00:00",
+            archived_at=None,
+            ended_at="2026-12-24T01:01:02+00:00",
+            workspace_name="人工重命名",
+        )
+        with self._connected():
+            res = schedule_guard.sweep(self.state, self.sock)
+        self.assertEqual(res[0]["outcome"], "already_open")
+        self.assertEqual(self._row()["status"], "already_open")
+        self.assertEqual(self.paseo.titles, [])
+
+    def test_persistent_head_of_line_timeout_and_dir_error_do_not_starve_later_runs(self):
+        # 1. Persistent timeout on run_1 rotates run_1 behind run_2 on the next sweep.
+        self.paseo.add_run(run_id="run_1", agent_id="agt_1", workspace_id="wks_1", run_status="running")
+        self.paseo.add_run(run_id="run_2", agent_id="agt_2", workspace_id="wks_2", run_status="running")
+        with self._connected({"PASEO_AGENT_ID": "agt_1", "PASEO_WORKSPACE_ID": "wks_1"}):
+            schedule_guard.record_status(self.state, self.sock, "open")
+        with self._connected({"PASEO_AGENT_ID": "agt_2", "PASEO_WORKSPACE_ID": "wks_2"}):
+            schedule_guard.record_status(self.state, self.sock, "open")
+
+        for rid, aid, wid in (("run_1", "agt_1", "wks_1"), ("run_2", "agt_2", "wks_2")):
+            self.paseo.add_run(
+                run_id=rid, agent_id=aid, workspace_id=wid, run_status="succeeded",
+                started_at="2026-12-24T01:00:00+00:00",
+                archived_at="2026-12-24T01:01:00+00:00",
+                ended_at="2026-12-24T01:01:02+00:00",
+            )
+
+        def timeout_first(fields):
+            if fields["workspaceId"] == "wks_1":
+                raise Unavailable("等待超时")
+
+        self.paseo.fail_on["workspace.recovery.restore.request"] = timeout_first
+        with self._connected(), redirect_stderr(io.StringIO()):
+            res1 = schedule_guard.sweep(self.state, self.sock)
+        self.assertEqual(res1, [{"run_id": "run_1", "workspace_id": "wks_1", "outcome": "deferred"}])
+
+        # Sweep 2 processes run_2 first because run_1 rotated behind it.
+        with self._connected(), redirect_stderr(io.StringIO()):
+            res2 = schedule_guard.sweep(self.state, self.sock)
+        self.assertEqual(res2[0], {"run_id": "run_2", "workspace_id": "wks_2", "outcome": "restored"})
+        self.assertEqual(self._row("run_2")["status"], "restored")
+
+        # 2. Unreadable directory (PermissionError on is_dir) defers that run without blocking next run.
+        self.paseo.fail_on.clear()
+        self.paseo.add_run(run_id="run_3", agent_id="agt_3", workspace_id="wks_3", run_status="running")
+        with self._connected({"PASEO_AGENT_ID": "agt_3", "PASEO_WORKSPACE_ID": "wks_3"}):
+            schedule_guard.record_status(self.state, self.sock, "open")
+        self.paseo.add_run(
+            run_id="run_3", agent_id="agt_3", workspace_id="wks_3", run_status="succeeded",
+            started_at="2026-12-24T01:00:00+00:00",
+            archived_at="2026-12-24T01:01:00+00:00",
+            ended_at="2026-12-24T01:01:02+00:00",
+        )
+        # Put run_1 ahead of run_3, and simulate PermissionError only when checking run_1's dir
+        with sqlite3.connect(self.state / "runs.sqlite3") as db, db:
+            db.execute("UPDATE runs SET directory=?, updated_at='2020-01-01T00:00:00+00:00' WHERE run_id='run_1'",
+                       (str(self.tmp / "blocked"),))
+        self.paseo.agents["agt_1"]["agent"]["cwd"] = str(self.tmp / "blocked")
+        orig_is_dir = Path.is_dir
+
+        def flaky_is_dir(p):
+            if p == self.tmp / "blocked":
+                raise PermissionError("permission denied")
+            return orig_is_dir(p)
+
+        with self._connected(), patch.object(Path, "is_dir", flaky_is_dir), redirect_stderr(io.StringIO()):
+            res3 = schedule_guard.sweep(self.state, self.sock)
+        self.assertEqual(res3, [
+            {"run_id": "run_1", "workspace_id": "wks_1", "outcome": "deferred"},
+            {"run_id": "run_3", "workspace_id": "wks_3", "outcome": "restored"},
+        ])
+        self.assertEqual(self._row("run_3")["status"], "restored")
 
     def test_explicit_restore_rejection_reverts_restoring_so_manual_open_is_already_open(self):
         self.paseo.add_run(run_status="running")

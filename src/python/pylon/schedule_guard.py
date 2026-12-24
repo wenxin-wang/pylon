@@ -52,15 +52,29 @@ def _validate_note(note: str | None) -> str | None:
     return cleaned
 
 
+@contextmanager
+def _immediate_tx(db: sqlite3.Connection):
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+    except BaseException:
+        if db.in_transaction:
+            db.execute("ROLLBACK")
+        raise
+    else:
+        if db.in_transaction:
+            db.execute("COMMIT")
+
+
 def _open_db(state_dir: Path):
     _private_directory(state_dir)
     db_path = state_dir / "runs.sqlite3"
     if db_path.is_symlink():
         raise Unavailable("状态数据库不能是符号链接。")
-    db = sqlite3.connect(db_path, timeout=10.0)
+    db = sqlite3.connect(db_path, timeout=10.0, isolation_level=None)
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA busy_timeout = 10000")
-    with db:
+    with _immediate_tx(db):
         db.execute("""
             CREATE TABLE IF NOT EXISTS runs (
                 run_id TEXT PRIMARY KEY,
@@ -140,7 +154,7 @@ def record_status(state_dir: Path, paseo_socket: Path, status: str, *, note: str
     with connect(paseo_socket) as client:
         target, schedule_name = _current_scheduled_run(client)
     stamp = _now_utc().isoformat()
-    with _open_db(state_dir) as db, db:
+    with _open_db(state_dir) as db, _immediate_tx(db):
         existing = db.execute("SELECT status, note FROM runs WHERE run_id=?", (target.run,)).fetchone()
         final_note = (
             cleaned_note if cleaned_note is not None
@@ -221,7 +235,7 @@ def _build_restored_title(
 def _update_row(db, run_id: str, status: str, detail: str, *, expected_statuses=ACTIVE_STATUSES) -> bool:
     stamp = _now_utc().isoformat()
     placeholders = ",".join("?" for _ in expected_statuses)
-    with db:
+    with _immediate_tx(db):
         cursor = db.execute(
             f"UPDATE runs SET status=?, detail=?, updated_at=? "
             f"WHERE run_id=? AND status IN ({placeholders})",
@@ -230,10 +244,20 @@ def _update_row(db, run_id: str, status: str, detail: str, *, expected_statuses=
     return cursor.rowcount > 0
 
 
+def _touch_deferred(db, run_id: str) -> None:
+    """Advance updated_at so a repeatedly failing head-of-line run rotates behind other pending runs."""
+    stamp = _now_utc().isoformat()
+    with _immediate_tx(db):
+        db.execute(
+            "UPDATE runs SET updated_at=? WHERE run_id=? AND status IN ('open', 'failed', 'restoring')",
+            (stamp, run_id),
+        )
+
+
 def _claim_restoring(db, run_id: str, archive_stamp: str) -> tuple[str, str] | None:
     """Atomically claim an open/failed row as restoring and return its latest (status, note)."""
     stamp = _now_utc().isoformat()
-    with db:
+    with _immediate_tx(db):
         row = db.execute("SELECT status, note FROM runs WHERE run_id=?", (run_id,)).fetchone()
         if not row or row["status"] not in MUTABLE_STATUSES:
             return None
@@ -255,7 +279,7 @@ def _claim_restoring(db, run_id: str, archive_stamp: str) -> tuple[str, str] | N
 def _revert_restoring(db, run_id: str, origin_status: str) -> None:
     """Revert restoring back to origin_status when Paseo explicitly rejects restore."""
     stamp = _now_utc().isoformat()
-    with db:
+    with _immediate_tx(db):
         db.execute(
             """
             UPDATE runs
@@ -268,7 +292,7 @@ def _revert_restoring(db, run_id: str, origin_status: str) -> None:
 
 def _prune_old(db) -> None:
     cutoff = (_now_utc() - RETENTION).isoformat()
-    with db:
+    with _immediate_tx(db):
         db.execute(
             "DELETE FROM runs WHERE status IN ('done', 'restored', 'already_open', 'dropped') "
             "AND updated_at < ?",
@@ -378,7 +402,11 @@ def _process_one(client, db, run_id: str, known_schedules: set[str]) -> str:
         labels.get("paseo.schedule-id"),
         labels.get("paseo.schedule-run"),
     )
-    if current != target or not Path(target.directory).is_dir():
+    try:
+        dir_ok = Path(target.directory).is_dir()
+    except OSError as error:
+        raise RequestError(f"无法检查工作目录：{error}") from None
+    if current != target or not dir_ok:
         _update_row(db, run_id, "dropped", "原会话或工作目录已改变")
         return "dropped"
 
@@ -468,23 +496,19 @@ def _process_one(client, db, run_id: str, known_schedules: set[str]) -> str:
     if entry["status"] == "restoring":
         origin_status = entry["detail"] if entry["detail"] in MUTABLE_STATUSES else "open"
         note = entry["note"]
-        claimed_fresh = False
     else:
         claimed = _claim_restoring(db, run_id, archived)
         if claimed is None:
             return "skipped"
         origin_status, note = claimed
-        claimed_fresh = True
 
     try:
         result = client.call("workspace.recovery.restore.request", workspaceId=target.workspace)
     except RequestError:
-        if claimed_fresh:
-            _revert_restoring(db, run_id, origin_status)
+        _revert_restoring(db, run_id, origin_status)
         raise
     if result.get("accepted") is not True or result.get("workspaceId") != target.workspace:
-        if claimed_fresh:
-            _revert_restoring(db, run_id, origin_status)
+        _revert_restoring(db, run_id, origin_status)
         raise RequestError("Paseo 未确认原会话恢复。")
 
     current, agent_row, restored_project = client.identify(target.agent, target.workspace)
@@ -527,7 +551,7 @@ def sweep(state_dir: Path, paseo_socket: Path) -> list[dict]:
         _prune_old(db)
         pending = db.execute(
             "SELECT run_id, workspace_id FROM runs WHERE status IN ('open', 'failed', 'restoring') "
-            "ORDER BY created_at ASC"
+            "ORDER BY updated_at ASC, created_at ASC"
         ).fetchall()
         if not pending:
             return results
@@ -555,6 +579,7 @@ def sweep(state_dir: Path, paseo_socket: Path) -> list[dict]:
                             "outcome": outcome,
                         })
                 except RequestError as error:
+                    _touch_deferred(db, run_id)
                     print(
                         f"schedule-guard: run {run_id} deferred (rpc): {error}",
                         file=sys.stderr,
@@ -569,6 +594,7 @@ def sweep(state_dir: Path, paseo_socket: Path) -> list[dict]:
                     # workspace cannot starve all subsequent runs.
                     continue
                 except Unavailable as error:
+                    _touch_deferred(db, run_id)
                     print(
                         f"schedule-guard: run {run_id} deferred: {error}",
                         file=sys.stderr,
