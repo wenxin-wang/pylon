@@ -519,6 +519,71 @@ class BoxManagerTest(unittest.TestCase):
         self.assertEqual(run_sync("../bad").returncode, 1)
         self.assertEqual(run_sync("missing").returncode, 1)
 
+    def test_sync_models_handles_string_name_permission_error_and_meta_write_failure(self):
+        rel = Path(".config/agent-collaboration/models.toml")
+        source = self.owner_home / rel
+        source.parent.mkdir(parents=True)
+        source.write_text("# host v1")
+
+        for name in ("a", "b", "ab"):
+            box.create_box(self.layout, name, codex_auth_mode="login", host_home=self.owner_home)
+            (self.layout.box_home(name) / rel).write_text(f"# {name} local")
+
+        source.write_text("# host v2")
+        # Single string must target that box name, never iterate characters or default to all.
+        self.assertEqual(
+            box.sync_models(self.layout, "ab", force=True, host_home=self.owner_home),
+            [{"name": "ab", "status": "copied"}],
+        )
+        self.assertEqual((self.layout.box_home("ab") / rel).read_text(), "# host v2")
+        self.assertEqual((self.layout.box_home("a") / rel).read_text(), "# a local")
+        self.assertEqual((self.layout.box_home("b") / rel).read_text(), "# b local")
+
+        with self.assertRaisesRegex(box.BoxError, "invalid box name"):
+            box.sync_models(self.layout, "", force=True, host_home=self.owner_home)
+        self.assertEqual((self.layout.box_home("a") / rel).read_text(), "# a local")
+        self.assertEqual((self.layout.box_home("b") / rel).read_text(), "# b local")
+
+        # An unreadable box directory must fail only that box regardless of target order.
+        box_a_dir = self.layout.box_dir("a")
+        box_a_mode = stat.S_IMODE(box_a_dir.stat().st_mode)
+        box_a_dir.chmod(0o000)
+        try:
+            for names, expected_order in (
+                ((), ["a", "ab", "b"]),
+                (("a", "b"), ["a", "b"]),
+                (("b", "a"), ["b", "a"]),
+            ):
+                source.write_text(f"# host {expected_order}")
+                results = box.sync_models(self.layout, names, force=True, host_home=self.owner_home)
+                self.assertEqual([item["name"] for item in results], expected_order)
+                by_name = {item["name"]: item for item in results}
+                self.assertEqual(by_name["a"]["status"], "failed")
+                self.assertEqual(by_name["b"]["status"], "copied")
+                self.assertEqual((self.layout.box_home("b") / rel).read_text(), f"# host {expected_order}")
+        finally:
+            box_a_dir.chmod(box_a_mode)
+
+        # If models.toml was already copied when saving box.json fails, report the copy clearly.
+        source.write_text("# host v3")
+        with mock.patch.object(
+            box_lifecycle, "atomic_write_json", side_effect=PermissionError("box.json denied"),
+        ):
+            # Force models_result transition (retained -> copied) so box.json write runs.
+            results = box.sync_models(self.layout, ("a",), host_home=self.owner_home)
+            self.assertEqual(results[0]["status"], "failed")
+            self.assertIn("models.toml=retained, but saving box.json failed", results[0]["error"])
+            self.assertEqual((self.layout.box_home("a") / rel).read_text(), "# a local")
+
+            meta = config.load_meta(self.layout, "a")
+            meta["models_result"] = "retained"
+            config.atomic_write_json(self.layout.box_meta("a"), meta)
+            results = box.sync_models(self.layout, ("a",), force=True, host_home=self.owner_home)
+            self.assertEqual(results[0]["status"], "failed")
+            self.assertIn("models.toml was copied to box 'a'", results[0]["error"])
+            self.assertIn("saving box.json failed", results[0]["error"])
+            self.assertEqual((self.layout.box_home("a") / rel).read_text(), "# host v3")
+
     def test_dead_pid_and_runroot_migration_discard_only_outer_db(self):
         for name in ("dead", "moved"):
             box.create_box(self.layout, name, codex_auth_mode="login", host_home=self.owner_home)

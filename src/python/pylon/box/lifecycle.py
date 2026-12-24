@@ -1780,14 +1780,41 @@ def _sync_box_links(layout, name, metadata, snapshot, *, guest_profile=None):
     )
 
 
+def _sync_model_targets(layout, names):
+    if isinstance(names, (str, bytes)):
+        return [names]
+    if names:
+        return list(dict.fromkeys(names))
+    if not layout.boxes_dir.is_dir():
+        return []
+    targets = []
+    for entry in sorted(layout.boxes_dir.iterdir(), key=lambda item: item.name):
+        if not entry.is_dir():
+            continue
+        try:
+            has_meta = (entry / "box.json").is_file()
+        except OSError:
+            has_meta = box_policy.valid_box_name(entry.name)
+        if has_meta:
+            targets.append(entry.name)
+    return targets
+
+
+def _box_meta_exists_or_inaccessible(layout, name):
+    try:
+        return layout.box_meta(name).is_file()
+    except OSError:
+        return True
+
+
 def sync_models(layout, names=(), *, force=False, host_home=None):
     """Copy host agent-collaboration models.toml into selected boxes without auth or Paseo."""
-    targets = list(dict.fromkeys(names)) if names else _box_names(layout)
+    targets = _sync_model_targets(layout, names)
     if not targets:
         return []
     for name in targets:
         validate_box_name(name)
-    if not any(layout.box_meta(name).is_file() for name in targets):
+    if not any(_box_meta_exists_or_inaccessible(layout, name) for name in targets):
         raise BoxError("no such box: " + ", ".join(targets))
 
     source_home = layout.owner_home if host_home is None else host_home
@@ -1804,7 +1831,17 @@ def sync_models(layout, names=(), *, force=False, host_home=None):
                 status = agent_auth.write_box_models(layout.box_home(name), raw, force=force)
                 if metadata.get("models_result") != status:
                     metadata["models_result"] = status
-                    atomic_write_json(layout.box_meta(name), metadata)
+                    try:
+                        atomic_write_json(layout.box_meta(name), metadata)
+                    except OSError as error:
+                        if status == "copied":
+                            raise BoxError(
+                                f"models.toml was copied to box {name!r}, "
+                                f"but saving box.json failed: {error}"
+                            ) from None
+                        raise BoxError(
+                            f"models.toml={status}, but saving box.json failed: {error}"
+                        ) from None
             results.append({"name": name, "status": status})
         except (BoxError, OSError, ValueError) as error:
             results.append({"name": name, "status": "failed", "error": str(error)})
