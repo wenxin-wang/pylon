@@ -26,7 +26,7 @@ MAX_TITLE = 64
 MAX_TITLE_NOTE = 20
 
 ACTIVE_STATUSES = ("open", "failed", "restoring")
-MUTABLE_BY_AGENT = ("open", "failed", "done")
+MUTABLE_STATUSES = ("open", "failed")
 TERMINAL_STATUSES = ("done", "restored", "already_open", "dropped")
 
 
@@ -134,7 +134,7 @@ def _current_scheduled_run(client):
 
 
 def record_status(state_dir: Path, paseo_socket: Path, status: str, *, note: str | None = None) -> dict:
-    if status not in MUTABLE_BY_AGENT:
+    if status not in (*MUTABLE_STATUSES, "done"):
         raise Unavailable("无效的状态值。")
     cleaned_note = _validate_note(note)
     with connect(paseo_socket) as client:
@@ -147,18 +147,29 @@ def record_status(state_dir: Path, paseo_socket: Path, status: str, *, note: str
             else (existing["note"] if existing else "")
         )
         if existing:
-            if existing["status"] not in MUTABLE_BY_AGENT:
+            cur_status = existing["status"]
+            if cur_status == "done":
+                if status != "done":
+                    raise Unavailable("当前定时运行已标记完成，不能重新登记或标为失败。")
+                cursor = db.execute(
+                    "UPDATE runs SET note=?, updated_at=? WHERE run_id=? AND status='done'",
+                    (final_note, stamp, target.run),
+                )
+            elif cur_status in MUTABLE_STATUSES:
+                cursor = db.execute(
+                    """
+                    UPDATE runs
+                    SET server=?, schedule_id=?, schedule_name=?, workspace_id=?, agent_id=?,
+                        directory=?, status=?, note=?, detail='', updated_at=?
+                    WHERE run_id=? AND status IN ('open', 'failed')
+                    """,
+                    (target.server, target.schedule, schedule_name, target.workspace, target.agent,
+                     target.directory, status, final_note, stamp, target.run),
+                )
+            else:
                 raise Unavailable("当前定时运行已进入恢复或终态，不能再修改登记状态。")
-            db.execute(
-                """
-                UPDATE runs
-                SET server=?, schedule_id=?, schedule_name=?, workspace_id=?, agent_id=?,
-                    directory=?, status=?, note=?, detail='', updated_at=?
-                WHERE run_id=? AND status IN ('open', 'failed', 'done')
-                """,
-                (target.server, target.schedule, schedule_name, target.workspace, target.agent,
-                 target.directory, status, final_note, stamp, target.run),
-            )
+            if cursor.rowcount != 1:
+                raise Unavailable("当前定时运行状态已并发变化，请核对 schedule-guard status。")
         else:
             db.execute(
                 """
@@ -219,19 +230,40 @@ def _update_row(db, run_id: str, status: str, detail: str, *, expected_statuses=
     return cursor.rowcount > 0
 
 
-def _claim_restoring(db, run_id: str, archive_stamp: str, origin_status: str) -> bool:
-    """Persist restoring state and observed archivedAt atomically before sending restore RPC."""
+def _claim_restoring(db, run_id: str, archive_stamp: str) -> tuple[str, str] | None:
+    """Atomically claim an open/failed row as restoring and return its latest (status, note)."""
     stamp = _now_utc().isoformat()
     with db:
+        row = db.execute("SELECT status, note FROM runs WHERE run_id=?", (run_id,)).fetchone()
+        if not row or row["status"] not in MUTABLE_STATUSES:
+            return None
+        origin_status = row["status"]
+        note = row["note"]
         cursor = db.execute(
             """
             UPDATE runs
             SET status='restoring', archive_stamp=?, detail=?, updated_at=?
-            WHERE run_id=? AND status IN ('open', 'failed')
+            WHERE run_id=? AND status=?
             """,
-            (archive_stamp, origin_status, stamp, run_id),
+            (archive_stamp, origin_status, stamp, run_id, origin_status),
         )
-    return cursor.rowcount > 0
+        if cursor.rowcount != 1:
+            return None
+        return origin_status, note
+
+
+def _revert_restoring(db, run_id: str, origin_status: str) -> None:
+    """Revert restoring back to origin_status when Paseo explicitly rejects restore."""
+    stamp = _now_utc().isoformat()
+    with db:
+        db.execute(
+            """
+            UPDATE runs
+            SET status=?, archive_stamp='', detail='', updated_at=?
+            WHERE run_id=? AND status='restoring'
+            """,
+            (origin_status, stamp, run_id),
+        )
 
 
 def _prune_old(db) -> None:
@@ -259,7 +291,8 @@ def _apply_restored_title(
     started_at: str,
     project: dict,
     note: str,
-) -> bool:
+) -> tuple[bool, bool]:
+    """Best-effort title update. Returns (title_ok, transport_broken)."""
     title = _build_restored_title(
         row_status=origin_status,
         run_status=run_status,
@@ -270,19 +303,22 @@ def _apply_restored_title(
         note=note,
     )
     if not title:
-        return True
+        return True, False
+    transport_broken = False
     try:
         res = client.call("workspace.title.set.request", workspaceId=workspace_id, title=title)
         if res.get("accepted") is True and res.get("workspaceId") == workspace_id:
-            return True
-    except Unavailable:
+            return True, False
+    except RequestError:
         pass
+    except (Unavailable, OSError, ValueError, KeyError, TypeError):
+        transport_broken = True
     print(
         f"schedule-guard: restored workspace {workspace_id} but failed to update title",
         file=sys.stderr,
         flush=True,
     )
-    return False
+    return False, transport_broken
 
 
 def _process_one(client, db, run_id: str, known_schedules: set[str]) -> str:
@@ -355,8 +391,13 @@ def _process_one(client, db, run_id: str, known_schedules: set[str]) -> str:
     if recovery.get("reason") == "workspace_not_archived":
         if not archived:
             if entry["status"] == "restoring":
-                origin_status = entry["detail"] if entry["detail"] in ("open", "failed") else "open"
-                title_ok = _apply_restored_title(
+                origin_status = entry["detail"] if entry["detail"] in MUTABLE_STATUSES else "open"
+                _update_row(
+                    db, run_id, "restored",
+                    f"已自动取消归档（原状态：{origin_status}/{run_status}）",
+                    expected_statuses=("restoring",),
+                )
+                title_ok, transport_broken = _apply_restored_title(
                     client,
                     workspace_id=target.workspace,
                     origin_status=origin_status,
@@ -366,12 +407,14 @@ def _process_one(client, db, run_id: str, known_schedules: set[str]) -> str:
                     project=project,
                     note=entry["note"],
                 )
-                suffix = "" if title_ok else "，标题未更新"
-                _update_row(
-                    db, run_id, "restored",
-                    f"已自动取消归档（原状态：{origin_status}/{run_status}{suffix}）",
-                    expected_statuses=("restoring",),
-                )
+                if not title_ok:
+                    _update_row(
+                        db, run_id, "restored",
+                        f"已自动取消归档（原状态：{origin_status}/{run_status}，标题未更新）",
+                        expected_statuses=("restored",),
+                    )
+                if transport_broken:
+                    return "restored_disconnected"
                 return "restored"
             _update_row(db, run_id, "already_open", "工作区当前未归档")
             return "already_open"
@@ -423,23 +466,40 @@ def _process_one(client, db, run_id: str, known_schedules: set[str]) -> str:
         return "dropped"
 
     if entry["status"] == "restoring":
-        origin_status = entry["detail"] if entry["detail"] in ("open", "failed") else "open"
+        origin_status = entry["detail"] if entry["detail"] in MUTABLE_STATUSES else "open"
+        note = entry["note"]
+        claimed_fresh = False
     else:
-        origin_status = entry["status"]
-        if not _claim_restoring(db, run_id, archived, origin_status):
+        claimed = _claim_restoring(db, run_id, archived)
+        if claimed is None:
             return "skipped"
+        origin_status, note = claimed
+        claimed_fresh = True
 
-    result = client.call("workspace.recovery.restore.request", workspaceId=target.workspace)
-    current, agent_row, restored_project = client.identify(target.agent, target.workspace)
-    if (
-        result.get("accepted") is not True
-        or result.get("workspaceId") != target.workspace
-        or current != target
-        or agent_row.get("archivedAt")
-    ):
+    try:
+        result = client.call("workspace.recovery.restore.request", workspaceId=target.workspace)
+    except RequestError:
+        if claimed_fresh:
+            _revert_restoring(db, run_id, origin_status)
+        raise
+    if result.get("accepted") is not True or result.get("workspaceId") != target.workspace:
+        if claimed_fresh:
+            _revert_restoring(db, run_id, origin_status)
         raise RequestError("Paseo 未确认原会话恢复。")
 
-    title_ok = _apply_restored_title(
+    current, agent_row, restored_project = client.identify(target.agent, target.workspace)
+    if current != target or agent_row.get("archivedAt"):
+        raise RequestError("Paseo 未确认原会话恢复。")
+
+    # Persist restored before attempting the best-effort title RPC so a title timeout
+    # or disconnect can never leave a confirmed restore stuck in 'restoring'.
+    _update_row(
+        db, run_id, "restored",
+        f"已自动取消归档（原状态：{origin_status}/{run_status}）",
+        expected_statuses=("restoring",),
+    )
+
+    title_ok, transport_broken = _apply_restored_title(
         client,
         workspace_id=target.workspace,
         origin_status=origin_status,
@@ -447,12 +507,16 @@ def _process_one(client, db, run_id: str, known_schedules: set[str]) -> str:
         schedule_name=record.get("name") or entry["schedule_name"],
         started_at=started_at,
         project=restored_project or project,
-        note=entry["note"],
+        note=note,
     )
-
-    suffix = "" if title_ok else "，标题未更新"
-    detail = f"已自动取消归档（原状态：{origin_status}/{run_status}{suffix}）"
-    _update_row(db, run_id, "restored", detail, expected_statuses=("restoring",))
+    if not title_ok:
+        _update_row(
+            db, run_id, "restored",
+            f"已自动取消归档（原状态：{origin_status}/{run_status}，标题未更新）",
+            expected_statuses=("restored",),
+        )
+    if transport_broken:
+        return "restored_disconnected"
     return "restored"
 
 
@@ -477,6 +541,13 @@ def sweep(state_dir: Path, paseo_socket: Path) -> list[dict]:
                 workspace_id = entry["workspace_id"]
                 try:
                     outcome = _process_one(client, db, run_id, known_schedules)
+                    if outcome == "restored_disconnected":
+                        results.append({
+                            "run_id": run_id,
+                            "workspace_id": workspace_id,
+                            "outcome": "restored",
+                        })
+                        break
                     if outcome != "skipped":
                         results.append({
                             "run_id": run_id,

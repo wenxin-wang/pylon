@@ -423,6 +423,127 @@ class ScheduleGuardTests(unittest.TestCase):
         self.assertEqual(self.paseo.titles, [("wks_1", "【失败·微信被拒】每日调研 · 2026-12-24")])
         self.assertEqual(self._row()["status"], "restored")
 
+    def test_done_is_terminal_and_concurrent_overwrite_raises(self):
+        self.paseo.add_run(run_status="running")
+        with self._connected():
+            schedule_guard.record_status(self.state, self.sock, "open")
+            schedule_guard.record_status(self.state, self.sock, "done", note="已完成")
+            # Repeated done is idempotent.
+            schedule_guard.record_status(self.state, self.sock, "done")
+            self.assertEqual(self._row()["status"], "done")
+            self.assertEqual(self._row()["note"], "已完成")
+            # Cannot reopen done via register or fail.
+            with self.assertRaisesRegex(Unavailable, "已标记完成"):
+                schedule_guard.record_status(self.state, self.sock, "open")
+            with self.assertRaisesRegex(Unavailable, "已标记完成"):
+                schedule_guard.record_status(self.state, self.sock, "failed", note="后报错")
+
+        # Concurrent status transition between SELECT and UPDATE must fail (rowcount == 0).
+        self.paseo.add_run(run_id="run_race", agent_id="agt_race", workspace_id="wks_race", run_status="running")
+        with self._connected({"PASEO_AGENT_ID": "agt_race", "PASEO_WORKSPACE_ID": "wks_race"}):
+            schedule_guard.record_status(self.state, self.sock, "open")
+            real_open = schedule_guard._open_db
+
+            class RacingConnection:
+                def __init__(self, inner):
+                    self._inner = inner
+
+                def __enter__(self):
+                    self._inner.__enter__()
+                    return self
+
+                def __exit__(self, *exc):
+                    return self._inner.__exit__(*exc)
+
+                def close(self):
+                    self._inner.close()
+
+                def execute(self, sql, params=()):
+                    if sql.strip().startswith("UPDATE runs"):
+                        with sqlite3.connect(self._path) as other, other:
+                            other.execute("UPDATE runs SET status='restoring' WHERE run_id='run_race'")
+                    return self._inner.execute(sql, params)
+
+            @contextmanager
+            def racing_open(path):
+                with real_open(path) as db:
+                    wrapped = RacingConnection(db)
+                    wrapped._path = path / "runs.sqlite3"
+                    yield wrapped
+
+            with patch.object(schedule_guard, "_open_db", side_effect=racing_open):
+                with self.assertRaisesRegex(Unavailable, "并发变化"):
+                    schedule_guard.record_status(self.state, self.sock, "done")
+        self.assertEqual(self._row("run_race")["status"], "restoring")
+
+    def test_explicit_restore_rejection_reverts_restoring_so_manual_open_is_already_open(self):
+        self.paseo.add_run(run_status="running")
+        with self._connected():
+            schedule_guard.record_status(self.state, self.sock, "open")
+        self.paseo.add_run(
+            run_status="succeeded",
+            started_at="2026-12-24T01:00:00+00:00",
+            archived_at="2026-12-24T01:01:00+00:00",
+            ended_at="2026-12-24T01:01:02+00:00",
+        )
+        self.paseo.fail_on["workspace.recovery.restore.request"] = RequestError("rejected")
+        with self._connected(), redirect_stderr(io.StringIO()):
+            res = schedule_guard.sweep(self.state, self.sock)
+        self.assertEqual(res[0]["outcome"], "deferred")
+        # Must revert to 'open', NOT stay stuck in 'restoring'.
+        self.assertEqual(self._row()["status"], "open")
+        self.assertEqual(self._row()["archive_stamp"], "")
+
+        # Human manually unarchives workspace -> next sweep marks already_open without rewriting title.
+        self.paseo.fail_on.clear()
+        self.paseo.add_run(
+            run_status="succeeded",
+            started_at="2026-12-24T01:00:00+00:00",
+            archived_at=None,
+            ended_at="2026-12-24T01:01:02+00:00",
+        )
+        with self._connected():
+            res = schedule_guard.sweep(self.state, self.sock)
+        self.assertEqual(res[0]["outcome"], "already_open")
+        self.assertEqual(self._row()["status"], "already_open")
+        self.assertEqual(self.paseo.titles, [])
+
+    def test_title_timeout_persists_restored_and_does_not_starve_later_runs(self):
+        self.paseo.add_run(run_id="run_1", agent_id="agt_1", workspace_id="wks_1", run_status="running")
+        self.paseo.add_run(run_id="run_2", agent_id="agt_2", workspace_id="wks_2", run_status="running")
+        with self._connected({"PASEO_AGENT_ID": "agt_1", "PASEO_WORKSPACE_ID": "wks_1"}):
+            schedule_guard.record_status(self.state, self.sock, "open")
+        with self._connected({"PASEO_AGENT_ID": "agt_2", "PASEO_WORKSPACE_ID": "wks_2"}):
+            schedule_guard.record_status(self.state, self.sock, "open")
+
+        for rid, aid, wid in (("run_1", "agt_1", "wks_1"), ("run_2", "agt_2", "wks_2")):
+            self.paseo.add_run(
+                run_id=rid, agent_id=aid, workspace_id=wid, run_status="succeeded",
+                started_at="2026-12-24T01:00:00+00:00",
+                archived_at="2026-12-24T01:01:00+00:00",
+                ended_at="2026-12-24T01:01:02+00:00",
+            )
+
+        def timeout_first_title(fields):
+            if fields["workspaceId"] == "wks_1":
+                raise TimeoutError("timed out")
+
+        self.paseo.fail_on["workspace.title.set.request"] = timeout_first_title
+        err = io.StringIO()
+        with self._connected(), redirect_stderr(err):
+            # Sweep 1: run_1 is persisted as restored despite raw TimeoutError on title;
+            # socket error breaks sweep 1 cleanly without falsely marking run_1 deferred.
+            res1 = schedule_guard.sweep(self.state, self.sock)
+        self.assertEqual(res1, [{"run_id": "run_1", "workspace_id": "wks_1", "outcome": "restored"}])
+        self.assertEqual(self._row("run_1")["status"], "restored")
+        self.assertIn("标题未更新", self._row("run_1")["detail"])
+
+        # Sweep 2: run_1 is already terminal so run_2 proceeds and is restored cleanly.
+        with self._connected(), redirect_stderr(err):
+            res2 = schedule_guard.sweep(self.state, self.sock)
+        self.assertEqual(res2, [{"run_id": "run_2", "workspace_id": "wks_2", "outcome": "restored"}])
+        self.assertEqual(self._row("run_2")["status"], "restored")
+
     def test_title_update_rejection_keeps_restored_and_records_warning(self):
         self.paseo.add_run(run_status="running")
         with self._connected():
