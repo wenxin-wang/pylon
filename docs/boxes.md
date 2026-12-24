@@ -54,7 +54,7 @@
 `pylon box`（实现位于 `src/python/pylon/box/`，宿/盒双 profile 见
 `env/guix/manifests/box-host.scm` 与 `env/guix/manifests/box-guest.scm`）提供盒子管理命令：
 `create`、`start`、`autostart`、`enter`、`rebuild`、`stop`、`delete`、`trash`、`restore`、`list`、`status`、`add-repo`、`sync-auth`、
-`sync-policy`、`refresh-paseo`、`apply-network`、`publish`、`unpublish`、`ports`。
+`sync-models`、`sync-policy`、`refresh-paseo`、`apply-network`、`publish`、`unpublish`、`ports`。
 盒子名和策略文件名共用同一规则：1-63 个小写字母或数字，连字符只能出现在字母数字之间
 且不能连续。旧版盒子名还允许末尾或连续连字符，旧版策略文件名也未限制 63 字符；升级前
 须先处理带有这些名称的已有盒子、回收站记录、`[boxes].autostart` 条目和 `agent-policy`
@@ -347,16 +347,22 @@ provider/模型快照：仅更新 Claude/Codex/Antigravity 时通过 Paseo WebSo
 
 #### 模型路由
 
-建盒和执行 `pylon box sync-auth <name>` 时，若宿主有
+建盒、执行 `pylon box sync-models [name ...] [--force]` 或 `pylon box sync-auth <name>` 时，若宿主有
 `~/.config/agent-collaboration/models.toml`，管理程序会把整份文件复制到盒内同一路径。
 这样，委派 agent 时就能沿用宿主的模型路由和默认列表。每盒可以独立修改这份副本，
 启动和重建都保留本盒修改。宿主没有该文件时跳过同步，盒内已有文件也会保留。
+
+只需更新模型路由而不改动凭据或 Paseo 时，使用 `pylon box sync-models`。省略盒名时默认同步
+所有已配置盒子，传入一个或多个盒名时只同步这些盒子，已停止的盒子也会同步。命令逐盒加锁，
+不依赖 Podman，也不会刷新或重启 Paseo；遇到某盒正忙或路径冲突时，会报告该盒名称和原因、
+继续处理其余盒子，并在最后返回非零。不加 `--force` 时保留盒内已有副本，加 `--force` 时覆盖
+盒内副本。
 
 宿主的 `models.toml` 必须是当前用户拥有、大小不超过 1 MiB 的普通文件，文件本身不能是
 符号链接。即使盒内已有副本，宿主文件不符合要求也会导致建盒或同步失败。
 同步时，盒内的 `models.toml` 及其父目录都不能是符号链接。OpenCode 也会检查共用的
 `~/.config` 和它下面的 `opencode` 目录，遇到目录符号链接就停止。
-同步先处理认证。认证同步报错退出时不会覆盖本盒的模型配置。默认全量同步可能将无效的
+执行 `sync-auth` 时会先处理认证，认证同步报错退出时不会覆盖本盒的模型配置；默认全量同步可能将无效的
 Codex 认证记为 `absent` 后继续同步模型配置。如果复制认证后模型配置同步失败，
 命令会提示已复制哪些认证。修复配置后可重试，并按需执行 `pylon box refresh-paseo <name>`。
 
