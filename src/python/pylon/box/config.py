@@ -673,9 +673,11 @@ def atomic_write_text(path, text):
 @contextmanager
 def box_lock(layout, name):
     lock_path = layout.box_lock(name)
-    if not lock_path.exists():
-        raise BoxError(f"box {name!r} does not exist")
-    with lock_path.open("r+") as stream:
+    try:
+        stream = lock_path.open("r+")
+    except (FileNotFoundError, NotADirectoryError):
+        raise BoxError(f"box {name!r} does not exist") from None
+    with stream:
         try:
             fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:

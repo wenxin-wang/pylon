@@ -118,20 +118,28 @@ def _has_config(directory, name, *, accept_link=False, owner="box"):
     return True
 
 
-def sync_models(home, *, host_home, force=False):
-    """Copy the optional agent-collaboration config independently of harness auth."""
+def read_host_models(host_home):
+    """Read and validate the optional host agent-collaboration models.toml."""
     source = Path(host_home) / ".config/agent-collaboration/models.toml"
     if not source.is_absolute():
         raise ValueError("host home must be an absolute directory")
-    raw = _read_file(source, label="host agent-collaboration models.toml")
+    return _read_file(source, label="host agent-collaboration models.toml")
+
+
+def write_box_models(home, raw, *, force=False):
+    """Write validated models.toml bytes into a box HOME without following symlinks."""
     if raw is None:
         return "absent"
-
     with _config_directory(home, "agent-collaboration") as target:
-        if _has_config(target, source.name) and not force:
+        if _has_config(target, "models.toml") and not force:
             return "retained"
-        copied = _atomic_write_private(Path(source.name), raw, replace=force, dir_fd=target)
+        copied = _atomic_write_private(Path("models.toml"), raw, replace=force, dir_fd=target)
         return "copied" if copied else "retained"
+
+
+def sync_models(home, *, host_home, force=False):
+    """Copy the optional agent-collaboration config independently of harness auth."""
+    return write_box_models(home, read_host_models(host_home), force=force)
 
 
 def _ensure_claude_onboarding(home):

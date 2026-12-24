@@ -22,6 +22,7 @@ import textwrap
 import threading
 import time
 import tomllib
+import types
 import unittest
 from unittest import mock
 
@@ -363,6 +364,242 @@ class BoxManagerTest(unittest.TestCase):
         with self.assertRaises(box.BoxError):
             box.sync_auth(self.layout, "dev", host_home=self.owner_home, force=True)
         self.assertEqual(list(outside.iterdir()), [])
+
+    def test_sync_models_updates_boxes_without_touching_auth_or_paseo(self):
+        rel = Path(".config/agent-collaboration/models.toml")
+        source = self.owner_home / rel
+        self.assertEqual(box.sync_models(self.layout, host_home=self.owner_home), [])
+
+        for name in ("alpha", "beta"):
+            box.create_box(self.layout, name, codex_auth_mode="login", host_home=self.owner_home)
+        host_codex = self.owner_home / ".codex/auth.json"
+        host_codex.parent.mkdir(parents=True)
+        host_codex.touch(mode=0o600)
+        host_codex.write_text('{"token": "host"}')
+        alpha_codex = self.layout.box_home("alpha") / ".codex/auth.json"
+        alpha_codex.touch(mode=0o600)
+        alpha_codex.write_text('{"token": "box"}')
+        alpha_models = self.layout.box_home("alpha") / rel
+        beta_models = self.layout.box_home("beta") / rel
+        alpha_models.parent.mkdir(parents=True)
+        alpha_models.write_text("# alpha local")
+
+        source.parent.mkdir(parents=True)
+        source.write_bytes(b'# host v1\n[defaults]\nsearch = ["deepseek-flash"]\n')
+        source.chmod(0o644)
+
+        with (
+            mock.patch.object(box_lifecycle, "container_state") as state,
+            mock.patch.object(box_lifecycle.box_paseo, "refresh_paseo") as refresh,
+            mock.patch.object(box_lifecycle.box_paseo, "soft_refresh_paseo") as soft_refresh,
+        ):
+            results = box.sync_models(self.layout, host_home=self.owner_home)
+            self.assertEqual(
+                results,
+                [{"name": "alpha", "status": "retained"}, {"name": "beta", "status": "copied"}],
+            )
+            self.assertEqual(alpha_models.read_text(), "# alpha local")
+            self.assertEqual(beta_models.read_bytes(), source.read_bytes())
+            self.assertEqual(stat.S_IMODE(beta_models.stat().st_mode), 0o600)
+            self.assertFalse(beta_models.samefile(source))
+            self.assertEqual(config.load_meta(self.layout, "alpha")["models_result"], "retained")
+            self.assertEqual(config.load_meta(self.layout, "beta")["models_result"], "copied")
+
+            source.write_text("# host v2")
+            results = box.sync_models(
+                self.layout, ("alpha", "alpha"), force=True, host_home=self.owner_home,
+            )
+            self.assertEqual(results, [{"name": "alpha", "status": "copied"}])
+            self.assertEqual(alpha_models.read_text(), "# host v2")
+            self.assertEqual(beta_models.read_text(), '# host v1\n[defaults]\nsearch = ["deepseek-flash"]\n')
+            self.assertEqual(alpha_codex.read_text(), '{"token": "box"}')
+            self.assertFalse((self.layout.box_home("beta") / ".codex/auth.json").exists())
+
+            source.unlink()
+            results = box.sync_models(self.layout, force=True, host_home=self.owner_home)
+            self.assertEqual(
+                results,
+                [{"name": "alpha", "status": "absent"}, {"name": "beta", "status": "absent"}],
+            )
+            self.assertEqual(alpha_models.read_text(), "# host v2")
+            self.assertEqual(config.load_meta(self.layout, "alpha")["models_result"], "absent")
+            state.assert_not_called()
+            refresh.assert_not_called()
+            soft_refresh.assert_not_called()
+
+    def test_sync_models_rejects_invalid_names_and_host_source_up_front(self):
+        box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
+        rel = Path(".config/agent-collaboration/models.toml")
+        target = self.layout.box_home("dev") / rel
+        target.parent.mkdir(parents=True)
+        target.write_text("# box")
+
+        with self.assertRaisesRegex(box.BoxError, "invalid box name"):
+            box.sync_models(self.layout, ("../bad",), host_home=self.owner_home)
+        with self.assertRaisesRegex(box.BoxError, "no such box: missing"):
+            box.sync_models(self.layout, ("missing",), host_home=self.owner_home)
+
+        source = self.owner_home / rel
+        source.parent.mkdir(parents=True)
+        other = self.owner_home / "other.toml"
+        other.write_text("# symlink target")
+        source.symlink_to(other)
+        with self.assertRaisesRegex(box.BoxError, "models.toml sync failed"):
+            box.sync_models(self.layout, force=True, host_home=self.owner_home)
+        self.assertEqual(target.read_text(), "# box")
+
+    def test_sync_models_cli_partial_failure_and_retry(self):
+        rel = Path(".config/agent-collaboration/models.toml")
+        entry = Path(__file__).resolve().parents[4] / "bin/pylon"
+        main = runpy.run_path(str(entry))["main"]
+
+        def run_sync(*args):
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+            with (
+                mock.patch.object(config.Layout, "default", return_value=self.layout),
+                mock.patch.object(sys, "argv", [str(entry), "box", "sync-models", *args]),
+                mock.patch.object(sys, "stdout", stdout),
+                mock.patch.object(sys, "stderr", stderr),
+            ):
+                code = main()
+            return types.SimpleNamespace(
+                returncode=code,
+                stdout=stdout.getvalue(),
+                stderr=stderr.getvalue(),
+            )
+
+        empty = run_sync()
+        self.assertEqual(empty.returncode, 0, empty.stderr)
+        self.assertIn("no boxes", empty.stdout)
+
+        for name in ("busy", "bad", "ok"):
+            box.create_box(self.layout, name, codex_auth_mode="login", host_home=self.owner_home)
+        source = self.owner_home / rel
+        source.parent.mkdir(parents=True)
+        source.write_text("# host v1")
+        outside = self.tmp / "outside.toml"
+        outside.write_text("# outside")
+        bad_target = self.layout.box_home("bad") / rel
+        bad_target.parent.mkdir(parents=True)
+        bad_target.symlink_to(outside)
+
+        with config.box_lock(self.layout, "busy"):
+            result = run_sync()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("ok: models.toml=copied", result.stdout)
+        self.assertIn("busy: models.toml sync failed:", result.stderr)
+        self.assertIn("busy with another operation", result.stderr)
+        self.assertIn("bad: models.toml sync failed:", result.stderr)
+        self.assertEqual((self.layout.box_home("ok") / rel).read_text(), "# host v1")
+        self.assertEqual(outside.read_text(), "# outside")
+
+        bad_target.unlink()
+        retry = run_sync("busy", "bad")
+        self.assertEqual(retry.returncode, 0, retry.stderr)
+        self.assertIn("busy: models.toml=copied", retry.stdout)
+        self.assertIn("bad: models.toml=copied", retry.stdout)
+        self.assertNotIn("ok:", retry.stdout)
+
+        source.write_text("# host v2")
+        retained = run_sync("ok")
+        self.assertEqual(retained.returncode, 0, retained.stderr)
+        self.assertIn("ok: models.toml=retained", retained.stdout)
+        self.assertEqual((self.layout.box_home("ok") / rel).read_text(), "# host v1")
+
+        forced = run_sync("--force", "ok")
+        self.assertEqual(forced.returncode, 0, forced.stderr)
+        self.assertIn("ok: models.toml=copied", forced.stdout)
+        self.assertEqual((self.layout.box_home("ok") / rel).read_text(), "# host v2")
+
+        mixed = run_sync("ok", "missing")
+        self.assertEqual(mixed.returncode, 1)
+        self.assertIn("ok: models.toml=retained", mixed.stdout)
+        self.assertIn("missing: models.toml sync failed:", mixed.stderr)
+        self.assertEqual(run_sync("../bad").returncode, 1)
+        self.assertEqual(run_sync("missing").returncode, 1)
+
+    def test_sync_models_handles_string_name_permission_error_and_meta_write_failure(self):
+        rel = Path(".config/agent-collaboration/models.toml")
+        source = self.owner_home / rel
+        source.parent.mkdir(parents=True)
+        source.write_text("# host v1")
+
+        for name in ("a", "b", "ab"):
+            box.create_box(self.layout, name, codex_auth_mode="login", host_home=self.owner_home)
+            (self.layout.box_home(name) / rel).write_text(f"# {name} local")
+
+        source.write_text("# host v2")
+        # Single string must target that box name, never iterate characters or default to all.
+        self.assertEqual(
+            box.sync_models(self.layout, "ab", force=True, host_home=self.owner_home),
+            [{"name": "ab", "status": "copied"}],
+        )
+        self.assertEqual((self.layout.box_home("ab") / rel).read_text(), "# host v2")
+        self.assertEqual((self.layout.box_home("a") / rel).read_text(), "# a local")
+        self.assertEqual((self.layout.box_home("b") / rel).read_text(), "# b local")
+
+        with self.assertRaisesRegex(box.BoxError, "invalid box name"):
+            box.sync_models(self.layout, "", force=True, host_home=self.owner_home)
+        self.assertEqual((self.layout.box_home("a") / rel).read_text(), "# a local")
+        self.assertEqual((self.layout.box_home("b") / rel).read_text(), "# b local")
+
+        # An unreadable box directory must fail only that box regardless of target order,
+        # even if Path.is_file()/Path.exists() swallow OSError (Python 3.14 behavior).
+        def py314_false_on_oserror(orig):
+            def wrapped(path):
+                try:
+                    return orig(path)
+                except OSError:
+                    return False
+            return wrapped
+
+        box_a_dir = self.layout.box_dir("a")
+        box_a_mode = stat.S_IMODE(box_a_dir.stat().st_mode)
+        box_a_dir.chmod(0o000)
+        try:
+            with (
+                mock.patch.object(Path, "is_file", py314_false_on_oserror(Path.is_file)),
+                mock.patch.object(Path, "is_dir", py314_false_on_oserror(Path.is_dir)),
+                mock.patch.object(Path, "exists", py314_false_on_oserror(Path.exists)),
+            ):
+                for names, expected_order in (
+                    ((), ["a", "ab", "b"]),
+                    (("a", "b"), ["a", "b"]),
+                    (("b", "a"), ["b", "a"]),
+                    (("a",), ["a"]),
+                ):
+                    source.write_text(f"# host {expected_order}")
+                    results = box.sync_models(self.layout, names, force=True, host_home=self.owner_home)
+                    self.assertEqual([item["name"] for item in results], expected_order)
+                    by_name = {item["name"]: item for item in results}
+                    self.assertEqual(by_name["a"]["status"], "failed")
+                    self.assertNotIn("does not exist", by_name["a"]["error"])
+                    if "b" in by_name:
+                        self.assertEqual(by_name["b"]["status"], "copied")
+                        self.assertEqual((self.layout.box_home("b") / rel).read_text(), f"# host {expected_order}")
+        finally:
+            box_a_dir.chmod(box_a_mode)
+
+        # If models.toml was already copied when saving box.json fails, report the copy clearly.
+        source.write_text("# host v3")
+        with mock.patch.object(
+            box_lifecycle, "atomic_write_json", side_effect=PermissionError("box.json denied"),
+        ):
+            # Force models_result transition (retained -> copied) so box.json write runs.
+            results = box.sync_models(self.layout, ("a",), host_home=self.owner_home)
+            self.assertEqual(results[0]["status"], "failed")
+            self.assertIn("models.toml=retained, but saving box.json failed", results[0]["error"])
+            self.assertEqual((self.layout.box_home("a") / rel).read_text(), "# a local")
+
+            meta = config.load_meta(self.layout, "a")
+            meta["models_result"] = "retained"
+            config.atomic_write_json(self.layout.box_meta("a"), meta)
+            results = box.sync_models(self.layout, ("a",), force=True, host_home=self.owner_home)
+            self.assertEqual(results[0]["status"], "failed")
+            self.assertIn("models.toml was copied to box 'a'", results[0]["error"])
+            self.assertIn("saving box.json failed", results[0]["error"])
+            self.assertEqual((self.layout.box_home("a") / rel).read_text(), "# host v3")
 
     def test_dead_pid_and_runroot_migration_discard_only_outer_db(self):
         for name in ("dead", "moved"):

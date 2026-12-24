@@ -1780,6 +1780,86 @@ def _sync_box_links(layout, name, metadata, snapshot, *, guest_profile=None):
     )
 
 
+def _box_meta_exists_or_inaccessible(path):
+    try:
+        return stat.S_ISREG(os.stat(path).st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+
+
+def _sync_model_targets(layout, names):
+    if isinstance(names, (str, bytes)):
+        return [names]
+    if names:
+        return list(dict.fromkeys(names))
+    try:
+        entries = sorted(layout.boxes_dir.iterdir(), key=lambda item: item.name)
+    except FileNotFoundError:
+        return []
+    targets = []
+    for entry in entries:
+        try:
+            is_dir = stat.S_ISDIR(os.stat(entry).st_mode)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            is_dir = box_policy.valid_box_name(entry.name)
+        if not is_dir:
+            continue
+        try:
+            has_meta = stat.S_ISREG(os.stat(entry / "box.json").st_mode)
+        except (FileNotFoundError, NotADirectoryError):
+            has_meta = False
+        except OSError:
+            has_meta = box_policy.valid_box_name(entry.name)
+        if has_meta:
+            targets.append(entry.name)
+    return targets
+
+
+def sync_models(layout, names=(), *, force=False, host_home=None):
+    """Copy host agent-collaboration models.toml into selected boxes without auth or Paseo."""
+    targets = _sync_model_targets(layout, names)
+    if not targets:
+        return []
+    for name in targets:
+        validate_box_name(name)
+    if not any(_box_meta_exists_or_inaccessible(layout.box_meta(name)) for name in targets):
+        raise BoxError("no such box: " + ", ".join(targets))
+
+    source_home = layout.owner_home if host_home is None else host_home
+    try:
+        raw = agent_auth.read_host_models(source_home)
+    except (OSError, ValueError) as error:
+        raise BoxError(f"agent-collaboration models.toml sync failed: {error}") from None
+
+    results = []
+    for name in targets:
+        try:
+            with box_lock(layout, name):
+                metadata = load_meta(layout, name)
+                status = agent_auth.write_box_models(layout.box_home(name), raw, force=force)
+                if metadata.get("models_result") != status:
+                    metadata["models_result"] = status
+                    try:
+                        atomic_write_json(layout.box_meta(name), metadata)
+                    except OSError as error:
+                        if status == "copied":
+                            raise BoxError(
+                                f"models.toml was copied to box {name!r}, "
+                                f"but saving box.json failed: {error}"
+                            ) from None
+                        raise BoxError(
+                            f"models.toml={status}, but saving box.json failed: {error}"
+                        ) from None
+            results.append({"name": name, "status": status})
+        except (BoxError, OSError, ValueError) as error:
+            results.append({"name": name, "status": "failed", "error": str(error)})
+    return results
+
+
 def sync_policy(layout, names=(), *, host_profile=None, expected_revisions=None,
                 git_timeout=None, git_env=None):
     """Publish one shared snapshot and reconcile selected HOME links without Podman."""
