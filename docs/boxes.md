@@ -45,6 +45,11 @@
 默认关闭。人按盒子授权后，盒内会话可主动发文字通知，绑定者可以引用通知或回答接着聊。
 [设计与验证](projects/261216-agent-connect/weixin-design.md)说明定时任务的恢复限制。
 
+[未完成定时任务自动取消归档](boxes/schedule-guard-guide.md)由 `pylon schedule-guard` 提供。
+启用 Paseo 的盒子在启动时会一并拉起盒内常驻进程 `pylon schedule-guard serve`（需要
+`box-guest` profile 提供 `pylon`）。定时任务可在开头登记本次运行，确认目标达成后再标记完成；
+未标记完成而被自动归档的运行会在结束后自动取消归档并加上状态前缀。
+
 `pylon box`（实现位于 `src/python/pylon/box/`，宿/盒双 profile 见
 `env/guix/manifests/box-host.scm` 与 `env/guix/manifests/box-guest.scm`）提供盒子管理命令：
 `create`、`start`、`autostart`、`enter`、`rebuild`、`stop`、`delete`、`trash`、`restore`、`list`、`status`、`add-repo`、`sync-auth`、
@@ -494,6 +499,11 @@ autostart = ["system-dev", "web"]
   归档整个普通工作区会阻止新的追问，但已经通过工作区检查的追问仍可能执行。
   停止宿主接收程序可停止收发。撤销逐盒授权后，新请求会被拒绝，
   已投递的问题仍可能执行，已发送的消息和微信端凭据不会自动撤回。
+- **定时任务守卫（schedule-guard）。** 随每个启用 Paseo 的盒子容器启动，仅访问本盒
+  `/run/box/paseo.sock` 和 `~/.local/state/pylon/schedule-guard/`（权限 `0700`），不联网、
+  不跨盒、也不增加宿主权限。只对已登记的本地目录定时运行最多执行一次取消归档并更新标题，
+  不向会话发送提示词、不重建 worktree。运行中的旧盒子需更新 profile 并重建后才会自动拉起；
+  停盒即停止服务，移除提示词中的登记步骤即可停用单个任务的恢复。
 - **全局 hook。** 新启动的盒子提供 [Codex 系统级 hook](skills.md#盒内-codex-的系统级-hook)
   和 [OpenCode 插件](skills.md#盒内-opencode-插件)，可自动读取工作目录和本盒待办。
   [Antigravity CLI 的笔记 hook](skills.md#盒内-antigravity-cli) 还会在本机检查本次会话末尾，

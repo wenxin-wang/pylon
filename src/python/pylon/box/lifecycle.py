@@ -992,9 +992,11 @@ def _start_box_locked(
     paseo_sock.unlink(missing_ok=True)
     network_ready = run_dir / NETWORK_READY_NAME
     network_ready.unlink(missing_ok=True)
-    connect_dir = connect_bin = None
+    connect_dir = connect_bin = guard_bin = None
+    if paseo:
+        guard_bin = resolve_tool("pylon", guest_profile)
     if paseo and policy.weixin:
-        connect_bin = resolve_tool("pylon", guest_profile)
+        connect_bin = guard_bin
         connect_dir = layout.agent_connect_dir / name
         for directory in (layout.agent_connect_dir, connect_dir):
             ensure_private_dir(directory, layout.uid, strict_existing_mode=True)
@@ -1018,6 +1020,7 @@ def _start_box_locked(
         setcap_bin=setcap_bin,
         paseo_bin=paseo_guest_bin,
         agent_connect_bin=connect_bin,
+        schedule_guard_bin=guard_bin,
         sleep_bin=sleep_bin,
     )
     box_rootfs.build_rootfs(
