@@ -45,9 +45,10 @@ Guile、Guix、Python 四种语言，人已经看不懂了。原因不是缺了�
     agent”的边界。
   - 能管：paseo、guix（主机和部署）、openclaw、new-api。
   - 能用：maa、desktop、dotfiles、playbooks、coding-style、config。
-  - emacs：天天用，可能是能管。
   - 级别顺着依赖传：例如 `container/seccomp.py` 被 contained-agent 用，就是能讲，
     即使 openclaw 也用它。
+  [emacs](../../emacs.md) 已由人确定为能讲领域，先解决键位和中文输入、分词；
+  现有 uraj 配置的具体迁入范围仍待确定。
 - **pylon 是否需要成为 Guix channel。** 可以先用固定提交和本地模块安装 profile，
   宿主仅调用启动路径；正式 channel 可方便分发，但需要维护接口和版本。先从首例
   验证实际需要，不预设仓库之间的配置依赖。
