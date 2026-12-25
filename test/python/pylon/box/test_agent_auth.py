@@ -1196,6 +1196,12 @@ elif sys.argv[1] == "provider":
             calls = paseo_log.read_text(encoding="utf-8").splitlines()
             self.assertFalse(any(line.startswith("restart ") for line in calls))
             self.assertTrue(any(
+                m.get("type") == "hello"
+                and isinstance(m.get("capabilities"), dict)
+                and m["capabilities"].get("all_providers") is True
+                for m in ws_requests
+            ))
+            self.assertTrue(any(
                 isinstance(m.get("message"), dict)
                 and m["message"].get("type") == "refresh_providers_snapshot_request"
                 and m["message"].get("providers") == ["antigravity"]
