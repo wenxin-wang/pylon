@@ -282,13 +282,15 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
 - 11/26：单位盒子的策略（例如能 SSH 到哪些工作主机）也放进 agent-policy。
 - 11/26：设计按节迁，一节一个 PR；uraj 里的记录和 `exp/` 脚本留在 uraj，用固定 commit
   的链接引用。
-- uraj 11/15–11/16：授权声明式，盒子生命周期命令式；新建在盒外确认，审批通道做好前
-  用主机终端。删除先停机、注销登记，专属数据留在盒子回收站一个月，可恢复；agent 只能
+- uraj 11/15–11/16：授权声明式，盒子生命周期命令式。新建在主机终端确认。
+  删除先停机、注销登记，专属数据留在盒子回收站一个月，可恢复；agent 只能
   请求删自己所在盒子。独立进入入口用 `podman exec`，可开 shell 或直接起 coding agent。
   见[生命周期和进入入口](box-design.md#建盒子和删盒子)。
-- uraj 11/15–11/17：生命周期和主机特权操作共用盒外审批通道，手机用 passkey 签名
-  绑定请求；静态页与 ntfy.sh 负责展示和中转，拒绝不签名。`box-manager` 不执行主机
-  root 操作，见[审批边界](box-design.md#审批通道和-sudo)。
+- 12/21：手机上的批准和拒绝都要用 passkey 签名，丢消息只能算超时。网页展示和签名，
+  [Arbiter 专用 Firefox 扩展](arbiter-handoff.md#手机怎样发回决定)负责回传。
+- 12/20：[Arbiter](arbiter-handoff.md) 只提供通用的展示、签名和回传机制。
+  跨盒转交和 sudo 的审批规则与执行留在 [pylon](box-design.md#审批通道和-sudo)。
+  盒子生命周期由人或特权盒子在宿主按原规则办理，不接入 Arbiter。
 - 11/27：每个盒子默认有 Podman，agent 测试方便，也只有一种盒子要测。代价：每个盒子都有
   一段 subordinate ID、放宽的 seccomp（允许 `mount`、`unshare`、`setns` 等）和
   `/dev/fuse`，agent 能在盒子里建 user namespace，碰到的内核接口更多。
