@@ -24,7 +24,7 @@ from urllib.request import build_opener, ProxyHandler, Request
 
 from pylon.credentials import client
 from pylon.credentials.app import AppIssuer, AppSigner, GitHubAPI, NoRedirect
-from pylon.credentials.broker import Broker, Credential, CredentialError, PublishedPolicy, Route, serve
+from pylon.credentials.broker import Broker, Credential, CredentialError, Policy, PublishedPolicy, Route, serve
 from pylon.policy import box_policy, skills
 
 ROOT = Path(__file__).resolve().parents[4]
@@ -167,6 +167,63 @@ class IssuerTest(unittest.TestCase):
         self.api.side_effect = [self.installation, token_response(permissions={"issues": "write"})]
         self.issuer(route)
         self.assertEqual(self.api.call_args.args[3]["permissions"], {"issues": "write"})
+
+    def test_development_requires_exact_read_permissions_in_response(self):
+        expected = dict(PERMISSIONS, checks="read", statuses="read")
+        route = Route(ONE.repository, "development", "99", tuple(sorted(expected.items())))
+        self.api.side_effect = [self.installation, token_response(permissions={**expected, "metadata": "read"})]
+        self.issuer(route)
+        self.assertEqual(self.api.call_args.args[3], {"repositories": ["one"], "permissions": expected})
+        for actual in (dict(PERMISSIONS, checks="read"), dict(PERMISSIONS, statuses="read"),
+                       {**expected, "checks": "write"}, {**expected, "statuses": "write"}):
+            self.api.side_effect = [self.installation, token_response(permissions=actual)]
+            with self.subTest(actual=actual), self.assertRaisesRegex(
+                    CredentialError, "invalid_installation_token"):
+                self.issuer(route)
+
+    def test_permission_response_must_be_an_object_even_if_last_pair_matches(self):
+        route = Route(ONE.repository, "development", "99", (("checks", "read"),) + PERMISSIONS)
+        pairs = [["contents", "write"], ["pull_requests", "write"],
+                 ["checks", "write"], ["checks", "read"]]
+        self.api.side_effect = [self.installation, token_response(permissions=pairs)]
+        with self.assertRaisesRegex(CredentialError, "^invalid_installation_token$"):
+            self.issuer(route)
+
+    def test_malformed_policy_read_permissions_still_trigger_revocation(self):
+        route = Route(ONE.repository, "policy-read", "99", (("contents", "read"),))
+        response = token_response(permissions=[["contents", "read"]])
+        self.api.side_effect = [self.installation, response]
+        with self.assertRaisesRegex(CredentialError, "^invalid_installation_token$"):
+            self.issuer(route)
+        self.api.revoke.assert_called_once_with(response["token"])
+
+    def test_resolver_and_issuer_reject_invalid_permissions_before_signing(self):
+        for purpose, permissions in [
+            ("development", ()),
+            ("development", None),
+            ("development", dict(PERMISSIONS)),
+            ("development", (None,)),
+            ("development", (("checks",),)),
+            ("development", (("checks", "read", "write"),)),
+            ("development", [([], "read")]),
+            ("development", PERMISSIONS + (("contents", "read"),)),
+            ("development", PERMISSIONS + (("administration", "read"),)),
+            ("development", PERMISSIONS + (("checks", []),)),
+            ("development", PERMISSIONS + (("checks", "write"),)),
+            ("development", PERMISSIONS + (("statuses", "write"),)),
+            ("permission-issue", (("issues", "read"),)),
+            ("permission-issue", (("issues", "write"), ("checks", "read"))),
+            ("permission-issue", (("issues", "write"), ("statuses", "read"))),
+        ]:
+            route = Route(ONE.repository, purpose, "99", permissions)
+            policy = Policy({"a": frozenset((ONE.repository,))}, (route,), ONE.repository)
+            with self.subTest(route=route):
+                with self.assertRaisesRegex(CredentialError, "invalid_policy"):
+                    policy.resolve("a", ONE.repository, purpose)
+                with self.assertRaisesRegex(CredentialError, "invalid_policy"):
+                    self.issuer(route)
+        self.signer.jwt.assert_not_called()
+        self.api.assert_not_called()
 
     def test_unknown_app_does_not_sign_or_make_api_requests(self):
         with self.assertRaisesRegex(CredentialError, "unknown_source"):
@@ -340,6 +397,68 @@ class IntegrationTest(RSAFixture):
         self.assertNotEqual(one.token, two.token)
         self.assertEqual(self.calls[-1], ("POST", "/app/installations/202/access_tokens",
                                           {"repositories": ["two"], "permissions": dict(PERMISSIONS)}))
+
+    def test_extra_permissions_are_scoped_to_one_repository_and_development(self):
+        self.policy_file.write_text(
+            self.policy_file.read_text() +
+            '[github.permissions]\n"Fixture-Owner/One" = { statuses = "read", checks = "read" }\n'
+        )
+        self.commit()
+        self.load.permission_issue = ONE.repository
+        client.request(self.socket, ONE.repository)
+        self.assertEqual(self.calls[-1][2], {
+            "repositories": ["one"], "permissions": dict(PERMISSIONS, checks="read", statuses="read"),
+        })
+        client.request(self.socket, TWO.repository)
+        self.assertEqual(self.calls[-1][2], {"repositories": ["two"], "permissions": dict(PERMISSIONS)})
+        client.request(self.socket, ONE.repository, "permission-issue")
+        self.assertEqual(self.calls[-1][2], {"repositories": ["one"], "permissions": {"issues": "write"}})
+
+    def test_box_adds_statuses_to_inherited_checks(self):
+        (self.checkout / "boxes/_default.toml").write_text(
+            'version = 1\n[github]\nrepositories = ["fixture-owner/one"]\n'
+            '[github.permissions]\n"fixture-owner/one" = { checks = "read" }\n'
+        )
+        self.policy_file.write_text(
+            'version = 1\n[github.permissions."fixture-owner/one"]\nstatuses = "read"\n'
+        )
+        self.commit()
+        client.request(self.socket, ONE.repository)
+        self.assertEqual(self.calls[-1][2]["permissions"], dict(PERMISSIONS, checks="read", statuses="read"))
+        self.policy_file.unlink()
+        self.commit()
+        client.request(self.socket, ONE.repository)
+        self.assertEqual(self.calls[-1][2]["permissions"], dict(PERMISSIONS, checks="read"))
+
+    def test_revoking_one_permission_during_issuance_prevents_delivery(self):
+        base = self.policy_file.read_text()
+        self.policy_file.write_text(base + '[github.permissions]\n"fixture-owner/one" = { checks = "read" }\n')
+        self.commit()
+
+        def revoke(route):
+            credential = self.issuer(route)
+            self.policy_file.write_text(base)
+            self.commit()
+            return credential
+
+        self.broker.issue = revoke
+        with self.assertRaisesRegex(CredentialError, "policy_changed"):
+            client.request(self.socket, ONE.repository)
+        self.assertEqual(self.calls[-1][2]["permissions"], dict(PERMISSIONS, checks="read"))
+        self.broker.issue = self.issuer
+        client.request(self.socket, ONE.repository)
+        self.assertEqual(self.calls[-1][2]["permissions"], dict(PERMISSIONS))
+
+    def test_invalid_or_dangling_extra_permissions_prevent_issuance(self):
+        base = self.policy_file.read_text()
+        for entry in ('"fixture-owner/one" = { checks = "write" }',
+                      '"fixture-owner/one" = { actions = "read" }',
+                      '"fixture-owner/other" = { statuses = "read" }'):
+            self.policy_file.write_text(base + "[github.permissions]\n" + entry)
+            self.commit()
+            with self.subTest(entry=entry), self.assertRaisesRegex(CredentialError, "invalid_policy"):
+                client.request(self.socket, ONE.repository)
+        self.assertFalse(self.calls)
 
     def test_default_policy_repositories_apply_to_box_without_own_file(self):
         self.policy_file.unlink()

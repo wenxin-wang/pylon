@@ -16,6 +16,14 @@ from pylon.policy import box_policy, skills
 
 MAX_MESSAGE = 16384
 TIMEOUT = 45
+ALLOWED_PERMISSIONS = {
+    "contents": frozenset(("read", "write")),
+    "pull_requests": frozenset(("read", "write")),
+    "issues": frozenset(("read", "write")),
+    "actions": frozenset(("read", "write")),
+    "checks": frozenset(("read",)),
+    "statuses": frozenset(("read",)),
+}
 PUBLIC_ERRORS = {
     "invalid_repository", "invalid_request", "denied", "unknown_source",
     "ambiguous_source", "invalid_policy", "policy_changed", "issuer_unavailable",
@@ -63,6 +71,22 @@ class Route:
     source: str  # Host-owned identifier for a particular App + installation.
     permissions: tuple  # Sorted (name, level) pairs, part of the cache identity.
 
+    def checked_permissions(self, allowed):
+        if not isinstance(self.permissions, (tuple, list)) or not self.permissions:
+            raise CredentialError("invalid_policy")
+        permissions = {}
+        for pair in self.permissions:
+            if not isinstance(pair, (tuple, list)) or len(pair) != 2:
+                raise CredentialError("invalid_policy")
+            name, level = pair
+            if (not isinstance(name, str) or name not in allowed or name in permissions
+                    or not isinstance(level, str) or level not in allowed[name]):
+                raise CredentialError("invalid_policy")
+            permissions[name] = level
+        if self.purpose == "permission-issue" and permissions != {"issues": "write"}:
+            raise CredentialError("invalid_policy")
+        return permissions
+
 
 @dataclass(frozen=True)
 class Policy:
@@ -84,14 +108,9 @@ class Policy:
         if len(routes) != 1:
             raise CredentialError("ambiguous_source" if routes else "unknown_source")
         route = routes[0]
-        permissions = dict(route.permissions)
-        # Support only the agreed App permission families. Policy
-        # issue tokens must never inherit development permissions.
-        if (not route.source or len(permissions) != len(route.permissions)
-                or not permissions or permissions.keys() - {"contents", "pull_requests", "issues", "actions"}
-                or any(level not in ("read", "write") for level in permissions.values())
-                or (purpose == "permission-issue" and permissions != {"issues": "write"})):
+        if not route.source:
             raise CredentialError("invalid_policy")
+        route.checked_permissions(ALLOWED_PERMISSIONS)
         return route
 
 
@@ -201,9 +220,13 @@ class PublishedPolicy:
             policies = box_policy.combine(found, box=self.box)
         except (skills.Error, box_policy.Error, OSError):
             raise CredentialError("invalid_policy") from None
-        allowed = frozenset(policies.get(self.box, box_policy.Policy()).repositories)
-        development = (("contents", "write"), ("pull_requests", "write"))
-        routes = [Route(repo, "development", self.app_id, development) for repo in sorted(allowed)]
+        policy = policies.get(self.box, box_policy.Policy())
+        allowed = frozenset(policy.repositories)
+        base_development = (("contents", "write"), ("pull_requests", "write"))
+        routes = []
+        for repo in sorted(allowed):
+            perms = tuple(sorted(base_development + policy.extra_github_permissions(repo)))
+            routes.append(Route(repo, "development", self.app_id, perms))
         if self.permission_issue:
             routes.append(Route(self.permission_issue, "permission-issue", self.app_id,
                                 (("issues", "write"),)))

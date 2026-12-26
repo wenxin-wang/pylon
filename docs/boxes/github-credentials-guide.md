@@ -8,8 +8,9 @@ agent 领取短期登录后直接执行原生 gh 和 Git，不需要逐命令经
 盒子通过自己的 Unix socket 取用，私钥留在宿主。
 
 服务每次领取都读取宿主已接受的来源提交，把来源中可选的 `boxes/_default.toml` 与本盒文件的
-`github.repositories` 合并后检查授权，再签发新 App token；签发期间撤销授权则不交付。
-只清空或删除逐盒文件不会撤销默认策略里的仓库授权，须同时修改或删除默认策略。宿主不另存
+`github.repositories` 和 `github.permissions` 合并后检查授权，再签发新 App token。签发期间
+即使只撤销一项权限，服务也不会交付这次签发的凭据。
+清空或删除逐盒文件不会撤销默认策略里的仓库或额外权限，须修改或删除默认策略。宿主不另存
 token 缓存。
 格式与更新入口见 [skills](../skills.md#用法)，字段见
 [盒子策略首版格式](../projects/261126-contained-agent-v2/box-policy-design.md)。
@@ -23,8 +24,9 @@ token 缓存。
 ## 宿主输入
 
 - Linux、Python 3.11 及以上、Git、OpenSSL；客户端另需原生 gh。
-- 一个已创建并安装到目标仓库的 GitHub App。开发用途沿用 Contents 和 Pull requests
-  写权限；签发请求明确限制到一个获准仓库及这两项权限，返回范围不符就拒绝。
+- 一个已创建并安装到目标仓库的 GitHub App。开发用途默认有 Contents 和 Pull requests
+  写权限。每次只为一个获准仓库请求该用途的权限。除了 GitHub 可附带的 `metadata: read`，
+  返回的权限须与请求完全一致，否则拒绝交付。
   GitHub 将 App 的操作记在 App 身上；安装与 token 范围见
   [安装认证](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/authenticating-as-a-github-app-installation)
   与[签发接口](https://docs.github.com/en/rest/apps/apps#create-an-installation-access-token-for-an-app)。
@@ -33,13 +35,39 @@ token 缓存。
   日志不携带私钥内容。正式投放沿用宿主 SOPS；本命令只读取人安排的文件，不创建或搬运私钥。
 - 宿主已接受的来源副本，默认位于 `~/.local/share/agent-policies/`。每次请求检查分支为
   `main`、origin 符合配置且无本地修改，再从固定提交读取本盒文件及可选的 `_default.toml`
-  并合并；来源缺失、损坏、格式错误、多个来源声明同盒或重复默认策略时拒绝。默认策略错误
-  或与某个盒子文件冲突时，所有继承它的盒子都拒绝签发；另一盒子文件的字段错误不作为本盒
-  字段错误处理。服务不 fetch、不推进来源版本，也不自行建立新的信任起点。
+  并合并。来源缺失、损坏、多个来源声明本盒或重复默认策略时拒绝签发。默认策略本身有错会
+  影响所有盒子。逐盒文件有错或与默认策略冲突时，凭据服务只拒绝该盒的请求。
+  服务不 fetch、不推进来源版本，也不自行建立新的信任起点。
 
 宿主自己的来源批准与初始版本仍按 [skills 的恢复规则](../skills.md#来源批准与恢复)处理。
 新授权应由人在盒外批准策略 PR，再经 `pylon skills update` 生效；手动编辑受管副本会
 使本入口拒绝签发。Git 的 commit author/committer 不用于证明来源获准。
+
+## 按仓库读取检查结果和提交状态
+
+首次使用 `network`、`ssh.host` 或 `github.permissions` 前，先升级所有共用策略的宿主，
+重启正在运行的 `pylon-auto-update`、`pylon-agent-connect`（`pylon agent-connect serve`）
+和受影响盒子的 GitHub 凭据服务。微信接入服务每次检查授权时也会读取盒子策略，旧版会拒绝未知字段。
+在 `boxes/_default.toml` 中加入新字段会影响所有继承默认策略的盒子。
+
+以下示例给一个开发仓库追加两项只读权限。只需其中一项时，删掉另一项即可。
+如果仓库已列在 `boxes/_default.toml` 中，逐盒文件保留 `version` 和 `[github.permissions]`，
+不要重复列出仓库。默认策略中已有的权限也不能重复声明。
+
+```toml
+version = 1
+
+[github]
+repositories = ["example-owner/example-repo"]
+
+[github.permissions]
+"example-owner/example-repo" = { checks = "read", statuses = "read" }
+```
+
+目标仓库对应的 GitHub App 安装也须获准使用相应权限。`checks` 对应 `Checks: Read-only`，
+`statuses` 对应 `Commit statuses: Read-only`。请求超出安装授权时，GitHub 的
+[签发接口](https://docs.github.com/en/rest/apps/apps#create-an-installation-access-token-for-an-app)
+会拒绝请求（例如返回 HTTP 422，`github_api_422`）。策略同步后重新领取，已有登录的权限不会自动改变。
 
 ## 前台运行与停止
 

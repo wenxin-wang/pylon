@@ -46,8 +46,121 @@ class PolicyTest(unittest.TestCase):
                      "owner/repo/other", "owner/repo name", "../repo"]:
             with self.subTest(name=name), self.assertRaises(box_policy.Error):
                 self.parse(f'version = 1\n[github]\nrepositories = ["{name}"]')
+            with self.subTest(key=name), self.assertRaisesRegex(box_policy.Error, "github.permissions"):
+                self.parse(f'version = 1\n[github.permissions]\n"{name}" = {{ checks = "read" }}')
         with self.assertRaisesRegex(box_policy.Error, "duplicate"):
             self.parse('version = 1\n[github]\nrepositories = ["Owner/Repo", "owner/repo"]')
+
+    def test_github_permissions_are_canonical_and_optional(self):
+        self.assertEqual(self.parse("version = 1\n[github.permissions]"), box_policy.Policy())
+        policy = self.parse(
+            'version = 1\n[github]\nrepositories = ["fixture-owner/two", "Fixture-Owner/One"]\n'
+            '[github.permissions]\n"Fixture-Owner/Two" = { statuses = "read", checks = "read" }\n'
+            '[github.permissions."fixture-owner/ONE"]\nchecks = "read"'
+        )
+        self.assertEqual(policy.github_permissions, (
+            ("fixture-owner/one", (("checks", "read"),)),
+            ("fixture-owner/two", (("checks", "read"), ("statuses", "read"))),
+        ))
+        self.assertEqual(policy.extra_github_permissions("FIXTURE-owner/Two"),
+                         (("checks", "read"), ("statuses", "read")))
+        self.assertEqual(policy.extra_github_permissions("fixture-owner/other"), ())
+
+    def test_github_permission_errors_are_redacted(self):
+        prefix = '[github.permissions]\n"fixture-owner/one" = '
+        cases = [
+            ("github.permissions = false", "expected a table"),
+            ("[[github.permissions]]", "expected a table"),
+            (prefix + '["checks"]', "expected a table"),
+            (prefix + '{}', "expected at least one permission"),
+            (prefix + '{ checks = "read" }\n"Fixture-Owner/ONE" = { statuses = "read" }',
+             "duplicate repository after lowercase conversion"),
+        ]
+        for perm in ("contents", "pull_requests", "issues", "actions", "workflows",
+                     "administration", "metadata", "unlisted-field"):
+            cases.append((prefix + f'{{ {perm} = "read" }}', "unsupported permission"))
+        for perm in ("checks", "statuses"):
+            for level in ('"write"', '"READ"', 'true', '1', '[]', '"unlisted-value"'):
+                cases.append((prefix + f'{{ {perm} = {level} }}', f"{perm}: expected 'read'"))
+        for document, reason in cases:
+            with self.subTest(document=document), self.assertRaises(box_policy.Error) as error:
+                self.parse("version = 1\n" + document)
+            self.assertIn("boxes/task.toml: github.permissions", str(error.exception))
+            self.assertTrue(str(error.exception).endswith(reason))
+            for value in ("fixture-owner", "unlisted-field", "unlisted-value"):
+                self.assertNotIn(value, str(error.exception).lower())
+
+    def test_github_permissions_require_a_listed_repository(self):
+        text = 'version = 1\n[github.permissions]\n"fixture-owner/one" = { checks = "read" }'
+        reason = "github.permissions: repository is not in github.repositories"
+        with self.assertRaisesRegex(box_policy.Error, "boxes/_default.toml: " + reason):
+            self.parse(text, "boxes/_default.toml")
+        grant = self.parse(text)
+        listed = box_policy.Policy(("fixture-owner/one",))
+        with self.assertRaisesRegex(box_policy.Error, "boxes/_default.toml: " + reason):
+            box_policy.combine([("source", {"_default": grant, "task": listed})])
+        for defaults in ({}, {"_default": box_policy.Policy(("fixture-owner/two",))}):
+            with self.subTest(defaults=defaults), self.assertRaisesRegex(
+                    box_policy.Error, "source: boxes/task.toml: " + reason):
+                box_policy.combine([("source", {**defaults, "task": grant, "other": listed})],
+                                   box="other")
+        merged = box_policy.combine([("one", {"task": grant}), ("two", {"_default": listed})])
+        self.assertEqual(merged["task"].github_permissions, grant.github_permissions)
+
+    def test_combine_rejects_invalid_hand_built_permissions_before_merging(self):
+        repo = "fixture-owner/one"
+        checks = (("checks", "read"),)
+        for permissions in [
+            None,
+            [(repo, checks)],
+            ([repo, checks],),
+            ((repo,),),
+            ((repo, None),),
+            ((repo, list(checks)),),
+            ((repo, (("checks",),)),),
+            ((repo, (["checks", "read"],)),),
+            ((repo, (([], "read"),)),),
+            ((repo.upper(), checks),),
+            ((repo, checks), (repo, checks)),
+            ((repo, checks), (repo, (("statuses", "read"),))),
+            ((repo, checks + checks),),
+            ((repo, ()),),
+            ((repo, (("checks", "write"),)),),
+            ((repo, (("issues", "read"),)),),
+            ((repo, (("actions", "write"),)),),
+            ((repo, (("issues", "write"),)),),
+            ((repo, (("unlisted-field", "unlisted-value"),)),),
+        ]:
+            policy = box_policy.Policy((repo,), github_permissions=permissions)
+            for name, others in (("_default", {}), ("task", {}),
+                                 ("task", {"_default": box_policy.Policy()})):
+                with self.subTest(permissions=permissions, name=name, others=others):
+                    with self.assertRaises(box_policy.Error) as error:
+                        box_policy.combine([("source", {**others, name: policy})])
+                    message = str(error.exception)
+                    field = message.removeprefix(f"source: boxes/{name}.toml: ").split(":")[0]
+                    self.assertIn(field, ("github.permissions", "github.permissions.checks"))
+                    for value in ("fixture-owner", "unlisted-field", "unlisted-value"):
+                        self.assertNotIn(value, message.lower())
+
+    def test_github_permissions_merge_by_repository_and_permission(self):
+        default = self.parse(
+            'version = 1\n[github]\nrepositories = ["fixture-owner/one"]\n'
+            '[github.permissions]\n"fixture-owner/one" = { checks = "read" }',
+            "boxes/_default.toml",
+        )
+        task = self.parse('version = 1\n[github.permissions]\n"Fixture-Owner/One" = { statuses = "read" }')
+        policies = box_policy.combine([("one", {"_default": default}), ("two", {"task": task})],
+                                      box="other")
+        self.assertEqual(policies["task"].github_permissions, (
+            ("fixture-owner/one", (("checks", "read"), ("statuses", "read"))),
+        ))
+        self.assertEqual(policies["other"], default)
+        duplicate = self.parse('version = 1\n[github.permissions]\n"Fixture-Owner/One" = { checks = "read" }')
+        with self.assertRaises(box_policy.Error) as error:
+            box_policy.combine([("one", {"_default": default}), ("two", {"task": duplicate})])
+        self.assertEqual(str(error.exception), "two: boxes/task.toml: github.permissions: "
+                         "permission duplicates boxes/_default.toml from one")
 
     def test_no_raw_input_values_in_errors(self):
         for data in [b'version = "private-value"', b'version = \xff',
@@ -369,14 +482,18 @@ class ReaderTest(unittest.TestCase):
         self.boxes.mkdir()
         self.policy = self.boxes / "task.toml"
         self.policy.write_text('version = 1\n[github]\nrepositories = ["Owner/Repo"]\n')
-        skills.git(self.source, "init", "-q", "-b", "main")
-        skills.git(self.source, "config", "user.name", "synthetic human")
-        skills.git(self.source, "config", "user.email", "human@example.invalid")
+        self.init_source(self.source)
 
-    def commit(self):
-        skills.git(self.source, "add", "-A")
-        skills.git(self.source, "commit", "-qm", "synthetic policy")
-        return skills.git(self.source, "rev-parse", "HEAD")
+    def init_source(self, source):
+        skills.git(source, "init", "-q", "-b", "main")
+        skills.git(source, "config", "user.name", "synthetic human")
+        skills.git(source, "config", "user.email", "human@example.invalid")
+
+    def commit(self, source=None):
+        source = self.source if source is None else source
+        skills.git(source, "add", "-A")
+        skills.git(source, "commit", "-qm", "synthetic policy")
+        return skills.git(source, "rev-parse", "HEAD")
 
     def read_both(self):
         commit = self.commit()
@@ -459,12 +576,8 @@ class ReaderTest(unittest.TestCase):
         other = self.root / "other"
         (other / "boxes").mkdir(parents=True)
         (other / "boxes/_default.toml").write_text(default_text, encoding="utf-8")
-        skills.git(other, "init", "-q", "-b", "main")
-        skills.git(other, "config", "user.name", "synthetic human")
-        skills.git(other, "config", "user.email", "human@example.invalid")
-        skills.git(other, "add", "-A")
-        skills.git(other, "commit", "-qm", "synthetic default policy")
-        other_commit = skills.git(other, "rev-parse", "HEAD")
+        self.init_source(other)
+        other_commit = self.commit(other)
         task_commit = self.commit()
         default = box_policy.Policy(shared_paths=(
             box_policy.SharedPath("~/src/public", "rw", True),
@@ -482,6 +595,39 @@ class ReaderTest(unittest.TestCase):
         ]:
             self.assertEqual(found[0 if found[0][0] == "common" else 1][1], {"_default": default})
             self.assertEqual(box_policy.combine(found, box="task"), expected)
+
+    def test_sync_removes_cross_source_permission_before_default_repository(self):
+        common = self.root / "common"
+        (common / "boxes").mkdir(parents=True)
+        self.init_source(common)
+        default = common / "boxes/_default.toml"
+        default.write_text('version = 1\n[github]\nrepositories = ["fixture-owner/one"]\n')
+        original = self.commit(common)
+        self.policy.write_text(
+            'version = 1\n[github.permissions]\n"fixture-owner/one" = { checks = "read" }\n'
+        )
+        self.commit()
+        installed = self.root / "installed"
+        defaults, boxes = installed / "common", installed / "boxes"
+
+        def sync(target, source, other):
+            skills.update_checkout(target, str(source), approve=lambda *args: None,
+                                   other_checkouts=[other])
+
+        sync(defaults, common, boxes)
+        sync(boxes, self.source, defaults)
+        default.write_text("version = 1\n")
+        revoked = self.commit(common)
+        self.policy.write_text("version = 1\n")
+        removed = self.commit()
+        # The other source's new commit does not count until it has been accepted.
+        with self.assertRaisesRegex(skills.Error, "github.permissions: repository is not in"):
+            sync(defaults, common, boxes)
+        self.assertEqual(skills.git(defaults, "rev-parse", "HEAD"), original)
+        sync(boxes, self.source, defaults)
+        self.assertEqual(skills.git(boxes, "rev-parse", "HEAD"), removed)
+        sync(defaults, common, boxes)
+        self.assertEqual(skills.git(defaults, "rev-parse", "HEAD"), revoked)
 
     def test_invalid_default_policy_is_rejected(self):
         (self.boxes / "_default.toml").write_text("version = 2\n", encoding="utf-8")
@@ -640,25 +786,61 @@ class ReaderTest(unittest.TestCase):
                                    other_checkouts=[other])
         self.assertEqual(skills.git(installed, "rev-parse", "HEAD"), before)
 
-    def test_cli_checks_multiple_sources_and_reports_nonzero_on_failure(self):
+    def check_cli(self, *sources):
         command = Path(__file__).resolve().parents[4] / "bin/pylon"
-        def run(*sources):
-            return subprocess.run(["python3", str(command), "box-policy", "check", *map(str, sources)],
-                                  capture_output=True, text=True)
-        result = run(self.source)
+        return subprocess.run(["python3", str(command), "box-policy", "check", *map(str, sources)],
+                              capture_output=True, text=True)
+
+    def test_github_permissions_match_in_both_readers_and_cli(self):
+        (self.boxes / "_default.toml").write_text(
+            'version = 1\n[github]\nrepositories = ["fixture-owner/one"]\n'
+            '[github.permissions]\n"fixture-owner/one" = { statuses = "read" }\n'
+        )
+        self.policy.write_text(
+            'version = 1\n[github.permissions."Fixture-Owner/ONE"]\nchecks = "read"\n'
+        )
+        for found in self.read_both():
+            policy = box_policy.combine([("source", found)])["task"]
+            self.assertEqual(policy.github_permissions, (
+                ("fixture-owner/one", (("checks", "read"), ("statuses", "read"))),
+            ))
+        result = self.check_cli(self.source)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for entry, reason in [
+            ('"fixture-owner/one" = { unlisted-field = "read" }', "unsupported permission"),
+            ('"fixture-owner/one" = { checks = "unlisted-value" }', "expected 'read'"),
+            ('"fixture-owner/one" = { statuses = "read" }', "permission duplicates"),
+            ('"fixture-owner/two" = { checks = "read" }', "repository is not in"),
+        ]:
+            self.policy.write_text("version = 1\n[github.permissions]\n" + entry)
+            commit = self.commit()
+            result = self.check_cli(self.source)
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stdout, "")
+            self.assertIn(reason, result.stderr)
+            for value in ("fixture-owner", "unlisted-field", "unlisted-value"):
+                self.assertNotIn(value, result.stderr)
+            for read in (lambda: box_policy.from_directory(self.source),
+                         lambda: box_policy.from_git(self.source, commit)):
+                with self.subTest(entry=entry), self.assertRaises(box_policy.Error) as error:
+                    box_policy.combine([(str(self.source), read())])
+                self.assertEqual(result.stderr.strip(), str(error.exception))
+
+    def test_cli_checks_multiple_sources_and_reports_nonzero_on_failure(self):
+        result = self.check_cli(self.source)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("1 box(es)", result.stdout)
-        result = run(self.source, self.source)
+        result = self.check_cli(self.source, self.source)
         self.assertEqual(result.returncode, 1)
         self.assertIn("also declared", result.stderr)
         self.policy.unlink()
         (self.boxes / "_default.toml").write_text("version = 1\n", encoding="utf-8")
-        result = run(self.source)
+        result = self.check_cli(self.source)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(), "box policy format valid: 0 box(es), default policy present")
         (self.boxes / "_default.toml").unlink()
         self.policy.write_text('version = "private-value"')
-        result = run(self.source)
+        result = self.check_cli(self.source)
         self.assertEqual(result.returncode, 1)
         self.assertNotIn("private-value", result.stdout + result.stderr)
 

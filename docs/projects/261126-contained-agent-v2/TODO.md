@@ -10,7 +10,9 @@
 以下模块已合入 `main` 并有单元测试，直接供 `box-manager` 复用：
 
 - `policy/source_approval.py`（#82）：检查 `agent-policy` 的 GitHub activity，确认 `main` 变更均由人批准。
-- `policy/box_policy.py`（#88）：解析并校验 `boxes/<name>.toml` 与可选的共用 `boxes/_default.toml`（当前支持 `version = 1`、`github.repositories`、`shared_paths`、`network.allow_egress` 与 `ssh.host`；默认策略合并进每个盒子并检查冲突）。
+- `policy/box_policy.py`（#88）解析并校验 `boxes/<name>.toml` 与可选的共用 `boxes/_default.toml`，
+  把默认策略合并进每个盒子的策略并检查冲突。当前支持 `version = 1`、`github.repositories`、
+  `github.permissions`、`shared_paths`、`network.allow_egress`、`ssh.host` 与 `agent_connect.weixin`。
 - `policy/skills.py`（#82、#88、#94）：`pylon skills update` 串联来源批准、盒子策略校验与全局偏好/skills 同步。
 - `pylon skills update` 会刷新共享快照并逐盒同步链接，支持[按盒重试](../../boxes.md#用法与接入)。
   单元测试覆盖运行中和已停止的盒子、冲突与恢复。真实盒子中新开会话读取新版仍待宿主验证。
