@@ -1162,7 +1162,7 @@ case "$GH_TOKEN" in synthetic-*) ;; *) exit 1 ;; esac
 test -z "$GITHUB_TOKEN$DBUS_SESSION_BUS_ADDRESS" && test "$GH_CONFIG_DIR" = "$HOME" || exit 1
 case "$1" in
     auth) printf 'username=fixture\\npassword=%s\\n' "$GH_TOKEN" ;;
-    api) : > "$0.api"; echo '{json.dumps([[event]])}' ;;
+    api) echo api >> "$0.calls"; echo '{json.dumps([[event]])}' ;;
 esac
 """)
 
@@ -1199,13 +1199,32 @@ esac
 
     def test_app_uses_host_profile_for_signing_download_and_approval(self):
         tools = self.host_profile_bin()
-        for name in ("openssl", "gh"):
-            (self.root / name).rename(tools / name)
-        self.assertEqual(update.update_agent_policy(), ([], [], True))
-        self.assertEqual(self.downloads, ["clone"])
-        self.assertTrue((tools / "gh.api").exists())
-        self.assertEqual(self.link.read_text(), "first")
+        (tools / "git").rename(tools / "git.real")
+        make_script(tools / "git", """
+for arg do
+    case "$arg" in clone|fetch) echo "$arg" >> "$0.calls" ;; esac
+done
+exec "$0.real" "$@"
+""")
+        (self.root / "openssl").rename(tools / "openssl")
+        for text in ("first", "second"):
+            if text == "second":
+                self.commit(text)
+            (self.root / "gh").replace(tools / "gh")
+            self.assertEqual(update.update_agent_policy(), ([], [], True))
+            self.assertEqual(self.link.read_text(), text)
+        self.assertEqual((tools / "gh.calls").read_text().splitlines(), ["api", "api"])
+        self.assertEqual((tools / "git.calls").read_text().splitlines(), ["clone", "fetch"])
         self.assertEqual(os.environ["PATH"], str(self.root))
+
+    def test_dangling_host_profile_does_not_fall_back_to_path(self):
+        profile = self.root / ".local/state/pylon/profiles/box-host"
+        profile.parent.mkdir(parents=True)
+        profile.symlink_to("missing-generation")
+        _, errors, accepted = update.update_agent_policy()
+        self.assertFalse(accepted)
+        self.assertIn("cannot resolve box-host profile", errors[0])
+        self.assertFalse(self.issued)
 
     def test_incomplete_host_profile_does_not_fall_back_to_path(self):
         tools = self.host_profile_bin()

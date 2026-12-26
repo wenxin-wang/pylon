@@ -165,7 +165,10 @@ def _policy_tools():
     except FileNotFoundError:
         return "openssl", GIT_ENV
     # Pin one generation for signing, Git's credential helper and gh api.
-    profile = Path(os.path.realpath(profile, strict=True))
+    try:
+        profile = Path(os.path.realpath(profile, strict=True))
+    except OSError as error:
+        raise skills.Error(f"cannot resolve box-host profile {profile}: {error.strerror}") from None
     if os.pathsep in str(profile):
         raise skills.Error("box-host profile path contains a PATH separator")
     try:
