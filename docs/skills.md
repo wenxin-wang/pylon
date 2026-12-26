@@ -212,6 +212,13 @@ App 的安装范围须包含策略来源仓库，且至少能读 Contents。宿�
 失败时，本轮策略更新报错，保留旧版，下轮重新读取配置并申请凭据。公开的 pylon
 检出仍独立更新。
 
+用 App 更新策略时，签名、拉取和查询变更记录所用的 `openssl`、`git` 和 `gh` 来自
+同一代 `box-host` profile（`$XDG_STATE_HOME/pylon/profiles/box-host`，默认
+`~/.local/state/pylon/profiles/box-host`）。手动和定时更新都无需把该目录的 `bin`
+加进 `PATH`。如果 profile 缺少工具，更新会在申请凭据前报出缺少的工具名。
+修复 profile 后重试即可。没有安装该 profile 时仍用 `PATH` 查找这三个工具。
+本地检出检查和状态显示始终需要 `PATH` 中的 Git。
+
 App 拉取策略和查询变更记录时保留 CA 证书和标准代理环境变量（`HTTP_PROXY`、
 `HTTPS_PROXY`、`ALL_PROXY`、`NO_PROXY` 及小写形式），不依赖个人 Git 配置。
 各工具按自身规则使用这些变量。受管检出的 `origin` 在日常环境和实际拉取环境中都须
@@ -275,7 +282,8 @@ App 拉取策略和查询变更记录时保留 CA 证书和标准代理环境变
 链接成功时不输出，错误不含本地 hook 的完整配置。它**只更新宿主 pylon 检出并更新
 agent 策略分发**，不重新构建或切换 `~/.local/state/pylon/profiles/box-host`，也不重启
 `paseo-host-v2` 或任何盒子；这些软件 profile 的更新以后由 CI 扩展。宿主服务需要提供
-目标用户的 `HOME`、可读的 App 私钥、CA 证书，且 `PATH` 中有 Git、`gh` 和 OpenSSL。
+目标用户的 `HOME`、可读的 App 私钥、CA 证书和 `PATH` 中的 Git。
+App 使用的工具按[更新策略用的 GitHub 身份](#更新策略用的-github-身份)一节查找。
 宿主上由 System Shepherd 的 `pylon-auto-update` 服务运行 `pylon auto-update run`，服务定义和启停由
 宿主配置负责。停止服务即可停止定时更新，不会收回
 已经分发的偏好、skills、hook 或盒子策略。

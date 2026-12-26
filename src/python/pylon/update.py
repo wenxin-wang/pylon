@@ -13,7 +13,7 @@ import tempfile
 import time
 
 from pylon import box
-from pylon.box.config import ensure_private_dir, host_config_path, read_host_config
+from pylon.box.config import ensure_private_dir, host_config_path, read_host_config, resolve_tool
 from pylon.credentials.app import AppIssuer, AppSigner, GitHubAPI
 from pylon.credentials.broker import CredentialError, Route
 from pylon.policy import skills, source_approval
@@ -157,6 +157,26 @@ def sync_box_policy_links(layout, names=(), *, host_profile=None,
     return messages, problems
 
 
+def _policy_tools():
+    # A standalone skills installation may have no box profile or runtime.
+    profile = box.Layout.state_base(Path.home()) / "pylon/profiles/box-host"
+    try:
+        profile.lstat()
+    except FileNotFoundError:
+        return "openssl", GIT_ENV
+    # Pin one generation for signing, Git's credential helper and gh api.
+    profile = Path(os.path.realpath(profile, strict=True))
+    if os.pathsep in str(profile):
+        raise skills.Error("box-host profile path contains a PATH separator")
+    try:
+        openssl = resolve_tool("openssl", profile)
+        resolve_tool("git", profile)
+        resolve_tool("gh", profile)
+    except box.BoxError as error:
+        raise skills.Error(str(error)) from None
+    return openssl, {**GIT_ENV, "PATH": str(profile / "bin")}
+
+
 @contextmanager
 def _policy_auth(app, problems, remote):
     """One short-lived credential for this source's clone/fetch and activity query."""
@@ -165,8 +185,9 @@ def _policy_auth(app, problems, remote):
         raise skills.Error("GitHub App updates require an HTTPS GitHub source")
     route = Route("/".join(match.groups()), "policy-read", str(app.app_id),
                   (("contents", "read"),))
+    openssl, git_env = _policy_tools()
     api = GitHubAPI()
-    issue = AppIssuer(AppSigner(app.app_id, app.private_key), api=api)
+    issue = AppIssuer(AppSigner(app.app_id, app.private_key, openssl=openssl), api=api)
     with tempfile.TemporaryDirectory(prefix="pylon-policy-") as home:
         try:
             credential = issue(route)
@@ -180,7 +201,7 @@ def _policy_auth(app, problems, remote):
                     "http_proxy", "https_proxy", "all_proxy", "no_proxy")
             yield {
                 **{key: os.environ[key] for key in keep if key in os.environ},
-                **GIT_ENV, "HOME": home, "GH_CONFIG_DIR": home, "GH_PROMPT_DISABLED": "1",
+                **git_env, "HOME": home, "GH_CONFIG_DIR": home, "GH_PROMPT_DISABLED": "1",
                 "GH_TOKEN": credential.token,
                 "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
                 "GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": os.devnull,
