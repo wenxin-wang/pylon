@@ -826,6 +826,66 @@ class AgentAuthTest(unittest.TestCase):
                 keyring_reader=locked_keyring,
             )
 
+    def test_antigravity_settings_create_merge_and_retain(self):
+        path = self.box_home / ".gemini/antigravity-cli/settings.json"
+        agent_auth.ensure_antigravity_settings(self.box_home)
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        self.assertEqual(json.loads(path.read_text()), {"permissions": {"allow": ["read_file(/gnu/store)"]}})
+
+        for rules in ({}, {"ask": ["read_file(.env)"]}, {"allow": ["command(git)"], "deny": ["read_file(id_rsa)"]}):
+            with self.subTest(rules=rules):
+                settings = {"theme": "中文主题", "ratio": 0.25, "permissions": rules}
+                path.write_text(json.dumps(settings))
+                agent_auth.ensure_antigravity_settings(self.box_home)
+                rules.setdefault("allow", []).append("read_file(/gnu/store)")
+                self.assertEqual(json.loads(path.read_text()), settings)
+
+        # A matching rule leaves the original formatting and mode alone.
+        _write_file(path, json.dumps(settings), mode=0o644)
+        before = path.stat()
+        agent_auth.ensure_antigravity_settings(self.box_home)
+        self.assertEqual(path.read_text(), json.dumps(settings))
+        self.assertEqual(path.stat().st_ino, before.st_ino)
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o644)
+
+    def test_antigravity_settings_bound_nested_array_output(self):
+        path = self.box_home / ".gemini/antigravity-cli/settings.json"
+        data = {"values": [0] * 10000}
+        for _ in range(80):
+            data["values"] = [data["values"]]
+        _write_file(path, json.dumps(data))
+        agent_auth.ensure_antigravity_settings(self.box_home)
+        data["permissions"] = {"allow": ["read_file(/gnu/store)"]}
+        self.assertEqual(json.loads(path.read_text()), data)
+
+    def test_antigravity_settings_reject_invalid_input(self):
+        path = self.box_home / ".gemini/antigravity-cli/settings.json"
+        for content in (
+            "{not-json", "[]", '{"permissions": null}', '{"permissions": []}',
+            '{"permissions": {"deny": ["read_file(.env)"], "deny": []}}',
+            '{"ratio": 0.1234567890123456789}', '{"ratio": 1e400}',
+            '{"permissions": {"allow": null}}', '{"permissions": {"allow": "read_file(/gnu/store)"}}',
+        ):
+            with self.subTest(content=content):
+                _write_file(path, content)
+                with self.assertRaises(ValueError):
+                    agent_auth.ensure_antigravity_settings(self.box_home)
+                self.assertEqual(path.read_text(), content)
+
+    def test_antigravity_settings_reject_symlinks(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+        for relative in (".gemini", ".gemini/antigravity-cli", ".gemini/antigravity-cli/settings.json"):
+            with self.subTest(relative=relative):
+                link = self.box_home / relative
+                link.parent.mkdir(parents=True, exist_ok=True)
+                link.symlink_to(outside)
+                with self.assertRaises(OSError):
+                    agent_auth.ensure_antigravity_settings(self.box_home)
+                self.assertTrue(link.is_symlink())
+                link.unlink()
+        self.assertEqual(list(outside.iterdir()), [])
+
     def test_secret_service_dbus_wire_protocol_roundtrip(self):
         bus_path = self.root / "fake-dbus.sock"
         srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)

@@ -697,6 +697,11 @@ def create_box(
         except (OSError, ValueError) as error:
             raise BoxError(f"Antigravity auth initialization failed: {error}") from None
 
+        try:
+            agent_auth.ensure_antigravity_settings(home)
+        except (OSError, ValueError) as error:
+            raise BoxError(f"Antigravity settings initialization failed: {error}") from None
+
         models_result = _sync_models(layout, name, host_home)
 
         repo_records = []
@@ -998,6 +1003,11 @@ def _start_box_locked(
     layout.box_podman_dir(name).mkdir(mode=0o700, parents=True, exist_ok=True)
     if paseo:
         box_paseo.ensure_paseo_config(home)
+    try:
+        agent_auth.ensure_antigravity_settings(home)
+    except (OSError, ValueError, RecursionError) as error:
+        # Keep an existing box accessible so the user can repair its settings.
+        print(f"warning: {name}: could not configure the Antigravity sandbox: {error}", file=sys.stderr)
 
     with skills.source_lock(layout.sources_root, shared=True):
         host_cfg = read_host_config(layout.host_config, layout.owner_home)

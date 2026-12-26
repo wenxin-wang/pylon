@@ -2105,6 +2105,27 @@ class BoxManagerTest(unittest.TestCase):
         self.assertEqual(updated["daemon"]["listen"], config.PASEO_LISTEN_URI)
         self.assertFalse(updated["daemon"]["relay"]["enabled"])
 
+    def test_antigravity_sandbox_store_rule_on_create_and_start(self):
+        box.create_box(self.layout, "agy-box", codex_auth_mode="login", host_home=self.owner_home)
+        path = self.layout.box_home("agy-box") / ".gemini/antigravity-cli/settings.json"
+        self.assertEqual(json.loads(path.read_text()), {"permissions": {"allow": ["read_file(/gnu/store)"]}})
+
+        # An older box keeps its own configuration when the rule is added.
+        path.write_text('{"permissions": {"allow": ["command(git)"]}}')
+        self._minimal_start("agy-box")
+        self.assertEqual(
+            json.loads(path.read_text())["permissions"]["allow"],
+            ["command(git)", "read_file(/gnu/store)"],
+        )
+
+        box.stop_box(self.layout, "agy-box", podman_bin=self.fake_podman)
+        path.write_text("{broken")
+        err = io.StringIO()
+        with redirect_stderr(err):
+            self._minimal_start("agy-box")
+        self.assertIn("agy-box: could not configure the Antigravity sandbox", err.getvalue())
+        self.assertEqual(path.read_text(), "{broken")
+
     def test_nested_podman_paseo_and_gpu_start(self):
         box.create_box(self.layout, "full-box", codex_auth_mode="login", host_home=self.owner_home)
         fake_gpu_dev = Path("/dev/dri/renderD128")
