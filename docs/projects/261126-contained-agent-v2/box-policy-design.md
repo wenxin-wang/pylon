@@ -13,10 +13,12 @@
 
 ## 当前支持什么
 
-当前支持 `version`、`github.repositories`、`shared_paths`、`network.allow_egress`、`ssh.host` 与
-`agent_connect.weixin`。`github.repositories` 用于声明本盒
-可向宿主领取哪些开发仓库的 installation access token（下文简称 App token）；`shared_paths`
-用于声明本盒启动时可将哪些宿主目录 bind-mount 到盒内同路径。`network.allow_egress`
+每个文件都要声明 `version`。`github.repositories` 指定本盒可向宿主领取哪些开发仓库的
+installation access token（下文简称 App token）。开发用途默认有 `contents: write` 和
+`pull_requests: write`。`github.permissions` 可以按仓库追加读取检查结果（`checks`）
+或提交状态（`statuses`）的权限，不改变其他仓库或权限申请 issue 的授权。
+
+`shared_paths` 用于声明本盒启动时可将哪些宿主目录 bind-mount 到盒内同路径。`network.allow_egress`
 列出本盒可主动连接的额外端点，不授予登录凭据。`ssh.host` 单独授权[特权盒子登录宿主](../../boxes/host-ssh-guide.md)，
 连接走专用 Unix socket，无需放行网络端点。`agent_connect.weixin` 控制本盒的微信文字接入。
 其他 SSH 目标和额外设备的字段与执行按需逐项增加，
@@ -38,8 +40,9 @@
 路径都报冲突，不覆盖也不去重；也不能逐盒排除默认授权。因此默认策略只放确实所有
 盒子（包括以后新建的盒子）都应有的授权。
 
-下面允许本盒向宿主领取 `example-owner/example-repo` 的 App token。实际仓库由人在
-策略仓库中按任务选择，示例不授予真实目标。
+下面允许本盒向宿主领取 `example-owner/example-repo` 的 App token，并读取该仓库的检查结果和提交状态。
+如果仓库已列在默认策略中，逐盒文件只需写 `[github.permissions]` 追加权限，省略示例中的
+`[github]` 表和 `repositories` 行。
 
 ```toml
 # boxes/example-box.toml
@@ -47,6 +50,9 @@ version = 1
 
 [github]
 repositories = ["example-owner/example-repo"]
+
+[github.permissions]
+"example-owner/example-repo" = { checks = "read", statuses = "read" }
 
 [[shared_paths]]
 path = "~/src/example-box"
@@ -97,6 +103,7 @@ repositories = []
 | `version` | 必填整数 `1` | 拒绝布尔、浮点、字符串和其他版本；以后扩展时由代码明确处理兼容范围 |
 | `agent_connect.weixin` | 布尔，省略为 `false` | 仅逐盒文件允许设为 `true`，在 `_default.toml` 中开启会报错 |
 | `github.repositories` | 字符串数组，省略为 `[]` | 每项是 `owner/repo` 全名；不接受 URL、通配符、空段或 `.git` 后缀；转成小写后匹配，转换后重复报错 |
+| `github.permissions` | 表，省略或留空都不追加权限 | 键按 `github.repositories` 的仓库名规则校验和判重。每个仓库的值必须是非空表，只接受 `checks` 和 `statuses` 中的一项或两项，值只能是字符串 `"read"`。 |
 | `network.allow_egress` | 字符串数组，省略为 `[]` | 每项为 `IPv4:端口` 或 `[IPv6]:端口`，可加 `/tcp`（默认）或 `/udp`。端口为 1–65535 的十进制整数，不带前导零 |
 | `ssh.host` | 布尔，省略为 `false` | 仅 `boxes/privileged.toml` 可声明，其他文件即使写 `false` 也报错。设为 `true` 允许登录宿主，不改变 `network.allow_egress` |
 | `shared_paths` | 表数组，省略为 `[]` | 每项支持 `path`（必填规范化 `~/...` 或 `/...` 路径）、`mode`（必填 `"ro"` 或 `"rw"`）和 `allow_git`（可选布尔，默认 `false`）。拒绝未知键、相对路径、`..`、`~` 形式的敏感目录、系统与盒内保留路径及重复或嵌套重叠路径；绝对路径的宿主 HOME 敏感目录在启动解析时按实际 HOME 拒绝 |
@@ -115,6 +122,11 @@ repositories = []
 由[取凭据入口](home-init-design.md#凭据的取得续期与撤销)转换后核对，不把远端 URL
 直接当作策略条目。
 
+`github.permissions` 不授予清单外的仓库访问权。默认策略只能为本文件的 `github.repositories`
+追加权限。逐盒文件可以引用本盒清单或默认清单里的仓库，合并后仍找不到仓库就报错。
+同一仓库在默认策略中获准读取 `checks`、在逐盒文件中获准读取 `statuses` 时，本盒取得两项权限。
+两处为同一仓库声明同一项权限会报冲突。
+
 `github` 表可省略，空表与省略相同。合并默认策略与逐盒文件后，如果开发仓库清单为空
 （例如没有默认策略，且本盒文件没有 `github` 表、只写 `version = 1`、省略 `repositories`
 或显式写 `[]`），就不向本盒签发用于开发仓库的 App token。
@@ -122,8 +134,8 @@ repositories = []
 逐盒文件与默认策略都只接受表中定义的字段，包括 `agent_policy` 在内的其他键均拒绝。
 
 GitHub 清单沿用[已有授权边界](box-design.md#app-的权限和仓库范围)：宿主按当前
-清单、目标仓库和用途检查授权，再选择获准 App 安装并缩小 App token 范围。策略只声明开发
-仓库，App 的权限、installation ID、token 和私钥由宿主管理，不写入盒子文件。
+清单、目标仓库和用途检查授权，再选择获准 App 安装并缩小 App token 范围。盒子文件只声明开发
+仓库和额外只读权限。App 安装的授权上限、installation ID、token 和私钥不写入盒子文件。
 格式检查通过，表示配置符合本页的字段、类型和名称规则；实际安装与凭据服务仍须单独
 接入和验证。
 
@@ -178,6 +190,9 @@ Issues 写权限的 App token，开发仓库清单为空时也可领取；该用
 | 合并默认与逐盒策略后开发仓库清单为空（无 `boxes`、无默认策略也无本盒文件、仅版本字段、空 `github` 表或空清单） | 均不签发用于开发仓库的 App token；盒子仍可创建授权申请 issue，共用全局 agent 策略分发仍可用 |
 | 只有 `_default.toml`、盒子没有自己的文件或有自己的文件 | 默认授权对每个盒子生效，逐盒授权追加；凭据、共享路径和网络放行都继承默认授权 |
 | 示例策略、大小写不同的合法仓库名 | 格式检查通过，仓库名转为小写后匹配 |
+| 默认策略为仓库授予 `checks: read`，逐盒文件为该仓库追加 `statuses: read` | 本盒仅在该仓库的开发用途取得两项只读权限。未配置的仓库沿用基础开发权限，权限申请用途仍只有 `issues: write`。 |
+| `github.permissions` 引用清单外仓库、重复授权、指定空仓库表、未知权限或写权限 | 工作目录、Git 提交与独立命令检查均拒绝，不回显仓库名、未知权限名或输入值。 |
+| 签发期间撤销单项权限，或返回的权限比请求多、少或级别不同 | 凭据服务拒绝交付。GitHub 自动附带的 `metadata: read` 允许保留。 |
 | 未知键（含 `agent_policy`）、错误版本或类型、`github.repositories` 中的重复仓库/URL/宿主路径/通配符，以及 `shared_paths` 中的非法模式/保留路径/重叠路径 | 明确拒绝，不忽略字段或部分采用授权 |
 | 默认策略与逐盒文件重复仓库、重复网络规则、重复或嵌套共享路径 | 明确拒绝，不覆盖、不去重 |
 | `boxes` 为普通文件或链接，目录内含链接、子目录、其他文件、无效盒子名、无效编码或 TOML | 明确拒绝，不读取来源外的内容 |

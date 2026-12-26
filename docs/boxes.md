@@ -139,7 +139,9 @@ allow_egress = ["192.168.10.8:4000", "[fd00::1]:53/udp"]
 省略协议表示 TCP。逐盒规则追加到 `boxes/_default.toml` 的共用规则上，空数组不会取消共用规则。
 两处都不填就没有额外放行。`--no-network` 禁用盒子联网，仍允许已获准的特权盒子通过 Unix socket 登录宿主。
 
-首次使用 `network` 或 [`ssh.host`](boxes/host-ssh-guide.md) 前，确保所有共用策略的宿主及其常驻更新进程、受影响盒子的 GitHub 凭据服务
+首次使用 `network`、[`ssh.host`](boxes/host-ssh-guide.md) 或
+[`github.permissions`](boxes/github-credentials-guide.md#按仓库读取检查结果和提交状态) 前，
+确保所有共用策略的宿主及其常驻更新进程、受影响盒子的 GitHub 凭据服务
 都支持该字段。不认识该字段的进程会拒绝同步策略或签发凭据。仅更新代码不会让常驻进程重新加载。
 
 宿主用 `pylon skills update` 接受策略后，新启动的盒子使用新规则。运行中的盒子保留旧规则，
@@ -540,8 +542,9 @@ autostart = ["system-dev", "web"]
   已经启动的宿主任务可能继续运行，其他登录入口也会保留。
   要防止下次启动重新开放登录，还须移除并同步 `ssh.host` 授权。
 - **秘密。** App 私钥与公开贡献 PAT 留在宿主，SSH key 由每盒专用 agent 提供签名。
-  `github.repositories` 同样合并 `boxes/_default.toml`：默认策略里的开发仓库授权自动覆盖
-  所有现有和以后新建的盒子，删除或清空逐盒文件不会撤销默认授权。
+  `github.repositories` 列出开发仓库，`github.permissions` 可按仓库追加读取检查结果
+  （`checks: read`）和提交状态（`statuses: read`）的权限。`boxes/_default.toml` 里的仓库和
+  额外权限由所有现有和以后新建的盒子继承，删除或清空逐盒文件不会撤销默认授权。
   四个 provider 默认按需复制宿主认证，本盒与宿主共用模型账号和额度。Claude Code 复制
   整段 `env`，可能带入宿主自定义环境变量和其他秘密。Google Antigravity CLI 因盒内无 D-Bus
   桌面会话，会将 Google OAuth 凭据以 mode `0600` 写入盒内 `~/.gemini/antigravity-cli/`。

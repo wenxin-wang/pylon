@@ -12,7 +12,7 @@ import time
 from urllib.error import HTTPError
 from urllib.request import build_opener, HTTPRedirectHandler, Request
 
-from pylon.credentials.broker import Credential, CredentialError, repository
+from pylon.credentials.broker import ALLOWED_PERMISSIONS, Credential, CredentialError, repository
 
 API_VERSION = "2026-03-10"
 MAX_RESPONSE = 1024 * 1024
@@ -106,10 +106,7 @@ class AppIssuer:
         if route.source != str(self.signer.app_id):
             raise CredentialError("unknown_source")
         repo = repository(route.repository)
-        permissions = dict(route.permissions)
-        if (not permissions or permissions.keys() - {"contents", "pull_requests", "issues", "actions"}
-                or any(level not in ("read", "write") for level in permissions.values())):
-            raise CredentialError("invalid_policy")
+        permissions = route.checked_permissions(ALLOWED_PERMISSIONS)
         jwt = self.signer.jwt()
         installation = self.api("GET", f"/repos/{repo}/installation", jwt)
         try:

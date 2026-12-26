@@ -19,6 +19,10 @@ from pylon.process import run_process
 BOX_NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 BOX_NAME_MAX_LENGTH = 63
 REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}")
+GITHUB_EXTRA_PERMISSIONS = {
+    "checks": frozenset(("read",)),
+    "statuses": frozenset(("read",)),
+}
 OID = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 SHARED_PATH_MODES = frozenset(("ro", "rw"))
 DEFAULT_POLICY_NAME = "_default"
@@ -104,11 +108,61 @@ class Policy:
     allow_egress: tuple[EgressRule, ...] = ()
     host_ssh: bool = False
     weixin: bool = False
+    github_permissions: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = ()
+
+    def extra_github_permissions(self, repo: str) -> tuple[tuple[str, str], ...]:
+        return dict(self.github_permissions).get(repo.lower(), ())
 
 
 def fail(source, path, field, reason):
     # Do not include source file contents or TOML parser error messages.
     raise Error(f"{source}: {path}: {field}: {reason}") from None
+
+
+def _validate_repository(raw, *, source, path, field):
+    if not isinstance(raw, str) or not REPOSITORY.fullmatch(raw):
+        fail(source, path, field, "expected owner/repo without URL, path or wildcard")
+    repository = raw.lower()
+    name = repository.split("/")[1]
+    if name in (".", "..") or name.endswith(".git"):
+        fail(source, path, field, "invalid repository name or .git suffix")
+    return repository
+
+
+def _validate_grants(grants, *, source, path):
+    if not grants:
+        fail(source, path, "github.permissions", "expected at least one permission")
+    seen = set()
+    for perm, level in grants:
+        if not isinstance(perm, str) or perm not in GITHUB_EXTRA_PERMISSIONS:
+            fail(source, path, "github.permissions", "unsupported permission")
+        if perm in seen:
+            fail(source, path, "github.permissions", "duplicate permission")
+        seen.add(perm)
+        if not isinstance(level, str) or level not in GITHUB_EXTRA_PERMISSIONS[perm]:
+            fail(source, path, f"github.permissions.{perm}", "expected 'read'")
+
+
+def _parse_github_permissions(raw_permissions, *, source, path):
+    field = "github.permissions"
+    if not isinstance(raw_permissions, dict):
+        fail(source, path, field, "expected a table")
+    permissions = {}
+    for raw_repo, raw_grants in raw_permissions.items():
+        repo = _validate_repository(raw_repo, source=source, path=path, field=field)
+        if repo in permissions:
+            fail(source, path, field, "duplicate repository after lowercase conversion")
+        if not isinstance(raw_grants, dict):
+            fail(source, path, field, "expected a table")
+        _validate_grants(raw_grants.items(), source=source, path=path)
+        permissions[repo] = tuple(sorted(raw_grants.items()))
+    return tuple(sorted(permissions.items()))
+
+
+def _check_permission_repositories(policy, *, source, path):
+    for repo, _ in policy.github_permissions:
+        if repo not in policy.repositories:
+            fail(source, path, "github.permissions", "repository is not in github.repositories")
 
 
 def paths_overlap(left, right):
@@ -270,7 +324,7 @@ def parse(data, *, source, path):
     github = document.get("github", {})
     if not isinstance(github, dict):
         fail(source, path, "github", "expected a table")
-    if github.keys() - {"repositories"}:
+    if github.keys() - {"repositories", "permissions"}:
         fail(source, path, "github", "unknown field")
     repositories = github.get("repositories", [])
     if not isinstance(repositories, list):
@@ -278,15 +332,13 @@ def parse(data, *, source, path):
     canonical = []
     for index, repository in enumerate(repositories):
         field = f"github.repositories[{index}]"
-        if not isinstance(repository, str) or not REPOSITORY.fullmatch(repository):
-            fail(source, path, field, "expected owner/repo without URL, path or wildcard")
-        name = repository.split("/")[1].lower()
-        if name in (".", "..") or name.endswith(".git"):
-            fail(source, path, field, "invalid repository name or .git suffix")
-        repository = repository.lower()
+        repository = _validate_repository(repository, source=source, path=path, field=field)
         if repository in canonical:
             fail(source, path, field, "duplicate repository after lowercase conversion")
         canonical.append(repository)
+    github_permissions = _parse_github_permissions(
+        github.get("permissions", {}), source=source, path=path
+    )
     raw_shared = document.get("shared_paths", [])
     if not isinstance(raw_shared, list):
         fail(source, path, "shared_paths", "expected an array of tables")
@@ -321,10 +373,32 @@ def parse(data, *, source, path):
     weixin = agent_connect.get("weixin", False)
     if type(weixin) is not bool:
         fail(source, path, "agent_connect.weixin", "expected a boolean")
-    if weixin and Path(path).name == f"{DEFAULT_POLICY_NAME}.toml":
-        fail(source, path, "agent_connect.weixin", "can only be enabled per box")
     host_ssh = _parse_host_ssh(document.get("ssh", {}), source=source, path=path)
-    return Policy(tuple(canonical), tuple(shared_paths), allow_egress, host_ssh=host_ssh, weixin=weixin)
+    policy = Policy(tuple(canonical), tuple(shared_paths), allow_egress, host_ssh=host_ssh,
+                    weixin=weixin, github_permissions=github_permissions)
+    # A per-box file may grant permissions on a repository inherited from another source.
+    if Path(path).name == f"{DEFAULT_POLICY_NAME}.toml":
+        if weixin:
+            fail(source, path, "agent_connect.weixin", "can only be enabled per box")
+        _check_permission_repositories(policy, source=source, path=path)
+    return policy
+
+
+def _check_default(policy, source):
+    """Also enforce the default restrictions for policies built without parse()."""
+    path = f"boxes/{DEFAULT_POLICY_NAME}.toml"
+    if policy.weixin:
+        fail(source, path, "agent_connect.weixin", "can only be enabled per box")
+    _check_permission_repositories(policy, source=source, path=path)
+    seen = set()
+    for repo, grants in policy.github_permissions:
+        canonical = _validate_repository(repo, source=source, path=path, field="github.permissions")
+        if canonical != repo:
+            fail(source, path, "github.permissions", "expected lowercase repository")
+        if repo in seen:
+            fail(source, path, "github.permissions", "duplicate repository after lowercase conversion")
+        seen.add(repo)
+        _validate_grants(grants, source=source, path=path)
 
 
 def _merge_default(default, default_owner, name, policy, owner):
@@ -334,6 +408,13 @@ def _merge_default(default, default_owner, name, policy, owner):
     if set(default.repositories) & set(policy.repositories):
         fail(owner, f"boxes/{name}.toml", "github.repositories",
              f"repository duplicates {reference}")
+    permissions = dict(default.github_permissions)
+    for repo, grants in policy.github_permissions:
+        inherited = permissions.get(repo, ())
+        if dict(inherited).keys() & dict(grants).keys():
+            fail(owner, f"boxes/{name}.toml", "github.permissions",
+                 f"permission duplicates {reference}")
+        permissions[repo] = tuple(sorted(inherited + grants))
     for entry in policy.shared_paths:
         if any(paths_overlap(entry.path, other.path) for other in default.shared_paths):
             fail(owner, f"boxes/{name}.toml", "shared_paths",
@@ -345,7 +426,8 @@ def _merge_default(default, default_owner, name, policy, owner):
                   default.shared_paths + policy.shared_paths,
                   default.allow_egress + policy.allow_egress,
                   host_ssh=policy.host_ssh,
-                  weixin=policy.weixin)
+                  weixin=policy.weixin,
+                  github_permissions=tuple(sorted(permissions.items())))
 
 
 def combine(sources, *, box=None):
@@ -358,9 +440,7 @@ def combine(sources, *, box=None):
                 fail(source, f"boxes/{DEFAULT_POLICY_NAME}.toml", "source",
                      f"default policy also declared by {default_owner}")
             default_policy, default_owner = found[DEFAULT_POLICY_NAME], source
-            if default_policy.weixin:
-                fail(source, f"boxes/{DEFAULT_POLICY_NAME}.toml", "agent_connect.weixin",
-                     "can only be enabled per box")
+            _check_default(default_policy, source)
         for name, policy in found.items():
             if name == DEFAULT_POLICY_NAME:
                 continue
@@ -368,12 +448,13 @@ def combine(sources, *, box=None):
                 fail(source, f"boxes/{name}.toml", "source",
                      f"box also declared by {owners[name]}")
             policies[name], owners[name] = policy, source
-    if default_policy is not None:
-        for name, policy in list(policies.items()):
-            policies[name] = _merge_default(default_policy, default_owner, name,
-                                             policy, owners[name])
-        if box is not None and box not in policies:
-            policies[box] = default_policy
+    for name, policy in policies.items():
+        if default_policy is not None:
+            policy = _merge_default(default_policy, default_owner, name, policy, owners[name])
+            policies[name] = policy
+        _check_permission_repositories(policy, source=owners[name], path=f"boxes/{name}.toml")
+    if default_policy is not None and box is not None and box not in policies:
+        policies[box] = default_policy
     return policies
 
 
