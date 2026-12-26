@@ -91,7 +91,9 @@
    - 下一步经人批准后接入正式宿主，验收实际登录、旧任务、跨盒转交和恢复，
      按[初版验收提议](privileged-box-design.md#初版怎样验收提议)核对结果。后续另做 [sudo 审批试点](privileged-box-design.md#试点还要决定什么)。
 6. 逐项盘点宿主服务的日志，集中存放后[验证 system-dev 只能读取日志](shared-mounts-design.md#怎样验证提议)。
-   另和人确认[共享路径扩展范围](shared-mounts-design.md#还要支持哪些路径)，实测网络硬盘卸载后再访问和删盒的行为。
+   另和人确认[共享路径扩展范围](shared-mounts-design.md#还要支持哪些路径)（含受管仓库下忽略子目录
+   挂载与 `--repo` 重叠的取舍），并实测网络硬盘（NFS / autofs）在符号链接限制、
+   `bind-nonrecursive=true` 挂载传播缺失以及卸载后再访问和删盒时的行为。
 7. 验收无人登录时的宿主自动更新。
    - 12/18 宿主隔离实测已排除个人登录和桌面总线。无凭据时 Git 认证失败，现有 App
      签发的单仓库只读 token 能克隆策略来源并通过有实际变更的 `source_approval.check`。
@@ -119,8 +121,9 @@
 
 ## 明确延后（初版日常可用后再加）
 
-- 宿主与远端 SSH＋sudo 及手机 passkey 审批通道
-- 公开上游贡献的机器账号 PAT
+- 宿主与远端 SSH＋sudo 及手机 passkey 审批通道（目前盒子策略仅接入特权盒子登录宿主 `ssh.host`，面向远端主机的按目标白名单专用 SSH agent 尚未接入）
+- 外部组织仓库（未安装个人 GitHub App）的受控 GitHub 凭据与公开上游贡献的机器账号 PAT
+- 按盒声明的第三方服务 API 环境变量密钥受控注入（对应 [README](README.md#目标) 中“让 agent 的环境只拿到它该用的秘密”）
 - 浏览器登录快照接入
 - 日常工作迁入 v2 盒子后，确认没有服务依赖宿主临时安装，再撤掉
   [lark-cli 独立 profile 和 skill 链接](../../guix-packages/lark-cli-guide.md)，保留宿主登录。
