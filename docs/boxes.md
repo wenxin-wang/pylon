@@ -100,6 +100,19 @@
 宿主更新 pylon 后，已运行的盒子需要停下再启动或重建，单独同步策略不会生效。
 在盒内运行 `codex features list | grep omit_skill_descriptions` 可核对生效值，默认应为 `false`。
 
+Google Antigravity CLI（`agy`）的终端沙箱需要读取 `/gnu/store` 里的动态链接器和命令。
+缺少这项权限时，`Auto` 模式下执行命令可能报 `exec /proc/self/exe: no such file or directory`，
+在沙箱外重试时可能反复要求确认。新建或启动盒子时，pylon 会在盒内
+`~/.gemini/antigravity-cli/settings.json` 的 `permissions.allow` 中补上 `read_file(/gnu/store)`。
+这只让沙箱读取盒内已有的只读挂载，不增加盒子对宿主的访问权限。
+
+- pylon 保留其他设置和规则，补写时用紧凑 JSON 原子替换文件，权限为 `0600`。
+  已有这一项时不重写文件。手动删除后，下次启动会再补上。
+- 新建盒子时写入失败会中止创建。已有盒子的配置无法安全读写时，pylon 会警告并跳过这一步。
+  修复配置后可手动补上规则，或等下次启动时自动补齐。pylon 不跟随符号链接。
+  如果 `~/.gemini` 本身是符号链接，后续同步全局偏好或 hook 的安全检查仍可能阻止启动。
+- 宿主更新 pylon 后，已运行的盒子需停下再启动或重建才会补齐。单独同步策略不会改这个文件。
+
 在宿主运行 [`bin/pylon skills update`](skills.md#用法) 即可把获准的全局偏好和 skills
 同步到所有盒子，包括已停止的盒子。运行中的盒子和 Paseo 都不会重启。新会话可以
 读取新版，已有会话加载到上下文里的指令不会自动替换。
