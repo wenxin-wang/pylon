@@ -68,7 +68,7 @@
 3. 升级盒内 Claude Code（当前固定为 `2.1.287`，Paseo v0.21.3 注入 MCP 需要 `>= 2.1.326`），在主监听为 Unix socket 的测试盒中实测以下行为。
    - 分别用升级后的 Claude Code、Codex（`auto` 沙箱）、OpenCode 2.5.1 原生 bridge 和 Google Antigravity CLI 1.5.30 ACP 核对工具实际送达，发起委派并确认主 agent 收到 `notifyOnFinish` 回调。Codex 同时验证原生 MCP 的回环连通性和 `paseo` CLI 兜底（显式传 `--host unix:///run/box/paseo.sock`）。
    - 创建定时任务和 heartbeat，分别重启和重建测试盒，核对任务、启用状态和后续触发情况，显式删除后确认不再运行。
-4. 和人确认[后续范围](README.md#待定)，包括 sudo 审批和宿主部署接口。
+4. 和人确认[后续范围](README.md#待定)，包括 sudo 审批、宿主部署接口，以及迁移日常工作时暴露的待定接入项（面向远端主机的按目标白名单专用 SSH agent、未安装宿主所用 GitHub App 的外部组织仓库凭据、环境秘密的受控提供方式，具体机制尚未定）。
    [定时反思](../../boxes.md#定时反思)已有宿主配置入口，实机验收见 [reflection 第 4 步](../261122-reflection/TODO.md)。
 5. 实现[特权盒子](privileged-box-design.md)。
    - **已完成逐盒网络放行（#140）。** 用临时 Git 策略仓库和两个 Podman 盒子实测。两盒都能访问默认放行的测试端口，
@@ -91,7 +91,10 @@
    - 下一步经人批准后接入正式宿主，验收实际登录、旧任务、跨盒转交和恢复，
      按[初版验收提议](privileged-box-design.md#初版怎样验收提议)核对结果。后续另做 [sudo 审批试点](privileged-box-design.md#试点还要决定什么)。
 6. 逐项盘点宿主服务的日志，集中存放后[验证 system-dev 只能读取日志](shared-mounts-design.md#怎样验证提议)。
-   另和人确认[共享路径扩展范围](shared-mounts-design.md#还要支持哪些路径)，实测网络硬盘卸载后再访问和删盒的行为。
+   另和人确认[共享路径扩展范围](shared-mounts-design.md#还要支持哪些路径)（含通过 `--repo` 或
+   `add-repo` 导入的仓库下忽略子目录挂载的取舍），并实测网络硬盘（NFS / autofs）在符号链接
+   限制、`bind-nonrecursive=true`（不带入已有子挂载）、默认 `rprivate` 挂载传播以及卸载后再访问和
+   删盒时的行为。
 7. 验收无人登录时的宿主自动更新。
    - 12/18 宿主隔离实测已排除个人登录和桌面总线。无凭据时 Git 认证失败，现有 App
      签发的单仓库只读 token 能克隆策略来源并通过有实际变更的 `source_approval.check`。
@@ -119,7 +122,7 @@
 
 ## 明确延后（初版日常可用后再加）
 
-- 宿主与远端 SSH＋sudo 及手机 passkey 审批通道
+- 远端 SSH＋sudo（宿主登录已接入 `ssh.host`）及手机 passkey 审批通道
 - 公开上游贡献的机器账号 PAT
 - 浏览器登录快照接入
 - 日常工作迁入 v2 盒子后，确认没有服务依赖宿主临时安装，再撤掉
