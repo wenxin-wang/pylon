@@ -4,6 +4,8 @@
 (define-module (pylon packages pylon)
   #:use-module (gnu packages bash)
   #:use-module (gnu packages python)
+  #:use-module (gnu packages tls)
+  #:use-module (gnu packages version-control)
   #:use-module (guix build-system trivial)
   #:use-module (guix gexp)
   #:use-module ((guix licenses) #:prefix license:)
@@ -60,10 +62,19 @@
             (copy-recursively #$pylon-python-source app-python)
             (call-with-output-file (string-append bin "/pylon")
               (lambda (port)
-                (format port "#!~a/bin/sh\nexec ~a/bin/python3 -I ~a/pylon \"$@\"\n"
-                        #$bash-minimal #$python app-bin)))
+                ;; Keep the update tools out of unrelated commands' PATH.
+                (format port "#!~a/bin/sh
+case \"$1\" in
+  skills|auto-update)
+    # Without an inherited PATH, Bash creates an unexported one containing '.'.
+    test \"${PATH@a}\" = x || unset PATH
+    export PATH=\"~a/bin:~a/bin:~a/bin${PATH:+:$PATH}\" ;;
+esac
+exec ~a/bin/python3 -I ~a/pylon \"$@\"
+"
+                        #$bash-minimal #$openssl #$git #$github-cli #$python app-bin)))
             (chmod (string-append bin "/pylon") #o555)))))
-    (inputs (list bash-minimal python))
+    (inputs (list bash-minimal python openssl git github-cli))
     (home-page "https://github.com/wenxin-wang/pylon")
     (synopsis "Host configs, coding-agent boxes and policy tools")
     (description

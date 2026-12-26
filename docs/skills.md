@@ -212,6 +212,11 @@ App 的安装范围须包含策略来源仓库，且至少能读 Contents。宿�
 失败时，本轮策略更新报错，保留旧版，下轮重新读取配置并申请凭据。公开的 pylon
 检出仍独立更新。
 
+用 [Guix 打包的 pylon](guix-packages.md#pylon-策略更新) 运行 `skills` 和 `auto-update`
+时，启动脚本优先使用随包指定的 OpenSSL、Git 和 `gh`。直接运行 `box-host/bin/pylon skills update`
+无需先把 profile 加进 `PATH`。从源码运行 `bin/pylon` 时仍需自行在 `PATH` 中提供
+Git 和 `gh`，使用 App 签名还需要 OpenSSL。
+
 App 拉取策略和查询变更记录时保留 CA 证书和标准代理环境变量（`HTTP_PROXY`、
 `HTTPS_PROXY`、`ALL_PROXY`、`NO_PROXY` 及小写形式），不依赖个人 Git 配置。
 各工具按自身规则使用这些变量。受管检出的 `origin` 在日常环境和实际拉取环境中都须
@@ -275,7 +280,7 @@ App 拉取策略和查询变更记录时保留 CA 证书和标准代理环境变
 链接成功时不输出，错误不含本地 hook 的完整配置。它**只更新宿主 pylon 检出并更新
 agent 策略分发**，不重新构建或切换 `~/.local/state/pylon/profiles/box-host`，也不重启
 `paseo-host-v2` 或任何盒子；这些软件 profile 的更新以后由 CI 扩展。宿主服务需要提供
-目标用户的 `HOME`、可读的 App 私钥、CA 证书，且 `PATH` 中有 Git、`gh` 和 OpenSSL。
+目标用户的 `HOME`、可读的 App 私钥和 CA 证书。工具要求见[更新策略用的 GitHub 身份](#更新策略用的-github-身份)。
 宿主上由 System Shepherd 的 `pylon-auto-update` 服务运行 `pylon auto-update run`，服务定义和启停由
 宿主配置负责。停止服务即可停止定时更新，不会收回
 已经分发的偏好、skills、hook 或盒子策略。
