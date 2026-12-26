@@ -58,8 +58,8 @@ OpenSSL、Git 和 GitHub CLI 的 `bin` 目录放在原有 `PATH` 前面。其他
 ```sh
 out=$(guix time-machine -C env/guix/channels-lock.scm -- build -L src/guix \
   -e '(@ (pylon packages pylon) pylon)') &&
-  env -i HOME="$HOME" PATH= /bin/sh -x "$out/bin/pylon" skills update --help &&
-  env -i HOME="$HOME" PATH= /bin/sh -x "$out/bin/pylon" auto-update once --help
+  env -i HOME="$HOME" SHELLOPTS=xtrace "$out/bin/pylon" skills update --help &&
+  env -i HOME="$HOME" SHELLOPTS=xtrace "$out/bin/pylon" auto-update once --help
 ```
 
 ### 微信扫码

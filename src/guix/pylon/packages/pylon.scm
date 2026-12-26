@@ -66,6 +66,8 @@
                 (format port "#!~a/bin/sh
 case \"$1\" in
   skills|auto-update)
+    # Without an inherited PATH, Bash creates an unexported one containing '.'.
+    test \"${PATH@a}\" = x || unset PATH
     export PATH=\"~a/bin:~a/bin:~a/bin${PATH:+:$PATH}\" ;;
 esac
 exec ~a/bin/python3 -I ~a/pylon \"$@\"
