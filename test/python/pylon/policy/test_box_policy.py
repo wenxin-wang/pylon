@@ -107,20 +107,41 @@ class PolicyTest(unittest.TestCase):
         merged = box_policy.combine([("one", {"task": grant}), ("two", {"_default": listed})])
         self.assertEqual(merged["task"].github_permissions, grant.github_permissions)
 
-    def test_combine_rejects_invalid_hand_built_default_permissions(self):
+    def test_combine_rejects_invalid_hand_built_permissions_before_merging(self):
         repo = "fixture-owner/one"
         checks = (("checks", "read"),)
         for permissions in [
+            None,
+            [(repo, checks)],
+            ([repo, checks],),
+            ((repo,),),
+            ((repo, None),),
+            ((repo, list(checks)),),
+            ((repo, (("checks",),)),),
+            ((repo, (["checks", "read"],)),),
+            ((repo, (([], "read"),)),),
+            ((repo.upper(), checks),),
             ((repo, checks), (repo, checks)),
+            ((repo, checks), (repo, (("statuses", "read"),))),
             ((repo, checks + checks),),
             ((repo, ()),),
             ((repo, (("checks", "write"),)),),
             ((repo, (("issues", "read"),)),),
+            ((repo, (("actions", "write"),)),),
+            ((repo, (("issues", "write"),)),),
+            ((repo, (("unlisted-field", "unlisted-value"),)),),
         ]:
-            default = box_policy.Policy((repo,), github_permissions=permissions)
-            with self.subTest(permissions=permissions), self.assertRaisesRegex(
-                    box_policy.Error, "boxes/_default.toml: github.permissions"):
-                box_policy.combine([("source", {"_default": default})])
+            policy = box_policy.Policy((repo,), github_permissions=permissions)
+            for name, others in (("_default", {}), ("task", {}),
+                                 ("task", {"_default": box_policy.Policy()})):
+                with self.subTest(permissions=permissions, name=name, others=others):
+                    with self.assertRaises(box_policy.Error) as error:
+                        box_policy.combine([("source", {**others, name: policy})])
+                    message = str(error.exception)
+                    field = message.removeprefix(f"source: boxes/{name}.toml: ").split(":")[0]
+                    self.assertIn(field, ("github.permissions", "github.permissions.checks"))
+                    for value in ("fixture-owner", "unlisted-field", "unlisted-value"):
+                        self.assertNotIn(value, message.lower())
 
     def test_github_permissions_merge_by_repository_and_permission(self):
         default = self.parse(
@@ -461,14 +482,18 @@ class ReaderTest(unittest.TestCase):
         self.boxes.mkdir()
         self.policy = self.boxes / "task.toml"
         self.policy.write_text('version = 1\n[github]\nrepositories = ["Owner/Repo"]\n')
-        skills.git(self.source, "init", "-q", "-b", "main")
-        skills.git(self.source, "config", "user.name", "synthetic human")
-        skills.git(self.source, "config", "user.email", "human@example.invalid")
+        self.init_source(self.source)
 
-    def commit(self):
-        skills.git(self.source, "add", "-A")
-        skills.git(self.source, "commit", "-qm", "synthetic policy")
-        return skills.git(self.source, "rev-parse", "HEAD")
+    def init_source(self, source):
+        skills.git(source, "init", "-q", "-b", "main")
+        skills.git(source, "config", "user.name", "synthetic human")
+        skills.git(source, "config", "user.email", "human@example.invalid")
+
+    def commit(self, source=None):
+        source = self.source if source is None else source
+        skills.git(source, "add", "-A")
+        skills.git(source, "commit", "-qm", "synthetic policy")
+        return skills.git(source, "rev-parse", "HEAD")
 
     def read_both(self):
         commit = self.commit()
@@ -551,12 +576,8 @@ class ReaderTest(unittest.TestCase):
         other = self.root / "other"
         (other / "boxes").mkdir(parents=True)
         (other / "boxes/_default.toml").write_text(default_text, encoding="utf-8")
-        skills.git(other, "init", "-q", "-b", "main")
-        skills.git(other, "config", "user.name", "synthetic human")
-        skills.git(other, "config", "user.email", "human@example.invalid")
-        skills.git(other, "add", "-A")
-        skills.git(other, "commit", "-qm", "synthetic default policy")
-        other_commit = skills.git(other, "rev-parse", "HEAD")
+        self.init_source(other)
+        other_commit = self.commit(other)
         task_commit = self.commit()
         default = box_policy.Policy(shared_paths=(
             box_policy.SharedPath("~/src/public", "rw", True),
@@ -574,6 +595,39 @@ class ReaderTest(unittest.TestCase):
         ]:
             self.assertEqual(found[0 if found[0][0] == "common" else 1][1], {"_default": default})
             self.assertEqual(box_policy.combine(found, box="task"), expected)
+
+    def test_sync_removes_cross_source_permission_before_default_repository(self):
+        common = self.root / "common"
+        (common / "boxes").mkdir(parents=True)
+        self.init_source(common)
+        default = common / "boxes/_default.toml"
+        default.write_text('version = 1\n[github]\nrepositories = ["fixture-owner/one"]\n')
+        original = self.commit(common)
+        self.policy.write_text(
+            'version = 1\n[github.permissions]\n"fixture-owner/one" = { checks = "read" }\n'
+        )
+        self.commit()
+        installed = self.root / "installed"
+        defaults, boxes = installed / "common", installed / "boxes"
+
+        def sync(target, source, other):
+            skills.update_checkout(target, str(source), approve=lambda *args: None,
+                                   other_checkouts=[other])
+
+        sync(defaults, common, boxes)
+        sync(boxes, self.source, defaults)
+        default.write_text("version = 1\n")
+        revoked = self.commit(common)
+        self.policy.write_text("version = 1\n")
+        removed = self.commit()
+        # The other source's new commit does not count until it has been accepted.
+        with self.assertRaisesRegex(skills.Error, "github.permissions: repository is not in"):
+            sync(defaults, common, boxes)
+        self.assertEqual(skills.git(defaults, "rev-parse", "HEAD"), original)
+        sync(boxes, self.source, defaults)
+        self.assertEqual(skills.git(boxes, "rev-parse", "HEAD"), removed)
+        sync(defaults, common, boxes)
+        self.assertEqual(skills.git(defaults, "rev-parse", "HEAD"), revoked)
 
     def test_invalid_default_policy_is_rejected(self):
         (self.boxes / "_default.toml").write_text("version = 2\n", encoding="utf-8")

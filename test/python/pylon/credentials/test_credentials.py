@@ -181,9 +181,31 @@ class IssuerTest(unittest.TestCase):
                     CredentialError, "invalid_installation_token"):
                 self.issuer(route)
 
+    def test_permission_response_must_be_an_object_even_if_last_pair_matches(self):
+        route = Route(ONE.repository, "development", "99", (("checks", "read"),) + PERMISSIONS)
+        pairs = [["contents", "write"], ["pull_requests", "write"],
+                 ["checks", "write"], ["checks", "read"]]
+        self.api.side_effect = [self.installation, token_response(permissions=pairs)]
+        with self.assertRaisesRegex(CredentialError, "^invalid_installation_token$"):
+            self.issuer(route)
+
+    def test_malformed_policy_read_permissions_still_trigger_revocation(self):
+        route = Route(ONE.repository, "policy-read", "99", (("contents", "read"),))
+        response = token_response(permissions=[["contents", "read"]])
+        self.api.side_effect = [self.installation, response]
+        with self.assertRaisesRegex(CredentialError, "^invalid_installation_token$"):
+            self.issuer(route)
+        self.api.revoke.assert_called_once_with(response["token"])
+
     def test_resolver_and_issuer_reject_invalid_permissions_before_signing(self):
         for purpose, permissions in [
             ("development", ()),
+            ("development", None),
+            ("development", dict(PERMISSIONS)),
+            ("development", (None,)),
+            ("development", (("checks",),)),
+            ("development", (("checks", "read", "write"),)),
+            ("development", [([], "read")]),
             ("development", PERMISSIONS + (("contents", "read"),)),
             ("development", PERMISSIONS + (("administration", "read"),)),
             ("development", PERMISSIONS + (("checks", []),)),

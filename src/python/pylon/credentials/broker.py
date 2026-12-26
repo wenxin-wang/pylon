@@ -72,11 +72,18 @@ class Route:
     permissions: tuple  # Sorted (name, level) pairs, part of the cache identity.
 
     def checked_permissions(self, allowed):
-        permissions = dict(self.permissions)
-        if (not permissions or len(permissions) != len(self.permissions)
-                or any(name not in allowed or not isinstance(level, str) or level not in allowed[name]
-                       for name, level in permissions.items())
-                or (self.purpose == "permission-issue" and permissions != {"issues": "write"})):
+        if not isinstance(self.permissions, (tuple, list)) or not self.permissions:
+            raise CredentialError("invalid_policy")
+        permissions = {}
+        for pair in self.permissions:
+            if not isinstance(pair, (tuple, list)) or len(pair) != 2:
+                raise CredentialError("invalid_policy")
+            name, level = pair
+            if (not isinstance(name, str) or name not in allowed or name in permissions
+                    or not isinstance(level, str) or level not in allowed[name]):
+                raise CredentialError("invalid_policy")
+            permissions[name] = level
+        if self.purpose == "permission-issue" and permissions != {"issues": "write"}:
             raise CredentialError("invalid_policy")
         return permissions
 

@@ -384,12 +384,16 @@ def parse(data, *, source, path):
     return policy
 
 
-def _check_default(policy, source):
-    """Also enforce the default restrictions for policies built without parse()."""
-    path = f"boxes/{DEFAULT_POLICY_NAME}.toml"
-    if policy.weixin:
-        fail(source, path, "agent_connect.weixin", "can only be enabled per box")
-    _check_permission_repositories(policy, source=source, path=path)
+def _tuple_of_pairs(value):
+    return isinstance(value, tuple) and all(
+        isinstance(pair, tuple) and len(pair) == 2 for pair in value
+    )
+
+
+def _check_github_permissions(policy, *, source, path):
+    """Check policies built without parse() before merging can hide duplicates."""
+    if not _tuple_of_pairs(policy.github_permissions):
+        fail(source, path, "github.permissions", "expected repository and permission pairs")
     seen = set()
     for repo, grants in policy.github_permissions:
         canonical = _validate_repository(repo, source=source, path=path, field="github.permissions")
@@ -398,7 +402,17 @@ def _check_default(policy, source):
         if repo in seen:
             fail(source, path, "github.permissions", "duplicate repository after lowercase conversion")
         seen.add(repo)
+        if not _tuple_of_pairs(grants):
+            fail(source, path, "github.permissions", "expected permission and level pairs")
         _validate_grants(grants, source=source, path=path)
+
+
+def _check_default(policy, source):
+    path = f"boxes/{DEFAULT_POLICY_NAME}.toml"
+    if policy.weixin:
+        fail(source, path, "agent_connect.weixin", "can only be enabled per box")
+    _check_github_permissions(policy, source=source, path=path)
+    _check_permission_repositories(policy, source=source, path=path)
 
 
 def _merge_default(default, default_owner, name, policy, owner):
@@ -449,10 +463,12 @@ def combine(sources, *, box=None):
                      f"box also declared by {owners[name]}")
             policies[name], owners[name] = policy, source
     for name, policy in policies.items():
+        path = f"boxes/{name}.toml"
+        _check_github_permissions(policy, source=owners[name], path=path)
         if default_policy is not None:
             policy = _merge_default(default_policy, default_owner, name, policy, owners[name])
             policies[name] = policy
-        _check_permission_repositories(policy, source=owners[name], path=f"boxes/{name}.toml")
+        _check_permission_repositories(policy, source=owners[name], path=path)
     if default_policy is not None and box is not None and box not in policies:
         policies[box] = default_policy
     return policies

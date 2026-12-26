@@ -123,6 +123,8 @@ class AppIssuer:
         result = self.api("POST", f"/app/installations/{identity}/access_tokens", jwt,
                           {"repositories": [repo.split("/")[1]], "permissions": permissions})
         try:
+            if not isinstance(result["permissions"], dict):
+                raise ValueError
             actual = dict(result["permissions"])
             metadata = actual.pop("metadata", "read")
             repositories = result["repositories"]

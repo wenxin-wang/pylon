@@ -45,8 +45,10 @@ token 缓存。
 
 ## 按仓库读取检查结果和提交状态
 
-首次使用 `github.permissions` 前，先升级所有共用策略的宿主，重启仍在运行旧版代码的
-常驻更新进程和受影响盒子的 GitHub 凭据服务。旧版遇到未知字段会拒绝同步或签发。
+首次使用 `network`、`ssh.host` 或 `github.permissions` 前，先升级所有共用策略的宿主，
+重启正在运行的 `pylon-auto-update`、`pylon-agent-connect`（`pylon agent-connect serve`）
+和受影响盒子的 GitHub 凭据服务。微信接入服务每次检查授权时也会读取盒子策略，旧版会拒绝未知字段。
+在 `boxes/_default.toml` 中加入新字段会影响所有继承默认策略的盒子。
 
 以下示例给一个开发仓库追加两项只读权限。只需其中一项时，删掉另一项即可。
 如果仓库已列在 `boxes/_default.toml` 中，逐盒文件保留 `version` 和 `[github.permissions]`，
@@ -65,7 +67,7 @@ repositories = ["example-owner/example-repo"]
 目标仓库对应的 GitHub App 安装也须获准使用相应权限。`checks` 对应 `Checks: Read-only`，
 `statuses` 对应 `Commit statuses: Read-only`。请求超出安装授权时，GitHub 的
 [签发接口](https://docs.github.com/en/rest/apps/apps#create-an-installation-access-token-for-an-app)
-会拒绝请求并返回 HTTP 422（`github_api_422`）。策略同步后重新领取，已有登录的权限不会自动改变。
+会拒绝请求（例如返回 HTTP 422，`github_api_422`）。策略同步后重新领取，已有登录的权限不会自动改变。
 
 ## 前台运行与停止
 

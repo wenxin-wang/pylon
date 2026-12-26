@@ -141,8 +141,10 @@ allow_egress = ["192.168.10.8:4000", "[fd00::1]:53/udp"]
 
 首次使用 `network`、[`ssh.host`](boxes/host-ssh-guide.md) 或
 [`github.permissions`](boxes/github-credentials-guide.md#按仓库读取检查结果和提交状态) 前，
-确保所有共用策略的宿主及其常驻更新进程、受影响盒子的 GitHub 凭据服务
-都支持该字段。不认识该字段的进程会拒绝同步策略或签发凭据。仅更新代码不会让常驻进程重新加载。
+先升级所有共用策略的宿主，重启正在运行的 `pylon-auto-update`、`pylon-agent-connect`
+（`pylon agent-connect serve`）和受影响盒子的 GitHub 凭据服务。微信接入服务每次检查授权时
+也会读取盒子策略。仅更新代码不会让常驻进程重新加载，旧版会因未知字段拒绝同步、接入或签发。
+在 `boxes/_default.toml` 中加入新字段会影响所有继承默认策略的盒子。
 
 宿主用 `pylon skills update` 接受策略后，新启动的盒子使用新规则。运行中的盒子保留旧规则，
 须逐盒执行 `pylon box apply-network <name>`，核对输出的放行清单。修改默认策略时要覆盖所有联网盒子。
