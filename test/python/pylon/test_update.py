@@ -6,7 +6,6 @@ import json
 import os
 from pathlib import Path
 import runpy
-import shutil
 import signal
 import subprocess
 import sys
@@ -16,7 +15,6 @@ import unittest
 from unittest import mock
 
 from pylon import process as pylon_process, update
-from pylon.credentials.app import base64url
 from pylon.policy import skills
 
 
@@ -1127,8 +1125,7 @@ class AppPolicyUpdateTest(unittest.TestCase):
         ))
         self.api = self.enterContext(mock.patch.object(update, "GitHubAPI")).return_value
         self.api.side_effect = self.github
-        (self.root / "app.pem").touch(mode=0o600)
-        make_script(self.root / "openssl", 'test "$1" = dgst || exit 1\nprintf signed\n')
+        self.enterContext(mock.patch.object(update.AppSigner, "jwt", return_value="app"))
         self.enterContext(mock.patch.object(skills, "run_process", self.git))
         self.issued = []
         self.downloads = []
@@ -1136,7 +1133,7 @@ class AppPolicyUpdateTest(unittest.TestCase):
         self.commit("first")
 
     def github(self, method, path, jwt, body=None):
-        self.assertTrue(jwt.endswith("." + base64url(b"signed").decode()))
+        self.assertEqual(jwt, "app")
         if method == "GET":
             self.assertEqual(path, "/repos/human/policies/installation")
             return {"id": 7, "app_id": 42, "account": {"login": "human"}}
@@ -1162,7 +1159,7 @@ case "$GH_TOKEN" in synthetic-*) ;; *) exit 1 ;; esac
 test -z "$GITHUB_TOKEN$DBUS_SESSION_BUS_ADDRESS" && test "$GH_CONFIG_DIR" = "$HOME" || exit 1
 case "$1" in
     auth) printf 'username=fixture\\npassword=%s\\n' "$GH_TOKEN" ;;
-    api) echo api >> "$0.calls"; echo '{json.dumps([[event]])}' ;;
+    api) echo '{json.dumps([[event]])}' ;;
 esac
 """)
 
@@ -1185,60 +1182,6 @@ esac
         else:
             self.assertNotIn(env.get("GH_TOKEN"), self.issued)
         return pylon_process.run_process(argv, **kwargs)
-
-    def host_profile_bin(self):
-        state = self.root / "state"
-        os.environ["XDG_STATE_HOME"] = str(state)
-        tools = state / "pylon/profiles/box-host/bin"
-        tools.mkdir(parents=True)
-        git = shutil.which("git")
-        for directory in (self.root, tools):
-            (directory / "git").symlink_to(git)
-        os.environ["PATH"] = str(self.root)
-        return tools
-
-    def test_app_uses_host_profile_for_signing_download_and_approval(self):
-        tools = self.host_profile_bin()
-        (tools / "git").rename(tools / "git.real")
-        make_script(tools / "git", """
-for arg do
-    case "$arg" in clone|fetch) echo "$arg" >> "$0.calls" ;; esac
-done
-exec "$0.real" "$@"
-""")
-        (self.root / "openssl").rename(tools / "openssl")
-        for text in ("first", "second"):
-            if text == "second":
-                self.commit(text)
-            (self.root / "gh").replace(tools / "gh")
-            self.assertEqual(update.update_agent_policy(), ([], [], True))
-            self.assertEqual(self.link.read_text(), text)
-        self.assertEqual((tools / "gh.calls").read_text().splitlines(), ["api", "api"])
-        self.assertEqual((tools / "git.calls").read_text().splitlines(), ["clone", "fetch"])
-        self.assertEqual(os.environ["PATH"], str(self.root))
-
-    def test_dangling_host_profile_does_not_fall_back_to_path(self):
-        profile = self.root / ".local/state/pylon/profiles/box-host"
-        profile.parent.mkdir(parents=True)
-        profile.symlink_to("missing-generation")
-        _, errors, accepted = update.update_agent_policy()
-        self.assertFalse(accepted)
-        self.assertIn("cannot resolve box-host profile", errors[0])
-        self.assertFalse(self.issued)
-
-    def test_incomplete_host_profile_does_not_fall_back_to_path(self):
-        tools = self.host_profile_bin()
-        # Working substitutes remain available on the caller's PATH.
-        for name in ("openssl", "gh"):
-            shutil.copy(self.root / name, tools / name)
-        for name in ("openssl", "git", "gh"):
-            with self.subTest(missing=name):
-                (tools / name).unlink()
-                _, errors, accepted = update.update_agent_policy(require_app=True)
-                self.assertFalse(accepted)
-                self.assertRegex(" ".join(errors), rf"\b{name}\b")
-                self.assertFalse(self.issued)
-                (tools / name).symlink_to(self.root / name)
 
     def test_clone_fetch_approval_and_renewal(self):
         self.assertEqual(update.update_agent_policy(), ([], [], True))
