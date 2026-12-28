@@ -97,9 +97,10 @@
 `agent-browser` skill）。容器启动时默认将 `/dev/shm` 上限设为 `256m`（按需分配）。
 每个盒子的浏览器状态完全独立，保存在各自 HOME 的 `~/.local/state/agent-browser/`（`identity/`、
 `published/`、`tasks/`、`daemons/`、`runtime/`），与宿主及其他盒子隔离；宿主侧的
-`~/.local/state/agent-browser`（以及启盒进程环境中可见的 `BROWSER_PROFILE_ROOT` /
-`BROWSER_PROFILE_PUBLISHED`，连同其状态子目录的符号链接目标）禁止通过 `shared_paths` 共享进盒子
-（若宿主仅在交互 shell 中用自定义环境变量将浏览器状态放到其他目录，启盒进程无法自动识别）。盒内日常任务通过
+`~/.local/state/agent-browser`（以及启盒进程环境中可见的绝对路径 `BROWSER_PROFILE_ROOT` /
+`BROWSER_PROFILE_PUBLISHED`，连同状态目录树内全部符号链接解析目标）禁止通过 `shared_paths`
+共享进盒子（启用 `shared_paths` 时，若上述环境变量为相对路径或宿主浏览器状态树不可检查/存在循环链接，
+启盒会直接拒绝；若宿主仅在交互 shell 中用自定义环境变量将浏览器状态放到其他目录，启盒进程无法自动识别）。盒内日常任务通过
 `browser-profile create` 从本盒已发布的快照复制独立副本；需要保存或刷新本盒持久登录时，
 在盒内运行 `browser-profile login`、通过 dashboard 由人完成登录再运行 `browser-profile publish`
 （工具命令见[浏览器指南](guix-packages/browser-guide.md#浏览和登录)；与独立 Home 指南禁止 agent

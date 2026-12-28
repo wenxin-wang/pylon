@@ -131,8 +131,9 @@ coding agent 与它运行的任意脚本已经相互隔离。额度 key 的方�
 
 - 各盒在本盒 HOME 的 `~/.local/state/agent-browser/` 独立维护自己的 `identity/`、`published/`
   与 `tasks/`，不挂载宿主浏览器登录快照；宿主的 `~/.local/state/agent-browser`（以及启盒进程
-  环境中可见的 `BROWSER_PROFILE_ROOT` / `BROWSER_PROFILE_PUBLISHED`，连同其状态子目录的符号链接
-  目标）禁止通过 `shared_paths` 共享进盒子。
+  环境中可见的绝对路径 `BROWSER_PROFILE_ROOT` / `BROWSER_PROFILE_PUBLISHED`，连同状态目录树内
+  全部符号链接解析目标）禁止通过 `shared_paths` 共享进盒子，存在 `shared_paths` 时遇到相对路径
+  环境变量或不可检查/循环链接状态目录会直接拒绝启动。
 - 与同盒不设防一致，盒内同用户进程可读写本盒的 `identity/` 与 `published/`（与盒内 `lark-cli`、
   各 agent 登录处于同一信任边界）；日常任务仍通过 `browser-profile create` 从本盒快照复制独立副本，
   任务改动不写回 `identity/` 或 `published/`。

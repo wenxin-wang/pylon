@@ -116,8 +116,9 @@ browser-profile dashboard start --port PORT
 2. Verify dashboard readiness before publishing:
    - Poll `http://127.0.0.1:PORT/api/sessions` briefly with header
      `Origin: http://127.0.0.1:PORT` and confirm `task-TASK_ID` (or
-     `role-identity`) is listed; read that session's `STREAM_PORT` from the API
-     response (the dashboard port differs from a session's stream port).
+     `role-identity`) is listed; read that session's `port` field from the API
+     response and use it as `STREAM_PORT` below (the dashboard port differs from
+     a session's stream port).
    - Synchronize the viewport using
      `browser-profile run TASK_ID eval '[innerWidth, innerHeight]'` followed by
      `browser-profile run TASK_ID set viewport WIDTH HEIGHT` (retain intentional

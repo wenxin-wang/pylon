@@ -122,7 +122,8 @@
 1. 已完成代码与单元测试：`box-guest.scm` 加入 `agent-browser` 与 `browser-profile`，`browser.scm` 附带
    盒内专用 `agent-browser` skill（由 `snapshot.py` 仅链接到盒内，不与宿主 Home 的同名 skill 冲突）；
    `box_policy.py` 与 `shared_paths.py` 禁止将宿主 `~/.local/state/agent-browser`（以及启盒进程环境中
-   可见的 `BROWSER_PROFILE_ROOT` / `BROWSER_PROFILE_PUBLISHED`，连同其状态子目录的符号链接目标）
+   可见的绝对路径 `BROWSER_PROFILE_ROOT` / `BROWSER_PROFILE_PUBLISHED`，连同状态目录树内全部符号链接
+   解析目标；存在 `shared_paths` 时拒绝相对路径环境变量与不可检查/循环链接状态目录）
    通过 `shared_paths` 共享进盒子；`lifecycle.py` 将容器 `--shm-size` 设为 `256m`。各盒在本盒 HOME 的
    `~/.local/state/agent-browser/` 独立维护自己的 `identity/`、`published/` 与 `tasks/`，不挂载宿主快照。
 2. 待实机验收。
