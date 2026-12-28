@@ -97,14 +97,18 @@
 `agent-browser` skill）。容器启动时默认将 `/dev/shm` 上限设为 `256m`（按需分配）。
 每个盒子的浏览器状态完全独立，保存在各自 HOME 的 `~/.local/state/agent-browser/`（`identity/`、
 `published/`、`tasks/`、`daemons/`、`runtime/`），与宿主及其他盒子隔离；宿主侧的
-`~/.local/state/agent-browser`（以及宿主环境变量指向的 `BROWSER_PROFILE_ROOT` /
-`BROWSER_PROFILE_PUBLISHED`）禁止通过 `shared_paths` 共享进盒子。盒内日常任务通过
+`~/.local/state/agent-browser`（以及启盒进程环境中可见的 `BROWSER_PROFILE_ROOT` /
+`BROWSER_PROFILE_PUBLISHED`，连同其状态子目录的符号链接目标）禁止通过 `shared_paths` 共享进盒子
+（若宿主仅在交互 shell 中用自定义环境变量将浏览器状态放到其他目录，启盒进程无法自动识别）。盒内日常任务通过
 `browser-profile create` 从本盒已发布的快照复制独立副本；需要保存或刷新本盒持久登录时，
 在盒内运行 `browser-profile login`、通过 dashboard 由人完成登录再运行 `browser-profile publish`
-（详见[浏览器指南](guix-packages/browser-guide.md#浏览和登录)）。在盒内通过 dashboard 交接页面时，
-须先用 `pylon box-publish list` 排除已有 `lan` 转发的端口，启动
-`browser-profile dashboard start --port PORT` 后仅用 `pylon box-publish publish PORT --scope localhost`
-发布到宿主回环地址，并再次核对该端口不存在 `lan` 转发，禁止用 `--scope lan` 对外暴露。
+（工具命令见[浏览器指南](guix-packages/browser-guide.md#浏览和登录)；与独立 Home 指南禁止 agent
+代为发布不同，盒内 `identity/` 本身与同盒进程处于同一信任边界，在人明确同意保存并确认完成登录后，
+允许由盒内 agent 执行 `browser-profile publish`）。在盒内通过 dashboard 交接页面时，
+须先用 `pylon box-publish list` 对照第一列 `guest_port` 排除已有 `lan` 转发的端口，启动
+`browser-profile dashboard start --port PORT` 并确认就绪与真实画面帧后，仅用
+`pylon box-publish publish PORT --scope localhost` 发布到宿主回环地址，再复核该端口不存在
+`lan` 转发，禁止用 `--scope lan` 对外暴露。
 
 所有盒子启动时都会在只读的 `/etc/codex/config.toml` 中设置
 `features.omit_skill_descriptions = false`。盒内命令行和 Paseo 启动的 Codex 默认会在

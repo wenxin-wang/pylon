@@ -12,8 +12,7 @@
 - `policy/source_approval.py`（#82）：检查 `agent-policy` 的 GitHub activity，确认 `main` 变更均由人批准。
 - `policy/box_policy.py`（#88）解析并校验 `boxes/<name>.toml` 与可选的共用 `boxes/_default.toml`，
   把默认策略合并进每个盒子的策略并检查冲突。当前支持 `version = 1`、`github.repositories`、
-  `github.permissions`、`shared_paths`、`network.allow_egress`、`ssh.host`、`agent_connect.weixin`
-  与 `browser.login_snapshots`。
+  `github.permissions`、`shared_paths`、`network.allow_egress`、`ssh.host` 与 `agent_connect.weixin`。
 - `policy/skills.py`（#82、#88、#94）：`pylon skills update` 串联来源批准、盒子策略校验与全局偏好/skills 同步。
 - `pylon skills update` 会刷新共享快照并逐盒同步链接，支持[按盒重试](../../boxes.md#用法与接入)。
   单元测试覆盖运行中和已停止的盒子、冲突与恢复。真实盒子中新开会话读取新版仍待宿主验证。
@@ -122,15 +121,18 @@
 
 1. 已完成代码与单元测试：`box-guest.scm` 加入 `agent-browser` 与 `browser-profile`，`browser.scm` 附带
    盒内专用 `agent-browser` skill（由 `snapshot.py` 仅链接到盒内，不与宿主 Home 的同名 skill 冲突）；
-   `box_policy.py` 与 `shared_paths.py` 禁止将宿主 `~/.local/state/agent-browser`（及环境变量指向的
-   `BROWSER_PROFILE_ROOT` / `BROWSER_PROFILE_PUBLISHED`）通过 `shared_paths` 共享进盒子；`lifecycle.py`
-   将容器 `--shm-size` 设为 `256m`。各盒在本盒 HOME 的 `~/.local/state/agent-browser/` 独立维护自己的
-   `identity/`、`published/` 与 `tasks/`，不挂载宿主快照。
+   `box_policy.py` 与 `shared_paths.py` 禁止将宿主 `~/.local/state/agent-browser`（以及启盒进程环境中
+   可见的 `BROWSER_PROFILE_ROOT` / `BROWSER_PROFILE_PUBLISHED`，连同其状态子目录的符号链接目标）
+   通过 `shared_paths` 共享进盒子；`lifecycle.py` 将容器 `--shm-size` 设为 `256m`。各盒在本盒 HOME 的
+   `~/.local/state/agent-browser/` 独立维护自己的 `identity/`、`published/` 与 `tasks/`，不挂载宿主快照。
 2. 待实机验收。
    - 在宿主构建新版 `box-host` 与 `box-guest`，重建目标盒子（无需修改 `agent-policy`）。
    - 在盒内分别核对：新会话能否发现盒内 `agent-browser` skill 且宿主 `pylon skills update` 无冲突；
      `browser-profile create` / `login` / `publish` 在本盒 HOME 独立工作且不影响宿主；页面打开与
      WebGL 渲染；以及通过 `pylon box-publish publish PORT --scope localhost` 转发 dashboard 画面流。
+3. 后续服务发布增强（独立改动，不阻塞本轮接入）：
+   - 为 `pylon box-publish` 增加独占 `localhost` 保护，避免交接无鉴权 dashboard 期间同盒并发会话对同一盒内端口额外发布 `lan` 转发；
+   - 为 `pylon box-publish publish` / `list` 补充 `reused` 标记或机器可读输出，便于并发交接时可靠判断转发归属与 `guest_port`。
 
 ## 明确延后（初版日常可用后再加）
 

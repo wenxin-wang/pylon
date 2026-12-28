@@ -85,12 +85,31 @@ def _reserved_subtrees(layout, host_cfg=None):
     lark_data = os.environ.get("LARKSUITE_CLI_DATA_DIR")
     if lark_data:
         candidates.append(Path(lark_data).expanduser() / "lark-cli")
+    browser_roots = [layout.owner_home / ".local/state/agent-browser"]
     browser_root = os.environ.get("BROWSER_PROFILE_ROOT")
     if browser_root:
-        candidates.append(Path(browser_root).expanduser())
+        browser_roots.append(Path(browser_root).expanduser())
+    for root in browser_roots:
+        candidates.append(root)
+        for rel in (
+            "identity",
+            "profile",
+            "published",
+            "published/snapshots",
+            "published/current",
+            "snapshots",
+            "current",
+            "tasks",
+            "daemons",
+            "runtime",
+        ):
+            candidates.append(root / rel)
     browser_published = os.environ.get("BROWSER_PROFILE_PUBLISHED")
     if browser_published:
-        candidates.append(Path(browser_published).expanduser())
+        pub = Path(browser_published).expanduser()
+        candidates.append(pub)
+        for rel in ("snapshots", "current"):
+            candidates.append(pub / rel)
     if host_cfg is not None:
         if host_cfg.github_app is not None:
             candidates.append(host_cfg.github_app.private_key)

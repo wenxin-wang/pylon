@@ -2301,6 +2301,10 @@ class BoxManagerTest(unittest.TestCase):
         self.assertFalse(self.podman_state.exists())
 
     def test_box_sets_shm_size_without_host_browser_mount_or_override_env(self):
+        host_snap = self.owner_home / ".local/state/agent-browser/published/current"
+        host_snap.mkdir(parents=True)
+        (host_snap / "marker.txt").write_text("host-only\n", encoding="utf-8")
+
         box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
         box.start_box(
             self.layout, "dev", network=False, paseo=False,
@@ -2309,10 +2313,11 @@ class BoxManagerTest(unittest.TestCase):
         run = json.loads(self.podman_log.read_text().splitlines()[-1])
         self.assertIn("run", run)
         self.assertIn(f"--shm-size={config.BOX_SHM_SIZE}", run)
-        self.assertFalse(any("BROWSER_PROFILE_PUBLISHED=" in arg for arg in run))
-        self.assertFalse(any("BROWSER_PROFILE_IDENTITY_HINT=" in arg for arg in run))
+        self.assertFalse(any("BROWSER_PROFILE_" in arg for arg in run))
         self.assertFalse(any("box-browser" in arg for arg in run))
-        self.assertFalse((self.owner_home / ".local/state/agent-browser").exists())
+        self.assertFalse(any("agent-browser" in arg for arg in run))
+        self.assertEqual((host_snap / "marker.txt").read_text(encoding="utf-8"), "host-only\n")
+        self.assertFalse((self.layout.box_home("dev") / ".local/state/agent-browser").exists())
 
     def test_browser_bundled_skill_is_linked_in_box_and_detects_duplicates(self):
         home = self.tmp / "browser-skill-home"

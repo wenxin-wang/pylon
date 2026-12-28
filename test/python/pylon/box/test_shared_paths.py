@@ -537,6 +537,62 @@ class SharedPathsTest(unittest.TestCase):
             with box_shared_paths.pinned_mounts(resolved):
                 self.fail("replacement accepted")
 
+    def test_symlinked_host_browser_subdirectories_cannot_be_shared(self):
+        browser_dir = self.owner_home / ".local/state/agent-browser"
+        browser_dir.mkdir(parents=True)
+        ext_parent = self.owner_home / "ext-browser"
+        ext_pub = ext_parent / "published"
+        ext_id = ext_parent / "identity"
+        ext_tasks = ext_parent / "tasks"
+        ext_snap = ext_parent / "snap-current"
+        for directory in (ext_pub, ext_id, ext_tasks, ext_snap):
+            directory.mkdir(parents=True)
+        (browser_dir / "published").symlink_to(ext_pub)
+        (browser_dir / "identity").symlink_to(ext_id)
+        (browser_dir / "tasks").symlink_to(ext_tasks)
+        (ext_pub / "current").symlink_to(ext_snap)
+
+        for raw in (
+            "~/ext-browser",
+            "~/ext-browser/published",
+            "~/ext-browser/identity",
+            "~/ext-browser/tasks",
+            "~/ext-browser/snap-current",
+        ):
+            for mode in ("ro", "rw"):
+                with self.subTest(raw=raw, mode=mode), self.assertRaisesRegex(
+                    config.BoxError, "reserved or sensitive"
+                ):
+                    box_shared_paths.resolve_shared_paths(
+                        self.layout,
+                        box_policy.Policy(shared_paths=(box_policy.SharedPath(raw, mode),)),
+                    )
+
+        custom_root = self.owner_home / "custom-browser-root"
+        custom_root.mkdir()
+        custom_pub_target = self.owner_home / "custom-pub-target"
+        custom_pub_target.mkdir()
+        (custom_root / "published").symlink_to(custom_pub_target)
+
+        custom_pub_env = self.owner_home / "custom-pub-env"
+        custom_pub_env.mkdir()
+        custom_curr_target = self.owner_home / "custom-curr-target"
+        custom_curr_target.mkdir()
+        (custom_pub_env / "current").symlink_to(custom_curr_target)
+
+        with mock.patch.dict(os.environ, {
+            "BROWSER_PROFILE_ROOT": str(custom_root),
+            "BROWSER_PROFILE_PUBLISHED": str(custom_pub_env),
+        }):
+            for raw in ("~/custom-pub-target", "~/custom-curr-target"):
+                with self.subTest(raw=raw), self.assertRaisesRegex(
+                    config.BoxError, "reserved or sensitive"
+                ):
+                    box_shared_paths.resolve_shared_paths(
+                        self.layout,
+                        box_policy.Policy(shared_paths=(box_policy.SharedPath(raw, "ro"),)),
+                    )
+
     def test_mount_point_conflicts_non_empty_dir_and_repo_overlap_rejected(self):
         pub = self.owner_home / "src" / "public"
         pub.mkdir(parents=True)

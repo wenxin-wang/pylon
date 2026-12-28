@@ -63,8 +63,9 @@ Choose between temporary and persistent login:
      browser-profile login https://example.com
      ```
   2. Hand over `role-identity` to the human using the dashboard handover flow
-     below and pause automation until the human confirms they finished signing
-     in.
+     below (using `browser-profile identity` in place of
+     `browser-profile run TASK_ID` during readiness checks) and pause automation
+     until the human confirms they finished signing in.
   3. After the human confirms login is done, publish a new snapshot:
      ```sh
      browser-profile publish
@@ -90,12 +91,18 @@ pylon box-publish list
    dashboard or publish a port when you cannot verify whether a `lan` forward
    already exists.
 
+   Each output line of `pylon box-publish list` reports
+   `guest_port / scope / url`. Always compare the **first column**
+   (`guest_port`) against `PORT`, not the host port in the URL (when `PORT` is
+   already busy on the host, the URL uses an allocated host port such as
+   `40000-49999` while `guest_port` is still `PORT`).
+
    **Never start or reuse a dashboard on a port that already has a `lan`
    forward** (even if the previous service on that port has exited, the stale
    `lan` forward remains active and publishing `localhost` does not remove it).
-   Reuse this box's existing dashboard only if its port has no `lan` forward,
-   or pick a free loopback port (4848 is a default, not a requirement) with no
-   `lan` forward and start it inside the box without stopping another
+   Reuse this box's existing dashboard only if its `guest_port` has no `lan`
+   forward, or pick a free loopback port (4848 is a default, not a requirement)
+   with no `lan` forward and start it inside the box without stopping another
    dashboard:
 
 ```sh
@@ -106,9 +113,25 @@ browser-profile dashboard start --port PORT
    task started it) and whether `PORT` already had a `localhost` forward before
    step 3.
 
-2. Verify the dashboard serves the expected session (`task-TASK_ID` or
-   `role-identity`), sync its viewport, and confirm it streams an actual frame.
-   Do not treat startup output alone as readiness.
+2. Verify dashboard readiness before publishing:
+   - Poll `http://127.0.0.1:PORT/api/sessions` briefly with header
+     `Origin: http://127.0.0.1:PORT` and confirm `task-TASK_ID` (or
+     `role-identity`) is listed; read that session's `STREAM_PORT` from the API
+     response (the dashboard port differs from a session's stream port).
+   - Synchronize the viewport using
+     `browser-profile run TASK_ID eval '[innerWidth, innerHeight]'` followed by
+     `browser-profile run TASK_ID set viewport WIDTH HEIGHT` (retain intentional
+     device emulation). For `role-identity`, use `browser-profile identity` in
+     place of `browser-profile run TASK_ID`.
+   - Confirm an actual `frame` message on
+     `ws://127.0.0.1:PORT/api/session/STREAM_PORT/stream`. HTTP success or
+     `screencasting: true` alone is insufficient; do not treat startup output
+     alone as readiness, and do not test clicks on the human's page.
+   - Diagnose task sessions only through `browser-profile run TASK_ID` (and
+     `role-identity` through `browser-profile identity`). If session lookup,
+     viewport sync, or WebSocket frame verification fails, stop the dashboard
+     immediately (`browser-profile dashboard stop`) **only if this task started
+     it** and report failure.
 3. Publish the dashboard port to the **host loopback only**:
 
 ```sh
@@ -121,8 +144,8 @@ pylon box-publish publish PORT --scope localhost
    If `pylon box-publish publish` fails, stop the dashboard immediately if this
    task started it and report the error.
 
-4. Re-run `pylon box-publish list` immediately after publishing and confirm
-   `PORT` has no `lan` forward.
+4. Re-run `pylon box-publish list` immediately after publishing and confirm the
+   first column (`guest_port`) has no `lan` forward for `PORT`.
    - If a `lan` forward is present on `PORT`, **abort the handover
      immediately** (do not share the port or URL): stop the dashboard right
      away if this task started it, unpublish the `localhost` forward if this
