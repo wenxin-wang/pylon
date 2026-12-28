@@ -119,18 +119,19 @@
 
 ## 盒内浏览器
 
-1. 已完成代码与单元测试：`box-guest.scm` 加入 `agent-browser` 与 `browser-profile`，`browser.scm` 附带
+1. 已完成代码与单元测试（#170）：`box-guest.scm` 加入 `agent-browser` 与 `browser-profile`，`browser.scm` 附带
    盒内专用 `agent-browser` skill（由 `snapshot.py` 仅链接到盒内，不与宿主 Home 的同名 skill 冲突）；
    `box_policy.py` 与 `shared_paths.py` 禁止将宿主 `~/.local/state/agent-browser`（以及启盒进程环境中
    可见的绝对路径 `BROWSER_PROFILE_ROOT` / `BROWSER_PROFILE_PUBLISHED`，连同状态目录树内全部符号链接
    解析目标；存在 `shared_paths` 时拒绝相对路径环境变量与不可检查/无法解析的符号链接环，已访问目录去重）
-   通过 `shared_paths` 共享进盒子；`lifecycle.py` 将容器 `--shm-size` 设为 `256m`。各盒在本盒 HOME 的
+   通过 `shared_paths` 共享进盒子；`lifecycle.py` 将容器 `--shm-size` 设为 `256m`。各盒在盒内家目录的
    `~/.local/state/agent-browser/` 独立维护自己的 `identity/`、`published/` 与 `tasks/`，不挂载宿主快照。
-2. 待实机验收。
-   - 在宿主构建新版 `box-host` 与 `box-guest`，重建目标盒子（无需修改 `agent-policy`）。
-   - 在盒内分别核对：新会话能否发现盒内 `agent-browser` skill 且宿主 `pylon skills update` 无冲突；
-     `browser-profile create` / `login` / `publish` 在本盒 HOME 独立工作且不影响宿主；页面打开与
-     WebGL 渲染；以及通过 `pylon box-publish publish PORT --scope localhost` 转发 dashboard 画面流。
+2. **已完成主要实机验收（12/28）：** 在正式宿主部署新版 `box-host` 与 `box-guest` profile 并重建开发盒子（未修改 `agent-policy`），随后在第二台宿主完成同版部署。
+   - **盒内环境与 skill 发现：** 重建后的开发盒子切至新 generation，`agent-browser 0.45.0` 与 `browser-profile` 均可用；`~/.agents/skills/agent-browser`、`~/.claude/skills/agent-browser` 与 `~/.qoder/skills/agent-browser` 均指向新 profile 的盒内 skill，新会话能够发现该 skill。容器 `/dev/shm` 为 `256M`，未注入 `BROWSER_PROFILE_*` 环境变量，状态目录独立建在盒内家目录 `~/.local/state/agent-browser/`。
+   - **页面渲染与 dashboard 转发：** 尚无浏览器登录快照时，`browser-profile create` 返回 `logins: false`，能正常打开网页并截图；WebGL 2.0 经 `/dev/dri/renderD128` 走硬件 Vulkan 渲染且像素读取正常。启动 dashboard 并执行 `pylon box-publish publish <port> --scope localhost` 后，WebSocket 画面流推送真实帧，人从宿主 `127.0.0.1` 确认画面与交互流畅，且核对仅存在 `localhost` 转发而无 `lan` 转发；收尾后停止 dashboard、取消发布并结束任务，未留残留进程或转发。
+   - **登录快照发布与任务隔离：** 由人在宿主将既有浏览器登录快照复制到开发盒家目录的 `identity/` 后，盒内执行 `browser-profile publish` 成功生成本盒的 `published/current` 快照。新建任务顺利继承该快照（不再返回 `logins: false`）；首个任务在网页写入 `localStorage` 标记并结束后，第二个新任务读回空值，确认任务内变更不回写 `identity/` 或 `published/`。
+   - **第二台宿主部署：** 人随后在第二台宿主按同版 `box-host` 与 `box-guest` profile 重建目标盒子，并确认目标盒子可用。
+   - **未覆盖项：** 本轮通过人手动平移既有浏览器登录快照完成验证，未单独实测盒内 `browser-profile login` 交互式登录流程，未在本轮记录宿主 `pylon skills update` 的实机无冲突输出，也未单独实测无 `/dev/dri/renderD*` 节点时的软件渲染回退路径；后续遇到对应场景时再顺手补验。
 3. 后续服务发布增强（独立改动，不阻塞本轮接入）：
    - 为 `pylon box-publish` 增加独占 `localhost` 保护，避免交接无鉴权 dashboard 期间同盒并发会话对同一盒内端口额外发布 `lan` 转发；
    - 为 `pylon box-publish publish` / `list` 补充 `reused` 标记或机器可读输出，便于并发交接时可靠判断转发归属与 `guest_port`。
