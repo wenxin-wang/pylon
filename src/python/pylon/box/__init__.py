@@ -26,6 +26,7 @@ from pylon.box.lifecycle import (
     start_box,
     stop_box,
     sync_auth,
+    sync_models,
     sync_policy,
     unpublish_box_port,
 )
@@ -61,6 +62,7 @@ __all__ = [
     "start_box",
     "stop_box",
     "sync_auth",
+    "sync_models",
     "sync_policy",
     "unpublish_box_port",
 ]

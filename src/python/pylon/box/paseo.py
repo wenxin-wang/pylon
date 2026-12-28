@@ -577,12 +577,14 @@ def soft_refresh_paseo(
             if b" 101 " not in first_line:
                 raise BoxError(f"Paseo WebSocket upgrade rejected: {first_line.decode('ascii', 'replace')}")
 
+            # Paseo only exposes non-legacy providers (e.g. antigravity) to clients
+            # that advertise all_providers in hello (when appVersion is omitted).
             _ws_send_text(conn, {
                 "type": "hello",
                 "clientId": "pylon-refresh",
                 "clientType": "cli",
                 "protocolVersion": 1,
-                "capabilities": {},
+                "capabilities": {"all_providers": True},
             })
 
             deadline = time.monotonic() + timeout

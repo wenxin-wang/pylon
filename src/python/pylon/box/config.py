@@ -45,6 +45,7 @@ PASEO_SOCKET_NAME = "paseo.sock"
 NETWORK_READY_NAME = ".network-ready"
 PASEO_LISTEN_URI = f"unix://{BOX_RUN_MOUNT / PASEO_SOCKET_NAME}"
 GH_CONFIG_DIR = "/tmp/pylon-gh"
+BOX_SHM_SIZE = "256m"
 NESTED_SUBID_START = 1001
 NESTED_SUBID_COUNT = 64535
 
@@ -673,9 +674,11 @@ def atomic_write_text(path, text):
 @contextmanager
 def box_lock(layout, name):
     lock_path = layout.box_lock(name)
-    if not lock_path.exists():
-        raise BoxError(f"box {name!r} does not exist")
-    with lock_path.open("r+") as stream:
+    try:
+        stream = lock_path.open("r+")
+    except (FileNotFoundError, NotADirectoryError):
+        raise BoxError(f"box {name!r} does not exist") from None
+    with stream:
         try:
             fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:

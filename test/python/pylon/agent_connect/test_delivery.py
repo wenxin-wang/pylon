@@ -4,14 +4,19 @@ import asyncio
 from contextlib import closing, redirect_stdout
 from datetime import date
 import io
+import json
 from pathlib import Path
+import socket
 import sqlite3
+import struct
 import tempfile
+import threading
 import unittest
 from unittest.mock import Mock, patch
 
 from pylon.agent_connect import bridge, cli, host, paseo
 from pylon.agent_connect.paseo import Turn, Unavailable
+from pylon.box.paseo import _ws_recv_frame
 
 
 def message(mid=100, ref=1, text="多少篇？", **extra):
@@ -316,3 +321,93 @@ class PaseoTests(unittest.TestCase):
         self.assertIn("▄ ", output.getvalue())
         self.assertEqual(host.format_answer("简报", "甲\n乙  " + "丁"*41, "答"),
                          "【简报】\n↪ 你问「甲 乙 " + "丁"*36 + "…」\n答")
+
+    def test_hello_declares_all_providers_capability(self):
+        seen_hello = []
+        errors = []
+
+        def send_frame(conn, obj):
+            data = json.dumps(obj).encode("utf-8")
+            header = bytearray([0x81])
+            if len(data) < 126:
+                header.append(len(data))
+            elif len(data) < 65536:
+                header.append(126)
+                header.extend(struct.pack("!H", len(data)))
+            else:
+                header.append(127)
+                header.extend(struct.pack("!Q", len(data)))
+            conn.sendall(bytes(header) + data)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sock_path = Path(tmp) / "paseo.sock"
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+                server.bind(str(sock_path))
+                server.listen(1)
+                server.settimeout(5)
+
+                def serve():
+                    try:
+                        conn, _ = server.accept()
+                        with conn:
+                            conn.settimeout(5)
+                            buf = bytearray()
+                            while b"\r\n\r\n" not in buf:
+                                chunk = conn.recv(4096)
+                                if not chunk:
+                                    return
+                                buf.extend(chunk)
+                            del buf[:buf.index(b"\r\n\r\n") + 4]
+                            conn.sendall(
+                                b"HTTP/1.1 101 Switching Protocols\r\n"
+                                b"Upgrade: websocket\r\n"
+                                b"Connection: Upgrade\r\n\r\n"
+                            )
+                            opcode, payload = _ws_recv_frame(conn, buf)
+                            self.assertEqual(opcode, 1)
+                            hello = json.loads(payload.decode("utf-8"))
+                            seen_hello.append(hello)
+                            caps = hello.get("capabilities")
+                            all_providers = isinstance(caps, dict) and caps.get("all_providers") is True
+                            send_frame(conn, {
+                                "type": "session",
+                                "message": {
+                                    "type": "status",
+                                    "payload": {"status": "server_info", "serverId": "srv_test"},
+                                },
+                            })
+                            opcode, payload = _ws_recv_frame(conn, buf)
+                            self.assertEqual(opcode, 1)
+                            req = json.loads(payload.decode("utf-8"))["message"]
+                            self.assertEqual(req["type"], "fetch_agent_request")
+                            agent = {
+                                "id": req["agentId"],
+                                "workspaceId": "wks_1",
+                                "cwd": tmp,
+                                "provider": "antigravity",
+                                "labels": {},
+                            } if all_providers else None
+                            send_frame(conn, {
+                                "type": "session",
+                                "message": {
+                                    "type": "fetch_agent_response",
+                                    "payload": {"requestId": req["requestId"], "agent": agent},
+                                },
+                            })
+                    except Exception as exc:
+                        errors.append(exc)
+
+                thread = threading.Thread(target=serve, daemon=True)
+                thread.start()
+                with paseo.connect(sock_path) as client:
+                    target, row, _ = client.identify("agt_agy", "wks_1")
+                thread.join(timeout=5)
+                self.assertFalse(thread.is_alive())
+                self.assertEqual(errors, [])
+                self.assertEqual(len(seen_hello), 1)
+                self.assertEqual(seen_hello[0].get("type"), "hello")
+                self.assertIsInstance(seen_hello[0].get("capabilities"), dict)
+                self.assertIs(seen_hello[0]["capabilities"].get("all_providers"), True)
+                self.assertEqual(target.agent, "agt_agy")
+                self.assertEqual(target.workspace, "wks_1")
+                self.assertEqual(row["provider"], "antigravity")

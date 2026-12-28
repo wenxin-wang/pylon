@@ -57,7 +57,8 @@ Antigravity CLI 加载会话笔记 hook。
 
 当前正式命令提供来源批准、盒子策略格式检查、快进与宿主链接、hook 安装。来源可包含
 `boxes/<盒子名>.toml` 和可选的共用 `boxes/_default.toml`，当前支持 `version = 1`、
-`github.repositories`、`shared_paths`、`network.allow_egress`、`ssh.host` 与 `agent_connect.weixin`，规则见
+`github.repositories`、`github.permissions`、`shared_paths`、`network.allow_egress`、`ssh.host`
+与 `agent_connect.weixin`，规则见
 [盒子策略格式](projects/261126-contained-agent-v2/box-policy-design.md)。批准与格式
 检查读取同一个固定提交，通过后才更新宿主受管副本。格式错误、与其他已安装来源的盒子
 重名或重复默认策略时，拒绝本来源的候选提交，保留其上一版及现有链接、hook；不会部分
@@ -101,6 +102,27 @@ OpenCode 的默认全局指令入口是 `~/.config/opencode/AGENTS.md`，Google 
 不回显策略内容。检查期间观察到本地文件或目录变化就停止；此检查不批准来源，也不替代
 `update` 对提交的检查。
 
+### 在盒内启用 workshop
+
+盒内的 [Codex 系统级 hook](#盒内-codex-的系统级-hook) 和 [OpenCode 插件](#盒内-opencode-插件)
+可以把全局 `workshop/SKILL.md` 全文发给模型。只改仓库规则不能保证 agent 读到全文。
+简化开工要求前，先在目标工作树新开会话，确认所用客户端已收到完整入口。
+
+在 Git 根目录的 [`AGENTS.md`](../AGENTS.md) 开头顶格写下这两句，把 `demo` 换成仓库名
+（只用英文字母、数字、点、连字符或下划线）。两句放在同一行，写在首个围栏代码块
+或 HTML 注释之前。按任务决定是否加载的仓库可省去这行。
+
+```text
+demo is a workshop. Follow the global `workshop` skill.
+```
+
+- Codex 在启动和压缩后发送全文。恢复或分叉会话时，历史里可能有旧版，因此只提醒
+  agent 重读当前文件。根目录有 `AGENTS.override.md` 时，即使文件为空也不自动发送。
+- OpenCode 只在普通请求中发送全文。修改声明或移除 hook 后，两端都要新开会话，
+  以免继续沿用旧规则。
+- 入口超过 16 KiB 时，hook 会提示 agent 自行读文件。旧注册的 Codex 上限为 8 KiB，
+  入口和索引放不下时，索引会缩成分类和页数。入口不可用时，正常运行的 hook 会提示停下询问人。
+
 ### 盒内 Codex 的系统级 hook
 
 盒子启动时，pylon 在只读根文件系统写入 `/etc/codex/hooks.json`。只有获准的全局
@@ -122,18 +144,47 @@ skill 提供 `scripts/pylon-codex.py` 时，才会注册为系统级 SessionStar
   新会话只有路径、没有待办是正常的。如果连路径也没有，先在 `/hooks` 检查系统项。
   不要把秘密写入待办或索引。
 
+workshop 入口和 wiki 索引共用一个处理器。生成注册文件时，只给 workshop 设置
+`additionalContextLimit = 5000`，同时用 `PYLON_CODEX_CONTEXT_LIMIT=5000` 告知脚本。
+两个值必须一起更新。只同步脚本的旧盒子仍使用默认限额，脚本也沿用较小的输出预算。
+新注册需要用新版 pylon 再次启动盒子。其他处理器和宿主 Codex 不受影响。
+
 ### 盒内 OpenCode 插件
 
 获准的全局 skill 提供 `scripts/pylon-opencode.js` 时，快照同步会创建
 `~/.config/opencode/plugins/pylon-<skill>.js`，链接到只读快照。OpenCode 2.5.1
-会在构建模型请求和压缩摘要时调用插件。每次按原生会话 ID 读取待办，用当前项目
-目录生成 wiki 索引。没有 `llm-wiki/` 时只送待办。自动起标题不带这些内容。
+会在构建模型请求和压缩摘要时调用会话笔记插件。它按原生会话 ID 读取待办，用当前项目
+目录生成 wiki 索引。没有 `llm-wiki/` 时该插件只送待办。自动起标题不带这些内容。
+
+当来源提供 workshop 插件时，普通请求还会核对根目录 `AGENTS.md` 与客户端已加载的规则。
+两处都确认启用才发送全局入口。压缩摘要不会额外加入这份入口。
 
 插件的受管记录单独保存在 `box.json` 的 `managed_hook_links`。旧版定时更新只会
 重写自己认识的 skill 和偏好记录。链接位置被本地文件或未登记链接占用时会保留并报错。
 核对路径和目标，备份并移走冲突项后重跑 `pylon skills update`。
 来源删除插件时同步会移除受管链接。切换版本后要让 OpenCode 服务重新加载插件。
 旧版运行中的盒子缺少 `/usr/bin/python3`，定时更新暂不添加插件，下次启动盒子时安装。
+
+### 升级客户端前检查 workshop
+
+测试仓库在根目录 `AGENTS.md` 单独写一行 “demo is a workshop. Follow the global `workshop` skill.”。
+仅在文档里提到 workshop 不会启用。检查用的规则和入口都在临时目录中。
+
+更新 [Codex 或 OpenCode 包](../src/guix/pylon/packages/llm.scm)时，在盒内把待测版本放到
+`PATH` 前面，确认 `codex --version` 和 `opencode --version`。在 pylon 根目录运行：
+
+```sh
+PYTHONPATH=src/python python3 test/python/pylon/box/check_workshop_hooks.py
+```
+
+检查使用盒内获准的 workshop 脚本，需同时具备两个客户端的入口。分发前可用
+`--workshop` 指定已核对的可信 skill 目录。脚本会实际执行该目录中的代码。
+检查用 Bubblewrap 隔离网络、临时 HOME、测试规则和本地模拟端点，不调用线上模型。
+
+- 启用的测试仓库应在首个任务请求收到一份完整的 12 KiB 测试正文。普通仓库不应收到。
+- OpenCode 的正文应在全局偏好之后、项目路径之前。无法定位偏好边界时应追加到末尾。
+- 失败时先核对待测版本、脚本和报错项，再检查 Codex 的处理器限额或 OpenCode 的规则格式。
+  通过检查只说明候选配置能交付全文，运行中盒子的注册和插件仍要单独核对。
 
 ### 盒内 Antigravity CLI
 
@@ -160,6 +211,11 @@ App 的安装范围须包含策略来源仓库，且至少能读 Contents。宿�
 不用调低同一 App 供盒子开发用的写权限，也无须再保存一份个人登录。缺少配置或签发
 失败时，本轮策略更新报错，保留旧版，下轮重新读取配置并申请凭据。公开的 pylon
 检出仍独立更新。
+
+用 [Guix 打包的 pylon](guix-packages.md#pylon-策略更新) 运行 `skills` 和 `auto-update`
+时，启动脚本优先使用随包指定的 OpenSSL、Git 和 `gh`。直接运行 `box-host/bin/pylon skills update`
+无需先把 profile 加进 `PATH`。从源码运行 `bin/pylon` 时仍需自行在 `PATH` 中提供
+Git 和 `gh`，使用 App 签名还需要 OpenSSL。
 
 App 拉取策略和查询变更记录时保留 CA 证书和标准代理环境变量（`HTTP_PROXY`、
 `HTTPS_PROXY`、`ALL_PROXY`、`NO_PROXY` 及小写形式），不依赖个人 Git 配置。
@@ -224,7 +280,7 @@ App 拉取策略和查询变更记录时保留 CA 证书和标准代理环境变
 链接成功时不输出，错误不含本地 hook 的完整配置。它**只更新宿主 pylon 检出并更新
 agent 策略分发**，不重新构建或切换 `~/.local/state/pylon/profiles/box-host`，也不重启
 `paseo-host-v2` 或任何盒子；这些软件 profile 的更新以后由 CI 扩展。宿主服务需要提供
-目标用户的 `HOME`、可读的 App 私钥、CA 证书，且 `PATH` 中有 Git、`gh` 和 OpenSSL。
+目标用户的 `HOME`、可读的 App 私钥和 CA 证书。工具要求见[更新策略用的 GitHub 身份](#更新策略用的-github-身份)。
 宿主上由 System Shepherd 的 `pylon-auto-update` 服务运行 `pylon auto-update run`，服务定义和启停由
 宿主配置负责。停止服务即可停止定时更新，不会收回
 已经分发的偏好、skills、hook 或盒子策略。

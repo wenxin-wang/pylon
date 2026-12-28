@@ -96,6 +96,8 @@ Client Protocol server.  This package disables the built-in updater.")
 
 ;; Both archives are static musl executables.  Their versions and hashes belong
 ;; here together: Codex discovers the Code Mode host beside its own executable.
+;; Before updating, verify the SessionStart limit and full workshop text
+;; with test/python/pylon/box/check_workshop_hooks.py (docs/skills.md).
 (define-public codex
   (package
     (name "codex")
@@ -199,6 +201,8 @@ installs the official standalone Linux binary with auto-updates disabled.")
 
 ;; Standalone Bun executable from OpenCode's GitHub releases.  Patch only the
 ;; ELF interpreter without wrapping LD_LIBRARY_PATH.
+;; Before updating, verify workshop placement and fallback with
+;; test/python/pylon/box/check_workshop_hooks.py (docs/skills.md).
 (define-public opencode
   (package
     (name "opencode")

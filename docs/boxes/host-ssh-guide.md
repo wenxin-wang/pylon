@@ -40,13 +40,21 @@ pylon box create --privileged --start
 `~/.local/state/pylon/profiles/box-host` 和[宿主运行目录](../boxes.md#运行目录与-generation)
 `/run/pylon/<uid>`。手动运行时也要用同一目录。OpenSSH 会检查授权文件上级目录的属主和写权限，
 `/tmp` 回退目录不适用。若开机启动特权盒子，在宿主的 `pylon-boxes-autostart` 服务依赖中加入
-`pylon-host-ssh`，确保开盒前 socket 已就绪。更新 profile 前先正常停盒。
+`pylon-host-ssh`，确保开盒前 socket 已就绪。
 
 系统服务在 `/run/pylon-host-ssh-<uid>/host.sock` 等待连接，socket 归目标用户，权限为 `0600`。
 每次连接时，Shepherd 以该普通用户运行一次 `pylon box ssh-session`，登记会话后由同一个进程执行
 [`sshd -i`](https://man.openbsd.org/sshd#i)。未启用登录时直接断开。此入口不依赖桌面会话，
 无需另起 Python 监听进程。管理员可以用 `herd status pylon-host-ssh` 核对服务，
 再检查 socket 权限和实际登录。只看到服务在运行不能证明已经授权。
+
+更新宿主 `box-host` 时，按[运行状态的兼容性](../boxes.md#运行目录与-generation)判断是否停盒。
+
+- 兼容时无需先停 `privileged`。每次新连接都从当前 `box-host` 启动。切换后在宿主用
+  `readlink ~/.local/state/pylon/profiles/box-host` 核对选中的 generation，再从 `privileged`
+  盒内执行 `ssh -F /run/box-ssh/config pylon-host id` 验证新连接。如果通过 SSH 操作，
+  请保留原连接，直到确认新连接能登录且宿主账号正确。
+- 若需停 `privileged`，请提前安排在宿主上完成后续操作。[停盒](#停盒和清理)会断开当前连接。
 
 ## 创建和授权
 

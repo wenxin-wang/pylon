@@ -45,10 +45,16 @@
 默认关闭。人按盒子授权后，盒内会话可主动发文字通知，绑定者可以引用通知或回答接着聊。
 [设计与验证](projects/261216-agent-connect/weixin-design.md)说明定时任务的恢复限制。
 
+[未完成定时任务自动取消归档](boxes/schedule-guard-guide.md)由 `pylon schedule-guard` 提供。
+启用 Paseo 且盒内 `box-guest` profile 的 `pylon` 支持 `schedule-guard` 时，盒子启动会一并拉起
+盒内常驻进程 `pylon schedule-guard serve`；旧版 profile 缺少该子命令时记录告警并降级跳过，
+不阻塞 Paseo 启动或回滚。定时任务可在开头登记本次运行，确认目标达成后再标记完成；
+未标记完成而被自动归档的运行会在结束后自动取消归档并尝试加上状态前缀。
+
 `pylon box`（实现位于 `src/python/pylon/box/`，宿/盒双 profile 见
 `env/guix/manifests/box-host.scm` 与 `env/guix/manifests/box-guest.scm`）提供盒子管理命令：
 `create`、`start`、`autostart`、`enter`、`rebuild`、`stop`、`delete`、`trash`、`restore`、`list`、`status`、`add-repo`、`sync-auth`、
-`sync-policy`、`refresh-paseo`、`apply-network`、`publish`、`unpublish`、`ports`。
+`sync-models`、`sync-policy`、`refresh-paseo`、`apply-network`、`publish`、`unpublish`、`ports`。
 盒子名和策略文件名共用同一规则：1-63 个小写字母或数字，连字符只能出现在字母数字之间
 且不能连续。旧版盒子名还允许末尾或连续连字符，旧版策略文件名也未限制 63 字符；升级前
 须先处理带有这些名称的已有盒子、回收站记录、`[boxes].autostart` 条目和 `agent-policy`
@@ -84,6 +90,48 @@
 和 `~/.qoder/skills/`。
 切换 profile 后只更新或清理仍指向上次记录目标的链接。与全局 skill 同名或路径被本盒文件、
 其他链接占用时，先解决冲突再重试。盒内不会自动取得宿主的 lark-cli 登录状态。
+
+`box-guest.scm` 同时提供 `agent-browser`、`browser-profile` 与配套的盒内 `agent-browser` skill
+（位于 `share/browser-profile/skills/agent-browser`，建盒和启动时随 `lark-cli` 的七个 skill 一并
+只链接到盒内 `~/.agents/skills/`、`~/.claude/skills/` 和 `~/.qoder/skills/`，不影响宿主 Home 已有的
+`agent-browser` skill）。容器启动时默认将 `/dev/shm` 上限设为 `256m`（按需分配）。
+每个盒子的浏览器状态完全独立，保存在各自 HOME 的 `~/.local/state/agent-browser/`（`identity/`、
+`published/`、`tasks/`、`daemons/`、`runtime/`），与宿主及其他盒子隔离；宿主侧的
+`~/.local/state/agent-browser`（以及启盒进程环境中可见的绝对路径 `BROWSER_PROFILE_ROOT` /
+`BROWSER_PROFILE_PUBLISHED`，连同状态目录树内全部符号链接解析目标）禁止通过 `shared_paths`
+共享进盒子（启用 `shared_paths` 时，若上述环境变量为相对路径或宿主浏览器状态树不可检查/存在无法解析的符号链接环，
+启盒会直接拒绝；已访问目录自动去重；若宿主仅在交互 shell 中用自定义环境变量将浏览器状态放到其他目录，启盒进程无法自动识别）。盒内日常任务通过
+`browser-profile create` 从本盒已发布的快照复制独立副本；需要保存或刷新本盒持久登录时，
+在盒内运行 `browser-profile login`、通过 dashboard 由人完成登录再运行 `browser-profile publish`
+（工具命令见[浏览器指南](guix-packages/browser-guide.md#浏览和登录)；与独立 Home 指南禁止 agent
+代为发布不同，盒内 `identity/` 本身与同盒进程处于同一信任边界，在人明确同意保存并确认完成登录后，
+允许由盒内 agent 执行 `browser-profile publish`）。在盒内通过 dashboard 交接页面时，
+须先用 `pylon box-publish list` 对照第一列 `guest_port` 排除已有 `lan` 转发的端口，启动
+`browser-profile dashboard start --port PORT` 并确认就绪与真实画面帧后，仅用
+`pylon box-publish publish PORT --scope localhost` 发布到宿主回环地址，再复核该端口不存在
+`lan` 转发，禁止用 `--scope lan` 对外暴露。
+
+所有盒子启动时都会在只读的 `/etc/codex/config.toml` 中设置
+`features.omit_skill_descriptions = false`。盒内命令行和 Paseo 启动的 Codex 默认会在
+初始列表中向模型提供 [skill 描述](https://learn.chatgpt.com/docs/build-skills)，方便模型按用途选择。
+列表超出预算时，Codex 先缩短描述，仍然放不下时会省略部分 skill。
+此设置不加载正文，也不改宿主或盒内的用户配置。
+用户、受信任项目和命令行的显式设置[优先](https://learn.chatgpt.com/docs/config-file/config-basic)。
+宿主更新 pylon 后，已运行的盒子需要停下再启动或重建，单独同步策略不会生效。
+在盒内运行 `codex features list | grep omit_skill_descriptions` 可核对生效值，默认应为 `false`。
+
+Google Antigravity CLI（`agy`）的终端沙箱需要读取 `/gnu/store` 里的动态链接器和命令。
+缺少这项权限时，`Auto` 模式下执行命令可能报 `exec /proc/self/exe: no such file or directory`，
+在沙箱外重试时可能反复要求确认。新建或启动盒子时，pylon 会在盒内
+`~/.gemini/antigravity-cli/settings.json` 的 `permissions.allow` 中补上 `read_file(/gnu/store)`。
+这只让沙箱读取盒内已有的只读挂载，不增加盒子对宿主的访问权限。
+
+- pylon 保留其他设置和规则，补写时用紧凑 JSON 原子替换文件，权限为 `0600`。
+  已有这一项时不重写文件。手动删除后，下次启动会再补上。
+- 新建盒子时写入失败会中止创建。已有盒子的配置无法安全读写时，pylon 会警告并跳过这一步。
+  修复配置后可手动补上规则，或等下次启动时自动补齐。pylon 不跟随符号链接。
+  如果 `~/.gemini` 本身是符号链接，后续同步全局偏好或 hook 的安全检查仍可能阻止启动。
+- 宿主更新 pylon 后，已运行的盒子需停下再启动或重建才会补齐。单独同步策略不会改这个文件。
 
 在宿主运行 [`bin/pylon skills update`](skills.md#用法) 即可把获准的全局偏好和 skills
 同步到所有盒子，包括已停止的盒子。运行中的盒子和 Paseo 都不会重启。新会话可以
@@ -124,8 +172,12 @@ allow_egress = ["192.168.10.8:4000", "[fd00::1]:53/udp"]
 省略协议表示 TCP。逐盒规则追加到 `boxes/_default.toml` 的共用规则上，空数组不会取消共用规则。
 两处都不填就没有额外放行。`--no-network` 禁用盒子联网，仍允许已获准的特权盒子通过 Unix socket 登录宿主。
 
-首次使用 `network` 或 [`ssh.host`](boxes/host-ssh-guide.md) 前，确保所有共用策略的宿主及其常驻更新进程、受影响盒子的 GitHub 凭据服务
-都支持该字段。不认识该字段的进程会拒绝同步策略或签发凭据。仅更新代码不会让常驻进程重新加载。
+首次使用 `network`、[`ssh.host`](boxes/host-ssh-guide.md) 或
+[`github.permissions`](boxes/github-credentials-guide.md#按仓库读取检查结果和提交状态) 前，
+先升级所有共用策略的宿主，重启正在运行的 `pylon-auto-update`、`pylon-agent-connect`
+（`pylon agent-connect serve`）和受影响盒子的 GitHub 凭据服务。微信接入服务每次检查授权时
+也会读取盒子策略。仅更新代码不会让常驻进程重新加载，旧版会因未知字段拒绝同步、接入或签发。
+在 `boxes/_default.toml` 中加入新字段会影响所有继承默认策略的盒子。
 
 宿主用 `pylon skills update` 接受策略后，新启动的盒子使用新规则。运行中的盒子保留旧规则，
 须逐盒执行 `pylon box apply-network <name>`，核对输出的放行清单。修改默认策略时要覆盖所有联网盒子。
@@ -332,16 +384,22 @@ provider/模型快照：仅更新 Claude/Codex/Antigravity 时通过 Paseo WebSo
 
 #### 模型路由
 
-建盒和执行 `pylon box sync-auth <name>` 时，若宿主有
+建盒、执行 `pylon box sync-models [name ...] [--force]` 或 `pylon box sync-auth <name>` 时，若宿主有
 `~/.config/agent-collaboration/models.toml`，管理程序会把整份文件复制到盒内同一路径。
 这样，委派 agent 时就能沿用宿主的模型路由和默认列表。每盒可以独立修改这份副本，
 启动和重建都保留本盒修改。宿主没有该文件时跳过同步，盒内已有文件也会保留。
+
+只需更新模型路由而不改动凭据或 Paseo 时，使用 `pylon box sync-models`。省略盒名时默认同步
+所有已配置盒子，传入一个或多个盒名时只同步这些盒子，已停止的盒子也会同步。命令逐盒加锁，
+不依赖 Podman，也不会刷新或重启 Paseo；遇到某盒正忙、权限错误或路径冲突时，会报告该盒名称和原因、
+继续处理其余盒子，并在最后返回非零。不加 `--force` 时保留盒内已有副本，加 `--force` 时覆盖
+盒内副本。
 
 宿主的 `models.toml` 必须是当前用户拥有、大小不超过 1 MiB 的普通文件，文件本身不能是
 符号链接。即使盒内已有副本，宿主文件不符合要求也会导致建盒或同步失败。
 同步时，盒内的 `models.toml` 及其父目录都不能是符号链接。OpenCode 也会检查共用的
 `~/.config` 和它下面的 `opencode` 目录，遇到目录符号链接就停止。
-同步先处理认证。认证同步报错退出时不会覆盖本盒的模型配置。默认全量同步可能将无效的
+执行 `sync-auth` 时会先处理认证，认证同步报错退出时不会覆盖本盒的模型配置；默认全量同步可能将无效的
 Codex 认证记为 `absent` 后继续同步模型配置。如果复制认证后模型配置同步失败，
 命令会提示已复制哪些认证。修复配置后可重试，并按需执行 `pylon box refresh-paseo <name>`。
 
@@ -457,7 +515,16 @@ autostart = ["system-dev", "web"]
 停止辅助进程前核对本次开机标识、PID 和进程启动时间。内核支持时通过 `pidfd` 发送信号，
 否则在核实身份后调用 `kill`。起停时清理旧版纯数字或损坏的 PID 文件，不据此发信号。
 `status` 和 `list` 不修改 PID 文件。若无法核实专用 SSH agent 的进程身份，且 socket 仍可连接，
-`status` 显示 `host_ssh_agent: unknown`，停盒会报错。升级前先用原版本停盒，以免留下仍在运行的辅助进程。
+`status` 显示 `host_ssh_agent: unknown`，停盒会报错。
+
+**更新宿主 `box-host` 前需要停盒吗？** 先核对本次变动的软件包，确认新版能读取现有的
+运行记录，并在停盒时清理旧版启动的辅助进程。启用了[宿主 SSH](boxes/host-ssh-guide.md#接入-system-shepherd)
+时，还要确认新版能管理已有会话，并能用当前盒子的密钥和授权文件接受新连接。
+
+- 确认兼容时，可以直接切换 `box-host`。例如，只改建盒和启动时写入的 Antigravity 配置，
+  可以等各盒下次启动时生效。切换 profile 不会重启盒子或常驻服务。仍有进程使用的旧 generation 要保留。
+- 如果不兼容或无法确认，先用旧版正常停止受影响的盒子，确认清理成功后再切换。例如，
+  旧版只记录了 PID，新版无法核实进程身份，直接切换可能留下仍在运行的辅助进程。
 
 主机重启后若 Podman 仍报运行，起停入口会核对容器 PID、conmon 和 `rootfs`。
 检查失败且无法确认容器状态时，保留数据库、文件树和 GC root。
@@ -485,6 +552,19 @@ autostart = ["system-dev", "web"]
   归档整个普通工作区会阻止新的追问，但已经通过工作区检查的追问仍可能执行。
   停止宿主接收程序可停止收发。撤销逐盒授权后，新请求会被拒绝，
   已投递的问题仍可能执行，已发送的消息和微信端凭据不会自动撤回。
+- **盒内浏览器。** `box-guest.scm` 为所有盒子提供私有显示浏览器与盒内 `agent-browser` skill。
+  各盒的浏览器登录态与任务副本独立保存在本盒 HOME 的 `~/.local/state/agent-browser/`，不自动读取宿主或
+  其他盒子的浏览器数据，也不写回宿主；`shared_paths` 禁止挂载宿主 `~/.local/state/agent-browser`。
+  同盒内所有同用户进程均可读写本盒的 `identity/`、`published/` 和未 `finish` 的任务目录（与盒内其他
+  本地登录凭据处于同一信任边界），只在盒子内登录允许该盒访问的账号。`agent-browser` dashboard 没有
+  身份鉴权，经 `pylon box-publish` 转发时只能使用 `--scope localhost`，启动和发布前后均须确认该端口
+  不存在旧的 `lan` 转发。
+- **定时任务守卫（schedule-guard）。** 随启用 Paseo 且 `box-guest` 支持该子命令的盒子容器启动，
+  仅访问本盒 `/run/box/paseo.sock`、专用状态目录 `~/.local/state/pylon/schedule-guard/`（权限 `0700`）
+  以及检查原运行工作目录是否存在，不联网、不跨盒、也不增加宿主权限。只对已登记的本地目录定时运行
+  最多执行一次取消归档（Paseo 会同时恢复所属项目与同次归档的会话）并尝试更新标题，不向会话发送提示词、
+  不重建 worktree。旧版 profile 回滚或升级前会告警并跳过守卫（`schedule_guard=False`）；运行中的旧盒子需更新
+  profile 并重建后才会自动拉起。停盒即停止服务；从提示词移除登记步骤可停用后续运行的自动恢复。
 - **全局 hook。** 新启动的盒子提供 [Codex 系统级 hook](skills.md#盒内-codex-的系统级-hook)
   和 [OpenCode 插件](skills.md#盒内-opencode-插件)，可自动读取工作目录和本盒待办。
   [Antigravity CLI 的笔记 hook](skills.md#盒内-antigravity-cli) 还会在本机检查本次会话末尾，
@@ -513,8 +593,9 @@ autostart = ["system-dev", "web"]
   已经启动的宿主任务可能继续运行，其他登录入口也会保留。
   要防止下次启动重新开放登录，还须移除并同步 `ssh.host` 授权。
 - **秘密。** App 私钥与公开贡献 PAT 留在宿主，SSH key 由每盒专用 agent 提供签名。
-  `github.repositories` 同样合并 `boxes/_default.toml`：默认策略里的开发仓库授权自动覆盖
-  所有现有和以后新建的盒子，删除或清空逐盒文件不会撤销默认授权。
+  `github.repositories` 列出开发仓库，`github.permissions` 可按仓库追加读取检查结果
+  （`checks: read`）和提交状态（`statuses: read`）的权限。`boxes/_default.toml` 里的仓库和
+  额外权限由所有现有和以后新建的盒子继承，删除或清空逐盒文件不会撤销默认授权。
   四个 provider 默认按需复制宿主认证，本盒与宿主共用模型账号和额度。Claude Code 复制
   整段 `env`，可能带入宿主自定义环境变量和其他秘密。Google Antigravity CLI 因盒内无 D-Bus
   桌面会话，会将 Google OAuth 凭据以 mode `0600` 写入盒内 `~/.gemini/antigravity-cli/`。

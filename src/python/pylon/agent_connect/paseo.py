@@ -23,6 +23,10 @@ class Unavailable(Exception):
     """A safe, actionable explanation. Do not expose daemon errors to chat."""
 
 
+class RequestError(Unavailable):
+    """Paseo replied with an RPC error on an otherwise live connection."""
+
+
 def local_time(stamp):
     value = datetime.fromisoformat(stamp)
     if value.tzinfo is None:
@@ -82,8 +86,11 @@ class Paseo:
         head, _, self.buf = self.buf.partition(b"\r\n\r\n")
         if b" 101 " not in head.split(b"\r\n", 1)[0]:
             raise Unavailable("Paseo 拒绝连接。")
+        # Paseo only exposes non-legacy providers (e.g. antigravity) to clients
+        # that advertise all_providers in hello (when appVersion is omitted).
         _ws_send_text(conn, dict(type="hello", clientId=uuid.uuid4().hex,
-                                 clientType="cli", protocolVersion=1, capabilities={}))
+                                 clientType="cli", protocolVersion=1,
+                                 capabilities={"all_providers": True}))
         kind, data = self.receive(deadline)
         if kind != "status" or data.get("status") != "server_info" or not data.get("serverId"):
             raise Unavailable("无法确认 Paseo 身份。")
@@ -121,7 +128,7 @@ class Paseo:
             kind, data = self.receive(deadline)
             if data.get("requestId") == request:
                 if kind != response or data.get("error"):
-                    raise Unavailable("Paseo 无法完成请求，请到原会话查看。")
+                    raise RequestError("Paseo 无法完成请求，请到原会话查看。")
                 return data
 
     def schedule(self, sid):

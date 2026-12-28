@@ -70,6 +70,7 @@ def render_box_init_script(
     setcap_bin=None,
     paseo_bin=None,
     agent_connect_bin=None,
+    schedule_guard_bin=None,
     sleep_bin=None,
 ):
     """Generate the in-box init script that sets up nested Podman helpers, drops privileges, and execs."""
@@ -96,6 +97,7 @@ NEWGIDMAP = {str(newgidmap_bin) if newgidmap_bin else None!r}
 SETCAP = {str(setcap_bin) if setcap_bin else None!r}
 PASEO_BIN = {str(paseo_bin) if paseo_bin else None!r}
 AGENT_CONNECT_BIN = {str(agent_connect_bin) if agent_connect_bin else None!r}
+SCHEDULE_GUARD_BIN = {str(schedule_guard_bin) if schedule_guard_bin else None!r}
 SLEEP_BIN = {str(sleep_bin) if sleep_bin else None!r}
 
 
@@ -134,6 +136,10 @@ def main():
             # The listener waits for Paseo and lives in the same container.
             _listener = subprocess.Popen(
                 [AGENT_CONNECT_BIN, "agent-connect", "listen"], stdin=subprocess.DEVNULL,
+            )
+        if SCHEDULE_GUARD_BIN:
+            _guard = subprocess.Popen(
+                [SCHEDULE_GUARD_BIN, "schedule-guard", "serve"], stdin=subprocess.DEVNULL,
             )
         os.execv(PASEO_BIN, [PASEO_BIN, "daemon", "run", "--home", str(OWNER_HOME / ".paseo")])
     os.execv(SLEEP_BIN, [SLEEP_BIN, "infinity"])
@@ -213,8 +219,16 @@ def codex_hooks(current):
         script = POLICY_MOUNT / "current" / path.relative_to(current)
         # A skill can disappear between box starts. Never copy a shell command
         # from a skill or look up a user-writable executable on PATH.
-        command = f"if [ -f {script} ]; then PYLON_HOOK_HARNESS=codex /usr/bin/python3 -I {script}; fi"
-        handlers.append({"type": "command", "command": command})
+        env = "PYLON_HOOK_HARNESS=codex"
+        handler = {"type": "command"}
+        if name == "workshop":
+            # The entry and wiki index share one handler. Policy updates also
+            # reach boxes that still have the old, smaller registration.
+            limit = 5000
+            handler["additionalContextLimit"] = limit
+            env += f" PYLON_CODEX_CONTEXT_LIMIT={limit}"
+        handler["command"] = f"if [ -f {script} ]; then {env} /usr/bin/python3 -I {script}; fi"
+        handlers.append(handler)
     return {"hooks": {"SessionStart": [{"hooks": handlers}]} if handlers else {}}
 
 
@@ -272,6 +286,7 @@ def build_rootfs(
     # publish the same skill files but know nothing about Codex.
     hooks = codex_hooks(layout.policy_snapshot_dir / "current")
     _write_rootfs_file(rootfs / "etc/codex/hooks.json", json.dumps(hooks, indent=2) + "\n")
+    _write_rootfs_file(rootfs / "etc/codex/config.toml", "[features]\nomit_skill_descriptions = false\n")
     (rootfs / "usr/bin/python3").symlink_to((guest_profile / "bin/python3").resolve())
 
     env_bin = guest_profile / "bin/env"

@@ -63,6 +63,102 @@ def expand_policy_path(layout, policy_path):
     return _norm_str(policy_path)
 
 
+def _collect_browser_reserved_paths(layout):
+    roots = [layout.owner_home / ".local/state/agent-browser"]
+    for env_name in ("BROWSER_PROFILE_ROOT", "BROWSER_PROFILE_PUBLISHED"):
+        raw = os.environ.get(env_name)
+        if not raw:
+            continue
+        path = Path(raw)
+        if not path.is_absolute():
+            raise BoxError(
+                f"{env_name} must be an absolute path when resolving shared paths: {raw!r}"
+            )
+        roots.append(path)
+
+    reserved = set()
+    visited_dirs = set()
+    queue = []
+
+    def enqueue_dir(path, st):
+        key = (st.st_dev, st.st_ino)
+        if key not in visited_dirs:
+            visited_dirs.add(key)
+            queue.append(path)
+
+    for root in roots:
+        reserved.add(_norm_str(root))
+        try:
+            resolved_root = root.resolve()
+        except (OSError, RuntimeError) as error:
+            raise BoxError(
+                f"cannot inspect host browser state path {root}: {error}"
+            ) from None
+        reserved.add(_norm_str(resolved_root))
+        try:
+            st = os.stat(resolved_root)
+        except FileNotFoundError:
+            continue
+        except OSError as error:
+            raise BoxError(
+                f"cannot inspect host browser state path {root}: {error}"
+            ) from None
+        if stat.S_ISDIR(st.st_mode):
+            enqueue_dir(resolved_root, st)
+
+    while queue:
+        current = queue.pop()
+        try:
+            with os.scandir(current) as entries:
+                items = list(entries)
+        except FileNotFoundError:
+            continue
+        except OSError as error:
+            raise BoxError(
+                f"cannot inspect host browser state directory {current}: {error}"
+            ) from None
+        for entry in items:
+            try:
+                is_link = entry.is_symlink()
+            except FileNotFoundError:
+                continue
+            except OSError as error:
+                raise BoxError(
+                    f"cannot inspect host browser state entry {entry.path}: {error}"
+                ) from None
+            if is_link:
+                try:
+                    resolved = Path(entry.path).resolve()
+                except (OSError, RuntimeError) as error:
+                    raise BoxError(
+                        f"cannot resolve symlink in host browser state {entry.path}: {error}"
+                    ) from None
+                reserved.add(_norm_str(resolved))
+                try:
+                    st = os.stat(resolved)
+                except FileNotFoundError:
+                    continue
+                except OSError as error:
+                    raise BoxError(
+                        f"cannot inspect symlink target in host browser state {entry.path}: {error}"
+                    ) from None
+                if stat.S_ISDIR(st.st_mode):
+                    enqueue_dir(resolved, st)
+            else:
+                try:
+                    st = entry.stat(follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                except OSError as error:
+                    raise BoxError(
+                        f"cannot inspect host browser state entry {entry.path}: {error}"
+                    ) from None
+                if stat.S_ISDIR(st.st_mode):
+                    enqueue_dir(Path(entry.path), st)
+
+    return reserved
+
+
 def _reserved_subtrees(layout, host_cfg=None):
     candidates = [Path(p) for p in box_policy.RESERVED_ABSOLUTE_SUBTREES]
     for home_rel in box_policy.RESERVED_HOME_PATHS:
@@ -92,7 +188,7 @@ def _reserved_subtrees(layout, host_cfg=None):
         if host_cfg.paseo is not None and host_cfg.paseo.home is not None:
             candidates.append(host_cfg.paseo.home)
 
-    reserved = set()
+    reserved = _collect_browser_reserved_paths(layout)
     for path in candidates:
         reserved.add(_norm_str(path))
         try:

@@ -5,6 +5,7 @@ in-box credentials; updates happen only at box creation or via explicit sync.
 """
 
 from contextlib import ExitStack, contextmanager, suppress
+from decimal import Decimal, InvalidOperation
 from functools import partial
 import json
 import os
@@ -27,6 +28,7 @@ CLAUDE_AUTH_ENV_KEYS = ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY")
 OPENCODE_DATA = Path(".local/share/opencode")
 OPENCODE_SIDECARS = ("opencode.db-wal", "opencode.db-shm", "opencode.db-journal")
 ANTIGRAVITY_REL_DIR = Path(".gemini/antigravity-cli")
+ANTIGRAVITY_SANDBOX_STORE_RULE = "read_file(/gnu/store)"
 ANTIGRAVITY_TOKEN_NAME = "antigravity-oauth-token"
 ANTIGRAVITY_UNIFIED_TOKEN_NAME = "antigravity-oauth-token-unified"
 ANTIGRAVITY_UNIFIED_SESSION_NAME = "antigravity-oauth-token-unified-session"
@@ -118,20 +120,28 @@ def _has_config(directory, name, *, accept_link=False, owner="box"):
     return True
 
 
-def sync_models(home, *, host_home, force=False):
-    """Copy the optional agent-collaboration config independently of harness auth."""
+def read_host_models(host_home):
+    """Read and validate the optional host agent-collaboration models.toml."""
     source = Path(host_home) / ".config/agent-collaboration/models.toml"
     if not source.is_absolute():
         raise ValueError("host home must be an absolute directory")
-    raw = _read_file(source, label="host agent-collaboration models.toml")
+    return _read_file(source, label="host agent-collaboration models.toml")
+
+
+def write_box_models(home, raw, *, force=False):
+    """Write validated models.toml bytes into a box HOME without following symlinks."""
     if raw is None:
         return "absent"
-
     with _config_directory(home, "agent-collaboration") as target:
-        if _has_config(target, source.name) and not force:
+        if _has_config(target, "models.toml") and not force:
             return "retained"
-        copied = _atomic_write_private(Path(source.name), raw, replace=force, dir_fd=target)
+        copied = _atomic_write_private(Path("models.toml"), raw, replace=force, dir_fd=target)
         return "copied" if copied else "retained"
+
+
+def sync_models(home, *, host_home, force=False):
+    """Copy the optional agent-collaboration config independently of harness auth."""
+    return write_box_models(home, read_host_models(host_home), force=force)
 
 
 def _ensure_claude_onboarding(home):
@@ -622,6 +632,56 @@ def initialize_antigravity(
             (agy_dir / ANTIGRAVITY_UNIFIED_TOKEN_NAME).unlink(missing_ok=True)
             (agy_dir / ANTIGRAVITY_UNIFIED_SESSION_NAME).unlink(missing_ok=True)
     return "copied"
+
+
+def ensure_antigravity_settings(home):
+    """Give the agy sandbox read access to the Guix loader before the box runs."""
+
+    def unique_fields(pairs):
+        # Never silently discard an earlier rule when rewriting duplicate keys.
+        fields = dict(pairs)
+        if len(fields) != len(pairs):
+            raise ValueError("duplicate settings key")
+        return fields
+
+    def checked_float(text):
+        number = float(text)
+        if Decimal(str(number)) != Decimal(text):
+            raise ValueError("cannot preserve number")
+        return number
+
+    path = Path("settings.json")
+    label = "Antigravity settings.json"
+    with (
+        codex_auth.directory(home) as root,
+        codex_auth.directory(".gemini", parent=root, create=True) as gemini,
+        codex_auth.directory("antigravity-cli", parent=gemini, create=True) as target,
+    ):
+        raw = _read_file(path, label=label, dir_fd=target)
+        try:
+            settings = {} if raw is None else json.loads(
+                raw.decode(), object_pairs_hook=unique_fields, parse_float=checked_float,
+            )
+        except (ValueError, InvalidOperation):
+            raise ValueError(f"cannot safely parse {label} (check JSON, duplicate keys and numbers)") from None
+        if not isinstance(settings, dict):
+            raise ValueError(f"{label} must be an object")
+        permissions = settings.setdefault("permissions", {})
+        if not isinstance(permissions, dict):
+            raise ValueError(f"{label} permissions must be an object")
+        allow = permissions.setdefault("allow", [])
+        if not isinstance(allow, list):
+            raise ValueError(f"{label} permissions.allow must be an array")
+        if ANTIGRAVITY_SANDBOX_STORE_RULE in allow:
+            return
+
+        allow.append(ANTIGRAVITY_SANDBOX_STORE_RULE)
+        # Indentation can multiply an untrusted array's size by its nesting depth.
+        payload = (json.dumps(settings, separators=(",", ":"), ensure_ascii=False, allow_nan=False) + "\n").encode()
+        if len(payload) > MAX_FILE_SIZE:
+            raise ValueError(f"updated {label} would be too large")
+        if not _atomic_write_private(path, payload, replace=raw is not None, dir_fd=target):
+            raise ValueError(f"{label} appeared during initialization")
 
 
 def sync_codex(home, *, host_home=None, force=False):

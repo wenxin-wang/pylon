@@ -629,6 +629,7 @@ App token；公开上游贡献用独立机器账号和公开仓库范围的 PAT�
   申请授权另需 Issues 写权限（12/01）。不给 Workflows，暂不支持 CI 编辑；遇到实际需求
   再讨论，不自动扩权。不给 Administration，不让 App 修改仓库设置或分支规则。权限的
   含义见 [GitHub 权限文档][github-app-permissions]。
+- `github.permissions` 可按开发仓库追加读取检查结果（`checks: read`）和提交状态（`statuses: read`）的权限。
 - 每盒列出能领取 App token 的仓库，运行中新增私有仓库或写权限走盒子策略 PR（11/30），和其他
   授权用同一个流程。清单写在盒子策略的 `github.repositories`，每项是 `owner/repo` 全名；
   合并默认策略与逐盒文件后清单为空，才不签发用于开发仓库的 App token。公开仓库的只读 clone 不需要 GitHub 凭据，盒子

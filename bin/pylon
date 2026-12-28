@@ -11,7 +11,7 @@ import threading
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src/python"))
 
-from pylon import box, github, process as pylon_process, update as host_update  # noqa: E402
+from pylon import box, github, process as pylon_process, schedule_guard, update as host_update  # noqa: E402
 from pylon.agent_connect import cli as agent_connect  # noqa: E402
 from pylon.box import BoxError, Layout, paseo_host, publish as box_publish  # noqa: E402
 from pylon.box.config import TRASH_RETENTION_DAYS  # noqa: E402
@@ -293,7 +293,8 @@ def box_command(args):
                 print(
                     f"started box {started['name']} (network={started['network']}, "
                     f"isolated={started['network_isolated']}, "
-                    f"paseo={started['paseo']}, nested_podman={started['nested_podman']}, "
+                    f"paseo={started['paseo']}, schedule_guard={started['schedule_guard']}, "
+                    f"nested_podman={started['nested_podman']}, "
                     f"gpu={len(started['gpu_devices'])}, github_credentials={started['github_credentials']})"
                 )
         elif args.action == "start":
@@ -310,7 +311,8 @@ def box_command(args):
             print(
                 f"started box {started['name']} (network={started['network']}, "
                 f"isolated={started['network_isolated']}, "
-                f"paseo={started['paseo']}, nested_podman={started['nested_podman']}, "
+                f"paseo={started['paseo']}, schedule_guard={started['schedule_guard']}, "
+                f"nested_podman={started['nested_podman']}, "
                 f"gpu={len(started['gpu_devices'])}, github_credentials={started['github_credentials']})"
             )
         elif args.action == "stop":
@@ -410,6 +412,21 @@ def box_command(args):
             )
             added = meta["repositories"][-1]
             print(f"added repo to {args.name}: {added['target']} <- {added['source']}")
+        elif args.action == "sync-models":
+            results = box.sync_models(layout, args.names, force=args.force)
+            if not results:
+                print("no boxes")
+            failed = False
+            for item in results:
+                if item["status"] == "failed":
+                    failed = True
+                    print(
+                        f"{item['name']}: models.toml sync failed: {item['error']}",
+                        file=sys.stderr,
+                    )
+                else:
+                    print(f"{item['name']}: models.toml={item['status']}")
+            return 1 if failed else 0
         elif args.action == "sync-auth":
             agents = None if args.agent == "all" else (args.agent,)
             synced = box.sync_auth(
@@ -494,6 +511,7 @@ def main():
     commands = parser.add_subparsers(dest="group", required=True)
 
     agent_connect.configure(commands)
+    schedule_guard.configure(commands)
     skill = commands.add_parser("skills", help="manage global skills, hooks and preferences")
     skill.add_argument("command", choices=["update", "status", "remove"],
                        help="update uses [github_app] in host.toml when configured")
@@ -648,6 +666,14 @@ def main():
     )
     b_sync_policy.add_argument("names", nargs="*", metavar="name",
                                help="limit HOME link updates to these boxes (default: all)")
+
+    b_sync_models = box_actions.add_parser(
+        "sync-models",
+        help="copy host agent-collaboration models.toml into boxes without touching credentials or Paseo",
+    )
+    b_sync_models.add_argument("names", nargs="*", metavar="name",
+                               help="limit models.toml updates to these boxes (default: all)")
+    b_sync_models.add_argument("--force", action="store_true", help="overwrite in-box models.toml")
 
     b_sync_auth = box_actions.add_parser(
         "sync-auth",

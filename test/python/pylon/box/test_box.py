@@ -1,10 +1,12 @@
 """Unit tests for pylon.box."""
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stderr
 from dataclasses import replace
 import errno
 import fcntl
 import http.server
+import io
 import json
 import os
 from pathlib import Path
@@ -20,6 +22,7 @@ import textwrap
 import threading
 import time
 import tomllib
+import types
 import unittest
 from unittest import mock
 
@@ -92,7 +95,7 @@ def _assert_waits_for_policy_update(case, operation):
 def _make_fake_guest_profile(path):
     bin_dir = path / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
-    for name in ("bash", "sh", "env", "sleep", "python3", "paseo",
+    for name in ("bash", "sh", "env", "sleep", "python3", "paseo", "pylon",
                  "newuidmap", "newgidmap", "fuse-overlayfs"):
         target = bin_dir / name
         target.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
@@ -361,6 +364,242 @@ class BoxManagerTest(unittest.TestCase):
         with self.assertRaises(box.BoxError):
             box.sync_auth(self.layout, "dev", host_home=self.owner_home, force=True)
         self.assertEqual(list(outside.iterdir()), [])
+
+    def test_sync_models_updates_boxes_without_touching_auth_or_paseo(self):
+        rel = Path(".config/agent-collaboration/models.toml")
+        source = self.owner_home / rel
+        self.assertEqual(box.sync_models(self.layout, host_home=self.owner_home), [])
+
+        for name in ("alpha", "beta"):
+            box.create_box(self.layout, name, codex_auth_mode="login", host_home=self.owner_home)
+        host_codex = self.owner_home / ".codex/auth.json"
+        host_codex.parent.mkdir(parents=True)
+        host_codex.touch(mode=0o600)
+        host_codex.write_text('{"token": "host"}')
+        alpha_codex = self.layout.box_home("alpha") / ".codex/auth.json"
+        alpha_codex.touch(mode=0o600)
+        alpha_codex.write_text('{"token": "box"}')
+        alpha_models = self.layout.box_home("alpha") / rel
+        beta_models = self.layout.box_home("beta") / rel
+        alpha_models.parent.mkdir(parents=True)
+        alpha_models.write_text("# alpha local")
+
+        source.parent.mkdir(parents=True)
+        source.write_bytes(b'# host v1\n[defaults]\nsearch = ["deepseek-flash"]\n')
+        source.chmod(0o644)
+
+        with (
+            mock.patch.object(box_lifecycle, "container_state") as state,
+            mock.patch.object(box_lifecycle.box_paseo, "refresh_paseo") as refresh,
+            mock.patch.object(box_lifecycle.box_paseo, "soft_refresh_paseo") as soft_refresh,
+        ):
+            results = box.sync_models(self.layout, host_home=self.owner_home)
+            self.assertEqual(
+                results,
+                [{"name": "alpha", "status": "retained"}, {"name": "beta", "status": "copied"}],
+            )
+            self.assertEqual(alpha_models.read_text(), "# alpha local")
+            self.assertEqual(beta_models.read_bytes(), source.read_bytes())
+            self.assertEqual(stat.S_IMODE(beta_models.stat().st_mode), 0o600)
+            self.assertFalse(beta_models.samefile(source))
+            self.assertEqual(config.load_meta(self.layout, "alpha")["models_result"], "retained")
+            self.assertEqual(config.load_meta(self.layout, "beta")["models_result"], "copied")
+
+            source.write_text("# host v2")
+            results = box.sync_models(
+                self.layout, ("alpha", "alpha"), force=True, host_home=self.owner_home,
+            )
+            self.assertEqual(results, [{"name": "alpha", "status": "copied"}])
+            self.assertEqual(alpha_models.read_text(), "# host v2")
+            self.assertEqual(beta_models.read_text(), '# host v1\n[defaults]\nsearch = ["deepseek-flash"]\n')
+            self.assertEqual(alpha_codex.read_text(), '{"token": "box"}')
+            self.assertFalse((self.layout.box_home("beta") / ".codex/auth.json").exists())
+
+            source.unlink()
+            results = box.sync_models(self.layout, force=True, host_home=self.owner_home)
+            self.assertEqual(
+                results,
+                [{"name": "alpha", "status": "absent"}, {"name": "beta", "status": "absent"}],
+            )
+            self.assertEqual(alpha_models.read_text(), "# host v2")
+            self.assertEqual(config.load_meta(self.layout, "alpha")["models_result"], "absent")
+            state.assert_not_called()
+            refresh.assert_not_called()
+            soft_refresh.assert_not_called()
+
+    def test_sync_models_rejects_invalid_names_and_host_source_up_front(self):
+        box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
+        rel = Path(".config/agent-collaboration/models.toml")
+        target = self.layout.box_home("dev") / rel
+        target.parent.mkdir(parents=True)
+        target.write_text("# box")
+
+        with self.assertRaisesRegex(box.BoxError, "invalid box name"):
+            box.sync_models(self.layout, ("../bad",), host_home=self.owner_home)
+        with self.assertRaisesRegex(box.BoxError, "no such box: missing"):
+            box.sync_models(self.layout, ("missing",), host_home=self.owner_home)
+
+        source = self.owner_home / rel
+        source.parent.mkdir(parents=True)
+        other = self.owner_home / "other.toml"
+        other.write_text("# symlink target")
+        source.symlink_to(other)
+        with self.assertRaisesRegex(box.BoxError, "models.toml sync failed"):
+            box.sync_models(self.layout, force=True, host_home=self.owner_home)
+        self.assertEqual(target.read_text(), "# box")
+
+    def test_sync_models_cli_partial_failure_and_retry(self):
+        rel = Path(".config/agent-collaboration/models.toml")
+        entry = Path(__file__).resolve().parents[4] / "bin/pylon"
+        main = runpy.run_path(str(entry))["main"]
+
+        def run_sync(*args):
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+            with (
+                mock.patch.object(config.Layout, "default", return_value=self.layout),
+                mock.patch.object(sys, "argv", [str(entry), "box", "sync-models", *args]),
+                mock.patch.object(sys, "stdout", stdout),
+                mock.patch.object(sys, "stderr", stderr),
+            ):
+                code = main()
+            return types.SimpleNamespace(
+                returncode=code,
+                stdout=stdout.getvalue(),
+                stderr=stderr.getvalue(),
+            )
+
+        empty = run_sync()
+        self.assertEqual(empty.returncode, 0, empty.stderr)
+        self.assertIn("no boxes", empty.stdout)
+
+        for name in ("busy", "bad", "ok"):
+            box.create_box(self.layout, name, codex_auth_mode="login", host_home=self.owner_home)
+        source = self.owner_home / rel
+        source.parent.mkdir(parents=True)
+        source.write_text("# host v1")
+        outside = self.tmp / "outside.toml"
+        outside.write_text("# outside")
+        bad_target = self.layout.box_home("bad") / rel
+        bad_target.parent.mkdir(parents=True)
+        bad_target.symlink_to(outside)
+
+        with config.box_lock(self.layout, "busy"):
+            result = run_sync()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("ok: models.toml=copied", result.stdout)
+        self.assertIn("busy: models.toml sync failed:", result.stderr)
+        self.assertIn("busy with another operation", result.stderr)
+        self.assertIn("bad: models.toml sync failed:", result.stderr)
+        self.assertEqual((self.layout.box_home("ok") / rel).read_text(), "# host v1")
+        self.assertEqual(outside.read_text(), "# outside")
+
+        bad_target.unlink()
+        retry = run_sync("busy", "bad")
+        self.assertEqual(retry.returncode, 0, retry.stderr)
+        self.assertIn("busy: models.toml=copied", retry.stdout)
+        self.assertIn("bad: models.toml=copied", retry.stdout)
+        self.assertNotIn("ok:", retry.stdout)
+
+        source.write_text("# host v2")
+        retained = run_sync("ok")
+        self.assertEqual(retained.returncode, 0, retained.stderr)
+        self.assertIn("ok: models.toml=retained", retained.stdout)
+        self.assertEqual((self.layout.box_home("ok") / rel).read_text(), "# host v1")
+
+        forced = run_sync("--force", "ok")
+        self.assertEqual(forced.returncode, 0, forced.stderr)
+        self.assertIn("ok: models.toml=copied", forced.stdout)
+        self.assertEqual((self.layout.box_home("ok") / rel).read_text(), "# host v2")
+
+        mixed = run_sync("ok", "missing")
+        self.assertEqual(mixed.returncode, 1)
+        self.assertIn("ok: models.toml=retained", mixed.stdout)
+        self.assertIn("missing: models.toml sync failed:", mixed.stderr)
+        self.assertEqual(run_sync("../bad").returncode, 1)
+        self.assertEqual(run_sync("missing").returncode, 1)
+
+    def test_sync_models_handles_string_name_permission_error_and_meta_write_failure(self):
+        rel = Path(".config/agent-collaboration/models.toml")
+        source = self.owner_home / rel
+        source.parent.mkdir(parents=True)
+        source.write_text("# host v1")
+
+        for name in ("a", "b", "ab"):
+            box.create_box(self.layout, name, codex_auth_mode="login", host_home=self.owner_home)
+            (self.layout.box_home(name) / rel).write_text(f"# {name} local")
+
+        source.write_text("# host v2")
+        # Single string must target that box name, never iterate characters or default to all.
+        self.assertEqual(
+            box.sync_models(self.layout, "ab", force=True, host_home=self.owner_home),
+            [{"name": "ab", "status": "copied"}],
+        )
+        self.assertEqual((self.layout.box_home("ab") / rel).read_text(), "# host v2")
+        self.assertEqual((self.layout.box_home("a") / rel).read_text(), "# a local")
+        self.assertEqual((self.layout.box_home("b") / rel).read_text(), "# b local")
+
+        with self.assertRaisesRegex(box.BoxError, "invalid box name"):
+            box.sync_models(self.layout, "", force=True, host_home=self.owner_home)
+        self.assertEqual((self.layout.box_home("a") / rel).read_text(), "# a local")
+        self.assertEqual((self.layout.box_home("b") / rel).read_text(), "# b local")
+
+        # An unreadable box directory must fail only that box regardless of target order,
+        # even if Path.is_file()/Path.exists() swallow OSError (Python 3.14 behavior).
+        def py314_false_on_oserror(orig):
+            def wrapped(path):
+                try:
+                    return orig(path)
+                except OSError:
+                    return False
+            return wrapped
+
+        box_a_dir = self.layout.box_dir("a")
+        box_a_mode = stat.S_IMODE(box_a_dir.stat().st_mode)
+        box_a_dir.chmod(0o000)
+        try:
+            with (
+                mock.patch.object(Path, "is_file", py314_false_on_oserror(Path.is_file)),
+                mock.patch.object(Path, "is_dir", py314_false_on_oserror(Path.is_dir)),
+                mock.patch.object(Path, "exists", py314_false_on_oserror(Path.exists)),
+            ):
+                for names, expected_order in (
+                    ((), ["a", "ab", "b"]),
+                    (("a", "b"), ["a", "b"]),
+                    (("b", "a"), ["b", "a"]),
+                    (("a",), ["a"]),
+                ):
+                    source.write_text(f"# host {expected_order}")
+                    results = box.sync_models(self.layout, names, force=True, host_home=self.owner_home)
+                    self.assertEqual([item["name"] for item in results], expected_order)
+                    by_name = {item["name"]: item for item in results}
+                    self.assertEqual(by_name["a"]["status"], "failed")
+                    self.assertNotIn("does not exist", by_name["a"]["error"])
+                    if "b" in by_name:
+                        self.assertEqual(by_name["b"]["status"], "copied")
+                        self.assertEqual((self.layout.box_home("b") / rel).read_text(), f"# host {expected_order}")
+        finally:
+            box_a_dir.chmod(box_a_mode)
+
+        # If models.toml was already copied when saving box.json fails, report the copy clearly.
+        source.write_text("# host v3")
+        with mock.patch.object(
+            box_lifecycle, "atomic_write_json", side_effect=PermissionError("box.json denied"),
+        ):
+            # Force models_result transition (retained -> copied) so box.json write runs.
+            results = box.sync_models(self.layout, ("a",), host_home=self.owner_home)
+            self.assertEqual(results[0]["status"], "failed")
+            self.assertIn("models.toml=retained, but saving box.json failed", results[0]["error"])
+            self.assertEqual((self.layout.box_home("a") / rel).read_text(), "# a local")
+
+            meta = config.load_meta(self.layout, "a")
+            meta["models_result"] = "retained"
+            config.atomic_write_json(self.layout.box_meta("a"), meta)
+            results = box.sync_models(self.layout, ("a",), force=True, host_home=self.owner_home)
+            self.assertEqual(results[0]["status"], "failed")
+            self.assertIn("models.toml was copied to box 'a'", results[0]["error"])
+            self.assertIn("saving box.json failed", results[0]["error"])
+            self.assertEqual((self.layout.box_home("a") / rel).read_text(), "# host v3")
 
     def test_dead_pid_and_runroot_migration_discard_only_outer_db(self):
         for name in ("dead", "moved"):
@@ -1241,6 +1480,19 @@ class BoxManagerTest(unittest.TestCase):
         (scripts / "pylon-codex.py").unlink()
         self.assertEqual(publish(), {})
 
+    def test_only_workshop_gets_the_larger_codex_context(self):
+        for name in ("workshop", "session-notes"):
+            scripts = self.tmp / "skills" / name / "scripts"
+            scripts.mkdir(parents=True)
+            (scripts / "pylon-codex.py").touch()
+        hooks = box_rootfs.codex_hooks(self.tmp)["hooks"]["SessionStart"][0]["hooks"]
+        notes, workshop = hooks
+        self.assertNotIn("additionalContextLimit", notes)
+        self.assertNotIn("PYLON_CODEX_CONTEXT_LIMIT", notes["command"])
+        self.assertEqual(workshop["additionalContextLimit"], 5000)
+        self.assertIn("PYLON_CODEX_CONTEXT_LIMIT=5000 ", workshop["command"])
+        self.assertIn("/workshop/scripts/pylon-codex.py", workshop["command"])
+
     def test_codex_ignores_non_command_names(self):
         current = self.tmp / "unsafe"
         scripts = current / "skills/oops; echo more/scripts"
@@ -1770,6 +2022,9 @@ class BoxManagerTest(unittest.TestCase):
         hooks = rootfs / "etc/codex/hooks.json"
         self.assertEqual(json.loads(hooks.read_text()), {"hooks": {}})
         self.assertEqual(stat.S_IMODE(hooks.stat().st_mode), 0o644)
+        codex_config = rootfs / "etc/codex/config.toml"
+        self.assertIs(tomllib.loads(codex_config.read_text())["features"]["omit_skill_descriptions"], False)
+        self.assertEqual(stat.S_IMODE(codex_config.stat().st_mode), 0o644)
         self.assertEqual((rootfs / "usr/bin/python3").readlink(),
                          (self.layout.guest_profile / "bin/python3").resolve())
         self.assertEqual(
@@ -1850,6 +2105,27 @@ class BoxManagerTest(unittest.TestCase):
         self.assertEqual(updated["daemon"]["listen"], config.PASEO_LISTEN_URI)
         self.assertFalse(updated["daemon"]["relay"]["enabled"])
 
+    def test_antigravity_sandbox_store_rule_on_create_and_start(self):
+        box.create_box(self.layout, "agy-box", codex_auth_mode="login", host_home=self.owner_home)
+        path = self.layout.box_home("agy-box") / ".gemini/antigravity-cli/settings.json"
+        self.assertEqual(json.loads(path.read_text()), {"permissions": {"allow": ["read_file(/gnu/store)"]}})
+
+        # An older box keeps its own configuration when the rule is added.
+        path.write_text('{"permissions": {"allow": ["command(git)"]}}')
+        self._minimal_start("agy-box")
+        self.assertEqual(
+            json.loads(path.read_text())["permissions"]["allow"],
+            ["command(git)", "read_file(/gnu/store)"],
+        )
+
+        box.stop_box(self.layout, "agy-box", podman_bin=self.fake_podman)
+        path.write_text("{broken")
+        err = io.StringIO()
+        with redirect_stderr(err):
+            self._minimal_start("agy-box")
+        self.assertIn("agy-box: could not configure the Antigravity sandbox", err.getvalue())
+        self.assertEqual(path.read_text(), "{broken")
+
     def test_nested_podman_paseo_and_gpu_start(self):
         box.create_box(self.layout, "full-box", codex_auth_mode="login", host_home=self.owner_home)
         fake_gpu_dev = Path("/dev/dri/renderD128")
@@ -1922,8 +2198,6 @@ class BoxManagerTest(unittest.TestCase):
         pylon = self.guest_profile / "bin/pylon"
         for name in ("other", "offline", "dev"):
             box.create_box(self.layout, name, codex_auth_mode="login", host_home=self.owner_home)
-            if name == "dev":
-                shutil.copy(self.guest_profile / "bin/sleep", pylon)
             with mock.patch.object(paseo, "wait_for_paseo_socket"):
                 box.start_box(self.layout, name, network=False, paseo=name != "offline",
                               nested_podman=False, gpu=False, podman_bin=self.fake_podman)
@@ -1941,10 +2215,20 @@ class BoxManagerTest(unittest.TestCase):
                     mock.patch.object(subprocess, "Popen", calls.spawn), \
                     mock.patch.object(os, "execv", calls.execute), self.assertRaises(SystemExit):
                 runpy.run_path(str(init), run_name="__main__")
-            if name != "dev":
+            if name == "offline":
                 self.assertFalse(root.exists())
                 self.assertEqual(mounts, [])
                 calls.spawn.assert_not_called()
+                continue
+            if name == "other":
+                self.assertFalse(root.exists())
+                self.assertEqual(mounts, [])
+                self.assertEqual(calls.mock_calls, [
+                    mock.call.setgid(self.layout.gid),
+                    mock.call.setuid(self.layout.uid),
+                    mock.call.spawn([str(pylon), "schedule-guard", "serve"], stdin=subprocess.DEVNULL),
+                    mock.call.execute(str(self.guest_profile / "bin/paseo"), mock.ANY),
+                ])
                 continue
             for path in (root, root / name):
                 self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o700)
@@ -1956,12 +2240,46 @@ class BoxManagerTest(unittest.TestCase):
                 mock.call.setgid(self.layout.gid),
                 mock.call.setuid(self.layout.uid),
                 mock.call.spawn([str(pylon), "agent-connect", "listen"], stdin=subprocess.DEVNULL),
+                mock.call.spawn([str(pylon), "schedule-guard", "serve"], stdin=subprocess.DEVNULL),
                 mock.call.execute(str(self.guest_profile / "bin/paseo"), mock.ANY),
             ])
+
+    def test_schedule_guard_degrades_gracefully_for_missing_or_old_guest_pylon(self):
+        box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
+        pylon = self.guest_profile / "bin/pylon"
+
+        # Missing pylon in guest profile still starts Paseo without schedule-guard.
+        pylon.unlink()
+        err = io.StringIO()
+        with mock.patch.object(paseo, "wait_for_paseo_socket"), redirect_stderr(err):
+            started = box.start_box(
+                self.layout, "dev", network=False, paseo=True,
+                nested_podman=False, gpu=False, podman_bin=self.fake_podman,
+            )
+        self.assertFalse(started["schedule_guard"])
+        self.assertIn("does not provide 'pylon'", err.getvalue())
+        init = self.layout.box_runtime("dev") / "rootfs/etc/pylon-box-init.py"
+        self.assertIn("SCHEDULE_GUARD_BIN = None", init.read_text(encoding="utf-8"))
+        box.stop_box(self.layout, "dev", podman_bin=self.fake_podman)
+
+        # Older pylon lacking schedule-guard subcommand (exits 2) also degrades cleanly.
+        pylon.write_text("#!/bin/sh\nexit 2\n", encoding="utf-8")
+        pylon.chmod(0o755)
+        err = io.StringIO()
+        with mock.patch.object(paseo, "wait_for_paseo_socket"), redirect_stderr(err):
+            started = box.start_box(
+                self.layout, "dev", network=False, paseo=True,
+                nested_podman=False, gpu=False, podman_bin=self.fake_podman,
+            )
+        self.assertFalse(started["schedule_guard"])
+        self.assertIn("does not support 'schedule-guard'", err.getvalue())
+        init = self.layout.box_runtime("dev") / "rootfs/etc/pylon-box-init.py"
+        self.assertIn("SCHEDULE_GUARD_BIN = None", init.read_text(encoding="utf-8"))
 
     def test_weixin_rejects_missing_guest_binary_and_unsafe_directories(self):
         self._grant_weixin("dev")
         box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
+        (self.guest_profile / "bin/pylon").unlink()
 
         def start():
             box.start_box(self.layout, "dev", network=False, nested_podman=False, gpu=False,
@@ -1981,6 +2299,55 @@ class BoxManagerTest(unittest.TestCase):
         with self.assertRaisesRegex(box.BoxError, "unsafe runtime directory"):
             start()
         self.assertFalse(self.podman_state.exists())
+
+    def test_box_sets_shm_size_without_host_browser_mount_or_override_env(self):
+        host_snap = self.owner_home / ".local/state/agent-browser/published/current"
+        host_snap.mkdir(parents=True)
+        (host_snap / "marker.txt").write_text("host-only\n", encoding="utf-8")
+
+        box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
+        box.start_box(
+            self.layout, "dev", network=False, paseo=False,
+            nested_podman=False, gpu=False, podman_bin=self.fake_podman,
+        )
+        run = json.loads(self.podman_log.read_text().splitlines()[-1])
+        self.assertIn("run", run)
+        self.assertIn(f"--shm-size={config.BOX_SHM_SIZE}", run)
+        self.assertFalse(any("BROWSER_PROFILE_" in arg for arg in run))
+        self.assertFalse(any("box-browser" in arg for arg in run))
+        self.assertFalse(any("agent-browser" in arg for arg in run))
+        self.assertEqual((host_snap / "marker.txt").read_text(encoding="utf-8"), "host-only\n")
+        self.assertFalse((self.layout.box_home("dev") / ".local/state/agent-browser").exists())
+
+    def test_browser_bundled_skill_is_linked_in_box_and_detects_duplicates(self):
+        home = self.tmp / "browser-skill-home"
+        home.mkdir()
+        browser_skill = self.guest_profile / "share/browser-profile/skills/agent-browser"
+        browser_skill.mkdir(parents=True)
+        (browser_skill / "SKILL.md").write_text("---\nname: agent-browser\n---\n", encoding="utf-8")
+
+        _, guest = snapshot.sync_box_policy_links(home, [], [], False, guest_profile=self.guest_profile)
+        for root in (".agents", ".claude", ".qoder"):
+            link = home / root / "skills/agent-browser"
+            self.assertEqual(link.readlink(), browser_skill)
+            self.assertEqual(guest[f"{root}/skills/agent-browser"], str(browser_skill))
+
+        # Duplicate with agent-policy skill is rejected.
+        with self.assertRaisesRegex(box.BoxError, "duplicate skill 'agent-browser'"):
+            snapshot.sync_box_policy_links(
+                home, [], ["agent-browser"], False,
+                guest_profile=self.guest_profile, previous_guest_links=guest,
+            )
+
+        # Duplicate across bundled skill directories is rejected.
+        dup_lark = self.guest_profile / "share/lark-cli/skills/agent-browser"
+        dup_lark.mkdir(parents=True)
+        (dup_lark / "SKILL.md").touch()
+        with self.assertRaisesRegex(box.BoxError, "duplicate skill 'agent-browser' in guest profile"):
+            snapshot.sync_box_policy_links(
+                home, [], [], False,
+                guest_profile=self.guest_profile, previous_guest_links=guest,
+            )
 
     def test_reflection_start_order_and_rollback(self):
         box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)

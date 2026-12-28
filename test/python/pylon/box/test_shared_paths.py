@@ -464,7 +464,14 @@ class SharedPathsTest(unittest.TestCase):
                 )
 
         # Absolute paths to host HOME sensitive dirs are rejected at runtime too.
-        for home_rel in (".ssh", ".lark-cli", ".local/share/lark-cli", ".local/state/agent-connect"):
+        for home_rel in (
+            ".ssh",
+            ".lark-cli",
+            ".local/share/lark-cli",
+            ".local/state/agent-browser",
+            ".local/state/agent-browser/published",
+            ".local/state/agent-connect",
+        ):
             with self.subTest(home_rel=home_rel), self.assertRaisesRegex(
                 config.BoxError, "reserved or sensitive"
             ):
@@ -478,13 +485,25 @@ class SharedPathsTest(unittest.TestCase):
         # Lark CLI custom config and data directories are protected like the defaults.
         lark_config = self.owner_home / "lark-config"
         lark_data = self.owner_home / "lark-data"
+        browser_root = self.owner_home / "custom-browser"
+        browser_published = self.owner_home / "custom-published"
         lark_config.mkdir()
         lark_data.mkdir()
+        browser_root.mkdir()
+        browser_published.mkdir()
         with mock.patch.dict(os.environ, {
             "LARKSUITE_CLI_CONFIG_DIR": str(lark_config),
             "LARKSUITE_CLI_DATA_DIR": str(lark_data),
+            "BROWSER_PROFILE_ROOT": str(browser_root),
+            "BROWSER_PROFILE_PUBLISHED": str(browser_published),
         }):
-            for raw in ("~/lark-config", "~/lark-data", "~/lark-data/lark-cli"):
+            for raw in (
+                "~/lark-config",
+                "~/lark-data",
+                "~/lark-data/lark-cli",
+                "~/custom-browser",
+                "~/custom-published",
+            ):
                 with self.subTest(raw=raw), self.assertRaisesRegex(
                     config.BoxError, "reserved or sensitive"
                 ):
@@ -517,6 +536,164 @@ class SharedPathsTest(unittest.TestCase):
         with self.assertRaisesRegex(config.BoxError, "changed before container start"):
             with box_shared_paths.pinned_mounts(resolved):
                 self.fail("replacement accepted")
+
+    def test_symlinked_host_browser_subdirectories_cannot_be_shared(self):
+        browser_dir = self.owner_home / ".local/state/agent-browser"
+        browser_dir.mkdir(parents=True)
+        ext_parent = self.owner_home / "ext-browser"
+        ext_pub = ext_parent / "published"
+        ext_id = ext_parent / "identity"
+        ext_tasks = ext_parent / "tasks"
+        ext_snap = ext_parent / "snap-current"
+        ext_nested_id = ext_parent / "nested-id-default"
+        ext_nested_task = ext_parent / "nested-task-profile"
+        ext_nested_snap = ext_parent / "nested-snap-default"
+        for directory in (
+            ext_pub,
+            ext_id,
+            ext_tasks,
+            ext_snap,
+            ext_nested_id,
+            ext_nested_task,
+            ext_nested_snap,
+        ):
+            directory.mkdir(parents=True)
+        (browser_dir / "published").symlink_to(ext_pub)
+        (browser_dir / "identity").symlink_to(ext_id)
+        (browser_dir / "tasks").symlink_to(ext_tasks)
+        (ext_pub / "current").symlink_to(ext_snap)
+        # Nested symlinks inside identity/, tasks/<id>/profile, and published/current/.
+        (ext_id / "Default").symlink_to(ext_nested_id)
+        (ext_tasks / "example").mkdir()
+        (ext_tasks / "example" / "profile").symlink_to(ext_nested_task)
+        (ext_snap / "Default").symlink_to(ext_nested_snap)
+        # Normal Chromium dangling SingletonLock must not block unrelated shared paths.
+        (ext_id / "SingletonLock").symlink_to("host-12345")
+
+        for raw in (
+            "~/ext-browser",
+            "~/ext-browser/published",
+            "~/ext-browser/identity",
+            "~/ext-browser/tasks",
+            "~/ext-browser/snap-current",
+            "~/ext-browser/nested-id-default",
+            "~/ext-browser/nested-task-profile",
+            "~/ext-browser/nested-snap-default",
+        ):
+            for mode in ("ro", "rw"):
+                with self.subTest(raw=raw, mode=mode), self.assertRaisesRegex(
+                    config.BoxError, "reserved or sensitive"
+                ):
+                    box_shared_paths.resolve_shared_paths(
+                        self.layout,
+                        box_policy.Policy(shared_paths=(box_policy.SharedPath(raw, mode),)),
+                    )
+
+        # Unrelated shared path succeeds even with normal internal published/current and SingletonLock.
+        unrelated = self.owner_home / "public-docs"
+        unrelated.mkdir()
+        resolved = box_shared_paths.resolve_shared_paths(
+            self.layout,
+            box_policy.Policy(shared_paths=(box_policy.SharedPath("~/public-docs", "ro"),)),
+        )
+        self.assertEqual([item.destination for item in resolved], [str(unrelated)])
+
+        custom_root = self.owner_home / "custom-browser-root"
+        custom_root.mkdir()
+        custom_pub_target = self.owner_home / "custom-pub-target"
+        custom_pub_target.mkdir()
+        (custom_root / "published").symlink_to(custom_pub_target)
+
+        custom_pub_env = self.owner_home / "custom-pub-env"
+        custom_pub_env.mkdir()
+        custom_curr_target = self.owner_home / "custom-curr-target"
+        custom_curr_target.mkdir()
+        (custom_pub_env / "current").symlink_to(custom_curr_target)
+
+        with mock.patch.dict(os.environ, {
+            "BROWSER_PROFILE_ROOT": str(custom_root),
+            "BROWSER_PROFILE_PUBLISHED": str(custom_pub_env),
+        }):
+            for raw in ("~/custom-pub-target", "~/custom-curr-target"):
+                with self.subTest(raw=raw), self.assertRaisesRegex(
+                    config.BoxError, "reserved or sensitive"
+                ):
+                    box_shared_paths.resolve_shared_paths(
+                        self.layout,
+                        box_policy.Policy(shared_paths=(box_policy.SharedPath(raw, "ro"),)),
+                    )
+
+    def test_host_browser_relative_env_and_symlink_loop_fail_closed(self):
+        data = self.owner_home / "data"
+        data.mkdir()
+        policy = box_policy.Policy(shared_paths=(box_policy.SharedPath("~/data", "ro"),))
+
+        # Relative BROWSER_PROFILE_ROOT / BROWSER_PROFILE_PUBLISHED are rejected regardless of CWD.
+        other_cwd = self.root / "elsewhere"
+        other_cwd.mkdir()
+        old_cwd = os.getcwd()
+        self.addCleanup(os.chdir, old_cwd)
+        os.chdir(other_cwd)
+        for env_name in ("BROWSER_PROFILE_ROOT", "BROWSER_PROFILE_PUBLISHED"):
+            for bad_val in ("data/state", "~/data/state"):
+                with self.subTest(env_name=env_name, bad_val=bad_val):
+                    with mock.patch.dict(os.environ, {env_name: bad_val}):
+                        with self.assertRaisesRegex(config.BoxError, "must be an absolute path"):
+                            box_shared_paths.resolve_shared_paths(self.layout, policy)
+
+        # Normal internal relative published/current symlink and ancestor back-reference succeed.
+        browser_dir = self.owner_home / ".local/state/agent-browser"
+        snap_dir = browser_dir / "published/snapshots/v1"
+        snap_dir.mkdir(parents=True)
+        (browser_dir / "published/current").symlink_to(Path("snapshots") / "v1")
+        (snap_dir / "back").symlink_to("..")
+        resolved = box_shared_paths.resolve_shared_paths(self.layout, policy)
+        self.assertEqual([item.destination for item in resolved], [str(data)])
+
+        # Switching published/current between resolve() and stat() must not mark v2 visited
+        # while only queuing v1 (would otherwise skip scanning v2 for external symlinks).
+        snap_v2 = browser_dir / "published/snapshots/v2"
+        snap_v2.mkdir(parents=True)
+        (snap_v2 / "Default").symlink_to(data)
+        current_link = browser_dir / "published/current"
+        orig_stat = box_shared_paths.os.stat
+        switched = False
+
+        def switching_stat(path, *args, **kwargs):
+            nonlocal switched
+            if not switched and Path(path) in (snap_dir, current_link):
+                switched = True
+                pending = browser_dir / "published/current.new"
+                pending.symlink_to(Path("snapshots") / "v2")
+                pending.replace(current_link)
+            return orig_stat(path, *args, **kwargs)
+
+        with mock.patch.object(box_shared_paths.os, "stat", side_effect=switching_stat):
+            with self.assertRaisesRegex(config.BoxError, "reserved or sensitive"):
+                box_shared_paths.resolve_shared_paths(self.layout, policy)
+        (snap_v2 / "Default").unlink()
+        (snap_dir / "back").unlink()
+
+        # Symlink loop inside host browser state fails closed rather than silently allowing shares.
+        loop_a = browser_dir / "loop-a"
+        loop_b = browser_dir / "loop-b"
+        loop_a.symlink_to(loop_b)
+        loop_b.symlink_to(loop_a)
+        with self.assertRaisesRegex(config.BoxError, "cannot resolve symlink in host browser state"):
+            box_shared_paths.resolve_shared_paths(self.layout, policy)
+        loop_a.unlink()
+        loop_b.unlink()
+
+        # Unreadable subdirectory inside host browser state fails closed.
+        locked = browser_dir / "locked"
+        locked.mkdir()
+        locked.chmod(0o000)
+        self.addCleanup(locked.chmod, 0o700)
+        if os.geteuid() != 0:
+            with self.assertRaisesRegex(
+                config.BoxError, "cannot inspect host browser state directory"
+            ):
+                box_shared_paths.resolve_shared_paths(self.layout, policy)
 
     def test_mount_point_conflicts_non_empty_dir_and_repo_overlap_rejected(self):
         pub = self.owner_home / "src" / "public"

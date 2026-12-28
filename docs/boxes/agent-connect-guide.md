@@ -102,6 +102,9 @@ pylon agent-connect revisit '每日调研' 2026-12-19 --restore
 ```
 
 这里用定时任务全名或 ID 查询。工作区标题里的自称可以和任务名不同。
+如果希望微信发送失败或调研中途出错时自动把会话留回 Paseo 活动列表，可以在任务里配合
+[schedule-guard](schedule-guard-guide.md)：开头登记运行，确认 `pylon agent-connect send`
+成功后再标记完成，失败时跳过 `done` 或标记 `fail`。
 定时任务需要重建 worktree、目录消失、运行记录过期、
 人后来又归档或需要审批时，请在 Paseo 处理。定时任务尚在执行时最多等 90 秒，
 投递后最多等 10 分钟。超时不会取消 Paseo 的工作。
