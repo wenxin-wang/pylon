@@ -641,13 +641,38 @@ class SharedPathsTest(unittest.TestCase):
                         with self.assertRaisesRegex(config.BoxError, "must be an absolute path"):
                             box_shared_paths.resolve_shared_paths(self.layout, policy)
 
-        # Normal internal relative published/current symlink succeeds.
+        # Normal internal relative published/current symlink and ancestor back-reference succeed.
         browser_dir = self.owner_home / ".local/state/agent-browser"
         snap_dir = browser_dir / "published/snapshots/v1"
         snap_dir.mkdir(parents=True)
         (browser_dir / "published/current").symlink_to(Path("snapshots") / "v1")
+        (snap_dir / "back").symlink_to("..")
         resolved = box_shared_paths.resolve_shared_paths(self.layout, policy)
         self.assertEqual([item.destination for item in resolved], [str(data)])
+
+        # Switching published/current between resolve() and stat() must not mark v2 visited
+        # while only queuing v1 (would otherwise skip scanning v2 for external symlinks).
+        snap_v2 = browser_dir / "published/snapshots/v2"
+        snap_v2.mkdir(parents=True)
+        (snap_v2 / "Default").symlink_to(data)
+        current_link = browser_dir / "published/current"
+        orig_stat = box_shared_paths.os.stat
+        switched = False
+
+        def switching_stat(path, *args, **kwargs):
+            nonlocal switched
+            if not switched and Path(path) in (snap_dir, current_link):
+                switched = True
+                pending = browser_dir / "published/current.new"
+                pending.symlink_to(Path("snapshots") / "v2")
+                pending.replace(current_link)
+            return orig_stat(path, *args, **kwargs)
+
+        with mock.patch.object(box_shared_paths.os, "stat", side_effect=switching_stat):
+            with self.assertRaisesRegex(config.BoxError, "reserved or sensitive"):
+                box_shared_paths.resolve_shared_paths(self.layout, policy)
+        (snap_v2 / "Default").unlink()
+        (snap_dir / "back").unlink()
 
         # Symlink loop inside host browser state fails closed rather than silently allowing shares.
         loop_a = browser_dir / "loop-a"

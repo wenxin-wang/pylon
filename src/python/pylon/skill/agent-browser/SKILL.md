@@ -91,8 +91,9 @@ pylon box-publish list
    dashboard or publish a port when you cannot verify whether a `lan` forward
    already exists.
 
-   Each output line of `pylon box-publish list` reports
-   `guest_port / scope / url`. Always compare the **first column**
+   When forwards exist, each output line of `pylon box-publish list` reports
+   `guest_port / scope / url` (when none exist, it prints `no published ports`).
+   Always compare the **first column**
    (`guest_port`) against `PORT`, not the host port in the URL (when `PORT` is
    already busy on the host, the URL uses an allocated host port such as
    `40000-49999` while `guest_port` is still `PORT`).

@@ -96,7 +96,7 @@ def _collect_browser_reserved_paths(layout):
             ) from None
         reserved.add(_norm_str(resolved_root))
         try:
-            st = os.stat(root)
+            st = os.stat(resolved_root)
         except FileNotFoundError:
             continue
         except OSError as error:
@@ -135,7 +135,7 @@ def _collect_browser_reserved_paths(layout):
                     ) from None
                 reserved.add(_norm_str(resolved))
                 try:
-                    st = os.stat(entry.path)
+                    st = os.stat(resolved)
                 except FileNotFoundError:
                     continue
                 except OSError as error:

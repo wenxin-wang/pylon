@@ -133,12 +133,12 @@ coding agent 与它运行的任意脚本已经相互隔离。额度 key 的方�
   与 `tasks/`，不挂载宿主浏览器登录快照；宿主的 `~/.local/state/agent-browser`（以及启盒进程
   环境中可见的绝对路径 `BROWSER_PROFILE_ROOT` / `BROWSER_PROFILE_PUBLISHED`，连同状态目录树内
   全部符号链接解析目标）禁止通过 `shared_paths` 共享进盒子，存在 `shared_paths` 时遇到相对路径
-  环境变量或不可检查/循环链接状态目录会直接拒绝启动。
+  环境变量或不可检查/无法解析的符号链接环会直接拒绝启动（已访问目录去重）。
 - 与同盒不设防一致，盒内同用户进程可读写本盒的 `identity/` 与 `published/`（与盒内 `lark-cli`、
   各 agent 登录处于同一信任边界）；日常任务仍通过 `browser-profile create` 从本盒快照复制独立副本，
   任务改动不写回 `identity/` 或 `published/`。
 - 需要在本盒保存或刷新持久登录时，通过盒内 `browser-profile login` 与仅经
-  `pylon box-publish --scope localhost` 发布到宿主回环的 dashboard 由人完成登录，人确认后再执行
+  `pylon box-publish publish PORT --scope localhost` 发布到宿主回环的 dashboard 由人完成登录，人确认后再执行
   `browser-profile publish`。实机验收项记在 [TODO](TODO.md#盒内浏览器)。
 
 ## 接入原型要验证的行为
