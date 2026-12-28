@@ -1,6 +1,6 @@
 ---
 name: agent-browser
-description: Browse websites inside a pylon box using browser-profile task profiles forked from host-published login snapshots, and hand over a browser session to the human via dashboard and localhost box-publish.
+description: Browse websites inside a pylon box with independent per-box browser-profile logins and task profiles, and hand over sessions to the human via dashboard and localhost box-publish.
 ---
 
 # Browser tasks in a pylon box
@@ -22,63 +22,73 @@ browser-profile run TASK_ID screenshot /tmp/result.png
 browser-profile finish TASK_ID
 ```
 
-Each task copies the last login snapshot the human published on the host when
-this box was started with `[browser] login_snapshots = true` in `agent-policy`.
-Without authorization, without a box restart after granting it, or without a
-published snapshot, `create` returns `"logins": false` and starts with an empty
-profile; public sites need no login.
-
-State inside the box lives in `~/.local/state/agent-browser`: `tasks/` holds
+Each box keeps its own browser state in `~/.local/state/agent-browser` inside
+the box HOME: `identity/` holds persistent logins for this box, `published/`
+holds snapshots published from this box's `identity/`, `tasks/` holds
 independent per-task profiles, `daemons/` holds browser sockets, and `runtime/`
-holds logs. Task profiles stay in this box's HOME until `finish`, which closes
-the browser and deletes that task directory; save screenshots and outputs
-outside `~/.local/state/agent-browser` first. Browser processes exit after 30
-minutes idle; reuse the task ID to resume. Nothing changed inside a task writes
-back to the host or reaches other boxes. Never copy profiles or cookies out of
-`~/.local/state/agent-browser` or `/run/box-browser`, and never print cookies,
-credentials, signed login URLs, or private page contents as a readiness check.
+holds logs. Nothing is shared with the host or other boxes.
+
+Each `browser-profile create` copies this box's last published snapshot
+(`~/.local/state/agent-browser/published/current`). If no snapshot has been
+published in this box yet, `create` returns `"logins": false` and starts from an
+empty profile; public sites need no login.
+
+Task profiles stay in this box's HOME until `finish`, which closes the browser
+and deletes that task directory; save screenshots and outputs outside
+`~/.local/state/agent-browser` first. Browser processes exit after 30 minutes
+idle; reuse the task ID to resume. Changes made inside a task never write back
+to `identity/` or `published/`. Never copy profiles or cookies out of
+`~/.local/state/agent-browser`, and never print cookies, credentials, signed
+login URLs, or private page contents as a readiness check.
 
 ## Logins
 
-Do not run `browser-profile login`, `identity`, or `publish` inside a box; the
-box environment refuses them by default and never mounts the host's `identity/`.
-Only when the requested site actually requires a missing login:
+Every process running as the box user can read and write
+`~/.local/state/agent-browser` (including `identity/` and `published/`). Only
+sign in to accounts that this box is allowed to use. Never enter human
+credentials, solve CAPTCHAs, or bypass anti-bot challenges on the human's
+behalf.
 
-1. Check whether `/run/box-browser` is mounted in this running box (box policy
-   files `boxes/*.toml` are not mounted inside the box, so agents cannot inspect
-   them directly):
-   - If `/run/box-browser` is absent, this running box does not have host login
-     snapshots mounted. Do **not** ask the human to log in on the host yet; ask
-     the human to check or grant `[browser] login_snapshots = true` for this
-     box in `agent-policy`, sync policy, and restart or rebuild the box.
-   - If `/run/box-browser` is mounted and `browser-profile create` returned
-     `"logins": false` (or the needed site is not logged in), ask the human to
-     sign in on the host and publish a snapshot:
+Choose between temporary and persistent login:
 
-```sh
-browser-profile login https://example.com
-browser-profile dashboard start --port PORT
-# Sign in through the host dashboard (over SSH tunnel on a remote host), then:
-browser-profile publish
-```
+- **One-off login for the current task only**: Open the site in the task
+  (`browser-profile run TASK_ID open https://example.com`) and hand over
+  `task-TASK_ID` using the dashboard handover flow below. The login stays in
+  that task only and is deleted on `finish`.
+- **Persistent login for future tasks in this box** (when the human asks or
+  approves saving the login for this box):
+  1. Open the target site in this box's identity browser (session
+     `role-identity`):
+     ```sh
+     browser-profile login https://example.com
+     ```
+  2. Hand over `role-identity` to the human using the dashboard handover flow
+     below and pause automation until the human confirms they finished signing
+     in.
+  3. After the human confirms login is done, publish a new snapshot:
+     ```sh
+     browser-profile publish
+     ```
+     This closes `role-identity` and updates `published/current`.
+  4. Clean up any dashboard and `localhost` port forward started for this
+     handover, then create a new task (`browser-profile create`) to pick up the
+     new snapshot. Already-running tasks keep their earlier copy. Login state
+     can still expire or rotate on the site.
 
-   The host browser always runs in a private Cage display, so host login uses
-   the host dashboard even on desktop machines. Only publish accounts that all
-   boxes authorized with `[browser] login_snapshots = true` may access; every
-   authorized box can read the published directory, including older retained
-   snapshots under `published/snapshots/`.
-2. Create a new task afterwards (`browser-profile create`); already-running
-   tasks keep their earlier copy. Login state can expire or rotate on the site.
+## Human control (dashboard handover)
 
-## Human control (dashboard takeover)
-
-When the human asks to take over a browser session in this box:
+When handing over a task session (`task-TASK_ID`) or the identity session
+(`role-identity`) to the human:
 
 1. Check existing port forwards before choosing or reusing a dashboard port:
 
 ```sh
 pylon box-publish list
 ```
+
+   If `pylon box-publish list` fails, **stop immediately**—do not start a
+   dashboard or publish a port when you cannot verify whether a `lan` forward
+   already exists.
 
    **Never start or reuse a dashboard on a port that already has a `lan`
    forward** (even if the previous service on that port has exited, the stale
@@ -92,65 +102,67 @@ pylon box-publish list
 browser-profile dashboard start --port PORT
 ```
 
-   Record whether this task started the dashboard so cleanup does not stop a
-   dashboard owned by another session.
-2. Verify readiness inside the box before handing over:
-   - Poll `http://127.0.0.1:PORT/api/sessions` with `Origin: http://127.0.0.1:PORT`
-     and confirm `task-TASK_ID` is listed. A startup message alone does not
-     prove readiness.
-   - Synchronize the viewport: run
-     `browser-profile run TASK_ID eval '[innerWidth, innerHeight]'`, then
-     `browser-profile run TASK_ID set viewport WIDTH HEIGHT` (keep any
-     intentional device emulation).
-   - Confirm an actual `frame` message arrives on
-     `ws://127.0.0.1:PORT/api/session/STREAM_PORT/stream` using the session's
-     `port` from `/api/sessions`. Do not test clicks on the human's page.
-3. Publish the dashboard port to the host loopback ONLY, then verify no `lan`
-   forward exists for that port:
+   Record whether this task started the dashboard (only stop it later if this
+   task started it) and whether `PORT` already had a `localhost` forward before
+   step 3.
+
+2. Verify the dashboard serves the expected session (`task-TASK_ID` or
+   `role-identity`), sync its viewport, and confirm it streams an actual frame.
+   Do not treat startup output alone as readiness.
+3. Publish the dashboard port to the **host loopback only**:
 
 ```sh
 pylon box-publish publish PORT --scope localhost
-pylon box-publish list
 ```
 
-   **Never use `--scope lan` for the browser dashboard**: it has no
-   authentication. Record from the pre-publish `pylon box-publish list` whether
-   a `localhost` forward on `PORT` already existed so you know whether this
-   task created it. If the post-publish `pylon box-publish list` cannot be
-   checked or shows any `lan` forward on `PORT`, abort the handoff instead of
-   giving out the port: immediately stop the dashboard if this task started it
-   (`browser-profile dashboard stop`) and unpublish any `localhost` forward
-   this task created (`pylon box-publish unpublish PORT --scope localhost`); if
-   the dashboard belongs to another session, do not stop it silently — alert
-   the human immediately that the port is exposed on LAN.
-4. Give the human the published host loopback port (from `pylon box-publish`,
-   not the session's stream port) and the session name `task-TASK_ID`:
-   - On the same host: open `http://127.0.0.1:HOST_PORT`.
-   - On a remote host: run `ssh -N -L 4848:127.0.0.1:HOST_PORT USER@HOST`
-     locally and open `http://127.0.0.1:4848`.
-5. Pause all browser automation and polling during handoff; keep the task,
-   dashboard, and published port alive until the human says to continue. When
-   done, clean up only the resources this task created:
+   **Never use `--scope lan`**: the `agent-browser` dashboard has no
+   authentication and must not be exposed on the LAN.
+
+   If `pylon box-publish publish` fails, stop the dashboard immediately if this
+   task started it and report the error.
+
+4. Re-run `pylon box-publish list` immediately after publishing and confirm
+   `PORT` has no `lan` forward.
+   - If a `lan` forward is present on `PORT`, **abort the handover
+     immediately** (do not share the port or URL): stop the dashboard right
+     away if this task started it, unpublish the `localhost` forward if this
+     task created it, and if the dashboard belongs to another session, alert
+     the human immediately that `PORT` is exposed on the LAN.
+   - If the post-check `pylon box-publish list` fails, **abort the handover
+     immediately**: stop the dashboard if this task started it, unpublish the
+     `localhost` forward if this task created it, and if the dashboard belongs
+     to another session, alert the human immediately that exposure status on
+     `PORT` could not be verified.
+5. Give the human the returned host loopback URL (`http://127.0.0.1:HOST_PORT`).
+   If the box host is remote, remind the human to forward it from their own
+   machine first:
 
 ```sh
-# Only if this task started the dashboard:
-browser-profile dashboard stop
-# Only if this task published the localhost forward:
-pylon box-publish unpublish PORT --scope localhost
+ssh -N -L 4848:127.0.0.1:HOST_PORT USER@HOST
 ```
 
-Human actions inside a box task still do not publish persistent logins to the
-host.
+   and open `http://127.0.0.1:4848`.
+6. Pause all automation while the human interacts with the page until the human
+   explicitly tells you to continue.
+7. When the handover ends, clean up only what this task created:
+   - Run `browser-profile dashboard stop` only if this task started the
+     dashboard (`dashboard stop` does not close the browser).
+   - Run `pylon box-publish unpublish PORT --scope localhost` only if this task
+     created that `localhost` forward (i.e., it was absent in step 1). Note
+     that `pylon box-publish publish` prints only the URL and does not indicate
+     whether another session raced to create the same `localhost` forward; if
+     ownership is uncertain, leave the forward in place and tell the human.
 
-## Rendering evidence
+## Display, GPU, and nested sandboxes
 
-Chromium runs headed in a private Cage/Wayland display inside the box. Read
-`WEBGL_debug_renderer_info` on a page to verify GPU use; the presence of
-`/dev/dri/renderD*` alone does not prove it. When no `/dev/dri/renderD*` node
-is detected, the launcher enables SwiftShader; if a render node is present but
-unusable, hardware rendering can fail instead of falling back automatically.
-Nested command sandboxes inside an agent harness (such as Codex `read-only` or
-`workspace-write`) may hide `/dev/dri` or block networking; a browser startup
-failure inside that nested sandbox is not evidence about the box itself. When
-needed, request approval for the specific browser command outside that nested
-sandbox rather than disabling Codex permissions for the whole session.
+Chromium runs headed inside a private Cage/Wayland display inside the box, so
+all interactive viewing and sign-in go through the dashboard (even on desktop
+hosts). It uses hardware Vulkan when a render node is present and falls back to
+SwiftShader only when no render node is detected; verify actual GPU use via the
+page's WebGL renderer.
+
+Inside a nested Codex `read-only` or `workspace-write` sandbox, `/dev/dri`,
+network, or `~/.local/state/agent-browser` writes may be blocked. Do not treat
+failures inside that nested sandbox as a broken box setup; request targeted
+approval to run the specific `browser-profile` command outside the Codex
+sandbox without loosening permissions for the entire session.

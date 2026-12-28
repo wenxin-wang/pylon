@@ -109,7 +109,6 @@ class Policy:
     allow_egress: tuple[EgressRule, ...] = ()
     host_ssh: bool = False
     weixin: bool = False
-    browser_login_snapshots: bool = False
     github_permissions: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = ()
 
     def extra_github_permissions(self, repo: str) -> tuple[tuple[str, str], ...]:
@@ -293,17 +292,6 @@ def _parse_host_ssh(ssh, *, source, path):
     return enabled
 
 
-def _parse_browser(browser, *, source, path):
-    if not isinstance(browser, dict):
-        fail(source, path, "browser", "expected a table")
-    if browser.keys() - {"login_snapshots"}:
-        fail(source, path, "browser", "unknown field")
-    enabled = browser.get("login_snapshots", False)
-    if type(enabled) is not bool:
-        fail(source, path, "browser.login_snapshots", "expected a boolean")
-    return enabled
-
-
 def box_name(filename, source):
     if filename == f"{DEFAULT_POLICY_NAME}.toml":
         return DEFAULT_POLICY_NAME
@@ -330,7 +318,7 @@ def parse(data, *, source, path):
     except ValueError:
         # Includes TOMLDecodeError and integers exceeding Python's digit limit.
         fail(source, path, "document", "invalid TOML")
-    if document.keys() - {"version", "github", "shared_paths", "network", "ssh", "agent_connect", "browser"}:
+    if document.keys() - {"version", "github", "shared_paths", "network", "ssh", "agent_connect"}:
         fail(source, path, "document", "unknown field")
     if type(document.get("version")) is not int or document["version"] != 1:
         fail(source, path, "version", "expected integer 1")
@@ -387,16 +375,12 @@ def parse(data, *, source, path):
     if type(weixin) is not bool:
         fail(source, path, "agent_connect.weixin", "expected a boolean")
     host_ssh = _parse_host_ssh(document.get("ssh", {}), source=source, path=path)
-    browser_login_snapshots = _parse_browser(document.get("browser", {}), source=source, path=path)
     policy = Policy(tuple(canonical), tuple(shared_paths), allow_egress, host_ssh=host_ssh,
-                    weixin=weixin, browser_login_snapshots=browser_login_snapshots,
-                    github_permissions=github_permissions)
+                    weixin=weixin, github_permissions=github_permissions)
     # A per-box file may grant permissions on a repository inherited from another source.
     if Path(path).name == f"{DEFAULT_POLICY_NAME}.toml":
         if weixin:
             fail(source, path, "agent_connect.weixin", "can only be enabled per box")
-        if browser_login_snapshots:
-            fail(source, path, "browser.login_snapshots", "can only be enabled per box")
         _check_permission_repositories(policy, source=source, path=path)
     return policy
 
@@ -428,8 +412,6 @@ def _check_default(policy, source):
     path = f"boxes/{DEFAULT_POLICY_NAME}.toml"
     if policy.weixin:
         fail(source, path, "agent_connect.weixin", "can only be enabled per box")
-    if policy.browser_login_snapshots:
-        fail(source, path, "browser.login_snapshots", "can only be enabled per box")
     _check_github_permissions(policy, source=source, path=path)
     _check_permission_repositories(policy, source=source, path=path)
 
@@ -460,7 +442,6 @@ def _merge_default(default, default_owner, name, policy, owner):
                   default.allow_egress + policy.allow_egress,
                   host_ssh=policy.host_ssh,
                   weixin=policy.weixin,
-                  browser_login_snapshots=policy.browser_login_snapshots,
                   github_permissions=tuple(sorted(permissions.items())))
 
 

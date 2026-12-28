@@ -197,7 +197,7 @@ exec " cage "/bin/cage -- " ungoogled-chromium
                      "#!" bash-minimal "/bin/sh
 set -eu
 export BROWSER_PROFILE_ROOT=${BROWSER_PROFILE_ROOT:-$HOME/.local/state/agent-browser}
-export BROWSER_PROFILE_PUBLISHED=${BROWSER_PROFILE_PUBLISHED:-$BROWSER_PROFILE_ROOT/published}
+export BROWSER_PROFILE_PUBLISHED=$BROWSER_PROFILE_ROOT/published
 export AGENT_BROWSER_SOCKET_DIR=$BROWSER_PROFILE_ROOT/daemons
 export AGENT_BROWSER_HEADED=1
 export AGENT_BROWSER_EXECUTABLE_PATH=${0%/*}/private-chromium

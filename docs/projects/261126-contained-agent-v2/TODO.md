@@ -118,22 +118,19 @@
    核对七个 skill 都能被发现，安装过程不启动监听、不申请授权。在已授权的聊天中
    复测检索和回读，核对缺权限时 agent 能说明所缺权限及对应身份。
 
-## 盒内浏览器与登录快照
+## 盒内浏览器
 
-1. 已完成代码与单元测试：`box-guest.scm` 加入 `agent-browser` 与 `browser-profile`，`browser.scm`
-   保留外部传入的 `BROWSER_PROFILE_PUBLISHED` 并附带盒内 `agent-browser` skill（由 `snapshot.py` 仅链接到
-   盒内，不与宿主 Home 的同名 skill 冲突）；`box_policy.py` 新增逐盒 `[browser] login_snapshots = true`
-   （`_default.toml` 允许省略或 `false`，禁止 `true`）并将 `~/.local/state/agent-browser` 列入保留路径
-   （`shared_paths.py` 同时阻止宿主 `BROWSER_PROFILE_ROOT` 与 `BROWSER_PROFILE_PUBLISHED`）；`lifecycle.py`
-   通过目录文件描述符固定并只读挂载宿主 `~/.local/state/agent-browser/published` 到 `/run/box-browser`，
-   为所有盒子注入 `BROWSER_PROFILE_PUBLISHED` / `BROWSER_PROFILE_IDENTITY_HINT` 并将容器 `--shm-size` 设为 `256m`。
+1. 已完成代码与单元测试：`box-guest.scm` 加入 `agent-browser` 与 `browser-profile`，`browser.scm` 附带
+   盒内专用 `agent-browser` skill（由 `snapshot.py` 仅链接到盒内，不与宿主 Home 的同名 skill 冲突）；
+   `box_policy.py` 与 `shared_paths.py` 禁止将宿主 `~/.local/state/agent-browser`（及环境变量指向的
+   `BROWSER_PROFILE_ROOT` / `BROWSER_PROFILE_PUBLISHED`）通过 `shared_paths` 共享进盒子；`lifecycle.py`
+   将容器 `--shm-size` 设为 `256m`。各盒在本盒 HOME 的 `~/.local/state/agent-browser/` 独立维护自己的
+   `identity/`、`published/` 与 `tasks/`，不挂载宿主快照。
 2. 待实机验收。
-   - 在宿主构建新版 `box-host` 与 `box-guest`，更新并重启 `pylon-auto-update`、`pylon-agent-connect`（如启用）
-     与每盒凭据服务后，再合入 `agent-policy` 的 `[browser] login_snapshots = true`。
-   - 在已授权盒子和未授权盒子中分别核对：盒内能否发现 `agent-browser` skill 且宿主 `pylon skills update`
-     无冲突、`browser-profile create` 能否从只读快照复制（以及未授权盒子返回 `"logins": false`）、
-     `login`/`publish` 默认被拒绝、页面打开与 WebGL 渲染、以及通过 `pylon box-publish publish PORT --scope localhost`
-     转发 dashboard 画面流。
+   - 在宿主构建新版 `box-host` 与 `box-guest`，重建目标盒子（无需修改 `agent-policy`）。
+   - 在盒内分别核对：新会话能否发现盒内 `agent-browser` skill 且宿主 `pylon skills update` 无冲突；
+     `browser-profile create` / `login` / `publish` 在本盒 HOME 独立工作且不影响宿主；页面打开与
+     WebGL 渲染；以及通过 `pylon box-publish publish PORT --scope localhost` 转发 dashboard 画面流。
 
 ## 明确延后（初版日常可用后再加）
 

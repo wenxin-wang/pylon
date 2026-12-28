@@ -21,7 +21,6 @@ installation access token（下文简称 App token）。开发用途默认有 `c
 `shared_paths` 用于声明本盒启动时可将哪些宿主目录 bind-mount 到盒内同路径。`network.allow_egress`
 列出本盒可主动连接的额外端点，不授予登录凭据。`ssh.host` 单独授权[特权盒子登录宿主](../../boxes/host-ssh-guide.md)，
 连接走专用 Unix socket，无需放行网络端点。`agent_connect.weixin` 控制本盒的微信文字接入。
-`browser.login_snapshots` 控制本盒启动时是否只读挂载宿主的浏览器登录快照。
 其他 SSH 目标和额外设备的字段与执行按需逐项增加，
 未支持的字段一律报错。
 
@@ -35,7 +34,7 @@ installation access token（下文简称 App token）。开发用途默认有 `c
 文件里。共用策略的多台宿主按同一个盒子名匹配授权。盒子名用小写字母、数字和单个连字符连接，最长 63 个字符，如 `example-box`；
 不接受路径分隔符、空段、前后连字符、重复连字符或大小写不同但指向同一盒子的别名。
 
-所有盒子都要有的授权可以写在可选的 `boxes/_default.toml`，其中不能声明 `ssh.host`，也不能开启微信文字接入或浏览器登录快照。
+所有盒子都要有的授权可以写在可选的 `boxes/_default.toml`，其中不能声明 `ssh.host`，也不能开启微信文字接入。
 默认策略对每个盒子生效：没有自己文件的盒子也取得默认授权，有 `boxes/<盒子名>.toml`
 的盒子在默认授权基础上追加。默认策略与逐盒文件之间重复的仓库、重复的网络规则、重复或嵌套的共享
 路径都报冲突，不覆盖也不去重；也不能逐盒排除默认授权。因此默认策略只放确实所有
@@ -74,19 +73,6 @@ weixin = true
 禁止通过 `shared_paths` 共享宿主的 `~/.local/state/agent-connect`。
 修改策略不会改变运行中的挂载。要增加或移除挂载和接入进程，须重新启动盒子。
 
-要让某个盒子只读获取宿主的浏览器登录快照，在它的逐盒文件中加入以下表：
-
-```toml
-[browser]
-login_snapshots = true
-```
-
-获准盒子启动时，宿主从根路径起校验并确保 `~/.local/state/agent-browser/published` 为当前用户所有、
-权限为 `0700` 且不经过符号链接的目录，在启动期间通过目录文件描述符固定其身份后，再以非递归只读方式挂载到
-盒内 `/run/box-browser`，从不暴露宿主的 `identity/`（获准盒子可读取 `published/snapshots/` 下的所有历史快照）。
-盒内任务副本保存在各自 HOME 的 `~/.local/state/agent-browser/`，不回写宿主。禁止通过 `shared_paths`
-共享宿主的 `~/.local/state/agent-browser`。修改策略后须重启或重建盒子才会增减该挂载。
-
 所有盒子共用的共享路径也可以只写在默认策略里：
 
 ```toml
@@ -116,7 +102,6 @@ repositories = []
 |---|---|---|
 | `version` | 必填整数 `1` | 拒绝布尔、浮点、字符串和其他版本；以后扩展时由代码明确处理兼容范围 |
 | `agent_connect.weixin` | 布尔，省略为 `false` | 仅逐盒文件允许设为 `true`，在 `_default.toml` 中开启会报错 |
-| `browser.login_snapshots` | 布尔，省略为 `false` | 仅逐盒文件允许设为 `true`，在 `_default.toml` 中开启会报错；控制启动时是否只读挂载宿主 `~/.local/state/agent-browser/published` 到 `/run/box-browser` |
 | `github.repositories` | 字符串数组，省略为 `[]` | 每项是 `owner/repo` 全名；不接受 URL、通配符、空段或 `.git` 后缀；转成小写后匹配，转换后重复报错 |
 | `github.permissions` | 表，省略或留空都不追加权限 | 键按 `github.repositories` 的仓库名规则校验和判重。每个仓库的值必须是非空表，只接受 `checks` 和 `statuses` 中的一项或两项，值只能是字符串 `"read"`。 |
 | `network.allow_egress` | 字符串数组，省略为 `[]` | 每项为 `IPv4:端口` 或 `[IPv6]:端口`，可加 `/tcp`（默认）或 `/udp`。端口为 1–65535 的十进制整数，不带前导零 |
