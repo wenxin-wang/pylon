@@ -33,6 +33,10 @@ from pylon.box.config import (
     AGENT_CONNECT_MOUNT,
     BOX_HELPERS_MOUNT,
     BOX_RUN_MOUNT,
+    BOX_SHM_SIZE,
+    BROWSER_IDENTITY_HINT_AUTHORIZED,
+    BROWSER_IDENTITY_HINT_UNAUTHORIZED,
+    BROWSER_MOUNT,
     BoxError,
     CREDENTIALS_MOUNT,
     DEFAULT_PUBLISH_PORT_RANGE,
@@ -48,6 +52,7 @@ from pylon.box.config import (
     box_lock,
     container_name,
     container_state,
+    ensure_browser_published_dir,
     ensure_private_dir,
     expand_owner_path,
     is_remote_url,
@@ -1044,6 +1049,10 @@ def _start_box_locked(
             if stat.S_IMODE(directory.lstat().st_mode) != 0o700:
                 raise BoxError(f"unsafe runtime directory {directory}: expected mode 0700")
         extra_mount_dirs.append(AGENT_CONNECT_MOUNT)
+    browser_published_dir = None
+    if policy.browser_login_snapshots:
+        browser_published_dir = ensure_browser_published_dir(layout)
+        extra_mount_dirs.append(BROWSER_MOUNT)
     rootfs = runtime / "rootfs"
 
     if policy.host_ssh:
@@ -1122,6 +1131,8 @@ def _start_box_locked(
             mounts.append((cred_dir.resolve(), str(CREDENTIALS_MOUNT), True))
         if connect_dir is not None:
             mounts.append((connect_dir.resolve(), str(AGENT_CONNECT_MOUNT), True))
+        if browser_published_dir is not None:
+            mounts.append((browser_published_dir, str(BROWSER_MOUNT), True))
         if publish_dir is not None:
             mounts.append((publish_dir.resolve(), str(PUBLISH_MOUNT), True))
         if ca_bundle is not None:
@@ -1141,6 +1152,12 @@ def _start_box_locked(
             "PYLON_BOX_NAME": name,
             "PASEO_HOME": str(layout.owner_home / ".paseo"),
             "PASEO_LISTEN": PASEO_LISTEN_URI,
+            "BROWSER_PROFILE_PUBLISHED": str(BROWSER_MOUNT),
+            "BROWSER_PROFILE_IDENTITY_HINT": (
+                BROWSER_IDENTITY_HINT_AUTHORIZED
+                if policy.browser_login_snapshots
+                else BROWSER_IDENTITY_HINT_UNAUTHORIZED
+            ),
             "TERM": os.environ.get("TERM", "xterm-256color"),
         }
         if policy.host_ssh:
@@ -1159,6 +1176,7 @@ def _start_box_locked(
             f"--network={network_mode}",
             "--cgroups=disabled",
             "--read-only",
+            f"--shm-size={BOX_SHM_SIZE}",
             "--tmpfs=/tmp:rw,mode=1777",
             "--tmpfs=/var/tmp:rw,mode=1777",
             "--tmpfs=/run:rw,mode=755",
@@ -1205,8 +1223,10 @@ def _start_box_locked(
         shared_meta = [item.to_metadata() for item in resolved_shared]
         ssh_runtime = str(runtime.resolve()) if policy.host_ssh else None
         if (metadata.get("shared_paths", []) != shared_meta
-                or metadata.get("host_ssh_runtime") != ssh_runtime):
+                or metadata.get("host_ssh_runtime") != ssh_runtime
+                or metadata.get("browser_login_snapshots", False) != policy.browser_login_snapshots):
             metadata["shared_paths"] = shared_meta
+            metadata["browser_login_snapshots"] = policy.browser_login_snapshots
             if ssh_runtime:
                 metadata["host_ssh_runtime"] = ssh_runtime
             else:
@@ -1277,6 +1297,7 @@ def _start_box_locked(
             "paseo_registered": paseo_registered,
             "nested_podman": nested_podman,
             "gpu_devices": [str(d) for d in gpu_devices],
+            "browser_login_snapshots": policy.browser_login_snapshots,
             "shared_paths": shared_meta,
             "box_profile": metadata["box_profile"],
         }
@@ -1316,9 +1337,12 @@ def _start_box_locked(
             start_error.add_note(f"failed to clear network readiness: {error}")
         if processes_stopped:
             try:
-                if metadata.get("shared_paths") or "host_ssh_runtime" in metadata:
+                if (metadata.get("shared_paths")
+                        or "host_ssh_runtime" in metadata
+                        or metadata.get("browser_login_snapshots")):
                     metadata.pop("host_ssh_runtime", None)
                     metadata["shared_paths"] = []
+                    metadata["browser_login_snapshots"] = False
                     atomic_write_json(layout.box_meta(name), metadata)
             except BaseException as error:
                 start_error.add_note(f"failed to clear shared_paths metadata: {error}")
@@ -1354,9 +1378,12 @@ def _stop_box_locked(layout, name, *, host_profile=None, podman_bin=None):
     box_rootfs.remove_tree(
         layout.box_runtime(name) / "rootfs", layout, podman_bin=podman_bin, host_profile=host_profile
     )
-    if metadata.get("shared_paths") or "host_ssh_runtime" in metadata:
+    if (metadata.get("shared_paths")
+            or "host_ssh_runtime" in metadata
+            or metadata.get("browser_login_snapshots")):
         metadata.pop("host_ssh_runtime", None)
         metadata["shared_paths"] = []
+        metadata["browser_login_snapshots"] = False
         atomic_write_json(layout.box_meta(name), metadata)
     return {"name": name, "stopped": state != "absent"}
 
@@ -1556,6 +1583,9 @@ def box_status(
         "paseo_ready": state == "running" and paseo_sock.exists(),
         "paseo_socket": str(paseo_sock),
         "network_isolation": net_isolation,
+        "browser_login_snapshots": (
+            bool(metadata.get("browser_login_snapshots", False)) if state == "running" else False
+        ),
         "shared_paths": metadata.get("shared_paths", []) if state == "running" else [],
         "repositories": metadata.get("repositories", []),
     }

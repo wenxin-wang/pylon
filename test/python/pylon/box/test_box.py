@@ -2300,6 +2300,105 @@ class BoxManagerTest(unittest.TestCase):
             start()
         self.assertFalse(self.podman_state.exists())
 
+    def _grant_browser_login_snapshots(self, *names):
+        repo = self.layout.sources_root / skills.POLICY
+        _make_git_repo(repo, remote=skills.SOURCES[skills.POLICY])
+        (repo / "boxes").mkdir()
+        for name in names:
+            (repo / f"boxes/{name}.toml").write_text("version = 1\n[browser]\nlogin_snapshots = true\n")
+        _run_git(repo, "add", "boxes")
+        _run_git(repo, "commit", "-m", "grant browser login snapshots")
+
+    def test_browser_login_snapshots_mount_env_status_and_cleanup(self):
+        self._grant_browser_login_snapshots("dev")
+        published = self.layout.browser_published_dir
+        for name in ("other", "dev"):
+            box.create_box(self.layout, name, codex_auth_mode="login", host_home=self.owner_home)
+            started = box.start_box(
+                self.layout, name, network=False, paseo=False,
+                nested_podman=False, gpu=False, podman_bin=self.fake_podman,
+            )
+            run = json.loads(self.podman_log.read_text().splitlines()[-1])
+            self.assertIn("run", run)
+            self.assertIn(f"--shm-size={config.BOX_SHM_SIZE}", run)
+            self.assertIn(f"BROWSER_PROFILE_PUBLISHED={config.BROWSER_MOUNT}", run)
+            mounts = [arg for arg in run if str(config.BROWSER_MOUNT) in arg and arg.startswith("type=bind,")]
+            rootfs = self.layout.box_runtime(name) / "rootfs"
+            status = box.box_status(self.layout, name, podman_bin=self.fake_podman)
+            if name == "other":
+                self.assertFalse(started["browser_login_snapshots"])
+                self.assertFalse(status["browser_login_snapshots"])
+                self.assertFalse(published.exists())
+                self.assertEqual(mounts, [])
+                self.assertFalse((rootfs / "run/box-browser").exists())
+                self.assertIn(
+                    f"BROWSER_PROFILE_IDENTITY_HINT={config.BROWSER_IDENTITY_HINT_UNAUTHORIZED}",
+                    run,
+                )
+                continue
+            self.assertTrue(started["browser_login_snapshots"])
+            self.assertTrue(status["browser_login_snapshots"])
+            self.assertTrue(published.is_dir())
+            self.assertEqual(stat.S_IMODE(published.stat().st_mode), 0o700)
+            self.assertEqual(stat.S_IMODE(published.parent.stat().st_mode), 0o700)
+            self.assertEqual(mounts, [
+                f"type=bind,source={published},destination={config.BROWSER_MOUNT},readonly=true",
+            ])
+            self.assertTrue((rootfs / "run/box-browser").is_dir())
+            self.assertIn(
+                f"BROWSER_PROFILE_IDENTITY_HINT={config.BROWSER_IDENTITY_HINT_AUTHORIZED}",
+                run,
+            )
+            box.stop_box(self.layout, name, podman_bin=self.fake_podman)
+            self.assertFalse(config.load_meta(self.layout, name).get("browser_login_snapshots"))
+            self.assertFalse(
+                box.box_status(self.layout, name, podman_bin=self.fake_podman)["browser_login_snapshots"]
+            )
+
+    def test_browser_login_snapshots_rejects_symlinks_and_corrupt_metadata(self):
+        self._grant_browser_login_snapshots("dev")
+        box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
+        outside = self.tmp / "outside"
+        outside.mkdir(mode=0o700)
+        state = self.owner_home / ".local/state"
+        state.mkdir(parents=True)
+        (state / "agent-browser").symlink_to(outside)
+        with self.assertRaisesRegex(box.BoxError, "unsafe browser published directory"):
+            box.start_box(
+                self.layout, "dev", network=False, paseo=False,
+                nested_podman=False, gpu=False, podman_bin=self.fake_podman,
+            )
+        self.assertFalse(self.podman_state.exists())
+        (state / "agent-browser").unlink()
+        (state / "agent-browser").mkdir(mode=0o755)
+        (state / "agent-browser/published").symlink_to(outside)
+        with self.assertRaisesRegex(box.BoxError, "unsafe browser published directory"):
+            box.start_box(
+                self.layout, "dev", network=False, paseo=False,
+                nested_podman=False, gpu=False, podman_bin=self.fake_podman,
+            )
+        (state / "agent-browser/published").unlink()
+
+        meta = config.load_meta(self.layout, "dev")
+        meta["browser_login_snapshots"] = "yes"
+        config.atomic_write_json(self.layout.box_meta("dev"), meta)
+        with self.assertRaisesRegex(box.BoxError, "invalid browser_login_snapshots"):
+            config.load_meta(self.layout, "dev")
+
+    def test_browser_login_snapshots_rollback_clears_metadata(self):
+        self._grant_browser_login_snapshots("dev")
+        box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
+        failing = self.tmp / "fail-podman"
+        failing.write_text("#!/bin/sh\necho 'run failed' >&2\nexit 1\n", encoding="utf-8")
+        failing.chmod(0o755)
+        with mock.patch.object(box_lifecycle, "container_state", return_value="absent"):
+            with self.assertRaisesRegex(box.BoxError, "podman run failed"):
+                box.start_box(
+                    self.layout, "dev", network=False, paseo=False,
+                    nested_podman=False, gpu=False, podman_bin=failing,
+                )
+        self.assertFalse(config.load_meta(self.layout, "dev").get("browser_login_snapshots"))
+
     def test_reflection_start_order_and_rollback(self):
         box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
         self.layout.host_config.parent.mkdir(parents=True)

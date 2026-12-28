@@ -27,10 +27,22 @@ SCP_REMOTE_RE = re.compile(r"^[^/:\s]+:[^:\s].*$")
 POLICY_MOUNT = Path("/run/box-agent-policy")
 CREDENTIALS_MOUNT = Path("/run/box-credentials")
 AGENT_CONNECT_MOUNT = Path("/run/agent-connect")
+BROWSER_MOUNT = Path("/run/box-browser")
 PUBLISH_MOUNT = Path("/run/box-publish")
 PUBLISH_SOCKET_NAME = "publish.sock"
 BOX_RUN_MOUNT = Path("/run/box")
 BOX_HELPERS_MOUNT = Path("/run/box-helpers")
+BOX_SHM_SIZE = "256m"
+BROWSER_IDENTITY_HINT_AUTHORIZED = (
+    "Browser logins are kept on the host. Ask the human to run "
+    "`browser-profile login URL` and `browser-profile publish` on the host, "
+    "then create a new task."
+)
+BROWSER_IDENTITY_HINT_UNAUTHORIZED = (
+    "This box is not authorized for host browser login snapshots. "
+    "Public sites work with `browser-profile create`; ask the human to grant "
+    "`[browser] login_snapshots = true` in agent-policy if host logins are needed."
+)
 DEFAULT_PUBLISH_PORT_RANGE = (40000, 49999)
 RFC1918_IPV4_NETWORKS = (
     ipaddress.IPv4Network("10.0.0.0/8"),
@@ -57,6 +69,7 @@ RESERVED_HOME_DIRS = (
     ".cache",
     ".paseo",
     ".local/state/agents",
+    ".local/state/agent-browser",
 )
 
 CODEX_SEED_SCALARS = frozenset({
@@ -149,6 +162,65 @@ def ensure_private_dir(path, uid, *, strict_existing_mode=False):
     return path
 
 
+def ensure_browser_published_dir(layout):
+    """Safely ensure owner_home/.local/state/agent-browser/published exists without symlinks."""
+    target = layout.browser_published_dir
+    try:
+        cur_fd = os.open(layout.owner_home, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as error:
+        raise BoxError(f"unsafe browser published directory {target}: {error.strerror or error}") from None
+    try:
+        steps = (
+            (".local", 0o755, False),
+            ("state", 0o755, False),
+            ("agent-browser", 0o700, True),
+            ("published", 0o700, True),
+        )
+        for part, mode, private in steps:
+            try:
+                next_fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=cur_fd)
+            except FileNotFoundError:
+                try:
+                    os.mkdir(part, mode, dir_fd=cur_fd)
+                except FileExistsError:
+                    pass
+                except OSError as error:
+                    raise BoxError(
+                        f"cannot create browser published directory {target}: {error.strerror or error}"
+                    ) from None
+                try:
+                    next_fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=cur_fd)
+                except OSError as error:
+                    raise BoxError(
+                        f"unsafe browser published directory {target}: {error.strerror or error}"
+                    ) from None
+            except OSError as error:
+                raise BoxError(
+                    f"unsafe browser published directory {target}: {error.strerror or error}"
+                ) from None
+            if private:
+                try:
+                    info = os.fstat(next_fd)
+                    if info.st_uid != layout.uid:
+                        os.close(next_fd)
+                        raise BoxError(
+                            f"unsafe browser published directory {target}: "
+                            f"expected directory owned by uid {layout.uid}"
+                        )
+                    if info.st_mode & 0o077:
+                        os.fchmod(next_fd, 0o700)
+                except OSError as error:
+                    os.close(next_fd)
+                    raise BoxError(
+                        f"unsafe browser published directory {target}: {error.strerror or error}"
+                    ) from None
+            os.close(cur_fd)
+            cur_fd = next_fd
+    finally:
+        os.close(cur_fd)
+    return target
+
+
 def _runtime_base(uid):
     override = os.environ.get("PYLON_RUNTIME_DIR")
     if override:
@@ -238,6 +310,10 @@ class Layout:
     @property
     def paseo_host_dir(self):
         return self.state_root / "paseo-host"
+
+    @property
+    def browser_published_dir(self):
+        return self.owner_home / ".local/state/agent-browser/published"
 
     @property
     def host_profile(self):
@@ -733,6 +809,8 @@ def load_meta(layout, name):
         for item in shared
     ):
         raise BoxError(f"invalid shared_paths for box {name!r}")
+    if "browser_login_snapshots" in data and type(data["browser_login_snapshots"]) is not bool:
+        raise BoxError(f"invalid browser_login_snapshots for box {name!r}")
     return data
 
 

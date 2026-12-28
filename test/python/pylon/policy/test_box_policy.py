@@ -40,6 +40,15 @@ class PolicyTest(unittest.TestCase):
             with self.subTest(fields=fields), self.assertRaisesRegex(box_policy.Error, "agent_connect"):
                 self.parse("version = 1\n" + fields)
 
+    def test_browser_login_snapshots_requires_an_explicit_per_box_boolean(self):
+        for fields in ("", "[browser]", "[browser]\nlogin_snapshots = false"):
+            self.assertIs(self.parse("version = 1\n" + fields).browser_login_snapshots, False)
+        self.assertIs(self.parse("version = 1\n[browser]\nlogin_snapshots = true").browser_login_snapshots, True)
+        for fields in ("browser = true", "browser.other = true",
+                       "browser.login_snapshots = 1", 'browser.login_snapshots = "true"'):
+            with self.subTest(fields=fields), self.assertRaisesRegex(box_policy.Error, "browser"):
+                self.parse("version = 1\n" + fields)
+
     def test_repositories_reject_urls_paths_wildcards_suffixes_and_duplicates(self):
         for name in ["owner/*", "https://github.com/owner/repo", "/tmp/repo", "owner/",
                      "/repo", "owner/repo.git", "owner/Repo.GIT", "owner/.", "owner/..",
@@ -394,6 +403,8 @@ class PolicyTest(unittest.TestCase):
             'version = 1\n[[shared_paths]]\npath = "~/.local/share/agent-policies"\nmode = "ro"',
             'version = 1\n[[shared_paths]]\npath = "~/.local/share/containers/storage"\nmode = "ro"',
             'version = 1\n[[shared_paths]]\npath = "~/.local/state/agents"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/.local/state/agent-browser"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/.local/state/agent-browser/published"\nmode = "ro"',
             'version = 1\n[[shared_paths]]\npath = "~/.local/state/agent-connect"\nmode = "ro"',
             'version = 1\n[[shared_paths]]\npath = "~/.paseo"\nmode = "ro"',
             (
@@ -451,6 +462,11 @@ class PolicyTest(unittest.TestCase):
     def test_default_policy_conflicts_and_duplicates_are_rejected(self):
         with self.assertRaisesRegex(box_policy.Error, "agent_connect.weixin"):
             box_policy.combine([("one", {"_default": box_policy.Policy(weixin=True)})], box="task")
+        with self.assertRaisesRegex(box_policy.Error, "browser.login_snapshots"):
+            box_policy.combine(
+                [("one", {"_default": box_policy.Policy(browser_login_snapshots=True)})],
+                box="task",
+            )
         default = box_policy.Policy(("owner/shared",), (
             box_policy.SharedPath("~/src/public", "rw"),
         ))
@@ -516,6 +532,22 @@ class ReaderTest(unittest.TestCase):
         for read in [lambda: box_policy.from_directory(self.source),
                      lambda: box_policy.from_git(self.source, commit, only="other")]:
             with self.assertRaisesRegex(box_policy.Error, r"_default\.toml: agent_connect\.weixin"):
+                read()
+
+    def test_browser_login_snapshots_survives_default_merge_only_for_named_box(self):
+        (self.boxes / "_default.toml").write_text("version = 1\n[browser]\nlogin_snapshots = false\n")
+        self.policy.write_text("version = 1\n[browser]\nlogin_snapshots = true\n")
+        for found in self.read_both():
+            policies = box_policy.combine([("source", found)], box="other")
+            self.assertIs(policies["task"].browser_login_snapshots, True)
+            self.assertIs(policies["other"].browser_login_snapshots, False)
+
+    def test_default_cannot_enable_browser_login_snapshots(self):
+        (self.boxes / "_default.toml").write_text("version = 1\n[browser]\nlogin_snapshots = true\n")
+        commit = self.commit()
+        for read in [lambda: box_policy.from_directory(self.source),
+                     lambda: box_policy.from_git(self.source, commit, only="other")]:
+            with self.assertRaisesRegex(box_policy.Error, r"_default\.toml: browser\.login_snapshots"):
                 read()
 
     def test_privileged_host_ssh_survives_default_merge_in_both_readers(self):

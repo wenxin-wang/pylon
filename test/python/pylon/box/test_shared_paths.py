@@ -464,7 +464,14 @@ class SharedPathsTest(unittest.TestCase):
                 )
 
         # Absolute paths to host HOME sensitive dirs are rejected at runtime too.
-        for home_rel in (".ssh", ".lark-cli", ".local/share/lark-cli", ".local/state/agent-connect"):
+        for home_rel in (
+            ".ssh",
+            ".lark-cli",
+            ".local/share/lark-cli",
+            ".local/state/agent-browser",
+            ".local/state/agent-browser/published",
+            ".local/state/agent-connect",
+        ):
             with self.subTest(home_rel=home_rel), self.assertRaisesRegex(
                 config.BoxError, "reserved or sensitive"
             ):
@@ -478,13 +485,16 @@ class SharedPathsTest(unittest.TestCase):
         # Lark CLI custom config and data directories are protected like the defaults.
         lark_config = self.owner_home / "lark-config"
         lark_data = self.owner_home / "lark-data"
+        browser_root = self.owner_home / "custom-browser"
         lark_config.mkdir()
         lark_data.mkdir()
+        browser_root.mkdir()
         with mock.patch.dict(os.environ, {
             "LARKSUITE_CLI_CONFIG_DIR": str(lark_config),
             "LARKSUITE_CLI_DATA_DIR": str(lark_data),
+            "BROWSER_PROFILE_ROOT": str(browser_root),
         }):
-            for raw in ("~/lark-config", "~/lark-data", "~/lark-data/lark-cli"):
+            for raw in ("~/lark-config", "~/lark-data", "~/lark-data/lark-cli", "~/custom-browser"):
                 with self.subTest(raw=raw), self.assertRaisesRegex(
                     config.BoxError, "reserved or sensitive"
                 ):

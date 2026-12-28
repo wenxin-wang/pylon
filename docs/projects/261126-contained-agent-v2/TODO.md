@@ -12,7 +12,8 @@
 - `policy/source_approval.py`（#82）：检查 `agent-policy` 的 GitHub activity，确认 `main` 变更均由人批准。
 - `policy/box_policy.py`（#88）解析并校验 `boxes/<name>.toml` 与可选的共用 `boxes/_default.toml`，
   把默认策略合并进每个盒子的策略并检查冲突。当前支持 `version = 1`、`github.repositories`、
-  `github.permissions`、`shared_paths`、`network.allow_egress`、`ssh.host` 与 `agent_connect.weixin`。
+  `github.permissions`、`shared_paths`、`network.allow_egress`、`ssh.host`、`agent_connect.weixin`
+  与 `browser.login_snapshots`。
 - `policy/skills.py`（#82、#88、#94）：`pylon skills update` 串联来源批准、盒子策略校验与全局偏好/skills 同步。
 - `pylon skills update` 会刷新共享快照并逐盒同步链接，支持[按盒重试](../../boxes.md#用法与接入)。
   单元测试覆盖运行中和已停止的盒子、冲突与恢复。真实盒子中新开会话读取新版仍待宿主验证。
@@ -117,11 +118,24 @@
    核对七个 skill 都能被发现，安装过程不启动监听、不申请授权。在已授权的聊天中
    复测检索和回读，核对缺权限时 agent 能说明所缺权限及对应身份。
 
+## 盒内浏览器与登录快照
+
+1. 已完成代码与单元测试：`box-guest.scm` 加入 `agent-browser` 与 `browser-profile`，`browser.scm`
+   保留外部传入的 `BROWSER_PROFILE_PUBLISHED`；`box_policy.py` 新增逐盒 `[browser] login_snapshots = true`
+   （禁止写入 `_default.toml`）并将 `~/.local/state/agent-browser` 列入保留路径；`lifecycle.py`
+   为获准盒子只读挂载宿主 `~/.local/state/agent-browser/published` 到 `/run/box-browser`，为所有盒子注入
+   `BROWSER_PROFILE_PUBLISHED` / `BROWSER_PROFILE_IDENTITY_HINT` 并将容器 `--shm-size` 设为 `256m`。
+2. 待实机验收。
+   - 在宿主构建新版 `box-host` 与 `box-guest`，更新常驻更新服务与凭据服务后再合入 `agent-policy` 的
+     `[browser] login_snapshots = true` 与 `agent-browser` 全局 skill。
+   - 在已授权盒子和未授权盒子中分别核对：`browser-profile create` 能否从只读快照复制（以及未授权盒子
+     返回 `"logins": false`）、`login`/`publish` 被拒绝、页面打开与 WebGL 渲染、以及通过
+     `pylon box-publish publish PORT --scope localhost` 转发 dashboard 画面流。
+
 ## 明确延后（初版日常可用后再加）
 
 - 宿主与远端 SSH＋sudo 及手机 passkey 审批通道
 - 公开上游贡献的机器账号 PAT
-- 浏览器登录快照接入
 - 日常工作迁入 v2 盒子后，确认没有服务依赖宿主临时安装，再撤掉
   [lark-cli 独立 profile 和 skill 链接](../../guix-packages/lark-cli-guide.md)，保留宿主登录。
 - 同盒多 session 共享构建缓存优化
