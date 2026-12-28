@@ -91,6 +91,26 @@
 切换 profile 后只更新或清理仍指向上次记录目标的链接。与全局 skill 同名或路径被本盒文件、
 其他链接占用时，先解决冲突再重试。盒内不会自动取得宿主的 lark-cli 登录状态。
 
+`box-guest.scm` 同时提供 `agent-browser`、`browser-profile` 与配套的盒内 `agent-browser` skill
+（位于 `share/browser-profile/skills/agent-browser`，建盒和启动时随 `lark-cli` 的七个 skill 一并
+只链接到盒内 `~/.agents/skills/`、`~/.claude/skills/` 和 `~/.qoder/skills/`，不影响宿主 Home 已有的
+`agent-browser` skill）。容器启动时默认将 `/dev/shm` 上限设为 `256m`（按需分配）。
+每个盒子的浏览器状态完全独立，保存在各自 HOME 的 `~/.local/state/agent-browser/`（`identity/`、
+`published/`、`tasks/`、`daemons/`、`runtime/`），与宿主及其他盒子隔离；宿主侧的
+`~/.local/state/agent-browser`（以及启盒进程环境中可见的绝对路径 `BROWSER_PROFILE_ROOT` /
+`BROWSER_PROFILE_PUBLISHED`，连同状态目录树内全部符号链接解析目标）禁止通过 `shared_paths`
+共享进盒子（启用 `shared_paths` 时，若上述环境变量为相对路径或宿主浏览器状态树不可检查/存在无法解析的符号链接环，
+启盒会直接拒绝；已访问目录自动去重；若宿主仅在交互 shell 中用自定义环境变量将浏览器状态放到其他目录，启盒进程无法自动识别）。盒内日常任务通过
+`browser-profile create` 从本盒已发布的快照复制独立副本；需要保存或刷新本盒持久登录时，
+在盒内运行 `browser-profile login`、通过 dashboard 由人完成登录再运行 `browser-profile publish`
+（工具命令见[浏览器指南](guix-packages/browser-guide.md#浏览和登录)；与独立 Home 指南禁止 agent
+代为发布不同，盒内 `identity/` 本身与同盒进程处于同一信任边界，在人明确同意保存并确认完成登录后，
+允许由盒内 agent 执行 `browser-profile publish`）。在盒内通过 dashboard 交接页面时，
+须先用 `pylon box-publish list` 对照第一列 `guest_port` 排除已有 `lan` 转发的端口，启动
+`browser-profile dashboard start --port PORT` 并确认就绪与真实画面帧后，仅用
+`pylon box-publish publish PORT --scope localhost` 发布到宿主回环地址，再复核该端口不存在
+`lan` 转发，禁止用 `--scope lan` 对外暴露。
+
 所有盒子启动时都会在只读的 `/etc/codex/config.toml` 中设置
 `features.omit_skill_descriptions = false`。盒内命令行和 Paseo 启动的 Codex 默认会在
 初始列表中向模型提供 [skill 描述](https://learn.chatgpt.com/docs/build-skills)，方便模型按用途选择。
@@ -532,6 +552,13 @@ autostart = ["system-dev", "web"]
   归档整个普通工作区会阻止新的追问，但已经通过工作区检查的追问仍可能执行。
   停止宿主接收程序可停止收发。撤销逐盒授权后，新请求会被拒绝，
   已投递的问题仍可能执行，已发送的消息和微信端凭据不会自动撤回。
+- **盒内浏览器。** `box-guest.scm` 为所有盒子提供私有显示浏览器与盒内 `agent-browser` skill。
+  各盒的浏览器登录态与任务副本独立保存在本盒 HOME 的 `~/.local/state/agent-browser/`，不自动读取宿主或
+  其他盒子的浏览器数据，也不写回宿主；`shared_paths` 禁止挂载宿主 `~/.local/state/agent-browser`。
+  同盒内所有同用户进程均可读写本盒的 `identity/`、`published/` 和未 `finish` 的任务目录（与盒内其他
+  本地登录凭据处于同一信任边界），只在盒子内登录允许该盒访问的账号。`agent-browser` dashboard 没有
+  身份鉴权，经 `pylon box-publish` 转发时只能使用 `--scope localhost`，启动和发布前后均须确认该端口
+  不存在旧的 `lan` 转发。
 - **定时任务守卫（schedule-guard）。** 随启用 Paseo 且 `box-guest` 支持该子命令的盒子容器启动，
   仅访问本盒 `/run/box/paseo.sock`、专用状态目录 `~/.local/state/pylon/schedule-guard/`（权限 `0700`）
   以及检查原运行工作目录是否存在，不联网、不跨盒、也不增加宿主权限。只对已登记的本地目录定时运行

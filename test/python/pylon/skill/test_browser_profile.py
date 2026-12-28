@@ -24,9 +24,14 @@ class ProfileTest(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        patch = mock.patch.object(PROFILE, "ROOT", self.root)
-        patch.start()
-        self.addCleanup(patch.stop)
+        for name, value in (
+            ("ROOT", self.root),
+            ("PUBLISHED", None),
+            ("IDENTITY_HINT", None),
+        ):
+            patch = mock.patch.object(PROFILE, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
 
     def invoke(self, *args):
         with mock.patch.object(sys, "argv", [str(SCRIPT), *args]):

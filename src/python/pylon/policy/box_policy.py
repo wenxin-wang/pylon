@@ -45,6 +45,7 @@ RESERVED_HOME_PATHS = (
     "~/.local/bin",
     "~/.local/state/pylon",
     "~/.local/state/agents",
+    "~/.local/state/agent-browser",
     "~/.local/state/agent-connect",
     "~/.local/share/agent-policies",
     "~/.local/share/containers",

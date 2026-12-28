@@ -16,6 +16,7 @@
              (gnu packages version-control)
              (gnu packages virtualization)
              (guix profiles)
+             (pylon packages browser)
              (pylon packages lark)
              (pylon packages llm)
              (pylon packages pylon))
@@ -28,6 +29,8 @@
        opencode
        paseo
        lark-cli
+       agent-browser
+       browser-profile
        github-cli
        git
        openssh

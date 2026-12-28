@@ -2300,6 +2300,55 @@ class BoxManagerTest(unittest.TestCase):
             start()
         self.assertFalse(self.podman_state.exists())
 
+    def test_box_sets_shm_size_without_host_browser_mount_or_override_env(self):
+        host_snap = self.owner_home / ".local/state/agent-browser/published/current"
+        host_snap.mkdir(parents=True)
+        (host_snap / "marker.txt").write_text("host-only\n", encoding="utf-8")
+
+        box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
+        box.start_box(
+            self.layout, "dev", network=False, paseo=False,
+            nested_podman=False, gpu=False, podman_bin=self.fake_podman,
+        )
+        run = json.loads(self.podman_log.read_text().splitlines()[-1])
+        self.assertIn("run", run)
+        self.assertIn(f"--shm-size={config.BOX_SHM_SIZE}", run)
+        self.assertFalse(any("BROWSER_PROFILE_" in arg for arg in run))
+        self.assertFalse(any("box-browser" in arg for arg in run))
+        self.assertFalse(any("agent-browser" in arg for arg in run))
+        self.assertEqual((host_snap / "marker.txt").read_text(encoding="utf-8"), "host-only\n")
+        self.assertFalse((self.layout.box_home("dev") / ".local/state/agent-browser").exists())
+
+    def test_browser_bundled_skill_is_linked_in_box_and_detects_duplicates(self):
+        home = self.tmp / "browser-skill-home"
+        home.mkdir()
+        browser_skill = self.guest_profile / "share/browser-profile/skills/agent-browser"
+        browser_skill.mkdir(parents=True)
+        (browser_skill / "SKILL.md").write_text("---\nname: agent-browser\n---\n", encoding="utf-8")
+
+        _, guest = snapshot.sync_box_policy_links(home, [], [], False, guest_profile=self.guest_profile)
+        for root in (".agents", ".claude", ".qoder"):
+            link = home / root / "skills/agent-browser"
+            self.assertEqual(link.readlink(), browser_skill)
+            self.assertEqual(guest[f"{root}/skills/agent-browser"], str(browser_skill))
+
+        # Duplicate with agent-policy skill is rejected.
+        with self.assertRaisesRegex(box.BoxError, "duplicate skill 'agent-browser'"):
+            snapshot.sync_box_policy_links(
+                home, [], ["agent-browser"], False,
+                guest_profile=self.guest_profile, previous_guest_links=guest,
+            )
+
+        # Duplicate across bundled skill directories is rejected.
+        dup_lark = self.guest_profile / "share/lark-cli/skills/agent-browser"
+        dup_lark.mkdir(parents=True)
+        (dup_lark / "SKILL.md").touch()
+        with self.assertRaisesRegex(box.BoxError, "duplicate skill 'agent-browser' in guest profile"):
+            snapshot.sync_box_policy_links(
+                home, [], [], False,
+                guest_profile=self.guest_profile, previous_guest_links=guest,
+            )
+
     def test_reflection_start_order_and_rollback(self):
         box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
         self.layout.host_config.parent.mkdir(parents=True)

@@ -394,6 +394,8 @@ class PolicyTest(unittest.TestCase):
             'version = 1\n[[shared_paths]]\npath = "~/.local/share/agent-policies"\nmode = "ro"',
             'version = 1\n[[shared_paths]]\npath = "~/.local/share/containers/storage"\nmode = "ro"',
             'version = 1\n[[shared_paths]]\npath = "~/.local/state/agents"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/.local/state/agent-browser"\nmode = "ro"',
+            'version = 1\n[[shared_paths]]\npath = "~/.local/state/agent-browser/published"\nmode = "ro"',
             'version = 1\n[[shared_paths]]\npath = "~/.local/state/agent-connect"\nmode = "ro"',
             'version = 1\n[[shared_paths]]\npath = "~/.paseo"\nmode = "ro"',
             (

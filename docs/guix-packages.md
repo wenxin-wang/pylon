@@ -7,7 +7,8 @@
 自身需要的运行依赖由包定义携带，使用方选择软件与需要的工具。
 
 范围是 `src/guix/pylon/packages/` 的包与 helper、随浏览器包交付的
-`src/python/pylon/skill/browser_profile.py`，以及 `env/guix/channels-lock.scm`
+`src/python/pylon/skill/browser_profile.py` 及盒内 `agent-browser` skill
+（`src/python/pylon/skill/agent-browser/SKILL.md`），以及 `env/guix/channels-lock.scm`
 的构建环境。包运行时的账号、凭据、联网、服务和应用状态由使用方负责；下方的 Home
 示例和指南说明这些包的使用方式，实际 System/Home 部署与服务接入仍由使用方管理。
 
@@ -96,8 +97,9 @@ guix time-machine -C env/guix/channels-lock.scm -- build -L src/guix \
 
 可选浏览器包位于 `(pylon packages browser)`：`agent-browser` 固定上游 0.45.0
 静态发行包和对应 skills；`browser-profile` 包含本仓库维护的
-`src/python/pylon/skill/browser_profile.py`、私有 Cage/Wayland 显示入口和字体配置。
-Browser Profile 是 agent-browser skill 的配套程序；skill 的使用说明由 Home 示例安装。
+`src/python/pylon/skill/browser_profile.py`、私有 Cage/Wayland 显示入口、字体配置，以及供
+[boxes](boxes.md#用法与接入) 仅在盒内链接的 `share/browser-profile/skills/agent-browser/SKILL.md`
+（独立 Home 仍沿用 `env/guix/home/agent-browser/SKILL.md`）。
 Chromium 156.0.8078.47、Cage 0.3.1、Mesa 26.2.6 和字体版本随同一 channel
 锁文件固定。独立构建：
 

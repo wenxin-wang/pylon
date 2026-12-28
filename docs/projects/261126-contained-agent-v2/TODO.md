@@ -117,11 +117,28 @@
    核对七个 skill 都能被发现，安装过程不启动监听、不申请授权。在已授权的聊天中
    复测检索和回读，核对缺权限时 agent 能说明所缺权限及对应身份。
 
+## 盒内浏览器
+
+1. 已完成代码与单元测试：`box-guest.scm` 加入 `agent-browser` 与 `browser-profile`，`browser.scm` 附带
+   盒内专用 `agent-browser` skill（由 `snapshot.py` 仅链接到盒内，不与宿主 Home 的同名 skill 冲突）；
+   `box_policy.py` 与 `shared_paths.py` 禁止将宿主 `~/.local/state/agent-browser`（以及启盒进程环境中
+   可见的绝对路径 `BROWSER_PROFILE_ROOT` / `BROWSER_PROFILE_PUBLISHED`，连同状态目录树内全部符号链接
+   解析目标；存在 `shared_paths` 时拒绝相对路径环境变量与不可检查/无法解析的符号链接环，已访问目录去重）
+   通过 `shared_paths` 共享进盒子；`lifecycle.py` 将容器 `--shm-size` 设为 `256m`。各盒在本盒 HOME 的
+   `~/.local/state/agent-browser/` 独立维护自己的 `identity/`、`published/` 与 `tasks/`，不挂载宿主快照。
+2. 待实机验收。
+   - 在宿主构建新版 `box-host` 与 `box-guest`，重建目标盒子（无需修改 `agent-policy`）。
+   - 在盒内分别核对：新会话能否发现盒内 `agent-browser` skill 且宿主 `pylon skills update` 无冲突；
+     `browser-profile create` / `login` / `publish` 在本盒 HOME 独立工作且不影响宿主；页面打开与
+     WebGL 渲染；以及通过 `pylon box-publish publish PORT --scope localhost` 转发 dashboard 画面流。
+3. 后续服务发布增强（独立改动，不阻塞本轮接入）：
+   - 为 `pylon box-publish` 增加独占 `localhost` 保护，避免交接无鉴权 dashboard 期间同盒并发会话对同一盒内端口额外发布 `lan` 转发；
+   - 为 `pylon box-publish publish` / `list` 补充 `reused` 标记或机器可读输出，便于并发交接时可靠判断转发归属与 `guest_port`。
+
 ## 明确延后（初版日常可用后再加）
 
 - 宿主与远端 SSH＋sudo 及手机 passkey 审批通道
 - 公开上游贡献的机器账号 PAT
-- 浏览器登录快照接入
 - 日常工作迁入 v2 盒子后，确认没有服务依赖宿主临时安装，再撤掉
   [lark-cli 独立 profile 和 skill 链接](../../guix-packages/lark-cli-guide.md)，保留宿主登录。
 - 同盒多 session 共享构建缓存优化

@@ -21,7 +21,7 @@ v1 来源固定为 uraj `1e434fd433fb872225f2d20cca9df174ff278d77`，核对通�
 | session 笔记 | 公共 specs 未列 `~/.local/state/agents/`；项目附加挂载另算；[公共 specs][v1-common] | **已定（12/18）** 各盒分开保存[笔记](privileged-box-design.md#防止普通盒子给特权会话写指令)，重建后保留 |
 | Paseo 状态与附件 | 公共清单只读挂主机 `~/.cache/paseo-tmp`、`~/.paseo/uploads`，其他 Paseo 状态不提供；[公共 specs][v1-common] | **已定：** 每盒独立 daemon、`$PASEO_HOME` 和附件目录，保留会话、worktree、`server-id`，只给本盒 socket；connected hosts 的图片和文件路径在原型实测 |
 | Guix 缓存与 roots | `(guix-daemon)` 开 `--nesting`，用项目缓存覆盖主机缓存，并可写挂宿主用户的 `profiles`、`inferiors`；[`guix-daemon-options`][v1-guix] | **已定：** 盒内可用主机 daemon。**待原型确定：** 每盒缓存和 profile/GC root 的落点；同盒缓存复用见[现有待定](README.md#待定)。只挂 socket 不代表客户端能枚举主机 roots，查询可参考[真实构建记录](store-artifact-measure-20261202.md) |
-| 浏览器登录和任务数据 | 非 Podman remote 路径只读挂已发布快照，任务副本在临时 HOME；remote 路径不挂快照与 GPU；[浏览器说明][v1-browser]、[`browser-options`][v1-browser-code] | **已定：** render nodes 默认提供，任务需要登录时沿用已发布快照与任务副本；第一阶段是否需要登录、授权盒子和清理细节仍随真实任务确定，见[浏览器登录](#浏览器登录) |
+| 浏览器登录和任务数据 | 非 Podman remote 路径只读挂已发布快照，任务副本在临时 HOME；remote 路径不挂快照与 GPU；[浏览器说明][v1-browser]、[`browser-options`][v1-browser-code] | **已定：** render nodes 默认提供；各盒在本盒 HOME 独立维护浏览器登录、快照与任务副本，不挂载宿主快照，见[浏览器登录](#浏览器登录) |
 | Podman、设备与运行时 socket | v1 可接独立的项目 Podman runtime，只给内层 socket，不给主机通用 Podman socket；[`podman-remote`][v1-podman] | **已定：** Podman 直接在盒内，默认 `/dev/fuse` 和 GPU render nodes，其余设备按盒授权；不迁 broker 与旧 remote 包装，见[设备](box-design.md#设备)和[权限边界](box-design.md#权限边界) |
 
 “只读 socket 挂载”仍允许连接、请求服务。例如 v1 的 SSH socket 还支持删除已加载的
@@ -129,10 +129,17 @@ coding agent 与它运行的任意脚本已经相互隔离。额度 key 的方�
 
 ### 浏览器登录
 
-- 按近期真实任务决定第一阶段是否接登录。需要时沿用“人发布快照，获准盒子只读取得
-  快照，再复制任务 profile”的方式，不共享人的活跃浏览器 identity。
-- 快照中的 cookie 对盒内程序可读；发布更新、获准盒子、任务目录保留和回收在接入时
-  核对。当前没有据此确定第一阶段的登录任务，也没有把登录能力记为已实现。
+- 各盒在本盒 HOME 的 `~/.local/state/agent-browser/` 独立维护自己的 `identity/`、`published/`
+  与 `tasks/`，不挂载宿主浏览器登录快照；宿主的 `~/.local/state/agent-browser`（以及启盒进程
+  环境中可见的绝对路径 `BROWSER_PROFILE_ROOT` / `BROWSER_PROFILE_PUBLISHED`，连同状态目录树内
+  全部符号链接解析目标）禁止通过 `shared_paths` 共享进盒子，存在 `shared_paths` 时遇到相对路径
+  环境变量或不可检查/无法解析的符号链接环会直接拒绝启动（已访问目录去重）。
+- 与同盒不设防一致，盒内同用户进程可读写本盒的 `identity/` 与 `published/`（与盒内 `lark-cli`、
+  各 agent 登录处于同一信任边界）；日常任务仍通过 `browser-profile create` 从本盒快照复制独立副本，
+  任务改动不写回 `identity/` 或 `published/`。
+- 需要在本盒保存或刷新持久登录时，通过盒内 `browser-profile login` 与仅经
+  `pylon box-publish publish PORT --scope localhost` 发布到宿主回环的 dashboard 由人完成登录，人确认后再执行
+  `browser-profile publish`。实机验收项记在 [TODO](TODO.md#盒内浏览器)。
 
 ## 接入原型要验证的行为
 
@@ -148,7 +155,7 @@ coding agent 与它运行的任意脚本已经相互隔离。额度 key 的方�
 - Guix 包安装、profile/GC root、嵌套 Podman 和 GPU 按已有设计实测；缓存用两个不同
   worktree 的真实构建测复用、并发和失败恢复，不凭目录相同推断有效。
 - 从桌面与手机经 connected hosts 上传图片和文件、查看实际结果；服务访问继续满足
-  既有局域网验收。浏览器若接登录，另验任务副本不写回已发布快照。
+  既有局域网验收。浏览器另验任务副本不写回本盒已发布快照与 `identity/`，且不访问宿主浏览器目录。
 
 这些检查补充[第 3 步已有验收](box-design.md#实测和第-3-步的验收)，不替代近期范围的
 确认，也不授权修改主机配置、部署或重启服务。
