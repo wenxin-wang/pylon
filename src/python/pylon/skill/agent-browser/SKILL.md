@@ -114,9 +114,15 @@ pylon box-publish list
 ```
 
    **Never use `--scope lan` for the browser dashboard**: it has no
-   authentication. If `pylon box-publish list` cannot be checked or shows any
-   `lan` forward on `PORT`, stop the handoff instead of giving out the port.
-   Record whether this task created the `localhost` forward.
+   authentication. Record from the pre-publish `pylon box-publish list` whether
+   a `localhost` forward on `PORT` already existed so you know whether this
+   task created it. If the post-publish `pylon box-publish list` cannot be
+   checked or shows any `lan` forward on `PORT`, abort the handoff instead of
+   giving out the port: immediately stop the dashboard if this task started it
+   (`browser-profile dashboard stop`) and unpublish any `localhost` forward
+   this task created (`pylon box-publish unpublish PORT --scope localhost`); if
+   the dashboard belongs to another session, do not stop it silently — alert
+   the human immediately that the port is exposed on LAN.
 4. Give the human the published host loopback port (from `pylon box-publish`,
    not the session's stream port) and the session name `task-TASK_ID`:
    - On the same host: open `http://127.0.0.1:HOST_PORT`.

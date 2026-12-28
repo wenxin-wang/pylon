@@ -2411,11 +2411,11 @@ class BoxManagerTest(unittest.TestCase):
                 self.layout, "dev", network=False, paseo=False,
                 nested_podman=False, gpu=False, podman_bin=self.fake_podman,
             )
+            self.assertEqual(stat.S_IMODE(published.parent.stat().st_mode), 0o700)
+            self.assertEqual(stat.S_IMODE(published.stat().st_mode), 0o700)
         finally:
             published.parent.chmod(0o700)
             published.chmod(0o700)
-        self.assertEqual(stat.S_IMODE(published.parent.stat().st_mode), 0o700)
-        self.assertEqual(stat.S_IMODE(published.stat().st_mode), 0o700)
         box.stop_box(self.layout, "dev", podman_bin=self.fake_podman)
 
         # Swapping published between validation and podman run aborts start.
