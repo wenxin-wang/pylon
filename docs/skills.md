@@ -37,6 +37,9 @@ Antigravity CLI 加载会话笔记 hook。
 本领域负责确认来源获准、盒子策略格式有效，再准备所有盒子共用的全局偏好和 skills；
 [boxes](boxes.md)负责运行盒子、执行授权和收到通知后应用盒子策略。
 全局 skills 都可被各盒发现和按需加载；资源访问权限仍由盒子策略决定。
+随 `box-guest` profile 交付的盒内配套 skills（如 `pylon`、`lark-cli` 和 `browser-profile` 自带
+skills）由 [boxes](boxes.md#用法与接入) 在建盒和启动时直接链接到盒内，不经过策略快照，
+也不得与全局 skills 同名。
 
 - 批准与格式检查放在现有 `pylon skills update`，两道都过才推进生效来源；失败保留
   上一版，不另建同步程序。格式校验与 boxes 共用一份实现，至少按 operate 维护，

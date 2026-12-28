@@ -39,9 +39,9 @@ Paseo 的定时任务默认开启完成后自动归档（`archiveOnFinish: true`
    加上 `【未完成】`、`【未完成·备注】`、`【失败】` 或 `【失败·备注】` 前缀。
    如果标题更新失败，工作区仍保留已恢复状态，状态详情中会注明“标题未更新”，不会重复触发恢复。
 
-使用包含 `schedule-guard` skill 的新版 `box-guest` profile 后，盒内会话会自动链接该 skill；
-在需要失败保留的定时任务提示词里明确要求 agent 使用 `schedule-guard` skill 登记和更新状态即可，
-不必把命令细节抄进每条提示词。
+使用包含 `schedule-guard` skill 的新版 `box-guest` profile 建盒或启动后，新会话可以按需加载该
+skill（升级顺序见[盒子指南](../boxes.md#用法与接入)）；在需要失败保留的定时任务提示词里明确要求
+agent 使用 `schedule-guard` skill 登记和更新状态即可，不必把命令细节抄进每条提示词。
 
 ## 查看与手动检查
 

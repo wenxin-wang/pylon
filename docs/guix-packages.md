@@ -58,15 +58,18 @@ OpenSSL、Git 和 GitHub CLI 的 `bin` 目录放在原有 `PATH` 前面。其他
 `agent-connect` 和 `schedule-guard` 安装到 `share/pylon/skills/`，供 [boxes](boxes.md#用法与接入)
 在建盒和启动时仅链接到盒内，与随 `pylon` 交付的盒内命令保持同版本。
 
-以下命令只检查启动脚本与自带 skill 目录，不会拉取策略或申请凭据。查看两次输出中的 `export PATH`，
-确认三个目录都来自 Guix store，并确认四个 `SKILL.md` 都已装入。
+以下命令只检查启动脚本与盒内配套 skill 目录，不会拉取策略或申请凭据。查看两次输出中的 `export PATH`，
+确认三个目录都来自 Guix store，确认四个 `SKILL.md` 与 `pylon-box/references/privileged.md`
+都已装入，且不包含 `agent-browser`。
 
 ```sh
 out=$(guix time-machine -C env/guix/channels-lock.scm -- build -L src/guix \
   -e '(@ (pylon packages pylon) pylon)') &&
   env -i HOME="$HOME" SHELLOPTS=xtrace "$out/bin/pylon" skills update --help &&
   env -i HOME="$HOME" SHELLOPTS=xtrace "$out/bin/pylon" auto-update once --help &&
-  ls "$out"/share/pylon/skills/*/SKILL.md
+  ls "$out"/share/pylon/skills/*/SKILL.md \
+     "$out/share/pylon/skills/pylon-box/references/privileged.md" &&
+  test ! -e "$out/share/pylon/skills/agent-browser"
 ```
 
 ### 微信扫码

@@ -88,14 +88,18 @@
 `box-guest.scm` 提供 `pylon` 及其四个盒内配套 skill（`pylon-box`、`github-credentials`、
 `agent-connect`、`schedule-guard`，位于 `share/pylon/skills/`），以及
 [lark-cli 和七个配套 skill](guix-packages/lark-cli-guide.md)。
-建盒和启动时，管理程序把这些自带 skill 只链接到盒内 `~/.agents/skills/`、`~/.claude/skills/`
+建盒和启动时，管理程序把这些盒内配套 skill 只链接到盒内 `~/.agents/skills/`、`~/.claude/skills/`
 和 `~/.qoder/skills/`，不写入宿主 Home。
 切换 profile 后只更新或清理仍指向上次记录目标的链接。与全局 skill 同名或路径被本盒文件、
-其他链接占用时，先解决冲突再重试；升级已有盒子时须同步移除全局策略来源里的同名旧 skill，
-再切换新版 `box-guest` profile。盒内不会自动取得宿主的 lark-cli 登录状态。
+其他链接占用时，先解决冲突再重试。从策略来源迁入盒内配套 skill 时须按顺序协调升级：
+先将所有共用策略的宿主升级到包含新版管理程序的 `box-host` 并准备好新版 `box-guest` profile，
+再从全局策略来源移除同名旧 skill 并同步，随后尽快切换 `box-guest` 并重启或重建受影响的盒子。
+因为 `pylon skills update` 与自动更新只清理旧的策略链接、不切换 `box-guest` profile，
+在移除旧 skill 生效到盒子按新版 `box-guest` 重启或重建的窗口期内（或把 `box-guest` 回滚到
+旧版 profile 时），这些盒子会暂时缺少这四个 skill。盒内不会自动取得宿主的 lark-cli 登录状态。
 
 `box-guest.scm` 同时提供 `agent-browser`、`browser-profile` 与配套的盒内 `agent-browser` skill
-（位于 `share/browser-profile/skills/agent-browser`，建盒和启动时随 `pylon` 与 `lark-cli` 的自带
+（位于 `share/browser-profile/skills/agent-browser`，建盒和启动时随 `pylon` 与 `lark-cli` 的盒内配套
 skill 一并只链接到盒内 `~/.agents/skills/`、`~/.claude/skills/` 和 `~/.qoder/skills/`，不影响宿主 Home 已有的
 `agent-browser` skill）。容器启动时默认将 `/dev/shm` 上限设为 `256m`（按需分配）。
 每个盒子的浏览器状态完全独立，保存在各自 HOME 的 `~/.local/state/agent-browser/`（`identity/`、
