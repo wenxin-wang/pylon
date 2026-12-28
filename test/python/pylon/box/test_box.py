@@ -2349,6 +2349,67 @@ class BoxManagerTest(unittest.TestCase):
                 guest_profile=self.guest_profile, previous_guest_links=guest,
             )
 
+    def test_pylon_bundled_skills_are_linked_and_transition_from_policy(self):
+        expected = ("pylon-box", "github-credentials", "agent-connect", "schedule-guard")
+        repo_root = Path(__file__).resolve().parents[4]
+        skill_root = repo_root / "src/python/pylon/skill"
+        pylon_scm = (repo_root / "src/guix/pylon/packages/pylon.scm").read_text(encoding="utf-8")
+        self.assertIn(
+            '\'("pylon-box" "github-credentials" "agent-connect" "schedule-guard")',
+            pylon_scm,
+        )
+        for name in expected:
+            self.assertTrue((skill_root / name / "SKILL.md").is_file())
+        self.assertTrue((skill_root / "pylon-box/references/privileged.md").is_file())
+
+        home = self.tmp / "pylon-skill-home"
+        home.mkdir()
+        # Start with the four skills linked from agent-policy, as in boxes built before bundling.
+        previous_managed, previous_guest = snapshot.sync_box_policy_links(
+            home, [], list(expected), False, guest_profile=self.guest_profile,
+        )
+        for name in expected:
+            self.assertEqual(
+                (home / ".agents/skills" / name).readlink(),
+                config.POLICY_MOUNT / "current/skills" / name,
+            )
+
+        # Populate share/pylon/skills in the guest profile (including nested references/).
+        for name in expected:
+            dst = self.guest_profile / "share/pylon/skills" / name
+            shutil.copytree(skill_root / name, dst)
+
+        # Duplicate with agent-policy is rejected before both sides transition.
+        with self.assertRaisesRegex(box.BoxError, "duplicate skill 'agent-connect' in agent-policy and guest profile"):
+            snapshot.sync_box_policy_links(
+                home, previous_managed, list(expected), False,
+                guest_profile=self.guest_profile, previous_guest_links=previous_guest,
+            )
+
+        # Once agent-policy drops the four skills, one sync replaces policy links with guest links.
+        managed, guest = snapshot.sync_box_policy_links(
+            home, previous_managed, [], False,
+            guest_profile=self.guest_profile, previous_guest_links=previous_guest,
+        )
+        self.assertEqual(managed, [])
+        for name in expected:
+            target = self.guest_profile / "share/pylon/skills" / name
+            for root in (".agents", ".claude", ".qoder"):
+                link = home / root / "skills" / name
+                self.assertEqual(link.readlink(), target)
+                self.assertEqual(guest[f"{root}/skills/{name}"], str(target))
+        self.assertTrue((home / ".agents/skills/pylon-box/references/privileged.md").is_file())
+
+        # Duplicate across bundled skill directories is rejected.
+        dup = self.guest_profile / "share/browser-profile/skills/pylon-box"
+        dup.mkdir(parents=True)
+        (dup / "SKILL.md").touch()
+        with self.assertRaisesRegex(box.BoxError, "duplicate skill 'pylon-box' in guest profile"):
+            snapshot.sync_box_policy_links(
+                home, managed, [], False,
+                guest_profile=self.guest_profile, previous_guest_links=guest,
+            )
+
     def test_reflection_start_order_and_rollback(self):
         box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
         self.layout.host_config.parent.mkdir(parents=True)
