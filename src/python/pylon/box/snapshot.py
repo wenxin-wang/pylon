@@ -322,17 +322,27 @@ def _expected_policy_target(rel):
     return None
 
 
+BUNDLED_SKILL_DIRS = (
+    "share/lark-cli/skills",
+    "share/browser-profile/skills",
+)
+
+
 def _guest_skill_links(guest_profile, policy_paths):
     links = {}
-    bundled = guest_profile.resolve() / "share/lark-cli/skills"
-    for skill in sorted(bundled.glob("*")):
-        if not (skill / "SKILL.md").is_file():
-            continue
-        for root in (".agents", ".claude", ".qoder"):
-            rel = f"{root}/skills/{skill.name}"
-            if rel in policy_paths:
-                raise BoxError(f"duplicate skill {skill.name!r} in agent-policy and guest profile")
-            links[rel] = str(skill)
+    profile = guest_profile.resolve()
+    for subdir in BUNDLED_SKILL_DIRS:
+        bundled = profile / subdir
+        for skill in sorted(bundled.glob("*")):
+            if not (skill / "SKILL.md").is_file():
+                continue
+            for root in (".agents", ".claude", ".qoder"):
+                rel = f"{root}/skills/{skill.name}"
+                if rel in policy_paths:
+                    raise BoxError(f"duplicate skill {skill.name!r} in agent-policy and guest profile")
+                if rel in links:
+                    raise BoxError(f"duplicate skill {skill.name!r} in guest profile")
+                links[rel] = str(skill)
     return links
 
 

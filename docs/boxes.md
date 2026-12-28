@@ -91,28 +91,35 @@
 切换 profile 后只更新或清理仍指向上次记录目标的链接。与全局 skill 同名或路径被本盒文件、
 其他链接占用时，先解决冲突再重试。盒内不会自动取得宿主的 lark-cli 登录状态。
 
-`box-guest.scm` 同时提供 `agent-browser` 和 `browser-profile`，所有盒子都可在盒内使用
-私有显示浏览器浏览公开网页，任务副本、daemon 和运行日志保存在本盒 HOME 的
-`~/.local/state/agent-browser/`，彼此独立且不回写宿主。容器启动时默认将 `/dev/shm` 上限设为
-`256m`（按需分配），并注入 `BROWSER_PROFILE_PUBLISHED=/run/box-browser` 与
-`BROWSER_PROFILE_IDENTITY_HINT`，禁止在盒内执行 `login`、`identity` 或 `publish`。
+`box-guest.scm` 同时提供 `agent-browser`、`browser-profile` 与配套的盒内 `agent-browser` skill
+（位于 `share/browser-profile/skills/agent-browser`，建盒和启动时随 `lark-cli` 的七个 skill 一并
+只链接到盒内 `~/.agents/skills/`、`~/.claude/skills/` 和 `~/.qoder/skills/`，不影响宿主 Home 已有的
+`agent-browser` skill）。所有盒子都可在盒内使用私有显示浏览器浏览公开网页，任务副本、daemon 和运行日志
+保存在本盒 HOME 的 `~/.local/state/agent-browser/`，彼此独立且不回写宿主。容器启动时默认将 `/dev/shm`
+上限设为 `256m`（按需分配），并注入 `BROWSER_PROFILE_PUBLISHED=/run/box-browser` 与
+`BROWSER_PROFILE_IDENTITY_HINT`，使 `browser-profile` 默认拒绝在盒内执行 `login`、`identity` 或
+`publish`（这是 CLI 层的默认护栏，真正的宿主隔离由只读挂载和不挂载宿主 `identity/` 保证）。
 需要复用宿主的[浏览器登录快照](guix-packages/browser-guide.md#浏览和登录)时，在对应盒子的
-`agent-policy` 文件 `boxes/<name>.toml` 中启用逐盒授权（禁止写入 `_default.toml`）：
+`agent-policy` 文件 `boxes/<name>.toml` 中启用逐盒授权（`_default.toml` 允许省略或写 `false`，
+禁止设为 `true`）：
 
 ```toml
 [browser]
 login_snapshots = true
 ```
 
-获准盒子启动时，宿主校验并确保 `~/.local/state/agent-browser/published`（权限 `0700`、不经过符号链接），
-将其只读挂载到盒内 `/run/box-browser`，从不挂载宿主 `identity/`。`pylon box status` 中的
+获准盒子启动时，宿主始终使用固定路径 `~/.local/state/agent-browser/published`（不跟随宿主的自定义
+`BROWSER_PROFILE_ROOT` / `BROWSER_PROFILE_PUBLISHED` 覆盖），从根路径起校验不经过符号链接并确保
+`agent-browser` 与 `published` 归当前用户所有且权限为 `0700`，在容器启动期间通过目录文件描述符固定其身份，
+再以非递归只读方式挂载到盒内 `/run/box-browser`，从不挂载宿主 `identity/`。`pylon box status` 中的
 `browser_login_snapshots` 显示本次运行是否挂载了登录快照。禁止通过 `shared_paths` 共享宿主的
-`~/.local/state/agent-browser`。修改策略不会改变运行中的挂载；增删授权须同步策略后重启或重建盒子。
-首次在策略仓库使用 `[browser]` 前，须先更新共用该策略的宿主 `pylon` 并重启 `pylon-auto-update`
-与每盒凭据服务，否则旧版本会因不认识该字段而拒绝同步策略或签发凭据。
-在盒内通过 dashboard 交接页面时，须在启动 `browser-profile dashboard start --port PORT` 后，
-使用 `pylon box-publish publish PORT --scope localhost` 仅发布到宿主回环地址，禁止用 `--scope lan`
-对外暴露。
+`~/.local/state/agent-browser`（以及宿主环境变量指向的 `BROWSER_PROFILE_ROOT` / `BROWSER_PROFILE_PUBLISHED`）。
+修改策略不会改变运行中的挂载；增删授权须同步策略后重启或重建盒子。
+首次在策略仓库使用 `[browser]` 前，须先更新共用该策略的宿主 `pylon`，并重启 `pylon-auto-update`、
+`pylon-agent-connect`（如启用）与每盒凭据服务，否则旧版本会因不认识该字段而拒绝同步策略、签发凭据或中断微信接入。
+在盒内通过 dashboard 交接页面时，须先用 `pylon box-publish list` 排除已有 `lan` 转发的端口，启动
+`browser-profile dashboard start --port PORT` 后仅用 `pylon box-publish publish PORT --scope localhost`
+发布到宿主回环地址，并再次核对该端口不存在 `lan` 转发，禁止用 `--scope lan` 对外暴露。
 
 所有盒子启动时都会在只读的 `/etc/codex/config.toml` 中设置
 `features.omit_skill_descriptions = false`。盒内命令行和 Paseo 启动的 Codex 默认会在
@@ -555,13 +562,16 @@ autostart = ["system-dev", "web"]
   归档整个普通工作区会阻止新的追问，但已经通过工作区检查的追问仍可能执行。
   停止宿主接收程序可停止收发。撤销逐盒授权后，新请求会被拒绝，
   已投递的问题仍可能执行，已发送的消息和微信端凭据不会自动撤回。
-- **浏览器与登录快照。** `box-guest.scm` 为所有盒子提供私有显示浏览器，未获准登录快照的盒子只能从空
-  profile 访问公开网页。逐盒启用 `[browser] login_snapshots = true` 后，宿主将
-  `~/.local/state/agent-browser/published` 只读挂到 `/run/box-browser`，宿主 `identity/` 保持在盒外。
-  快照中的登录 cookie 对该盒内所有同用户进程可读，且任务副本留在盒内 HOME 直到运行 `browser-profile finish`。
-  只向可信盒子授予登录快照，并只发布允许该盒访问的账号。撤销授权时，须从策略移除该字段、同步策略并重启或重建盒子，
-  同时清理盒内已有任务目录；已被读取的 cookie 在目标网站撤销或重登前仍可能有效。
-  `agent-browser` dashboard 没有身份鉴权，经 `pylon box-publish` 转发时只能使用 `--scope localhost`，不得发布到局域网。
+- **浏览器与登录快照。** `box-guest.scm` 为所有盒子提供私有显示浏览器与盒内 `agent-browser` skill；
+  未获准登录快照的盒子不挂载 `/run/box-browser`，无法读取宿主快照，默认从空 profile 访问公开网页（仍可在
+  本盒 HOME 内使用独立的本地 profile，不影响宿主）。逐盒启用 `[browser] login_snapshots = true` 后，
+  宿主通过目录文件描述符固定 `~/.local/state/agent-browser/published` 并只读挂到 `/run/box-browser`，
+  宿主 `identity/` 保持在盒外。获准盒子内所有同用户进程均可读取 `published/` 下的全部内容（包括
+  `published/snapshots/` 中尚未清理的所有历史快照），首次授权前应先核对并清理不需要保留的旧快照。
+  任务副本留在盒内 HOME 直到运行 `browser-profile finish`。只向可信盒子授予登录快照，并只发布允许该盒访问的账号。
+  撤销授权时，须从策略移除该字段、同步策略并重启或重建盒子，同时清理盒内已有任务目录；已被读取的 cookie
+  在目标网站撤销或重登前仍可能有效。`agent-browser` dashboard 没有身份鉴权，经 `pylon box-publish`
+  转发时只能使用 `--scope localhost`，启动和发布前后均须确认该端口不存在旧的 `lan` 转发。
 - **定时任务守卫（schedule-guard）。** 随启用 Paseo 且 `box-guest` 支持该子命令的盒子容器启动，
   仅访问本盒 `/run/box/paseo.sock`、专用状态目录 `~/.local/state/pylon/schedule-guard/`（权限 `0700`）
   以及检查原运行工作目录是否存在，不联网、不跨盒、也不增加宿主权限。只对已登记的本地目录定时运行

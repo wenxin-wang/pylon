@@ -1049,10 +1049,19 @@ def _start_box_locked(
             if stat.S_IMODE(directory.lstat().st_mode) != 0o700:
                 raise BoxError(f"unsafe runtime directory {directory}: expected mode 0700")
         extra_mount_dirs.append(AGENT_CONNECT_MOUNT)
-    browser_published_dir = None
+    browser_mount = None
     if policy.browser_login_snapshots:
-        browser_published_dir = ensure_browser_published_dir(layout)
+        browser_published_dir, dev, ino = ensure_browser_published_dir(layout)
         extra_mount_dirs.append(BROWSER_MOUNT)
+        browser_mount = box_shared_paths.ResolvedSharedPath(
+            policy_path="~/.local/state/agent-browser/published",
+            destination=str(BROWSER_MOUNT),
+            mode="ro",
+            allow_git=True,
+            dev=dev,
+            ino=ino,
+            source=str(browser_published_dir),
+        )
     rootfs = runtime / "rootfs"
 
     if policy.host_ssh:
@@ -1131,8 +1140,6 @@ def _start_box_locked(
             mounts.append((cred_dir.resolve(), str(CREDENTIALS_MOUNT), True))
         if connect_dir is not None:
             mounts.append((connect_dir.resolve(), str(AGENT_CONNECT_MOUNT), True))
-        if browser_published_dir is not None:
-            mounts.append((browser_published_dir, str(BROWSER_MOUNT), True))
         if publish_dir is not None:
             mounts.append((publish_dir.resolve(), str(PUBLISH_MOUNT), True))
         if ca_bundle is not None:
@@ -1237,8 +1244,9 @@ def _start_box_locked(
             if current != revisions:
                 raise BoxError("agent-policy changed before container start; retry")
             container_attempted = True
+            pinned = (*resolved_shared, browser_mount) if browser_mount is not None else resolved_shared
             result = box_shared_paths.run_container(
-                cmd, argv, resolved_shared, podman_env(layout, host_profile=host_profile)
+                cmd, argv, pinned, podman_env(layout, host_profile=host_profile)
             )
             if result.returncode != 0:
                 raise BoxError(f"podman run failed: {result.stderr.strip()}")

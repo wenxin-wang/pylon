@@ -163,19 +163,32 @@ def ensure_private_dir(path, uid, *, strict_existing_mode=False):
 
 
 def ensure_browser_published_dir(layout):
-    """Safely ensure owner_home/.local/state/agent-browser/published exists without symlinks."""
+    """Safely ensure owner_home/.local/state/agent-browser/published exists without symlinks.
+
+    Returns (path, dev, ino) so container start can pin the exact verified directory.
+    """
     target = layout.browser_published_dir
+    owner_home = Path(os.path.normpath(str(layout.owner_home)))
+    if not owner_home.is_absolute() or owner_home == Path("/"):
+        raise BoxError(f"unsafe browser published directory {target}: invalid owner home")
+    cur_fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
     try:
-        cur_fd = os.open(layout.owner_home, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    except OSError as error:
-        raise BoxError(f"unsafe browser published directory {target}: {error.strerror or error}") from None
-    try:
+        for part in owner_home.parts[1:]:
+            try:
+                next_fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=cur_fd)
+            except OSError as error:
+                raise BoxError(
+                    f"unsafe browser published directory {target}: {error.strerror or error}"
+                ) from None
+            os.close(cur_fd)
+            cur_fd = next_fd
         steps = (
             (".local", 0o755, False),
             ("state", 0o755, False),
             ("agent-browser", 0o700, True),
             ("published", 0o700, True),
         )
+        final_info = None
         for part, mode, private in steps:
             try:
                 next_fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=cur_fd)
@@ -207,8 +220,10 @@ def ensure_browser_published_dir(layout):
                             f"unsafe browser published directory {target}: "
                             f"expected directory owned by uid {layout.uid}"
                         )
-                    if info.st_mode & 0o077:
+                    if stat.S_IMODE(info.st_mode) != 0o700:
                         os.fchmod(next_fd, 0o700)
+                        info = os.fstat(next_fd)
+                    final_info = info
                 except OSError as error:
                     os.close(next_fd)
                     raise BoxError(
@@ -218,7 +233,7 @@ def ensure_browser_published_dir(layout):
             cur_fd = next_fd
     finally:
         os.close(cur_fd)
-    return target
+    return target, final_info.st_dev, final_info.st_ino
 
 
 def _runtime_base(uid):

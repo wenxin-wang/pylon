@@ -486,15 +486,24 @@ class SharedPathsTest(unittest.TestCase):
         lark_config = self.owner_home / "lark-config"
         lark_data = self.owner_home / "lark-data"
         browser_root = self.owner_home / "custom-browser"
+        browser_published = self.owner_home / "custom-published"
         lark_config.mkdir()
         lark_data.mkdir()
         browser_root.mkdir()
+        browser_published.mkdir()
         with mock.patch.dict(os.environ, {
             "LARKSUITE_CLI_CONFIG_DIR": str(lark_config),
             "LARKSUITE_CLI_DATA_DIR": str(lark_data),
             "BROWSER_PROFILE_ROOT": str(browser_root),
+            "BROWSER_PROFILE_PUBLISHED": str(browser_published),
         }):
-            for raw in ("~/lark-config", "~/lark-data", "~/lark-data/lark-cli", "~/custom-browser"):
+            for raw in (
+                "~/lark-config",
+                "~/lark-data",
+                "~/lark-data/lark-cli",
+                "~/custom-browser",
+                "~/custom-published",
+            ):
                 with self.subTest(raw=raw), self.assertRaisesRegex(
                     config.BoxError, "reserved or sensitive"
                 ):

@@ -10,6 +10,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import shutil
 import socket
@@ -2341,9 +2342,12 @@ class BoxManagerTest(unittest.TestCase):
             self.assertTrue(published.is_dir())
             self.assertEqual(stat.S_IMODE(published.stat().st_mode), 0o700)
             self.assertEqual(stat.S_IMODE(published.parent.stat().st_mode), 0o700)
-            self.assertEqual(mounts, [
-                f"type=bind,source={published},destination={config.BROWSER_MOUNT},readonly=true",
-            ])
+            self.assertEqual(len(mounts), 1)
+            self.assertRegex(
+                mounts[0],
+                rf"^type=bind,source=/proc/\d+/fd/\d+,destination={re.escape(str(config.BROWSER_MOUNT))},"
+                r"bind-nonrecursive=true,readonly=true$",
+            )
             self.assertTrue((rootfs / "run/box-browser").is_dir())
             self.assertIn(
                 f"BROWSER_PROFILE_IDENTITY_HINT={config.BROWSER_IDENTITY_HINT_AUTHORIZED}",
@@ -2355,11 +2359,29 @@ class BoxManagerTest(unittest.TestCase):
                 box.box_status(self.layout, name, podman_bin=self.fake_podman)["browser_login_snapshots"]
             )
 
-    def test_browser_login_snapshots_rejects_symlinks_and_corrupt_metadata(self):
+    def test_browser_login_snapshots_tightens_modes_and_rejects_symlinks_and_swaps(self):
         self._grant_browser_login_snapshots("dev")
         box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
         outside = self.tmp / "outside"
         outside.mkdir(mode=0o700)
+
+        # Symlink in .local or .local/state is rejected.
+        (self.owner_home / ".local").symlink_to(outside)
+        with self.assertRaisesRegex(box.BoxError, "unsafe browser published directory"):
+            box.start_box(
+                self.layout, "dev", network=False, paseo=False,
+                nested_podman=False, gpu=False, podman_bin=self.fake_podman,
+            )
+        (self.owner_home / ".local").unlink()
+        (self.owner_home / ".local").mkdir()
+        (self.owner_home / ".local/state").symlink_to(outside)
+        with self.assertRaisesRegex(box.BoxError, "unsafe browser published directory"):
+            box.start_box(
+                self.layout, "dev", network=False, paseo=False,
+                nested_podman=False, gpu=False, podman_bin=self.fake_podman,
+            )
+        (self.owner_home / ".local/state").unlink()
+
         state = self.owner_home / ".local/state"
         state.mkdir(parents=True)
         (state / "agent-browser").symlink_to(outside)
@@ -2379,11 +2401,74 @@ class BoxManagerTest(unittest.TestCase):
             )
         (state / "agent-browser/published").unlink()
 
+        # Existing 0500/0755 modes are normalized to 0700.
+        published = self.layout.browser_published_dir
+        published.mkdir(mode=0o700)
+        published.chmod(0o500)
+        published.parent.chmod(0o755)
+        try:
+            box.start_box(
+                self.layout, "dev", network=False, paseo=False,
+                nested_podman=False, gpu=False, podman_bin=self.fake_podman,
+            )
+        finally:
+            published.parent.chmod(0o700)
+            published.chmod(0o700)
+        self.assertEqual(stat.S_IMODE(published.parent.stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(published.stat().st_mode), 0o700)
+        box.stop_box(self.layout, "dev", podman_bin=self.fake_podman)
+
+        # Swapping published between validation and podman run aborts start.
+        original_build = box_lifecycle.box_rootfs.build_rootfs
+
+        def swap_published(*args, **kwargs):
+            published.rename(published.parent / "published.old")
+            published.mkdir(mode=0o700)
+            return original_build(*args, **kwargs)
+
+        with mock.patch.object(box_lifecycle.box_rootfs, "build_rootfs", side_effect=swap_published):
+            with self.assertRaisesRegex(box.BoxError, "changed before container start"):
+                box.start_box(
+                    self.layout, "dev", network=False, paseo=False,
+                    nested_podman=False, gpu=False, podman_bin=self.fake_podman,
+                )
+        self.assertFalse(config.load_meta(self.layout, "dev").get("browser_login_snapshots"))
+
         meta = config.load_meta(self.layout, "dev")
         meta["browser_login_snapshots"] = "yes"
         config.atomic_write_json(self.layout.box_meta("dev"), meta)
         with self.assertRaisesRegex(box.BoxError, "invalid browser_login_snapshots"):
             config.load_meta(self.layout, "dev")
+
+    def test_browser_bundled_skill_is_linked_in_box_and_detects_duplicates(self):
+        home = self.tmp / "browser-skill-home"
+        home.mkdir()
+        browser_skill = self.guest_profile / "share/browser-profile/skills/agent-browser"
+        browser_skill.mkdir(parents=True)
+        (browser_skill / "SKILL.md").write_text("---\nname: agent-browser\n---\n", encoding="utf-8")
+
+        _, guest = snapshot.sync_box_policy_links(home, [], [], False, guest_profile=self.guest_profile)
+        for root in (".agents", ".claude", ".qoder"):
+            link = home / root / "skills/agent-browser"
+            self.assertEqual(link.readlink(), browser_skill)
+            self.assertEqual(guest[f"{root}/skills/agent-browser"], str(browser_skill))
+
+        # Duplicate with agent-policy skill is rejected.
+        with self.assertRaisesRegex(box.BoxError, "duplicate skill 'agent-browser'"):
+            snapshot.sync_box_policy_links(
+                home, [], ["agent-browser"], False,
+                guest_profile=self.guest_profile, previous_guest_links=guest,
+            )
+
+        # Duplicate across bundled skill directories is rejected.
+        dup_lark = self.guest_profile / "share/lark-cli/skills/agent-browser"
+        dup_lark.mkdir(parents=True)
+        (dup_lark / "SKILL.md").touch()
+        with self.assertRaisesRegex(box.BoxError, "duplicate skill 'agent-browser' in guest profile"):
+            snapshot.sync_box_policy_links(
+                home, [], [], False,
+                guest_profile=self.guest_profile, previous_guest_links=guest,
+            )
 
     def test_browser_login_snapshots_rollback_clears_metadata(self):
         self._grant_browser_login_snapshots("dev")

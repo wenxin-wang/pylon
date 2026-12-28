@@ -81,10 +81,11 @@ weixin = true
 login_snapshots = true
 ```
 
-获准盒子启动时，宿主校验并确保 `~/.local/state/agent-browser/published` 为当前用户所有的私有目录，
-再将其只读挂载到盒内 `/run/box-browser`，从不暴露宿主的 `identity/`。盒内任务副本保存在各自 HOME 的
-`~/.local/state/agent-browser/`，不回写宿主。禁止通过 `shared_paths` 共享宿主的
-`~/.local/state/agent-browser`。修改策略后须重启或重建盒子才会增减该挂载。
+获准盒子启动时，宿主从根路径起校验并确保 `~/.local/state/agent-browser/published` 为当前用户所有、
+权限为 `0700` 且不经过符号链接的目录，在启动期间通过目录文件描述符固定其身份后，再以非递归只读方式挂载到
+盒内 `/run/box-browser`，从不暴露宿主的 `identity/`（获准盒子可读取 `published/snapshots/` 下的所有历史快照）。
+盒内任务副本保存在各自 HOME 的 `~/.local/state/agent-browser/`，不回写宿主。禁止通过 `shared_paths`
+共享宿主的 `~/.local/state/agent-browser`。修改策略后须重启或重建盒子才会增减该挂载。
 
 所有盒子共用的共享路径也可以只写在默认策略里：
 

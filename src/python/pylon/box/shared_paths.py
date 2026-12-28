@@ -25,6 +25,7 @@ class ResolvedSharedPath:
     allow_git: bool
     dev: int
     ino: int
+    source: str | None = None
 
     def to_metadata(self):
         return {
@@ -88,6 +89,9 @@ def _reserved_subtrees(layout, host_cfg=None):
     browser_root = os.environ.get("BROWSER_PROFILE_ROOT")
     if browser_root:
         candidates.append(Path(browser_root).expanduser())
+    browser_published = os.environ.get("BROWSER_PROFILE_PUBLISHED")
+    if browser_published:
+        candidates.append(Path(browser_published).expanduser())
     candidates.append(layout.browser_published_dir.parent)
     if host_cfg is not None:
         if host_cfg.github_app is not None:
@@ -235,12 +239,13 @@ def pinned_mounts(shared_paths):
     with ExitStack() as stack:
         flags = []
         for item in shared_paths:
-            fd, current_id = _open_dir_nofollow(item.destination, item.policy_path)
+            host_source = item.source or item.destination
+            fd, current_id = _open_dir_nofollow(host_source, item.policy_path)
             stack.callback(os.close, fd)
             if current_id != (item.dev, item.ino):
                 raise BoxError(f"shared path {item.policy_path!r} changed before container start; retry")
             if not item.allow_git:
-                _check_no_git(Path(item.destination), fd, item.policy_path)
+                _check_no_git(Path(host_source), fd, item.policy_path)
             # Use our PID, not /proc/self: the runtime opens the path in another process.
             fields = [
                 "type=bind",
