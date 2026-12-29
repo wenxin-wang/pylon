@@ -601,7 +601,7 @@ def main():
     b_create.add_argument("--privileged", action="store_true",
                           help="create the box named 'privileged' for policy-controlled host SSH")
     b_create.add_argument("--repo", action="append", default=[], help="<source>[=<target>] (repeatable)")
-    b_create.add_argument("--codex-auth", choices=("copy-host", "login"), default="copy-host")
+    b_create.add_argument("--codex-auth", choices=("shared", "copy-host", "login"), default=None)
     b_create.add_argument("--codex-config", type=Path)
     b_create.add_argument("--claude-auth", choices=("copy-host", "login"), default=None)
     b_create.add_argument("--opencode-auth", choices=("copy-host", "login"), default=None)

@@ -2127,6 +2127,140 @@ class BoxManagerTest(unittest.TestCase):
         self.assertIn("agy-box: could not configure the Antigravity sandbox", err.getvalue())
         self.assertEqual(path.read_text(), "{broken")
 
+    def test_shared_codex_auth_default_mount_recovery_and_sync_skip(self):
+        host_codex = self.owner_home / ".codex"
+        host_codex.mkdir(mode=0o700, exist_ok=True)
+        host_auth = host_codex / "auth.json"
+        host_auth.write_bytes(b'{"OPENAI_API_KEY":"sk-host-should-not-copy"}\n')
+        host_auth.chmod(0o600)
+
+        # Default mode for ordinary boxes is shared; privileged defaults to login and forbids shared.
+        meta = box.create_box(self.layout, "shared-dev", host_home=self.owner_home)
+        self.assertEqual(meta["codex_auth"], "shared")
+        self.assertEqual(meta["codex_auth_result"], "shared")
+        self.assertTrue(self.layout.codex_auth_dir.is_dir())
+        self.assertEqual(stat.S_IMODE(self.layout.codex_auth_dir.lstat().st_mode), 0o700)
+        # Host auth.json is not copied into the shared directory.
+        self.assertEqual(list(self.layout.codex_auth_dir.iterdir()), [])
+        box_codex = self.layout.box_home("shared-dev") / ".codex"
+        self.assertEqual(os.readlink(box_codex / "auth.json"), str(config.CODEX_AUTH_MOUNT / "auth.json"))
+        self.assertEqual(os.readlink(box_codex / "auth.lock"), str(config.CODEX_AUTH_MOUNT / "auth.lock"))
+
+        with self.assertRaisesRegex(box.BoxError, "privileged box cannot use shared Codex auth"):
+            box.create_box(
+                self.layout, "privileged", privileged=True, codex_auth_mode="shared", host_home=self.owner_home,
+            )
+        self.assertFalse(self.layout.box_dir("privileged").exists())
+
+        priv_meta = box.create_box(self.layout, "privileged", privileged=True, host_home=self.owner_home)
+        self.assertEqual(priv_meta["codex_auth"], "login")
+        self.assertEqual(priv_meta["codex_auth_result"], "login")
+
+        # Manual box.json edit putting shared on privileged or an invalid mode is rejected.
+        priv_meta_path = self.layout.box_meta("privileged")
+        saved_priv = priv_meta_path.read_text(encoding="utf-8")
+        priv_data = json.loads(saved_priv)
+        priv_data["codex_auth"] = "shared"
+        priv_meta_path.write_text(json.dumps(priv_data), encoding="utf-8")
+        with self.assertRaisesRegex(box.BoxError, "privileged box cannot use shared Codex auth"):
+            self._minimal_start("privileged")
+        with self.assertRaisesRegex(box.BoxError, "privileged box cannot use shared Codex auth"):
+            box.sync_auth(self.layout, "privileged", agents=("codex",), host_home=self.owner_home)
+        priv_meta_path.write_text(saved_priv, encoding="utf-8")
+
+        shared_meta_path = self.layout.box_meta("shared-dev")
+        saved_shared = shared_meta_path.read_text(encoding="utf-8")
+        bad_data = json.loads(saved_shared)
+        bad_data["codex_auth"] = "shared "
+        shared_meta_path.write_text(json.dumps(bad_data), encoding="utf-8")
+        with self.assertRaisesRegex(box.BoxError, "invalid codex_auth"):
+            self._minimal_start("shared-dev")
+        with self.assertRaisesRegex(box.BoxError, "invalid codex_auth"):
+            box.sync_auth(self.layout, "shared-dev", agents=("codex",), host_home=self.owner_home)
+        shared_meta_path.write_text(saved_shared, encoding="utf-8")
+
+        # Starting a shared box mounts codex_auth_dir rw at /run/box-codex-auth.
+        self._minimal_start("shared-dev")
+        calls = [json.loads(line) for line in self.podman_log.read_text().splitlines()]
+        run_call = [c for c in calls if "run" in c][-1]
+        expected_mount = (
+            f"type=bind,source={self.layout.codex_auth_dir.resolve()},"
+            f"destination={config.CODEX_AUTH_MOUNT}"
+        )
+        self.assertIn(expected_mount, run_call)
+        self.assertTrue((self.layout.box_runtime("shared-dev") / "rootfs/run/box-codex-auth").is_dir())
+
+        # A non-shared (login) box does not get the shared Codex auth mount.
+        box.create_box(self.layout, "login-dev", codex_auth_mode="login", host_home=self.owner_home)
+        self._minimal_start("login-dev")
+        calls = [json.loads(line) for line in self.podman_log.read_text().splitlines()]
+        login_run = [c for c in calls if "run" in c][-1]
+        self.assertFalse(any(str(config.CODEX_AUTH_MOUNT) in arg for arg in login_run))
+
+        # Simulating codex logout (which unlinks auth.json): next start restores the symlink.
+        box.stop_box(self.layout, "shared-dev", podman_bin=self.fake_podman)
+        (box_codex / "auth.json").unlink()
+        self._minimal_start("shared-dev")
+        self.assertEqual(os.readlink(box_codex / "auth.json"), str(config.CODEX_AUTH_MOUNT / "auth.json"))
+
+        # Replacing auth.json with a regular file causes start_box to fail and preserve the file.
+        box.stop_box(self.layout, "shared-dev", podman_bin=self.fake_podman)
+        (box_codex / "auth.json").unlink()
+        (box_codex / "auth.json").write_bytes(b'{"OPENAI_API_KEY":"sk-local-keep"}\n')
+        (box_codex / "auth.json").chmod(0o600)
+        with self.assertRaisesRegex(box.BoxError, "Codex shared auth setup failed"):
+            self._minimal_start("shared-dev")
+        self.assertEqual((box_codex / "auth.json").read_bytes(), b'{"OPENAI_API_KEY":"sk-local-keep"}\n')
+        (box_codex / "auth.json").unlink()
+        (box_codex / "auth.json").symlink_to(config.CODEX_AUTH_MOUNT / "auth.json")
+
+        # sync_auth skips shared Codex both in full sync and explicit --agent codex --force.
+        shared_file = self.layout.codex_auth_dir / "auth.json"
+        shared_file.write_bytes(b'{"OPENAI_API_KEY":"sk-shared-live"}\n')
+        shared_file.chmod(0o600)
+        for agents, force in ((None, False), (("codex",), True)):
+            synced = box.sync_auth(
+                self.layout,
+                "shared-dev",
+                agents=agents,
+                force=force,
+                host_home=self.owner_home,
+                podman_bin=self.fake_podman,
+            )
+            self.assertEqual(synced["agents"]["codex"], "shared")
+            self.assertEqual(synced["paseo_refresh_mode"], "skipped")
+            self.assertEqual(os.readlink(box_codex / "auth.json"), str(config.CODEX_AUTH_MOUNT / "auth.json"))
+            self.assertEqual(shared_file.read_bytes(), b'{"OPENAI_API_KEY":"sk-shared-live"}\n')
+
+        # Unsafe shared directory modes or symlinks are rejected on both start and create.
+        self.layout.codex_auth_dir.chmod(0o755)
+        with self.assertRaisesRegex(box.BoxError, "unsafe"):
+            self._minimal_start("shared-dev")
+        with self.assertRaisesRegex(box.BoxError, "unsafe"):
+            box.create_box(self.layout, "bad-mode-box", host_home=self.owner_home)
+        self.assertFalse(self.layout.box_dir("bad-mode-box").exists())
+
+        self.layout.codex_auth_dir.chmod(0o500)
+        with self.assertRaisesRegex(box.BoxError, "expected mode 0700"):
+            self._minimal_start("shared-dev")
+        self.layout.codex_auth_dir.chmod(0o700)
+
+        backup = self.tmp / "codex-auth-backup"
+        self.layout.codex_auth_dir.rename(backup)
+        self.layout.codex_auth_dir.symlink_to(backup)
+        with self.assertRaisesRegex(box.BoxError, "unsafe"):
+            self._minimal_start("shared-dev")
+        with self.assertRaisesRegex(box.BoxError, "unsafe"):
+            box.create_box(self.layout, "symlink-dir-box", host_home=self.owner_home)
+        self.assertFalse(self.layout.box_dir("symlink-dir-box").exists())
+        self.layout.codex_auth_dir.unlink()
+        backup.rename(self.layout.codex_auth_dir)
+
+        # Deleting a shared box preserves the shared host directory and its credentials.
+        box.delete_box(self.layout, "shared-dev", podman_bin=self.fake_podman)
+        self.assertTrue(shared_file.is_file())
+        self.assertEqual(shared_file.read_bytes(), b'{"OPENAI_API_KEY":"sk-shared-live"}\n')
+
     def test_nested_podman_paseo_and_gpu_start(self):
         box.create_box(self.layout, "full-box", codex_auth_mode="login", host_home=self.owner_home)
         fake_gpu_dev = Path("/dev/dri/renderD128")

@@ -34,6 +34,7 @@ class CodexAuthTest(unittest.TestCase):
         self.assertEqual(codex_auth.read_config(), "copy-host")
         config = self.root / "box.toml"
         for text, mode in (("", "copy-host"), ("[codex]", "copy-host"),
+                           ('[codex]\nauth="shared"', "shared"),
                            ('[codex]\nauth="login"', "login"),
                            ('[codex]\nauth="copy-host"', "copy-host")):
             config.write_text(text)
@@ -211,6 +212,83 @@ class CodexAuthTest(unittest.TestCase):
             self.assertEqual(self.initialize(), "retained")
         self.assertEqual(self.target.read_bytes(), content)
         self.assertEqual(sorted(p.name for p in self.target.parent.iterdir()), ["auth.json"])
+
+    def test_shared_links_do_not_read_host_and_restore_missing_symlink(self):
+        with patch.object(codex_auth, "host_credentials", side_effect=AssertionError("must not read host")):
+            self.assertEqual(codex_auth.initialize(self.home, "shared"), "shared")
+            self.assertEqual(os.readlink(self.home / ".codex/auth.json"), "/run/box-codex-auth/auth.json")
+            self.assertEqual(os.readlink(self.home / ".codex/auth.lock"), "/run/box-codex-auth/auth.lock")
+            # Idempotent on repeated calls.
+            self.assertEqual(codex_auth.ensure_shared_links(self.home), "shared")
+            # Restores missing auth.json symlink (e.g. after codex logout unlinked it).
+            (self.home / ".codex/auth.json").unlink()
+            self.assertEqual(codex_auth.ensure_shared_links(self.home), "shared")
+            self.assertEqual(os.readlink(self.home / ".codex/auth.json"), "/run/box-codex-auth/auth.json")
+
+    def test_shared_links_reject_conflicts_and_unsafe_paths_without_partial_links(self):
+        with self.assertRaisesRegex(ValueError, "absolute"):
+            codex_auth.ensure_shared_links(self.home, shared_mount="relative/path")
+
+        # Pre-existing regular auth.lock rejects before creating auth.json symlink.
+        lock = self.home / ".codex/auth.lock"
+        lock.write_bytes(b"")
+        with self.assertRaisesRegex(ValueError, "auth.lock"):
+            codex_auth.ensure_shared_links(self.home)
+        self.assertFalse((self.home / ".codex/auth.json").is_symlink())
+        lock.unlink()
+
+        # Pre-existing regular auth.json is preserved on conflict.
+        self.target.write_bytes(self.content)
+        self.target.chmod(0o600)
+        with self.assertRaisesRegex(ValueError, "auth.json"):
+            codex_auth.ensure_shared_links(self.home)
+        self.assertEqual(self.target.read_bytes(), self.content)
+        self.assertFalse(lock.is_symlink())
+        self.target.unlink()
+
+        # Symlink pointing elsewhere is rejected without leaking the foreign target.
+        secret_target = "/tmp/private-elsewhere/auth.json"
+        self.target.symlink_to(secret_target)
+        with self.assertRaisesRegex(ValueError, "unexpected target") as error:
+            codex_auth.ensure_shared_links(self.home)
+        self.assertNotIn(secret_target, str(error.exception))
+        self.assertEqual(os.readlink(self.target), secret_target)
+        self.assertFalse(lock.is_symlink())
+        self.target.unlink()
+
+        # Non-private .codex directory is rejected.
+        (self.home / ".codex").chmod(0o755)
+        with self.assertRaisesRegex(ValueError, "private"):
+            codex_auth.ensure_shared_links(self.home)
+        (self.home / ".codex").chmod(0o700)
+
+        # Symlinked .codex directory is rejected.
+        other = self.root / "other-codex"
+        other.mkdir(mode=0o700)
+        (self.home / ".codex").rmdir()
+        (self.home / ".codex").symlink_to(other)
+        with self.assertRaises(OSError):
+            codex_auth.ensure_shared_links(self.home)
+
+    def test_shared_links_retry_recovers_after_second_symlink_failure(self):
+        original_symlink = os.symlink
+        calls = []
+
+        def fail_second(src, dst, *args, **kwargs):
+            calls.append(dst)
+            if len(calls) == 2:
+                raise OSError("synthetic disk full")
+            return original_symlink(src, dst, *args, **kwargs)
+
+        with patch.object(codex_auth.os, "symlink", side_effect=fail_second):
+            with self.assertRaises(OSError):
+                codex_auth.ensure_shared_links(self.home)
+        self.assertEqual(os.readlink(self.home / ".codex/auth.json"), "/run/box-codex-auth/auth.json")
+        self.assertFalse((self.home / ".codex/auth.lock").is_symlink())
+
+        self.assertEqual(codex_auth.ensure_shared_links(self.home), "shared")
+        self.assertEqual(os.readlink(self.home / ".codex/auth.json"), "/run/box-codex-auth/auth.json")
+        self.assertEqual(os.readlink(self.home / ".codex/auth.lock"), "/run/box-codex-auth/auth.lock")
 
 
 if __name__ == "__main__":

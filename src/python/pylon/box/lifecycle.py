@@ -35,6 +35,7 @@ from pylon.box.config import (
     BOX_RUN_MOUNT,
     BOX_SHM_SIZE,
     BoxError,
+    CODEX_AUTH_MOUNT,
     CREDENTIALS_MOUNT,
     DEFAULT_PUBLISH_PORT_RANGE,
     GH_CONFIG_DIR,
@@ -577,6 +578,26 @@ def _opencode_bin(guest_profile, host_profile):
         return None
 
 
+def _ensure_codex_auth_dir(layout):
+    directory = ensure_private_dir(layout.codex_auth_dir, layout.uid, strict_existing_mode=True)
+    if stat.S_IMODE(directory.lstat().st_mode) != 0o700:
+        raise BoxError(f"unsafe shared Codex auth directory {directory}: expected mode 0700")
+    return directory
+
+
+def _box_codex_auth_mode(metadata, name):
+    mode = metadata.get("codex_auth")
+    if mode is None:
+        return None
+    if not isinstance(mode, str) or mode not in codex_auth.MODES:
+        raise BoxError(
+            f"invalid codex_auth {mode!r} in metadata for box {name!r}; expected one of {codex_auth.MODES}"
+        )
+    if mode == "shared" and (name == "privileged" or metadata.get("privileged") is True):
+        raise BoxError("privileged box cannot use shared Codex auth")
+    return mode
+
+
 def create_box(
     layout,
     name,
@@ -598,9 +619,12 @@ def create_box(
         raise BoxError("the name 'privileged' is reserved for --privileged, which cannot use another name")
     if privileged and repos:
         raise BoxError("create privileged with an empty HOME before adding repositories")
-    auth_mode = codex_auth_mode if codex_auth_mode is not None else "copy-host"
+    default_codex_mode = "login" if privileged else "shared"
+    auth_mode = codex_auth_mode if codex_auth_mode is not None else default_codex_mode
     if auth_mode not in codex_auth.MODES:
         raise BoxError(f"invalid codex auth mode {auth_mode!r}; expected one of {codex_auth.MODES}")
+    if privileged and auth_mode == "shared":
+        raise BoxError("privileged box cannot use shared Codex auth")
 
     claude_mode = claude_auth_mode if claude_auth_mode is not None else "copy-host"
     if claude_mode not in agent_auth.MODES:
@@ -665,9 +689,14 @@ def create_box(
         codex_cfg.write_text(seed, encoding="utf-8")
         codex_cfg.chmod(0o600)
 
+        if auth_mode == "shared":
+            _ensure_codex_auth_dir(layout)
         try:
             auth_result = codex_auth.initialize(
-                home, auth_mode, host_home=(Path(host_home) / ".codex" if host_home is not None else None)
+                home,
+                auth_mode,
+                host_home=(Path(host_home) / ".codex" if host_home is not None else None),
+                shared_mount=CODEX_AUTH_MOUNT,
             )
         except (OSError, ValueError) as error:
             raise BoxError(f"Codex auth initialization failed: {error}") from None
@@ -1035,6 +1064,14 @@ def _start_box_locked(
     network_ready = run_dir / NETWORK_READY_NAME
     network_ready.unlink(missing_ok=True)
     connect_dir = connect_bin = guard_bin = None
+    codex_auth_dir = None
+    if _box_codex_auth_mode(metadata, name) == "shared":
+        codex_auth_dir = _ensure_codex_auth_dir(layout)
+        try:
+            codex_auth.ensure_shared_links(home, shared_mount=CODEX_AUTH_MOUNT)
+        except (OSError, ValueError) as error:
+            raise BoxError(f"Codex shared auth setup failed: {error}") from None
+        extra_mount_dirs.append(CODEX_AUTH_MOUNT)
     if paseo:
         guard_bin = _resolve_schedule_guard_bin(guest_profile)
     if paseo and policy.weixin:
@@ -1121,6 +1158,8 @@ def _start_box_locked(
         mounts.append((layout.policy_snapshot_dir.resolve(), str(POLICY_MOUNT), True))
         if cred_dir is not None:
             mounts.append((cred_dir.resolve(), str(CREDENTIALS_MOUNT), True))
+        if codex_auth_dir is not None:
+            mounts.append((codex_auth_dir.resolve(), str(CODEX_AUTH_MOUNT), False))
         if connect_dir is not None:
             mounts.append((connect_dir.resolve(), str(AGENT_CONNECT_MOUNT), True))
         if publish_dir is not None:
@@ -1640,14 +1679,17 @@ def sync_auth(
         for agent in selected:
             try:
                 if agent == "codex":
-                    codex_host = Path(host_home) / ".codex" if host_home is not None else None
-                    try:
-                        results["codex"] = agent_auth.sync_codex(home, host_home=codex_host, force=force)
-                    except (FileNotFoundError, ValueError):
-                        if allow_missing:
-                            results["codex"] = "absent"
-                        else:
-                            raise
+                    if _box_codex_auth_mode(metadata, name) == "shared":
+                        results["codex"] = "shared"
+                    else:
+                        codex_host = Path(host_home) / ".codex" if host_home is not None else None
+                        try:
+                            results["codex"] = agent_auth.sync_codex(home, host_home=codex_host, force=force)
+                        except (FileNotFoundError, ValueError):
+                            if allow_missing:
+                                results["codex"] = "absent"
+                            else:
+                                raise
                 elif agent == "claude":
                     results["claude"] = agent_auth.initialize_claude(
                         home, "copy-host", host_home=host_home, force=force, allow_missing=allow_missing,

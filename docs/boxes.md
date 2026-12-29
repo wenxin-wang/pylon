@@ -341,9 +341,26 @@ mode = "full-access"
 ### 认证与模型路由
 
 Codex 认证初始化使用 `pylon.box.codex_auth`；Claude Code、OpenCode 与 Google Antigravity CLI 认证初始化和显式同步使用
-`pylon.box.agent_auth`。建盒时默认按需从宿主复制认证。
+`pylon.box.agent_auth`。建盒时普通盒子的 Codex 默认使用共享目录（`shared`），`privileged` 盒子的 Codex 默认独立登录
+（`login`，且禁止使用 `shared`），其余三个 provider 默认按需从宿主复制认证（`copy-host`）。
 
-- Codex 复制 `auth.json`。
+- **Codex 共享认证（普通盒子默认）**：将宿主专用目录 `$XDG_STATE_HOME/pylon/codex-auth/`（默认
+  `~/.local/state/pylon/codex-auth/`，权限 `0700`）以可读写方式挂载到盒内 `/run/box-codex-auth`，
+  并把盒内 `~/.codex/auth.json` 和 `~/.codex/auth.lock` 软链到该目录。初始化不会自动复制宿主 `~/.codex/auth.json`；
+  首次使用时在任一 `shared` 普通盒内执行一次 `codex login`，其他 `shared` 普通盒即可共用同一份凭据。
+  已用 `codex-cli 0.180.0` 验证 `codex login` 会解析 `auth.json` 软链并在共享目录内原子替换、同时维护 `auth.json.lock`；
+  多盒并发 OAuth 刷新尚未实机验证。宿主自身的 `~/.codex` 保持独立，**不要**软链到该共享目录（原因见[影响范围](#影响范围)）。
+  需要独立副本或独立登录时，建盒可显式传入 `--codex-auth copy-host` 或 `--codex-auth login`。
+- **已有普通盒子切到 `shared`**：先停止待切换的盒子及使用该凭据的客户端，修改对应 `box.json` 的 `codex_auth` 为
+  `"shared"`，移除盒内旧的 `~/.codex/auth.json` 和 `~/.codex/auth.lock` 后再启动或重建。
+  每次启动 `shared` 盒子时管理程序会核对并补建缺失软链；遇到普通文件或指向他处的软链则报错并保留原文件，
+  `box.json` 中的非法 `codex_auth` 取值也会直接报错。
+- **Codex 共享登出与恢复**：`codex logout` 只删除当前盒内的 `~/.codex/auth.json` 软链，不会清除共享目录中的凭据文件；
+  若此时直接在同一盒内重新 `codex login`，会生成本地普通文件并导致下次启动/重建因冲突报错。
+  在盒内误执行 `codex logout` 后，重新登录前请先重启/重建盒子或手动恢复软链（已有本地普通文件时先确认是否需要保留）。
+  要统一清除各普通共享盒的本地登录文件，请删除实际的 `$XDG_STATE_HOME/pylon/codex-auth/auth.json`
+  （默认 `~/.local/state/pylon/codex-auth/auth.json`，或在共享盒内删除 `/run/box-codex-auth/auth.json`）并保留软链；
+  删除本地文件不代表已发出的 token 或仍在运行中的会话会立即失效。
 - Claude Code 复制已有的 `.credentials.json`，从 `settings.json` 复制整段 `env`、
   `model` 和 `skipDangerousModePermissionPrompt`，不复制宿主顶层 `hooks`。
 - OpenCode 从宿主的 `~/.local/share/opencode/opencode.db` 导出凭据，
@@ -352,8 +369,8 @@ Codex 认证初始化使用 `pylon.box.codex_auth`；Claude Code、OpenCode 与 
   导出凭据，写入盒内 `~/.gemini/antigravity-cli/` 文件存储。
 
 也可通过 `--codex-auth` / `--claude-auth` /
-`--opencode-auth` / `--antigravity-auth` 显式选择 `login` 在盒内独立登录；已有认证保留。宿主更新认证后可通过 `pylon box sync-auth <name> --force` 同步进盒子并自动刷新运行中盒子的
-provider/模型快照：仅更新 Claude/Codex/Antigravity 时通过 Paseo WebSocket 发送无损 `refresh_providers_snapshot_request`
+`--opencode-auth` / `--antigravity-auth` 显式选择认证模式；已有认证保留。宿主更新认证后可通过 `pylon box sync-auth <name> --force` 同步进盒子并自动刷新运行中盒子的
+provider/模型快照（使用 `shared` 模式的盒子会跳过 Codex 并报告 `shared`，即使传入 `--agent codex` 或 `--force` 也不改写共享目录）：仅更新 Claude/Codex/Antigravity 时通过 Paseo WebSocket 发送无损 `refresh_providers_snapshot_request`
 （不重启 daemon，不中断运行中的会话）；更新 OpenCode 时仅在盒内无运行中 agent 时自动执行 `paseo restart`
 以重载 `opencode.json`，若检测到运行中 agent 则降级为无损刷新并提示空闲后执行
 `pylon box refresh-paseo <name>`（盒内直接登录后也可手动执行，`--soft` 仅无损刷新，`--force` 强制重启）。
@@ -603,11 +620,18 @@ autostart = ["system-dev", "web"]
   `github.repositories` 列出开发仓库，`github.permissions` 可按仓库追加读取检查结果
   （`checks: read`）和提交状态（`statuses: read`）的权限。`boxes/_default.toml` 里的仓库和
   额外权限由所有现有和以后新建的盒子继承，删除或清空逐盒文件不会撤销默认授权。
-  四个 provider 默认按需复制宿主认证，本盒与宿主共用模型账号和额度。Claude Code 复制
+  普通盒子的 Codex 默认以 `shared` 模式将宿主 `$XDG_STATE_HOME/pylon/codex-auth/`（权限 `0700`）可读写挂入各 `shared`
+  盒子，使这些普通盒子读写同一份 Codex 凭据。任一 `shared` 盒子内的进程均可读取、改写、损坏、删除该目录中的文件，
+  或将 `auth.json` 替换为指向其他路径的二级软链；已用 `codex-cli 0.180.0` 验证，当其他 `shared` 盒子执行 `codex login`
+  或写入凭据时会继续跟随二级软链并原子覆写该盒内对应的用户可写文件（并在目标旁生成 `.lock`）。
+  为把这一覆写面限制在普通共享盒之间，宿主 `~/.codex` 必须保持独立、不要软链到该目录，且 `privileged` 盒子禁止使用
+  `shared` 模式（默认 `login`）。删除盒子不会删除该共享目录；删除其中的 `auth.json` 仅清除本地凭据文件，不证明已发出的
+  token 或运行中会话立即失效。
+  其余三个 provider 默认按需复制宿主认证（Codex 选择 `copy-host` 时同理），本盒与宿主共用模型账号和额度。Claude Code 复制
   整段 `env`，可能带入宿主自定义环境变量和其他秘密。Google Antigravity CLI 因盒内无 D-Bus
   桌面会话，会将 Google OAuth 凭据以 mode `0600` 写入盒内 `~/.gemini/antigravity-cli/`。
   选择 `login` 时在盒内单独提供认证。
-  已有盒内认证与后续刷新均保留，不回写宿主；仅在显式执行 `pylon box sync-auth --force` 时覆盖。
+  非共享模式下已有盒内认证与后续刷新均保留，不回写宿主；仅在显式执行 `pylon box sync-auth --force` 时覆盖。
   盒内取得的 token 和文件登录仍可被同盒程序读取；provider key 与脚本额度 key 的隔离
   尚待项目验证。日志不记录 token、私钥或完整环境，真实凭据目标与获准范围按任务选择。
 - **OpenCode。** 本盒获得宿主导出的全部凭据，包括未激活的凭据。强制替换会移除本盒独有的
