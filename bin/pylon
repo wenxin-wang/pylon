@@ -43,9 +43,7 @@ def skills_command(args):
                 for problem in problems:
                     print(problem, file=sys.stderr)
                 return 1
-        home = Path.home()
-        configured = resolve_policy_sources(read_host_config(host_config_path(home), home))
-        checkouts, policy = skills.install_paths(configured)
+        checkouts, policy = [], None
         if args.command == "remove":
             with skills.host_install_lock():
                 skills.remove_links(checkouts, skills.TOOL_DIRS, skills.CHECKOUTS)
@@ -54,12 +52,19 @@ def skills_command(args):
                     {}, checkouts, skills.HOOK_DIR, skills.CLAUDE_SETTINGS, skills.BACKUPS,
                     checkouts_root=skills.CHECKOUTS,
                 )
+        home = Path.home()
+        try:
+            configured = resolve_policy_sources(read_host_config(host_config_path(home), home))
+            checkouts, policy = skills.install_paths(configured)
+        except BoxError as error:
+            if str(error).startswith(("[github_app]", "[policy]")):
+                problems.append(f"invalid pylon host.toml: {error}")
+            else:
+                problems.append("cannot read pylon host.toml; check path, permissions and syntax")
         for line in (skills.status(checkouts, skills.TOOL_DIRS, skills.CHECKOUTS)
                      + skills.preferences_status(policy, skills.GLOBAL_FILES, skills.CHECKOUTS)
                      + skills.hooks_status(checkouts, skills.HOOK_DIR, skills.CLAUDE_SETTINGS)):
             print(line)
-    except BoxError:
-        problems.append("cannot read pylon host.toml; check path, permissions and syntax")
     except (skills.Error, OSError) as error:
         problems.append(str(error))
     for problem in problems:
@@ -580,7 +585,7 @@ def main():
 
     auto = commands.add_parser(
         "auto-update", help="periodically update the host pylon checkout and agent policy",
-        description="Agent policy updates require [github_app] in the host's pylon/host.toml.",
+        description='Only sources using auth = "github_app" require [github_app] in pylon/host.toml.',
     )
     auto.set_defaults(run=auto_update_command)
     auto.add_argument("--pylon-checkout", type=Path, default=None,

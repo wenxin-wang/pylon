@@ -1032,6 +1032,30 @@ class BoxManagerTest(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(box.BoxError):
                 read(invalid)
 
+        with self.assertRaisesRegex(box.BoxError, "source name 'host-local' is reserved"):
+            read(tools.replace("sources.tools", "sources.host-local"))
+
+    def test_missing_checkout_blocks_partial_snapshot_and_start(self):
+        host = self.layout.host_config
+        host.parent.mkdir(parents=True)
+        host.write_text('[policy.sources.base]\nrole = "policy"\nremote = "https://github.com/example/base.git"\n'
+                        '[policy.sources.tools]\nrole = "skills"\nremote = "https://github.com/example/tools.git"\n')
+        for name in ("base", "tools"):
+            _make_git_repo(self.layout.sources_root / name, remote=f"https://github.com/example/{name}.git")
+        box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
+        current = self.layout.policy_snapshot_dir / "current"
+        previous = current.readlink()
+        for name in ("base", "tools"):
+            checkout = self.layout.sources_root / name
+            moved = checkout.rename(self.tmp / name)
+            with self.subTest(missing=name):
+                with self.assertRaisesRegex(box.BoxError, f"{name}.*pylon skills update"):
+                    snapshot.sync_agent_policy_snapshot(self.layout)
+                with self.assertRaisesRegex(box.BoxError, f"{name}.*pylon skills update"):
+                    self._minimal_start("dev")
+                self.assertEqual(current.readlink(), previous)
+            moved.rename(checkout)
+
     def test_snapshot_switches_sources_and_hooks_without_changing_commits(self):
         host = self.layout.host_config
         host.parent.mkdir(parents=True)

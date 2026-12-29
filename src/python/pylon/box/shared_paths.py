@@ -47,8 +47,13 @@ def load_box_policy(layout, name, *, sources=None, host_profile=None):
                                              source=source, only=name, git_bin=git))
                 for source, commit in revisions.items() if configured[source].role == "policy"
             ]
-            found.append(("host-local", box_policy.from_optional_directory(
-                layout.host_config.parent, source="host-local", only=name)))
+            local = box_policy.from_optional_directory(layout.host_config.parent,
+                                                       source="host-local", only=name)
+            if local and any(source.role == "policy" and key not in revisions
+                             for key, source in configured.items()):
+                raise BoxError("cannot check local box policy without the configured policy checkout; "
+                               "run 'pylon skills update' first")
+            found.append(("host-local", local))
             policies = box_policy.combine(found, box=name)
         except box_policy.Error as error:
             raise BoxError(f"invalid box policy for {name!r}: {error}") from None

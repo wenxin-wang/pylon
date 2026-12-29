@@ -545,6 +545,8 @@ def _read_policy(raw):
     sources = []
     remotes = set()
     for name, fields in raw["sources"].items():
+        if name == "host-local":
+            raise BoxError("[policy] source name 'host-local' is reserved")
         if not box_policy.valid_box_name(name) or not isinstance(fields, dict):
             raise BoxError("[policy] expected a source table with a valid box name")
         if set(fields) - {"role", "remote", "auth", "allow_hooks"}:

@@ -70,6 +70,10 @@
 创建、启动、追加仓库、应用网络规则、微信接入和领取 GitHub 凭据时，程序只读取默认策略和
 目标盒子的文件。本机修改从下次读取时生效，无需提交或等待同步。盒子不会挂载本地策略目录。
 
+如果配置了 `role = "policy"` 的策略仓库，但宿主尚未克隆它，程序就无法检查跨来源冲突。
+此时只要本机有目标盒子的文件或 `_default.toml`，读取该盒策略就会报错。
+请先运行 `pylon skills update` 补齐检出。
+
 启动时默认挂载每盒持久 HOME 与 Podman 存储、共享只读 `agent-policy` 快照、`/dev/fuse` 与
 `/dev/net/tun`（嵌套 Podman）及 `/dev/dri/renderD*`（GPU render nodes），并按
 本盒 `boxes/<name>.toml` 及可选的共用 `boxes/_default.toml` 的 `[[shared_paths]]`
@@ -252,7 +256,8 @@ lab = "复现实验，分析获准共享的日志"
 分工由人维护，不会随盒子创建、改名或删除自动更新。它不证明盒子存在、正在运行或具有某项权限，
 也不改变自启动和授权。分工不清时先问人。
 
-有已接受的策略来源和已创建的盒子时，在宿主运行 `pylon box sync-policy` 即可刷新。
+已有盒子且已接受所有配置的来源时，在宿主运行 `pylon box sync-policy` 即可刷新 `box-roles.toml`。
+如果在 `[policy]` 中显式设置了 `sources = {}`，该命令也会刷新已有盒子的分工表。
 创建、启动、恢复盒子和 `pylon skills update` 同步盒子时也会刷新。即使只同步一个盒子，
 本机共用该挂载的盒子重新读取 `/run/box-agent-policy/box-roles.toml` 时都能看到新表。
 删除或清空 `[boxes.roles]` 后再同步就会移除该文件。配置解析失败时保留上次的表，

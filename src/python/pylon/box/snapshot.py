@@ -115,9 +115,11 @@ def accepted_revisions(layout, *, host_profile=None, sources=None,
         host_profile = layout.host_profile
     git = None
     revisions = {}
+    missing = []
     for name, source in sources.items():
         checkout = layout.sources_root / name
         if not checkout.exists():
+            missing.append(name)
             continue
         if git is None:
             git = resolve_tool("git", host_profile, allow_path=host_profile is None)
@@ -131,6 +133,9 @@ def accepted_revisions(layout, *, host_profile=None, sources=None,
                                          timeout=git_timeout, env=git_env)
         except skills.Error as error:
             raise BoxError(f"invalid agent-policy source {name!r}: {error}") from None
+    if missing and revisions:
+        raise BoxError(f"missing configured agent-policy checkout(s): {', '.join(missing)}; "
+                       "run 'pylon skills update' first")
     return git, revisions
 
 

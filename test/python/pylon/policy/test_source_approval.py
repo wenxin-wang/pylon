@@ -472,6 +472,45 @@ class CommandTest(unittest.TestCase):
         self.assertFalse(pref.is_symlink())
         self.assertTrue(local.is_dir())
 
+    def test_broken_config_does_not_prevent_removal_or_disclose_values(self):
+        path = Path(__file__).resolve().parents[4] / "bin/pylon"
+        home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        host = home / ".config/pylon/host.toml"
+        host.parent.mkdir(parents=True)
+        old = home / ".local/share/agent-policies/retired"
+        skill = home / ".agents/skills/old"
+        pref = home / ".codex/AGENTS.md"
+        settings = home / ".claude/settings.json"
+        for entry in (skill, pref, settings):
+            entry.parent.mkdir(parents=True)
+        skill.symlink_to(old / "skills/old")
+        pref.symlink_to(old / "preferences.md")
+        settings.write_text(json.dumps({"hooks": {"SessionStart": [{"hooks": [
+            {"command": "~/.agents/skills/old/start"}, {"command": "echo local"},
+        ]}]}}))
+
+        def run(command, config, message):
+            host.write_text(config)
+            result = subprocess.run([str(path), "skills", command], capture_output=True, text=True,
+                                    env={**os.environ, "HOME": str(home),
+                                         "XDG_CONFIG_HOME": str(home / ".config")})
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(message, result.stderr)
+            self.assertNotIn("bad-value", result.stderr)
+            return result.stdout
+
+        for section in ("policy", "github_app"):
+            status = run("status", f'{section} = "bad-value"', f"invalid pylon host.toml: [{section}]")
+            self.assertIn(f"{pref}: linked", status)
+        status = run("remove", "[bad-value", "cannot read pylon host.toml")
+        self.assertIn(f"{skill.parent}: (none)", status)
+        self.assertIn(f"{pref}: (none)", status)
+        self.assertIn(f"{settings}: hooks (none)", status)
+        self.assertFalse(skill.is_symlink())
+        self.assertFalse(pref.is_symlink())
+        self.assertEqual(json.loads(settings.read_text())["hooks"]["SessionStart"][0]["hooks"],
+                         [{"command": "echo local"}])
+
     def test_update_error_exits_before_installing_any_links_or_hooks(self):
         path = Path(__file__).resolve().parents[4] / "bin/pylon"
         loader = importlib.machinery.SourceFileLoader("pylon_cli", str(path))

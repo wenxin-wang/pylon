@@ -121,17 +121,22 @@ role = "skills"
 remote = "https://github.com/OWNER/TOOLS.git"
 ```
 
-来源名沿用[盒子名规则](boxes.md#用法与接入)。每个来源都要写 `role` 和 `remote`，
-地址须与示例格式一致。仓库所有者和仓库名忽略大小写后不能重复。
+来源名沿用[盒子名规则](boxes.md#用法与接入)，其中 `host-local` 留给宿主本地盒子策略。
+每个来源都要写 `role` 和 `remote`，地址须与示例格式一致。仓库所有者和仓库名忽略大小写后不能重复。
 
 | `role` | 允许提供的内容 | `auth` 默认值 | `allow_hooks` 默认值 |
 | --- | --- | --- | --- |
 | `policy` | 最多配置一个，可以提供 `preferences.md`、`skills/` 和 `boxes/`。 | `"github_app"` | `true` |
 | `skills` | 可以配置多个。提交根目录出现 `boxes` 或 `preferences.md` 就拒绝更新。 | `"none"` | `false` |
 
-可逐个来源显式设置表中的认证方式和 hook 开关。关闭 hook 后再运行 `pylon skills update`，
-宿主会删除该来源的 Claude Code hook，盒内快照会排除 Codex、OpenCode 和 Antigravity 的
-入口。skill 本身及其他脚本仍然可用，agent 仍能按说明执行脚本，因此只应添加信任的来源。
+可逐个来源设置认证方式和 hook 开关。关闭 hook 或移除来源后，运行 `pylon skills update`。
+只有本轮所有来源都更新成功，程序才会统一切换宿主链接和 hook，并向盒子分发新快照。
+需要立即停用宿主受管链接和 hook 时，直接运行 `pylon skills remove`。即使 `host.toml` 损坏，
+命令也会先清理，再显示剩余状态、报告配置错误并返回 1。此命令不改变盒内快照。
+
+关闭 hook 并成功同步后，宿主会删除该来源的 Claude Code hook，盒内快照会排除
+Codex、OpenCode 和 Antigravity 的入口。skill 本身及其他脚本仍然可用，
+agent 仍能按说明执行脚本，因此只应添加信任的来源。
 重新启用 Codex 入口后需要重新启动盒子才能登记。
 
 只保留 `skills` 来源时，更新会撤下旧的全局偏好。要停用所有 Git 来源，请用下面的配置
@@ -143,7 +148,10 @@ sources = {}
 ```
 
 此时宿主清理受管链接和 hook，盒子同步时发布空快照并清理旧链接。
-如果已配置来源但一个都还没克隆，盒子会保留原快照。宿主按链接目标识别
+如果已配置来源但一个都还没克隆，盒子会保留原快照。若只有部分来源的检出存在，
+同步和启动盒子都会报错，提示先运行 `pylon skills update`，不会发布残缺快照。
+
+宿主按链接目标识别
 `~/.local/share/agent-policies/<来源>/skills/<名称>` 和同一来源下的 `preferences.md`，
 即使来源已移除也能清理。旧检出、本地普通文件、指向其他位置的链接和盒内配套 skills 均保留。
 [本机盒子策略](boxes.md#用法与接入)与 Git 来源分别管理，停用 Git 来源不会撤销本地授权。
@@ -341,7 +349,7 @@ agent 策略分发**，不重新构建或切换 `~/.local/state/pylon/profiles/b
 每个 Git 来源的受管副本保存在宿主的
 `~/.local/share/agent-policies/<来源>`；下面的 `main` 都指这个来源仓库的分支。
 它与盒内开发仓库、宿主上供人修改的工作副本分别保存。
-当前来源是个人 GitHub 仓库，固定配置为 `https://github.com/OWNER/REPO.git`。
+每个 Git 来源须是个人 GitHub 仓库，配置为 `https://github.com/OWNER/REPO.git`。
 `src/python/pylon/policy/source_approval.py` 通过匿名请求或 `gh api` 读取 `main` 的 activity，按最新到最旧
 逐页获取；不按操作者、类型或时间过滤。先固定本次 fetch 的提交，再从它向前核对
 `after`、`before` 首尾相接，直到宿主上已安装的来源提交；范围内每次变动的 `actor.type` 都须为

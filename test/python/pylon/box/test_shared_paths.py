@@ -76,6 +76,20 @@ class SharedPathsTest(unittest.TestCase):
         self._create()
         return directory
 
+    def test_missing_policy_checkout_blocks_local_grants_only(self):
+        self.policy_repo.rename(self.root / "unavailable")
+        self.assertEqual(snapshot.accepted_revisions(self.layout), (None, {}))
+        boxes = self.layout.host_config.parent / "boxes"
+        boxes.mkdir(parents=True)
+        (boxes / "other.toml").write_text("version = 1\n")
+        self.assertEqual(box_shared_paths.load_box_policy(self.layout, "dev"), (box_policy.Policy(), {}))
+        for name in ("dev", "_default"):
+            path = boxes / f"{name}.toml"
+            path.write_text('version = 1\n[github]\nrepositories = ["example/base"]\n')
+            with self.subTest(name=name), self.assertRaisesRegex(box.BoxError, "pylon skills update"):
+                box_shared_paths.load_box_policy(self.layout, "dev")
+            path.unlink()
+
     def test_local_policy_merges_with_git_default_and_ignores_skills_grants(self):
         self._write_box_policy("_default", 'version = 1\n[github]\nrepositories = ["example/base"]\n')
         host = self.layout.host_config
