@@ -363,7 +363,7 @@ def _reflection_matches(schedule, cfg):
     if agent.keys() - {"provider", "model", "thinkingOptionId", "modeId", "cwd", "archiveOnFinish"}:
         raise BoxError("Paseo reflection schedule has unmanaged target options; "
                        "remove the extra options or delete it for recreation")
-    # Paseo 0.21.3's update CLI cannot change thinking or clear a pinned model.
+    # Paseo 0.23.0's update CLI still cannot change thinking or clear a pinned model.
     if agent.get("thinkingOptionId") != cfg.thinking:
         raise BoxError("Paseo reflection schedule thinkingOptionId differs from [reflection].thinking; "
                        "delete the schedule for recreation to change thinking")

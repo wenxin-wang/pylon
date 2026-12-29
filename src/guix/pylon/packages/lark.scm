@@ -16,7 +16,7 @@
 (define-public lark-cli
   (package
     (name "lark-cli")
-    (version "1.0.101")
+    (version "1.0.102")
     (source
      (origin
        (method git-fetch)
@@ -25,7 +25,7 @@
              (commit (string-append "v" version))))
        (file-name (git-file-name name version))
        (sha256
-        (base32 "1n6j1475xw8v4wclfcrrnsm6laynaswsayyw65cy7daahnbkxhb2"))))
+        (base32 "1hrb728si9qrbnc22rrpbnr5ljp6fz1zd9v9lapc76ys1v3pm9wd"))))
     (build-system copy-build-system)
     (arguments
      (let* ((version (package-version this-package))
@@ -36,7 +36,7 @@
                      "https://github.com/larksuite/cli/releases/download/v"
                      version "/lark-cli-" version "-linux-amd64.tar.gz"))
                (sha256
-                (base32 "0d1k4piw808kw2r7pvir66i61wfdyaadjrkv25hi1n0b55ggpg9r")))))
+                (base32 "12njnd9ls3h7q0vm9daif803s3k450ck85jfdbp22i62p6vdghac")))))
        (list
         #:strip-binaries? #f
         #:install-plan

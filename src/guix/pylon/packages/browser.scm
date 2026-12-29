@@ -28,7 +28,7 @@
 (define-public agent-browser
   (package
     (name "agent-browser")
-    (version "0.45.0")
+    (version "0.45.1")
     (source
      (origin
        (method git-fetch)
@@ -37,7 +37,7 @@
              (commit (string-append "v" version))))
        (file-name (git-file-name name version))
        (sha256
-        (base32 "06mfpa557n8kj0hvl4xsxj0i4vybm7fiilkwdvaw1lsj09slcb99"))))
+        (base32 "1bnhk5adcprh95wj8vyq8lny2j1dn36llzqvp8xip3629rhmzwmh"))))
     (build-system copy-build-system)
     (arguments
      (let ((binary
@@ -48,7 +48,7 @@
                     (package-version this-package)
                     "/agent-browser-linux-musl-x64"))
               (sha256
-               (base32 "1csqk1p4wi5cja1qrdypw5fy5zrkhakzz3mrp2acmypmvij6sm1g")))))
+               (base32 "0m9s06dqcly2kdlr6aid0481sfj6h0lpg89nvjaw0sljj8q5xhrl")))))
        (list
         #:install-plan
         #~'(("skills" "share/agent-browser/")

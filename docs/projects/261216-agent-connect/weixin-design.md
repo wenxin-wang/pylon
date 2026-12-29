@@ -75,7 +75,7 @@ Paseo 没有给出归档原因。以归档时间是否在运行区间内排除�
 两轮问答进入同一个会话。消息只在服务端等待约一分钟，无法推断更长时间的保留期限。
 
 正式代码可在仓库根目录做[隔离检查](../../../test/python/pylon/agent_connect/check_paseo.py)。
-需要 Linux 用户和网络命名空间、Python 3.12、Paseo 0.21.3 和 Codex CLI 0.177.3。
+需要 Linux 用户和网络命名空间、Python 3.12、Paseo 0.21.3+ 和 Codex CLI 0.177.3+。
 
 ```sh
 PYTHONPATH=src/python python3 -m unittest discover -s test/python/pylon/agent_connect
