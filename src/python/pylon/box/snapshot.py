@@ -352,9 +352,7 @@ def _expected_policy_target(rel):
 
 
 BUNDLED_SKILL_DIRS = (
-    "share/pylon/skills",
     "share/lark-cli/skills",
-    "share/browser-profile/skills",
 )
 
 

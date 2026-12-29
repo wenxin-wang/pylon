@@ -1,0 +1,6 @@
+{
+  "SessionStart": [{"hooks": [{"type": "command",
+    "command": "python3 ~/.agents/skills/session-notes/scripts/session_notes.py"}]}],
+  "PreCompact": [{"hooks": [{"type": "command",
+    "command": "python3 ~/.agents/skills/session-notes/scripts/session_notes.py"}]}]
+}

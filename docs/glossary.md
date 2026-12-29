@@ -30,7 +30,7 @@ GitHub 的 installation access token 首次写英文全名，后文简称 App to
 | 归档（archives） | 项目、领域、资源中不再活跃但仍值得保留的材料，放在 `docs/archive/`，供查考 |
 | skill | 给 agent 的一份说明，一个目录，里面有 `SKILL.md` |
 | 全局 skill（global skill） | 所有 session 都能用的 skill，来自各 Git 来源的 `skills/<name>/`，由 skills 模块装给各工具。 |
-| 盒内配套 skill（bundled box skill） | 随 `box-guest` profile 中的软件包（如 `pylon`、`lark-cli`、`browser-profile`）交付的盒内专用 skill，建盒和启动时由 boxes 仅链接到盒内工具目录，不写入宿主 Home，也不得与全局 skill 或其他盒内配套 skill 同名 |
+| 盒内配套 skill（bundled box skill） | 随 `box-guest` profile 中的第三方软件包（当前为 `lark-cli`）交付的盒内专用 skill，建盒和启动时由 boxes 仅链接到盒内工具目录，不写入宿主 Home，也不得与全局 skill 或其他盒内配套 skill 同名 |
 | 项目 skill（project skill） | 只在某个仓库里用的 skill，内容放在 `.claude/skills/<name>/`，`.agents/skills` 是指向 `.claude/skills` 的符号链接；工具从当前检出的分支读取，不用全局安装 |
 | agent 策略（agent policy） | 指导 agent 工作的全局偏好和 skills，包含 skill 所需的脚本、hook 定义和资源；所有盒子共用相同内容，资源访问权限由盒子策略另行规定 |
 | 声明式配置（declarative configuration） | 写明希望达到的状态，由程序计算和执行所需调整；状态已经符合配置时，无须重复修改 |

@@ -6,11 +6,9 @@
 和 Guix/Nonguix channel 提交；包可独立构建，更新附相应运行检查与限制。软件包
 自身需要的运行依赖由包定义携带，使用方选择软件与需要的工具。
 
-范围是 `src/guix/pylon/packages/` 的包与 helper、随 `pylon` 包交付的盒内 skills
-（`src/python/pylon/skill/` 下的 `pylon-box`、`github-credentials`、`agent-connect`、
-`schedule-guard`）、随浏览器包交付的 `src/python/pylon/skill/browser_profile.py` 及盒内
-`agent-browser` skill（`src/python/pylon/skill/agent-browser/SKILL.md`），以及
-`env/guix/channels-lock.scm` 的构建环境。包运行时的账号、凭据、联网、服务和应用状态由使用方负责；下方的 Home
+范围是 `src/guix/pylon/packages/` 的包与 helper、随浏览器包交付的
+`src/python/pylon/skill/browser_profile.py`，以及 `env/guix/channels-lock.scm`
+的构建环境。包运行时的账号、凭据、联网、服务和应用状态由使用方负责；下方的 Home
 示例和指南说明这些包的使用方式，实际 System/Home 部署与服务接入仍由使用方管理。
 
 级别：能管（operate）。本领域维护包的获取、构建、更新、重建旧版本及附带的浏览器
@@ -54,22 +52,16 @@ Paseo 入口仍需调用者准备 PATH。新增命令依赖按包声明。
 OpenSSL、Git 和 GitHub CLI 的 `bin` 目录放在原有 `PATH` 前面。其他子命令沿用
 调用者的 `PATH`。源码入口的要求见 [skills](skills.md#更新策略用的-github-身份)。
 
-`pylon` 包同时把 `src/python/pylon/skill/` 下的 `pylon-box`、`github-credentials`、
-`agent-connect` 和 `schedule-guard` 安装到 `share/pylon/skills/`，供 [boxes](boxes.md#用法与接入)
-在建盒和启动时仅链接到盒内，与随 `pylon` 交付的盒内命令保持同版本。
-
-以下命令只检查启动脚本与盒内配套 skill 目录，不会拉取策略或申请凭据。查看两次输出中的 `export PATH`，
-确认三个目录都来自 Guix store，确认四个 `SKILL.md` 与 `pylon-box/references/privileged.md`
-都已装入，且不包含 `agent-browser`。
+以下命令只检查启动脚本，不会拉取策略或申请凭据。查看两次输出中的 `export PATH`，
+确认三个目录都来自 Guix store，且不包含 `share/pylon/skills`（`pylon` 维护的公开 skills
+由仓库顶层 `skills/` 经 `pylon skills update` 热更新分发）。
 
 ```sh
 out=$(guix time-machine -C env/guix/channels-lock.scm -- build -L src/guix \
   -e '(@ (pylon packages pylon) pylon)') &&
   env -i HOME="$HOME" SHELLOPTS=xtrace "$out/bin/pylon" skills update --help &&
   env -i HOME="$HOME" SHELLOPTS=xtrace "$out/bin/pylon" auto-update once --help &&
-  ls "$out"/share/pylon/skills/*/SKILL.md \
-     "$out/share/pylon/skills/pylon-box/references/privileged.md" &&
-  test ! -e "$out/share/pylon/skills/agent-browser"
+  test ! -e "$out/share/pylon/skills"
 ```
 
 ### 微信扫码
@@ -106,9 +98,9 @@ guix time-machine -C env/guix/channels-lock.scm -- build -L src/guix \
 
 可选浏览器包位于 `(pylon packages browser)`：`agent-browser` 固定上游 0.45.1
 静态发行包和对应 skills；`browser-profile` 包含本仓库维护的
-`src/python/pylon/skill/browser_profile.py`、私有 Cage/Wayland 显示入口、字体配置，以及供
-[boxes](boxes.md#用法与接入) 仅在盒内链接的 `share/browser-profile/skills/agent-browser/SKILL.md`
-（独立 Home 仍沿用 `env/guix/home/agent-browser/SKILL.md`）。
+`src/python/pylon/skill/browser_profile.py`、私有 Cage/Wayland 显示入口与字体配置
+（盒内 `agent-browser` skill 位于本仓库顶层 `skills/agent-browser/SKILL.md`，随全局 skills
+来源分发；独立 Home 示例仍沿用 `env/guix/home/agent-browser/SKILL.md`）。
 Chromium 156.0.8078.47、Cage 0.3.1、Mesa 26.2.6 和字体版本随同一 channel
 锁文件固定。独立构建：
 

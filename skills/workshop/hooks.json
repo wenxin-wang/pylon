@@ -1,0 +1,4 @@
+{
+  "SessionStart": [{"hooks": [{"type": "command",
+    "command": "python3 ~/.agents/skills/workshop/scripts/llm_wiki_index.py"}]}]
+}
