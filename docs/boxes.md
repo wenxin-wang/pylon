@@ -108,9 +108,9 @@
 由宿主在 `host.toml` 中将 `pylon` 配置为 `role = "skills"` 来源热更新分发，修改后无需重打
 `box-guest` profile 或重启盒子。若从旧的 `role = "policy"` 来源迁入同名工作流 skill，须先在旧来源移除同名
 skill 再并列配置 `pylon` 来源（需启用全局 hook 时设置 `allow_hooks = true`）并运行 `pylon skills update`，
-避免跨来源重名阻止快照发布。已有运行中盒子若曾在 `box.json` 中记录旧版 `share/pylon/skills/` 或
+避免跨来源重名阻止快照发布。已有盒子（含运行中与已停机）若曾在 `box.json` 中记录旧版 `share/pylon/skills/` 或
 `share/browser-profile/skills/` 的盒内配套链接，首次 `pylon skills update` 会逐盒报告重名冲突，
-在宿主升级 `pylon` 后重启一次对应盒子即可一次性退掉旧链接并切到策略快照（随后可重跑 `pylon box sync-policy`
+在宿主升级 `pylon` 后将运行中的盒子重启、已停机的盒子下次启动，即可一次性退掉旧链接并切到策略快照（随后可重跑 `pylon box sync-policy`
 复核无冲突）；已进入回收站的旧盒子在 `pylon box restore` 时会自动按当前 `box_profile` 退掉旧配套链接并切到策略快照。
 盒内不会自动取得宿主的 lark-cli 登录状态。
 
