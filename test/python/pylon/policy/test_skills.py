@@ -62,6 +62,19 @@ class SkillsTest(unittest.TestCase):
         self.checkouts.append(checkout)
         return remote, checkout
 
+    def test_skills_only_rejects_policy_entries_before_installation(self):
+        source = skills.PolicySource("tools", str(self.remote), "skills", "none", False)
+        for path in ("boxes/task.toml", "preferences.md"):
+            entry = self.remote / path
+            entry.parent.mkdir(exist_ok=True)
+            entry.write_text("version = 1\n")
+            run("git", "add", "-A", cwd=self.remote)
+            run("git", "commit", "-q", "-m", path, cwd=self.remote)
+            with self.assertRaisesRegex(skills.Error, "skills source"):
+                skills.update_checkout(self.checkout, source, approve=lambda *args: None)
+            self.assertFalse(self.checkout.exists())
+            entry.unlink()
+
     def test_links_every_skill_into_every_tool(self):
         self.assertEqual(self.update(), [])
         for tool_dir in self.tool_dirs:
@@ -289,6 +302,18 @@ class HooksTest(unittest.TestCase):
     def commands(self, path, event="SessionStart"):
         groups = self.read(path).get("hooks", {}).get(event, [])
         return [h["command"] for g in groups for h in g["hooks"]]
+
+    def test_disabling_hooks_or_removing_source_cleans_only_managed_hooks(self):
+        for checkouts in (self.checkouts, []):
+            self.assertEqual(self.update(), [])
+            wanted, problems = skills.skill_hooks(checkouts, self.skill_dir,
+                                                  hook_checkouts=[], checkouts_root=self.tmp)
+            self.assertEqual((wanted, problems), ({}, []))
+            self.assertEqual(skills.sync_hooks(wanted, checkouts, self.skill_dir, self.settings,
+                                               self.backups, checkouts_root=self.tmp), [])
+            self.assertEqual(self.commands(self.settings), [])
+            self.assertEqual(self.commands(self.settings, "PreToolUse"), ["echo mine"])
+            self.assertTrue((self.skill_dir / "notes").is_symlink())
 
     def test_installs_into_every_variant(self):
         self.assertEqual(self.update(), [])

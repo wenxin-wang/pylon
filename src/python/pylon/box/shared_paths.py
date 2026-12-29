@@ -36,18 +36,20 @@ class ResolvedSharedPath:
 
 
 def load_box_policy(layout, name, *, sources=None, host_profile=None):
-    """Read only immutable objects from verified revisions; return both for startup."""
+    """Merge this box's local declarations with the accepted Git policy."""
     with skills.source_lock(layout.sources_root, shared=True):
-        git, revisions = snapshot.accepted_revisions(layout, host_profile=host_profile, sources=sources)
+        configured = snapshot.configured_sources(layout, sources)
+        git, revisions = snapshot.accepted_revisions(layout, host_profile=host_profile,
+                                                     sources=configured)
         try:
-            policies = box_policy.combine(
-                (
-                    (source, box_policy.from_git(layout.sources_root / source, commit,
-                                                 source=source, only=name, git_bin=git))
-                    for source, commit in revisions.items()
-                ),
-                box=name,
-            )
+            found = [
+                (source, box_policy.from_git(layout.sources_root / source, commit,
+                                             source=source, only=name, git_bin=git))
+                for source, commit in revisions.items() if configured[source].role == "policy"
+            ]
+            found.append(("host-local", box_policy.from_optional_directory(
+                layout.host_config.parent, source="host-local", only=name)))
+            policies = box_policy.combine(found, box=name)
         except box_policy.Error as error:
             raise BoxError(f"invalid box policy for {name!r}: {error}") from None
     return policies.get(name, box_policy.Policy()), revisions

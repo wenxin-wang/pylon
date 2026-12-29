@@ -14,7 +14,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src/python"))
 from pylon import box, github, process as pylon_process, schedule_guard, update as host_update  # noqa: E402
 from pylon.agent_connect import cli as agent_connect  # noqa: E402
 from pylon.box import BoxError, Layout, paseo_host, publish as box_publish  # noqa: E402
-from pylon.box.config import TRASH_RETENTION_DAYS  # noqa: E402
+from pylon.box.config import (  # noqa: E402
+    TRASH_RETENTION_DAYS, host_config_path, read_host_config, resolve_policy_sources,
+)
 from pylon.credentials import client  # noqa: E402
 from pylon.credentials.app import AppIssuer, AppSigner  # noqa: E402
 from pylon.credentials.broker import Broker, CredentialError, PublishedPolicy, serve  # noqa: E402
@@ -31,26 +33,33 @@ def sync_policy_links(layout, names=(), *, host_profile=None):
 
 
 def skills_command(args):
-    checkouts = [skills.CHECKOUTS / name for name in skills.SOURCES]
-    policy = skills.CHECKOUTS / skills.POLICY
     problems = []
     try:
         if args.command == "update":
             messages, problems, sources_ok = host_update.update_agent_policy()
             for message in messages:
                 print(message)
-        elif args.command == "remove":
+            if not sources_ok:
+                for problem in problems:
+                    print(problem, file=sys.stderr)
+                return 1
+        home = Path.home()
+        configured = resolve_policy_sources(read_host_config(host_config_path(home), home))
+        checkouts, policy = skills.install_paths(configured)
+        if args.command == "remove":
             with skills.host_install_lock():
-                skills.remove_links(checkouts, skills.TOOL_DIRS)
-                skills.remove_preferences(policy, skills.GLOBAL_FILES)
+                skills.remove_links(checkouts, skills.TOOL_DIRS, skills.CHECKOUTS)
+                skills.remove_preferences(policy, skills.GLOBAL_FILES, skills.CHECKOUTS)
                 problems += skills.sync_hooks(
                     {}, checkouts, skills.HOOK_DIR, skills.CLAUDE_SETTINGS, skills.BACKUPS,
+                    checkouts_root=skills.CHECKOUTS,
                 )
-        if args.command != "update" or sources_ok:
-            for line in (skills.status(checkouts, skills.TOOL_DIRS)
-                         + skills.preferences_status(policy, skills.GLOBAL_FILES)
-                         + skills.hooks_status(checkouts, skills.HOOK_DIR, skills.CLAUDE_SETTINGS)):
-                print(line)
+        for line in (skills.status(checkouts, skills.TOOL_DIRS, skills.CHECKOUTS)
+                     + skills.preferences_status(policy, skills.GLOBAL_FILES, skills.CHECKOUTS)
+                     + skills.hooks_status(checkouts, skills.HOOK_DIR, skills.CLAUDE_SETTINGS)):
+            print(line)
+    except BoxError:
+        problems.append("cannot read pylon host.toml; check path, permissions and syntax")
     except (skills.Error, OSError) as error:
         problems.append(str(error))
     for problem in problems:
@@ -92,7 +101,7 @@ def github_credentials_command(args):
             signer = AppSigner(args.app_id, args.private_key, openssl=args.openssl)
             signer.jwt()  # Validate key access and signing before creating a listener.
             load = PublishedPolicy(args.sources_root, args.box, args.app_id,
-                                   permission_issue=args.permission_issue)
+                                   permission_issue=args.permission_issue, host_config=args.host_config)
             load()
             broker = Broker(load, AppIssuer(signer))
             with serve(broker, args.box, args.socket):
@@ -540,6 +549,7 @@ def main():
     host.add_argument("--private-key", type=Path, required=True)
     host.add_argument("--openssl", default="openssl")
     host.add_argument("--sources-root", type=Path, default=skills.CHECKOUTS)
+    host.add_argument("--host-config", type=Path, default=host_config_path(Path.home()))
     host.add_argument("--permission-issue", help="explicit issue-only policy repository; requires App Issues write")
     acquire = actions.add_parser("acquire", help="acquire a short-lived login for subsequent native gh/Git commands")
     acquire.add_argument("--repository", required=True)

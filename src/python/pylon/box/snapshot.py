@@ -11,7 +11,9 @@ import stat
 import uuid
 from pathlib import Path
 
-from pylon.box.config import BoxError, POLICY_MOUNT, atomic_write_text, read_host_config, resolve_tool
+from pylon.box.config import (
+    BoxError, POLICY_MOUNT, atomic_write_text, read_host_config, resolve_policy_sources, resolve_tool,
+)
 from pylon.policy import box_policy, skills
 
 
@@ -34,15 +36,17 @@ def hook_links(staging):
     return links
 
 
-def _stage_policy(checkout, revision, git, staging, *, git_timeout=None, git_env=None):
+def _stage_policy(checkout, source, revision, git, staging, *, git_timeout=None, git_env=None):
     """Only committed blobs may enter the shared mount, even on a clean checkout."""
     def read(*args):
         return box_policy.git(checkout, checkout.name, *args, git_bin=git,
                               timeout=git_timeout, env=git_env)
 
     paths = ["skills"]
-    if checkout.name == skills.POLICY:
+    if source.role == "policy":
         paths.append("preferences.md")
+    elif read("ls-tree", "-z", revision, "--", "boxes", "preferences.md"):
+        raise BoxError(f"{source.name}: skills source cannot contain boxes or preferences.md")
     entries = box_policy.entries(read("ls-tree", "-rz", revision, "--", *paths), checkout.name)
     names = set()
     for _, _, _, path in entries:
@@ -66,6 +70,10 @@ def _stage_policy(checkout, revision, git, staging, *, git_timeout=None, git_env
             continue
         elif parts[0] != "skills" or parts[1] not in names or "__pycache__" in parts:
             continue
+        if not source.allow_hooks and (
+                path == ANTIGRAVITY_CONFIG
+                or "/".join(parts[2:]) in ("scripts/pylon-codex.py", OPENCODE_PLUGIN)):
+            continue
         if kind != "blob" or mode not in ("100644", "100755", "120000"):
             raise BoxError(f"unsupported agent-policy entry: {path}")
 
@@ -75,8 +83,8 @@ def _stage_policy(checkout, revision, git, staging, *, git_timeout=None, git_env
         if mode == "120000":
             target = Path(os.fsdecode(data))
             if target.is_absolute():
-                source = checkout / "skills" / parts[1]
-                if not target.is_relative_to(source):
+                skill_dir = checkout / "skills" / parts[1]
+                if not target.is_relative_to(skill_dir):
                     raise BoxError(f"skill symlink escapes skill directory: {path}")
                 target = os.path.relpath(target, (checkout / path).parent)
             dst.symlink_to(target)
@@ -84,16 +92,30 @@ def _stage_policy(checkout, revision, git, staging, *, git_timeout=None, git_env
             dst.write_bytes(data)
             dst.chmod(0o755 if mode == "100755" and path != "preferences.md" else 0o644)
 
+    # A scripts symlink could otherwise expose the same adapters under another name.
+    if not source.allow_hooks:
+        for name in names:
+            skill = staging / "skills" / name
+            if (skill / "scripts").is_symlink() and (
+                    (skill / "scripts/pylon-codex.py").is_file() or (skill / OPENCODE_PLUGIN).is_file()):
+                raise BoxError("disabled hook exposed by scripts symlink")
+
+
+def configured_sources(layout, sources):
+    if sources is not None:
+        return skills.normalize_sources(sources)
+    return resolve_policy_sources(read_host_config(layout.host_config, layout.owner_home))
+
 
 def accepted_revisions(layout, *, host_profile=None, sources=None,
                        git_timeout=None, git_env=None):
     """Verify each installed source before using its files or granting access."""
-    sources = skills.SOURCES if sources is None else sources
+    sources = configured_sources(layout, sources)
     if host_profile is None and layout.host_profile.exists():
         host_profile = layout.host_profile
     git = None
     revisions = {}
-    for name, remote in sources.items():
+    for name, source in sources.items():
         checkout = layout.sources_root / name
         if not checkout.exists():
             continue
@@ -103,7 +125,7 @@ def accepted_revisions(layout, *, host_profile=None, sources=None,
             skills.require_clean_main(checkout, git_bin=git,
                                       timeout=git_timeout, env=git_env)
             if skills.git(checkout, "remote", "get-url", "--all", "origin", git_bin=git,
-                          timeout=git_timeout, env=git_env) != remote:
+                          timeout=git_timeout, env=git_env) != source.remote:
                 raise BoxError(f"agent-policy source {name!r} origin does not match configured remote")
             revisions[name] = skills.git(checkout, "rev-parse", "HEAD", git_bin=git,
                                          timeout=git_timeout, env=git_env)
@@ -116,14 +138,15 @@ def sync_agent_policy_snapshot(layout, *, sources=None, host_profile=None,
                                expected_revisions=None, git_timeout=None, git_env=None):
     """Build or reuse the shared read-only agent-policy snapshot from accepted checkouts.
 
-    Returns (skill_names, has_preferences, hook_paths) or None if no accepted sources exist yet.
+    Returns (skill_names, has_preferences, hook_paths) or None if configured sources are all missing.
     """
     with skills.source_lock(layout.sources_root, shared=True):
-        git, revisions = accepted_revisions(layout, host_profile=host_profile, sources=sources,
+        configured = configured_sources(layout, sources)
+        git, revisions = accepted_revisions(layout, host_profile=host_profile, sources=configured,
                                             git_timeout=git_timeout, git_env=git_env)
         if expected_revisions is not None and revisions != expected_revisions:
             raise BoxError("agent-policy changed before snapshot; retry")
-        return _publish_snapshot(layout, revisions, git, git_timeout=git_timeout,
+        return _publish_snapshot(layout, configured, revisions, git, git_timeout=git_timeout,
                                  git_env=git_env)
 
 
@@ -140,14 +163,14 @@ def _publish_box_roles(layout):
     atomic_write_text(path, "[boxes.roles]\n" + "".join(lines))
 
 
-def _publish_snapshot(layout, revisions, git, *, git_timeout=None, git_env=None):
+def _publish_snapshot(layout, configured, revisions, git, *, git_timeout=None, git_env=None):
     layout.state_root.mkdir(mode=0o700, parents=True, exist_ok=True)
     layout.policy_snapshot_lock.touch(mode=0o600, exist_ok=True)
     with layout.policy_snapshot_lock.open("r+") as lock_file:
         fcntl.flock(lock_file, fcntl.LOCK_EX)
         try:
             _publish_box_roles(layout)
-            if not revisions:
+            if configured and not revisions:
                 return None
             snapshot_dir = layout.policy_snapshot_dir
             versions_dir = snapshot_dir / "versions"
@@ -161,7 +184,7 @@ def _publish_snapshot(layout, revisions, git, *, git_timeout=None, git_env=None)
                 for name in revisions:
                     checkout = layout.sources_root / name
                     try:
-                        _stage_policy(checkout, revisions[name], git, staging,
+                        _stage_policy(checkout, configured[name], revisions[name], git, staging,
                                       git_timeout=git_timeout, git_env=git_env)
                     except box_policy.Error as error:
                         raise BoxError(f"cannot read committed agent policy for {checkout.name}") from error
@@ -190,6 +213,7 @@ def _publish_snapshot(layout, revisions, git, *, git_timeout=None, git_env=None)
                         }
 
                 links = hook_links(staging)
+                result = (names, has_preferences, links) if configured else ((), False, ())
                 current_link = snapshot_dir / "current"
                 if current_link.is_symlink():
                     current_manifest = current_link / "manifest.json"
@@ -199,7 +223,7 @@ def _publish_snapshot(layout, revisions, git, *, git_timeout=None, git_env=None)
                             if (existing.get("source_revisions") == revisions
                                     and existing.get("files") == files):
                                 shutil.rmtree(staging)
-                                return names, has_preferences, links
+                                return result
                         except ValueError:
                             pass
 
@@ -223,7 +247,7 @@ def _publish_snapshot(layout, revisions, git, *, git_timeout=None, git_env=None)
                 os.replace(tmp_link, snapshot_dir / "current")
             finally:
                 tmp_link.unlink(missing_ok=True)
-            return names, has_preferences, links
+            return result
         finally:
             fcntl.flock(lock_file, fcntl.LOCK_UN)
 

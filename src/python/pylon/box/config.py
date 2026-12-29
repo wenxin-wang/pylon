@@ -16,7 +16,7 @@ import tempfile
 import tomllib
 from urllib.parse import urlsplit
 
-from pylon.policy import box_policy, skills
+from pylon.policy import box_policy, skills, source_approval
 
 TRASH_RETENTION_DAYS = 30
 SYSTEM_RUNTIME = Path("/run/pylon")
@@ -112,12 +112,18 @@ class HostBoxes:
 
 
 @dataclass(frozen=True)
+class HostPolicy:
+    sources: tuple[tuple[str, skills.PolicySource], ...]
+
+
+@dataclass(frozen=True)
 class HostConfig:
     github_app: HostGitHubApp | None = None
     paseo: HostPaseo | None = None
     network: HostNetwork | None = None
     boxes: HostBoxes | None = None
     reflection: HostReflection | None = None
+    policy: HostPolicy | None = None
 
 
 def _check_private_dir(path, uid):
@@ -533,6 +539,43 @@ def _read_reflection(raw, path, owner_home):
                           model=optional_id("model"), thinking=optional_id("thinking"))
 
 
+def _read_policy(raw):
+    if not isinstance(raw, dict) or set(raw) != {"sources"} or not isinstance(raw["sources"], dict):
+        raise BoxError("[policy] requires only a sources table (use sources = {} for none)")
+    sources = []
+    remotes = set()
+    for name, fields in raw["sources"].items():
+        if not box_policy.valid_box_name(name) or not isinstance(fields, dict):
+            raise BoxError("[policy] expected a source table with a valid box name")
+        if set(fields) - {"role", "remote", "auth", "allow_hooks"}:
+            raise BoxError("[policy] unknown source field")
+        role = fields.get("role")
+        if role not in ("policy", "skills"):
+            raise BoxError("[policy] source role must be policy or skills")
+        remote = fields.get("remote")
+        if not isinstance(remote, str) or not source_approval.REMOTE.fullmatch(remote):
+            raise BoxError("[policy] remote must be https://github.com/OWNER/REPO.git")
+        if remote.casefold() in remotes:
+            raise BoxError("[policy] duplicate remote")
+        remotes.add(remote.casefold())
+        auth = fields.get("auth", "github_app" if role == "policy" else "none")
+        if auth not in ("github_app", "none"):
+            raise BoxError("[policy] auth must be github_app or none")
+        hooks = fields.get("allow_hooks", role == "policy")
+        if not isinstance(hooks, bool):
+            raise BoxError("[policy] allow_hooks must be a boolean")
+        sources.append((name, skills.PolicySource(name, remote, role, auth, hooks)))
+    if sum(source.role == "policy" for _, source in sources) > 1:
+        raise BoxError("[policy] at most one source may have role policy")
+    return HostPolicy(tuple(sources))
+
+
+def resolve_policy_sources(host_cfg):
+    if host_cfg is not None and host_cfg.policy is not None:
+        return dict(host_cfg.policy.sources)
+    return skills.normalize_sources(skills.SOURCES)
+
+
 def read_host_config(path, owner_home):
     """Read non-secret host configuration (~/.config/pylon/host.toml)."""
     if not path.exists():
@@ -541,7 +584,7 @@ def read_host_config(path, owner_home):
         data = tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, tomllib.TOMLDecodeError) as error:
         raise BoxError(f"invalid host config {path}: {error}") from None
-    unknown_top = set(data) - {"github_app", "paseo", "network", "boxes", "reflection"}
+    unknown_top = set(data) - {"github_app", "paseo", "network", "boxes", "reflection", "policy"}
     if unknown_top:
         raise BoxError(f"unknown keys in {path}: {', '.join(sorted(unknown_top))}")
 
@@ -572,7 +615,7 @@ def read_host_config(path, owner_home):
     raw_app = data.get("github_app")
     if raw_app is not None:
         if not isinstance(raw_app, dict):
-            raise BoxError(f"[github_app] in {path} must be a table")
+            raise BoxError("[github_app] must be a table")
         unknown_app = set(raw_app) - {"app_id", "private_key", "permission_issue"}
         if unknown_app:
             raise BoxError(f"unknown keys in [github_app]: {', '.join(sorted(unknown_app))}")
@@ -647,9 +690,10 @@ def read_host_config(path, owner_home):
             publish_port_range=port_range,
         )
 
+    policy = _read_policy(data["policy"]) if "policy" in data else None
     reflection = _read_reflection(data["reflection"], path, owner_home) if "reflection" in data else None
     return HostConfig(github_app=github_app, paseo=paseo_cfg, network=network_cfg, boxes=boxes,
-                      reflection=reflection)
+                      reflection=reflection, policy=policy)
 
 
 def atomic_write_json(path, data):

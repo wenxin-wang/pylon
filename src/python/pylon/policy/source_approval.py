@@ -2,13 +2,20 @@
 
 Commit authors are not approval evidence. Use the unfiltered, newest-first
 repository activity stream, requiring an unbroken before/after chain from the
-fetched commit back to the installed commit. gh owns authentication; credentials
-and upstream error bodies are never included in our errors.
+fetched commit back to the installed commit. Errors never include credentials
+or upstream response bodies.
 """
 
+from http.client import HTTPException
 import json
 import re
 import subprocess
+import time
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+API_ROOT = "https://api.github.com/"
+MAX_PAGE_BYTES = 4 * 1024 * 1024
+MAX_PAGES = 100
 
 OID = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 REMOTE = re.compile(
@@ -68,7 +75,51 @@ def verify(activities, before, after, owner):
     raise Error("main activity does not cover the installed-to-fetched range")
 
 
-def check(remote, before, after, *, env=None):
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, request, response, code, message, headers, new_url):
+        return None
+
+
+def _anonymous_activity(endpoint):
+    deadline = time.monotonic() + 60
+    opener = build_opener(NoRedirect())
+    url = API_ROOT + endpoint
+    for _ in range(MAX_PAGES):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise Error("GitHub activity timed out")
+        try:
+            request = Request(url, headers={
+                "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28",
+                "User-Agent": "pylon",
+            })
+            with opener.open(request, timeout=remaining) as response:
+                data = response.read(MAX_PAGE_BYTES + 1)
+                link = response.headers.get("Link", "")
+            if len(data) > MAX_PAGE_BYTES:
+                raise Error("GitHub activity page too large")
+            page = json.loads(data)
+            if not isinstance(page, list):
+                raise ValueError
+        except (OSError, HTTPException, ValueError, RecursionError):
+            raise Error("cannot read anonymous GitHub activity; check public access, "
+                        "rate limit and connectivity") from None
+        if time.monotonic() >= deadline:
+            raise Error("GitHub activity timed out")
+        match = re.search(r'<([^>]*)>\s*;\s*rel="next"', link)
+        if match:
+            url = match.group(1)
+            if (not url.startswith(API_ROOT) or not url.isascii()
+                    or not url.isprintable() or " " in url):
+                raise Error("invalid GitHub activity next link")
+        yield from page
+        if not match:
+            return
+    raise Error("too many GitHub activity pages")
+
+
+def check(remote, before, after, *, env=None, anonymous=False):
     """Read all cursor pages without actor, time or activity-type filters."""
     match = REMOTE.fullmatch(remote)
     if not match:
@@ -79,6 +130,8 @@ def check(remote, before, after, *, env=None):
         return
     endpoint = (f"repos/{owner}/{repo}/activity"
                 "?ref=refs%2Fheads%2Fmain&direction=desc&per_page=100")
+    if anonymous:
+        return verify(_anonymous_activity(endpoint), before, after, owner)
     try:
         result = subprocess.run(
             ["gh", "api", "--hostname", "github.com", "--method", "GET",

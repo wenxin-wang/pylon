@@ -12,6 +12,7 @@ import stat
 import threading
 import time
 
+from pylon.box.config import BoxError, read_host_config, resolve_policy_sources
 from pylon.policy import box_policy, skills
 
 MAX_MESSAGE = 16384
@@ -197,28 +198,44 @@ class PublishedPolicy:
     boundary. This reader neither fetches nor approves a working copy itself.
     """
 
-    def __init__(self, root, box, app_id, *, permission_issue=None, sources=None):
+    def __init__(self, root, box, app_id, *, permission_issue=None, sources=None,
+                 host_config=None, owner_home=None, local_boxes_root=None):
         if not box_policy.valid_box_name(box):
             raise CredentialError("invalid_policy")
         self.root, self.box, self.app_id = Path(root), box, str(app_id)
-        self.sources = skills.SOURCES if sources is None else sources
+        self.sources = sources
+        self.host_config = Path(host_config) if host_config is not None else None
+        self.owner_home = Path(owner_home) if owner_home is not None else Path.home()
+        if local_boxes_root is None and self.host_config is not None:
+            local_boxes_root = self.host_config.parent
+        self.local_boxes_root = local_boxes_root
         self.permission_issue = repository(permission_issue) if permission_issue else ""
 
     def __call__(self):
         try:
             found = []
-            for name, remote in self.sources.items():
+            if self.sources is None:
+                host = read_host_config(self.host_config, self.owner_home) if self.host_config else None
+                configured = resolve_policy_sources(host)
+            else:
+                configured = skills.normalize_sources(self.sources)
+            for name, source in configured.items():
+                if source.role != "policy":
+                    continue
                 checkout = self.root / name
                 skills.require_clean_main(checkout)
-                if skills.git(checkout, "remote", "get-url", "--all", "origin") != remote:
+                if skills.git(checkout, "remote", "get-url", "--all", "origin") != source.remote:
                     raise CredentialError("invalid_policy")
                 commit = skills.git(checkout, "rev-parse", "HEAD")
                 found.append((name, box_policy.from_git(checkout, commit, source=name, only=self.box)))
                 skills.require_clean_main(checkout)
                 if skills.git(checkout, "rev-parse", "HEAD") != commit:
                     raise CredentialError("policy_changed")
+            if self.local_boxes_root is not None:
+                found.append(("host-local", box_policy.from_optional_directory(
+                    self.local_boxes_root, source="host-local", only=self.box)))
             policies = box_policy.combine(found, box=self.box)
-        except (skills.Error, box_policy.Error, OSError):
+        except (BoxError, skills.Error, box_policy.Error, OSError, ValueError):
             raise CredentialError("invalid_policy") from None
         policy = policies.get(self.box, box_policy.Policy())
         allowed = frozenset(policy.repositories)

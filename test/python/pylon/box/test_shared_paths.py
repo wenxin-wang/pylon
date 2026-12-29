@@ -76,6 +76,36 @@ class SharedPathsTest(unittest.TestCase):
         self._create()
         return directory
 
+    def test_local_policy_merges_with_git_default_and_ignores_skills_grants(self):
+        self._write_box_policy("_default", 'version = 1\n[github]\nrepositories = ["example/base"]\n')
+        host = self.layout.host_config
+        boxes = host.parent / "boxes"
+        boxes.mkdir(parents=True)
+        (boxes / "other.toml").write_text("invalid")
+        (boxes / "dev.toml").write_text(
+            'version = 1\n[[shared_paths]]\npath = "~/data"\nmode = "ro"\n'
+            '[network]\nallow_egress = ["192.168.10.8:80"]\n[agent_connect]\nweixin = true\n')
+        policy, revisions = box_shared_paths.load_box_policy(self.layout, "dev")
+        self.assertEqual(set(revisions), {skills.POLICY})
+        self.assertEqual(policy.repositories, ("example/base",))
+        self.assertEqual(policy.shared_paths[0].path, "~/data")
+        self.assertEqual(policy.allow_egress[0].port, 80)
+        self.assertTrue(policy.weixin)
+        (boxes / "_default.toml").write_text("version = 1\n")
+        with self.assertRaisesRegex(box.BoxError, "default policy also declared"):
+            box_shared_paths.load_box_policy(self.layout, "dev")
+        host.write_text(f'[policy.sources.agent-policy]\nrole = "skills"\n'
+                        f'remote = "{skills.SOURCES[skills.POLICY]}"\n')
+        policy, _ = box_shared_paths.load_box_policy(self.layout, "dev")
+        self.assertEqual(policy.repositories, ())
+        self.assertTrue(policy.weixin)
+        host.write_text("[policy]\nsources = {}\n")
+        self.assertEqual(box_shared_paths.load_box_policy(self.layout, "dev"), (policy, {}))
+        (boxes / "dev.toml").unlink()
+        (boxes / "dev.toml").symlink_to("_default.toml")
+        with self.assertRaises(box.BoxError):
+            box_shared_paths.load_box_policy(self.layout, "dev")
+
     def test_invalid_origin_never_replaces_snapshot_on_create_start_or_restore(self):
         self._create()
         self._create("other")

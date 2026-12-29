@@ -548,7 +548,20 @@ def fingerprint(info):
             info.st_mtime_ns, info.st_ctime_ns)
 
 
-def from_directory(root, *, source=None):
+def from_optional_directory(root, *, source=None, only=None):
+    root = Path(root)
+    try:
+        info = root.lstat()
+    except FileNotFoundError:
+        return {}
+    except OSError:
+        fail(source or str(root), "boxes", "filesystem", "cannot inspect policy root")
+    if not stat.S_ISDIR(info.st_mode):
+        fail(source or str(root), "boxes", "filesystem", "expected a real policy directory")
+    return from_directory(root, source=source, only=only)
+
+
+def from_directory(root, *, source=None, only=None):
     """Check declarations locally; combine applies any _default policy."""
     root = Path(root)
     source = str(root) if source is None else source
@@ -566,6 +579,8 @@ def from_directory(root, *, source=None):
         names = sorted(os.listdir(boxes_fd))
         policies, files = {}, {}
         for filename in names:
+            if only is not None and filename not in (f"{only}.toml", f"{DEFAULT_POLICY_NAME}.toml"):
+                continue
             name = box_name(filename, source)
             path = f"boxes/{filename}"
             # NONBLOCK prevents a FIFO from hanging before fstat can reject it.

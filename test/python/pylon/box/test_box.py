@@ -998,6 +998,116 @@ class BoxManagerTest(unittest.TestCase):
         with self.assertRaises(config.BoxError):
             config.read_host_config(self.layout.host_config, self.owner_home)
 
+    def test_policy_sources_config(self):
+        host = self.layout.host_config
+        host.parent.mkdir(parents=True)
+
+        def read(text):
+            host.write_text(text)
+            return config.resolve_policy_sources(config.read_host_config(host, self.owner_home))
+
+        self.assertEqual(read(""), skills.normalize_sources(skills.SOURCES))
+        self.assertEqual(read("[policy]\nsources = {}"), {})
+        remote = "https://github.com/example/policy.git"
+        other = "https://github.com/example/tools.git"
+        policy = f'[policy.sources.base]\nrole = "policy"\nremote = "{remote}"\n'
+        tools = f'[policy.sources.tools]\nrole = "skills"\nremote = "{other}"\n'
+        self.assertEqual(read(policy + tools), {
+            "base": skills.PolicySource("base", remote),
+            "tools": skills.PolicySource("tools", other, "skills", "none", False),
+        })
+        self.assertEqual(read(tools + 'auth = "github_app"\nallow_hooks = true'), {
+            "tools": skills.PolicySource("tools", other, "skills", "github_app", True),
+        })
+        for invalid in (
+            "policy = 1", "[policy]", "[policy]\nsources = []", "[policy]\nsources.a = 1",
+            "[policy]\nsources = {}\nother = true", policy + "unknown = true",
+            policy.replace("base", "Bad"), policy.replace("policy.sources.base", 'policy.sources.".."'),
+            policy.replace('role = "policy"', ""), policy.replace('"policy"', '"other"'),
+            policy.replace(f'remote = "{remote}"', ""), policy.replace(remote, "file:///repo"),
+            policy.replace(remote, "https://github.com/example/repo"), policy + "allow_hooks = 1",
+            policy + 'auth = "gh"', policy + tools.replace('"skills"', '"policy"'),
+            policy + tools.replace(other, "https://github.com/Example/POLICY.git"),
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(box.BoxError):
+                read(invalid)
+
+    def test_snapshot_switches_sources_and_hooks_without_changing_commits(self):
+        host = self.layout.host_config
+        host.parent.mkdir(parents=True)
+        old = self.layout.sources_root / skills.POLICY
+        _make_git_repo(old, remote=skills.SOURCES[skills.POLICY])
+        (old / "preferences.md").write_text("preferences")
+        (old / "skills/old").mkdir(parents=True)
+        (old / "skills/old/SKILL.md").touch()
+        _run_git(old, "add", ".")
+        _run_git(old, "commit", "-m", "old policy")
+        box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
+        home = self.layout.box_home("dev")
+        local = home / ".agents/skills/local"
+        local.mkdir()
+        pref = home / ".codex/AGENTS.md"
+        self.assertTrue(pref.is_symlink())
+        replaced = home / ".claude/CLAUDE.md"
+        replaced.unlink()
+        replaced.write_text("local")
+        current = self.layout.policy_snapshot_dir / "current"
+        previous = current.readlink()
+        remote = "https://github.com/example/tools.git"
+        tools = f'[policy.sources.tools]\nrole = "skills"\nremote = "{remote}"\n'
+        host.write_text(tools)
+        self.assertIsNone(snapshot.sync_agent_policy_snapshot(self.layout))
+        self.assertEqual(current.readlink(), previous)
+        repo = self.layout.sources_root / "tools"
+        _make_git_repo(repo, remote=remote)
+        skill = repo / "skills/session-notes"
+        (skill / "scripts").mkdir(parents=True)
+        for path in ("SKILL.md", "scripts/pylon-codex.py", snapshot.OPENCODE_PLUGIN,
+                     "antigravity-hooks.json", "scripts/helper.py"):
+            (skill / path).touch()
+        _run_git(repo, "add", ".")
+        _run_git(repo, "commit", "-m", "adapters")
+        interpreter = self.layout.box_runtime("dev") / "rootfs/usr/bin/python3"
+        interpreter.parent.mkdir(parents=True, exist_ok=True)
+        interpreter.symlink_to(sys.executable)
+        host.write_text(tools + "allow_hooks = true\n")
+        box.sync_policy(self.layout)
+        self.assertFalse(pref.is_symlink())
+        self.assertFalse((home / ".agents/skills/old").is_symlink())
+        hooks = [home / snapshot.ANTIGRAVITY_SLOT, home / (snapshot.OPENCODE_SLOT + "session-notes.js")]
+        self.assertTrue(all(path.is_symlink() for path in hooks))
+        self.assertTrue(box_rootfs.codex_hooks(current)["hooks"])
+        previous = current.readlink()
+        host.write_text(tools)
+        box.sync_policy(self.layout)
+        self.assertNotEqual(current.readlink(), previous)
+        self.assertFalse(box_rootfs.codex_hooks(current)["hooks"])
+        self.assertTrue((current / "skills/session-notes/scripts/helper.py").is_file())
+        self.assertFalse(any(path.is_symlink() for path in hooks))
+        link = home / ".agents/skills/session-notes"
+        self.assertTrue(link.is_symlink())
+        host.write_text("[policy]\nsources = {}\n")
+        box.sync_policy(self.layout)
+        self.assertEqual(snapshot.sync_agent_policy_snapshot(self.layout), ((), False, ()))
+        self.assertEqual(list((current / "skills").iterdir()), [])
+        self.assertFalse((current / "preferences.md").exists())
+        self.assertFalse(link.is_symlink())
+        self.assertTrue(local.is_dir())
+        self.assertEqual(replaced.read_text(), "local")
+
+    def test_snapshot_rejects_policy_in_skills_source(self):
+        repo = self.layout.sources_root / "tools"
+        remote = "https://github.com/example/tools.git"
+        _make_git_repo(repo, remote=remote)
+        source = skills.PolicySource("tools", remote, "skills", "none", False)
+        for path in ("boxes", "preferences.md"):
+            (repo / path).touch()
+            _run_git(repo, "add", "-A")
+            _run_git(repo, "commit", "-m", path)
+            with self.assertRaisesRegex(box.BoxError, "skills source"):
+                snapshot.sync_agent_policy_snapshot(self.layout, sources={"tools": source})
+            (repo / path).unlink()
+
     def test_host_roles_update_without_changing_global_policy(self):
         host = self.layout.host_config
         host.parent.mkdir(parents=True)
@@ -1947,6 +2057,12 @@ class BoxManagerTest(unittest.TestCase):
             # A profile switch must not break policy checks in the running service.
             self.layout.host_profile.unlink()
             with self.assertRaisesRegex(CredentialError, "^denied$"):
+                client.request(sock, "owner/unlisted")
+            # The service reads the same custom config directory as box start.
+            local = self.layout.host_config.parent / "boxes"
+            local.mkdir()
+            (local / "cred-box.toml").write_text("version = 1\n")
+            with self.assertRaisesRegex(CredentialError, "^invalid_policy$"):
                 client.request(sock, "owner/unlisted")
         finally:
             box.stop_box(self.layout, "cred-box", podman_bin=self.fake_podman)
