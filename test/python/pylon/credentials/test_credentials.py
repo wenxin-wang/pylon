@@ -460,6 +460,32 @@ class IntegrationTest(RSAFixture):
                 client.request(self.socket, ONE.repository)
         self.assertFalse(self.calls)
 
+    def test_published_policy_reloads_host_sources_and_local_grants(self):
+        host = self.root / "config/host.toml"
+        boxes = host.parent / "boxes"
+        boxes.mkdir(parents=True)
+        load = PublishedPolicy(self.checkout.parent, "a", 99, host_config=host, owner_home=self.root)
+        table = f'[policy.sources.policy]\nrole = "policy"\nremote = "{self.remote}"\n'
+        host.write_text(table)
+        self.assertIn("fixture-owner/one", load().development["a"])
+        local = boxes / "a.toml"
+        local.write_text('version = 1\n[github]\nrepositories = ["example/local"]\n')
+        with self.assertRaisesRegex(CredentialError, "invalid_policy"):
+            load()
+        host.write_text(table.replace('role = "policy"', 'role = "skills"'))
+        self.assertEqual(load().development["a"], {"example/local"})
+        host.write_text("[policy]\nsources = {}\n")
+        local.write_text("version = 1\n")
+        self.assertFalse(load().development["a"])
+        local.unlink()
+        local.symlink_to(self.policy_file)
+        with self.assertRaisesRegex(CredentialError, "invalid_policy"):
+            load()
+        local.unlink()
+        host.write_text("[policy]\nsources = false\n")
+        with self.assertRaisesRegex(CredentialError, "invalid_policy"):
+            load()
+
     def test_default_policy_repositories_apply_to_box_without_own_file(self):
         self.policy_file.unlink()
         default = self.checkout / "boxes/_default.toml"

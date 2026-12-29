@@ -501,6 +501,33 @@ class ReaderTest(unittest.TestCase):
         commit = self.commit()
         return (box_policy.from_directory(self.source), box_policy.from_git(self.source, commit))
 
+    def test_optional_directory_filters_and_refuses_symlinks(self):
+        read = box_policy.from_optional_directory
+        self.assertEqual(read(self.root / "missing"), {})
+        (self.boxes / "_default.toml").write_text("version = 1\n")
+        (self.boxes / "other.toml").write_text("invalid")
+        self.assertEqual(set(read(self.source, only="task")), {"task", "_default"})
+        link = self.root / "link"
+        link.symlink_to(self.source)
+        for root in (link, self.policy):
+            with self.assertRaises(box_policy.Error):
+                read(root, only="task")
+        self.policy.unlink()
+        self.policy.symlink_to("_default.toml")
+        with self.assertRaises(box_policy.Error):
+            read(self.source, only="task")
+
+    def test_candidate_conflicts_with_local_boxes_block_installation(self):
+        self.commit()
+        local = self.root / "local"
+        (local / "boxes").mkdir(parents=True)
+        (local / "boxes/task.toml").write_text("version = 1\n")
+        checkout = self.root / "installed"
+        with self.assertRaisesRegex(skills.Error, "also declared"):
+            skills.update_checkout(checkout, str(self.source), approve=lambda *args: None,
+                                   local_boxes_root=local)
+        self.assertFalse(checkout.exists())
+
     def test_local_and_committed_readers_return_the_same_canonical_policy(self):
         self.assertEqual(self.read_both(), ({"task": box_policy.Policy(("owner/repo",))},) * 2)
 

@@ -330,6 +330,7 @@ def _start_credentials_server(layout, name, app_cfg, *, pylon_bin=None, host_pro
         "--private-key", str(app_cfg.private_key),
         "--openssl", str(openssl_bin),
         "--sources-root", str(layout.sources_root),
+        "--host-config", str(layout.host_config),
     ]
     if app_cfg.permission_issue:
         cmd += ["--permission-issue", app_cfg.permission_issue]

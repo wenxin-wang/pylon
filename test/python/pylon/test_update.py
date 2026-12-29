@@ -1183,6 +1183,107 @@ esac
             self.assertNotIn(env.get("GH_TOKEN"), self.issued)
         return pylon_process.run_process(argv, **kwargs)
 
+    def test_public_then_zero_sources_without_app_retire_only_managed_links(self):
+        self.config.write_text(f'[policy.sources.public]\nrole = "skills"\nremote = "{self.remote}"\n')
+        self.enterContext(mock.patch.object(
+            update, "update_pylon_checkout", return_value={"changed": False, "after": "a" * 40},
+        ))
+        pref = self.root / "prefs"
+        pref.symlink_to(self.checkout / "preferences.md")
+        foreign = self.root / "foreign"
+        foreign.symlink_to(self.root / ".agents/preferences.md")
+        self.enterContext(mock.patch.object(skills, "GLOBAL_FILES", [pref, foreign]))
+        self.link.parent.parent.mkdir()
+        old = self.link.parent.parent / "old"
+        old.symlink_to(self.checkout / "skills/old")
+        own = self.link.parent.parent / "mine"
+        own.mkdir()
+        other = self.link.parent.parent / "other"
+        other.symlink_to(self.root / "custom/skills/other")
+        downloads = []
+
+        def public_git(argv, **kwargs):
+            if argv[3] in ("clone", "fetch"):
+                env = kwargs["env"]
+                downloads.append(argv[3])
+                self.assertNotEqual(env["HOME"], str(self.root))
+                self.assertFalse(set(env) & {"GH_TOKEN", "GITHUB_TOKEN", "DBUS_SESSION_BUS_ADDRESS"})
+                self.assertEqual(env["GIT_CONFIG_NOSYSTEM"], "1")
+                self.assertEqual(env["GIT_CONFIG_GLOBAL"], os.devnull)
+                self.assertEqual(env["GIT_TERMINAL_PROMPT"], "0")
+                self.assertEqual(env["HTTPS_PROXY"], "http://proxy.invalid")
+                self.assertEqual(env["SSL_CERT_FILE"], "/test/cert")
+                config = {env[f"GIT_CONFIG_KEY_{i}"]: env[f"GIT_CONFIG_VALUE_{i}"]
+                          for i in range(int(env["GIT_CONFIG_COUNT"]))}
+                self.assertEqual(config["credential.helper"], "")
+                self.assertEqual(config["core.hooksPath"], os.devnull)
+                self.assertEqual(config[f"http.{self.remote}.extraHeader"], "")
+                argv = [*argv[:3], "-c", f"url.{self.origin}.insteadOf={self.remote}", *argv[3:]]
+            return pylon_process.run_process(argv, **kwargs)
+
+        os.environ.update(HTTPS_PROXY="http://proxy.invalid", SSL_CERT_FILE="/test/cert")
+        self.enterContext(mock.patch.object(skills, "run_process", public_git))
+        approval = self.enterContext(mock.patch.object(update.source_approval, "check"))
+        report = update.update_once()
+        self.assertEqual(report["problems"], [])
+        approval.assert_called_once_with(self.remote, "0" * 40, _head(self.origin), anonymous=True)
+        self.assertIn("public: updated", update.report_lines(report)[0][0])
+        self.assertEqual(report["agent_policy"]["after"], _head(self.origin))
+        self.assertFalse(old.is_symlink())
+        self.assertFalse(pref.is_symlink())
+        self.assertEqual(self.link.read_text(), "first")
+        self.assertFalse(update.update_once()["agent_policy"]["changed"])
+        self.config.write_text("[policy]\nsources = {}\n")
+        report = update.update_once()
+        self.assertEqual(report["problems"], [])
+        self.assertTrue(report["agent_policy"]["sources_ok"])
+        self.assertEqual(report["agent_policy"]["sources"], {})
+        self.assertIn("agent-policy: no Git sources configured",
+                      update.report_lines(report, include_unchanged=True)[0])
+        self.assertFalse(self.link.parent.is_symlink())
+        self.assertTrue(own.is_dir())
+        self.assertTrue(other.is_symlink())
+        self.assertTrue(foreign.is_symlink())
+        self.assertEqual(downloads, ["clone", "fetch"])
+        self.api.assert_not_called()
+
+    def test_mixed_auth_and_reports_cover_each_source(self):
+        tools = "https://github.com/example/tools.git"
+        self.config.write_text(self.config.read_text() +
+                               f'[policy.sources.base]\nrole = "policy"\nremote = "{self.remote}"\n'
+                               f'[policy.sources.extra]\nrole = "skills"\nremote = "{tools}"\n')
+        self.enterContext(mock.patch.object(
+            update, "update_pylon_checkout", return_value={"changed": False, "after": "a" * 40},
+        ))
+        self.enterContext(mock.patch.object(update, "_head", side_effect=["a" * 40, "b" * 40, "a" * 40, "c" * 40]))
+        self.enterContext(mock.patch.object(skills, "verify_checkout_identity"))
+        self.enterContext(mock.patch.object(skills, "require_clean_main"))
+        self.enterContext(mock.patch.object(skills, "require_full_checkout"))
+        with mock.patch.object(skills, "update_checkout", side_effect=["a" * 40, "c" * 40]) as checkout:
+            report = update.update_once()
+        self.assertEqual(report["problems"], [])
+        self.assertEqual(len(self.issued), 1)
+        self.assertIn("network_env", checkout.call_args_list[0].kwargs)
+        self.assertNotIn("network_env", checkout.call_args_list[1].kwargs)
+        self.assertTrue(report["agent_policy"]["changed"])
+        self.assertEqual(update.report_lines(report)[0], ["extra: updated bbbbbbb..ccccccc"])
+
+    def test_invalid_local_policy_stops_updates_even_without_git_sources(self):
+        self.config.write_text("[policy]\nsources = {}\n")
+        local = self.config.parent / "boxes"
+        local.mkdir()
+        (local / "dev.toml").write_text("version = false")
+        for automatic in (True, False):
+            _, problems, ok = update.update_agent_policy(require_app=automatic)
+            self.assertFalse(ok)
+            self.assertIn("host-local", problems[0])
+            self.assertIn("version", problems[0])
+        self.config.write_text('[policy.sources.bad]\nrole = "skills"\nremote = "invalid-url"\n')
+        _, problems, ok = update.update_agent_policy(require_app=True)
+        self.assertFalse(ok)
+        self.assertIn("[policy]", problems[0])
+        self.assertNotIn("invalid-url", problems[0])
+
     def test_clone_fetch_approval_and_renewal(self):
         self.assertEqual(update.update_agent_policy(), ([], [], True))
         self.assertEqual(self.link.read_text(), "first")

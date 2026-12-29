@@ -29,7 +29,7 @@ GitHub 的 installation access token 首次写英文全名，后文简称 App to
 | 资源（resources） | 围绕持续兴趣或学习主题积累的参考资料，可以支持项目或领域，也可以暂时没有关联工作；人读的放 `docs/resources/`，agent 查阅的外部知识放 `llm-wiki/` |
 | 归档（archives） | 项目、领域、资源中不再活跃但仍值得保留的材料，放在 `docs/archive/`，供查考 |
 | skill | 给 agent 的一份说明，一个目录，里面有 `SKILL.md` |
-| 全局 skill（global skill） | 所有 session 都能用的 skill，来自一个或多个策略仓库的 `skills/<name>/`，由 skills 模块装给各工具。现在只有 agent-policy 一个 |
+| 全局 skill（global skill） | 所有 session 都能用的 skill，来自各 Git 来源的 `skills/<name>/`，由 skills 模块装给各工具。 |
 | 盒内配套 skill（bundled box skill） | 随 `box-guest` profile 中的软件包（如 `pylon`、`lark-cli`、`browser-profile`）交付的盒内专用 skill，建盒和启动时由 boxes 仅链接到盒内工具目录，不写入宿主 Home，也不得与全局 skill 或其他盒内配套 skill 同名 |
 | 项目 skill（project skill） | 只在某个仓库里用的 skill，内容放在 `.claude/skills/<name>/`，`.agents/skills` 是指向 `.claude/skills` 的符号链接；工具从当前检出的分支读取，不用全局安装 |
 | agent 策略（agent policy） | 指导 agent 工作的全局偏好和 skills，包含 skill 所需的脚本、hook 定义和资源；所有盒子共用相同内容，资源访问权限由盒子策略另行规定 |
@@ -39,7 +39,7 @@ GitHub 的 installation access token 首次写英文全名，后文简称 App to
 | 自动更新（auto-update） | 宿主上的常驻入口每隔固定时间更新独立的受管 pylon 检出并运行 `pylon skills update`；不改人的 `~/src/pylon` 工作副本，第一版只更新检出和 agent 策略分发，不重建、切换或重启软件 profile 与服务 |
 | recap | agent 每天（日 recap）或每周（周 recap）把人做过的工作总结给人读；不是 PR，和反思读同一批会话记录。还没做，见 reflection 项目第 6 步 |
 | session 笔记（session notes） | 一次会话的待办，独立于各 workshop。宿主和每个盒子分别保存在自己的家目录中 |
-| 策略仓库（policy repo） | 保存 agent 策略和 contained-agent 盒子策略的来源仓库，当前名为 `agent-policy`；也保存全局 skill 所需的脚本，不是 workshop；格式由 pylon 里读它的代码定义 |
+| 策略仓库（policy repo） | 配置为 `role = "policy"` 的 Git 来源，可以提供全局偏好、skills 和盒子策略。每台宿主最多配置一个，未配置 `[policy]` 时沿用 `agent-policy`。 |
 | 领域表（area table） | `README.md` 里的领域表：有哪些领域、维护标准、级别、实现依赖、入口。上限一页。改它要人点头 |
 | 模块（module） | 实现一块代码功能的单元，边界按实现划分，可以服务多个领域 |
 | 级别（level） | 人需要懂一个领域到什么程度：能用、能管、能讲。顺着实际实现依赖往下传，普通资料引用不触发升级 |
@@ -102,8 +102,8 @@ GitHub 的 installation access token 首次写英文全名，后文简称 App to
 | 操作授权（operation grant） | 人批准可核实的身份在指定机器、权限范围和有效期内执行操作的许可；可覆盖多次 sudo，固定能力的授权也可按资源和参数限定 |
 | 盒子回收站（box trash） | 删除盒子后保留其专属状态和数据一个月、供恢复的存放处；不包含从主机挂入的共享路径 |
 | 仓库来源（repository source） | clone 到盒子里的仓库从哪里取得：代码托管平台的 Git 远端 URL，或主机上的本地仓库路径 |
-| 盒子策略（box policy） | 以声明式配置写明一个盒子有哪些资源授权（挂载、共享路径、网络、设备、凭据），逐盒部分放在 agent-policy 的 `boxes/<盒子名>.toml`，所有盒子共用的部分可放在 `boxes/_default.toml`；不选择本盒的全局偏好和 skills |
-| 默认策略（default policy） | 放在 agent-policy 的可选 `boxes/_default.toml`，格式与逐盒盒子策略相同，对每个盒子生效并追加到逐盒授权；不能逐盒排除，与逐盒文件重复或重叠的授权报冲突 |
+| 盒子策略（box policy） | 以声明式配置写明一个盒子有哪些资源授权（挂载、共享路径、网络、设备、凭据），逐盒部分放在策略仓库或宿主配置目录的 `boxes/<盒子名>.toml`，所有盒子共用的部分可放在 `boxes/_default.toml`；不选择本盒的全局偏好和 skills |
+| 默认策略（default policy） | 放在策略仓库或宿主配置目录的可选 `boxes/_default.toml`，格式与逐盒盒子策略相同，对每个盒子生效并追加到逐盒授权；不能逐盒排除，与逐盒文件重复或重叠的授权报冲突 |
 | agent 策略快照（agent policy snapshot） | 从已批准的 agent 策略准备的一版完整偏好和全局 skills 文件，向所有盒子提供相同内容；不包含盒子策略、登录凭据或本盒自行安装的 skills |
 | 生效前检查（pre-apply check） | 来源仓库的新提交在宿主上生效前的两道检查：来源更新由获准账号操作，盒子策略格式有效；实际操作者检查不等同于核验 PR 审阅 |
 | 共享路径（shared path） | 不进盒子的仓库副本、直接从主机挂进盒子同一路径的目录，是盒子策略里的一类授权 |

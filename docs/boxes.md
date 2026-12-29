@@ -22,7 +22,7 @@
 ## 与其他领域的分工
 
 - [skills](skills.md)负责策略来源同步、生效前批准与格式检查、向所有盒子分发相同的
-  全局偏好和 skills；boxes 的管理服务读取已生效来源，再校验盒子策略格式，收到通知后
+  全局偏好和 skills；boxes 读取已接受的策略仓库和本机盒子策略，再校验格式，收到通知后
   按配置执行挂载、网络、设备与凭据授权；每次领取凭据时重新检查当前授权。
   加载同一 skill 不改变各盒资源权限。
   来源检查与策略文件准备不执行目标机 root 操作。
@@ -57,12 +57,26 @@
 `sync-models`、`sync-policy`、`refresh-paseo`、`apply-network`、`publish`、`unpublish`、`ports`。
 盒子名和策略文件名共用同一规则：1-63 个小写字母或数字，连字符只能出现在字母数字之间
 且不能连续。旧版盒子名还允许末尾或连续连字符，旧版策略文件名也未限制 63 字符；升级前
-须先处理带有这些名称的已有盒子、回收站记录、`[boxes].autostart` 条目和 `agent-policy`
-策略文件。
+须先处理带有这些名称的已有盒子、回收站记录、`[boxes].autostart` 条目和盒子策略文件。
+
+盒子策略可以放在[策略仓库](skills.md#配置来源)里，也可以只在宿主配置。
+本地文件放在 `host.toml` 旁的 `boxes/` 下，默认路径为 `~/.config/pylon/boxes/<name>.toml`。
+两个位置共用[同一格式](projects/261126-contained-agent-v2/box-policy-design.md)。
+同名逐盒文件和 `_default.toml` 在两处合计各限一份。可以在仓库里写默认策略、
+在本机写逐盒授权。发生重名时会报错，不能用本机文件覆盖仓库中的授权。
+
+宿主直接信任本地文件。请限制配置目录的写权限，不要在路径中使用符号链接。
+`pylon skills update` 会检查所有本地盒子策略，即使没有 Git 来源也会检查。
+创建、启动、追加仓库、应用网络规则、微信接入和领取 GitHub 凭据时，程序只读取默认策略和
+目标盒子的文件。本机修改从下次读取时生效，无需提交或等待同步。盒子不会挂载本地策略目录。
+
+如果配置了 `role = "policy"` 的策略仓库，但宿主尚未克隆它，程序就无法检查跨来源冲突。
+此时只要本机有目标盒子的文件或 `_default.toml`，读取该盒策略就会报错。
+请先运行 `pylon skills update` 补齐检出。
 
 启动时默认挂载每盒持久 HOME 与 Podman 存储、共享只读 `agent-policy` 快照、`/dev/fuse` 与
-`/dev/net/tun`（嵌套 Podman）及 `/dev/dri/renderD*`（GPU render nodes），并按已接受的
-`agent-policy` 中本盒 `boxes/<name>.toml` 及可选的共用 `boxes/_default.toml` 的 `[[shared_paths]]`
+`/dev/net/tun`（嵌套 Podman）及 `/dev/dri/renderD*`（GPU render nodes），并按
+本盒 `boxes/<name>.toml` 及可选的共用 `boxes/_default.toml` 的 `[[shared_paths]]`
 条目（`path`、`mode = "ro" | "rw"`，可选 `allow_git = true`，默认在挂载前检查并拒绝 `.git`）
 将获准宿主目录挂到盒内同路径。默认策略对每个盒子生效，逐盒文件在其基础上追加。
 共享路径不能覆盖整个宿主 `~/.cache`、敏感目录、系统与盒内保留路径，也不能经过符号链接或相互重叠。
@@ -70,7 +84,7 @@
 宿主上已有的专用子目录，如 `/tmp/pylon-shared`。不能共享 `/tmp` 本身、`/tmp/pylon-gh` 或运行时保留目录。
 
 共享路径变更在下次启动或重建时生效。仅更新策略不会撤销正在运行的挂载。
-`pylon box status` 列出当前生效的共享路径。启动时若策略版本在读取授权、生成快照或启动容器前变化，启动会中止，请在更新完成后重试。
+`pylon box status` 列出当前生效的共享路径。启动时若 Git 来源版本在读取授权、生成快照或启动容器前变化，启动会中止，请在更新完成后重试。
 
 每盒的 session 笔记保存在本盒 HOME 的 `~/.local/state/agents/sessions/`，重建和从回收站恢复后仍在。
 升级时已停止的盒子下次启动就会切换。仍在运行的旧盒子继续共用宿主的
@@ -144,7 +158,8 @@ Google Antigravity CLI（`agy`）的终端沙箱需要读取 `/gnu/store` 里的
 同步到所有盒子，包括已停止的盒子。运行中的盒子和 Paseo 都不会重启。新会话可以
 读取新版，已有会话加载到上下文里的指令不会自动替换。
 
-- `bin/pylon box sync-policy` 只从宿主已接受的干净 `main` 重新分发，不联网。
+- `bin/pylon box sync-policy` 从宿主已接受的干净 `main` 重新分发，不联网。
+  显式配置 `[policy]` 下的 `sources = {}` 时，命令发布空快照并清理指定盒子的旧受管链接。
   可以在命令后列出一个或多个盒名，只维护这些盒子 HOME 中的链接。快照始终共享，
   其他盒子的已有链接也会看到新版内容，已删除的目标可能暂时留下断链。
 - 命令逐盒加锁，遇到盒子忙或本地文件冲突会报告盒名和原因，继续处理其他盒子，
@@ -166,7 +181,8 @@ Google Antigravity CLI（`agy`）的终端沙箱需要读取 `/gnu/store` 里的
 [盒子策略](projects/261126-contained-agent-v2/box-policy-design.md#字段默认值与拒绝条件)中 `[network].allow_egress` 列出的端点。
 其余宿主映射地址（`169.254.1.2`）、私网、链路本地、特殊与 IPv6 过渡网段及本机同链路的全局前缀均被拒绝。
 
-在 `agent-policy` 的 `boxes/<name>.toml` 按盒名放行。**共用这份策略的各台宿主上，同名盒子都会取得授权。**
+在 `boxes/<name>.toml` 按盒名放行。只想在本机放行时，把逐盒文件放在宿主配置目录里。
+**若写入策略仓库，共用这份策略的各台宿主上，同名盒子都会取得授权。**
 批准前要逐台核对同名盒子和目标地址，同一个内网地址在不同宿主上可能指向不同机器。例如：
 
 ```toml
@@ -186,7 +202,7 @@ allow_egress = ["192.168.10.8:4000", "[fd00::1]:53/udp"]
 也会读取盒子策略。仅更新代码不会让常驻进程重新加载，旧版会因未知字段拒绝同步、接入或签发。
 在 `boxes/_default.toml` 中加入新字段会影响所有继承默认策略的盒子。
 
-宿主用 `pylon skills update` 接受策略后，新启动的盒子使用新规则。运行中的盒子保留旧规则，
+宿主用 `pylon skills update` 接受仓库更新或人修改本机策略后，新启动的盒子使用新规则。运行中的盒子保留旧规则，
 须逐盒执行 `pylon box apply-network <name>`，核对输出的放行清单。修改默认策略时要覆盖所有联网盒子。
 更新失败时不要假定旧授权已撤销。撤销成功后，原本受限的端点在下一次发包时就会被拒绝
 （TCP 返回 `tcp reset`，其他协议返回 ICMP `admin-prohibited`）。
@@ -221,7 +237,7 @@ Paseo v0.21.3 的 [app 会保留已保存的名字](https://github.com/getpaseo/
 `pylon github-credentials` 提供前台凭据服务和显式领取入口；领取后原生 gh 复用本次盒子
 运行期间的临时登录，Git 使用 gh 自带 helper。用法、OpenSSL 依赖、宿主输入与停止恢复
 见 [GitHub 凭据入口](boxes/github-credentials-guide.md)。
-凭据实现位于 `src/python/pylon/credentials/`，从 skills 维护的已接受来源读取授权，并复用盒子策略
+凭据实现位于 `src/python/pylon/credentials/`，从已接受的策略仓库和本机文件读取授权，并复用盒子策略
 字段检查；不自行批准或推进来源。
 
 ### 本机盒子分工
@@ -240,7 +256,8 @@ lab = "复现实验，分析获准共享的日志"
 分工由人维护，不会随盒子创建、改名或删除自动更新。它不证明盒子存在、正在运行或具有某项权限，
 也不改变自启动和授权。分工不清时先问人。
 
-有已接受的策略来源和已创建的盒子时，在宿主运行 `pylon box sync-policy` 即可刷新。
+已有盒子且已接受所有配置的来源时，在宿主运行 `pylon box sync-policy` 即可刷新 `box-roles.toml`。
+如果在 `[policy]` 中显式设置了 `sources = {}`，该命令也会刷新已有盒子的分工表。
 创建、启动、恢复盒子和 `pylon skills update` 同步盒子时也会刷新。即使只同步一个盒子，
 本机共用该挂载的盒子重新读取 `/run/box-agent-policy/box-roles.toml` 时都能看到新表。
 删除或清空 `[boxes.roles]` 后再同步就会移除该文件。配置解析失败时保留上次的表，
@@ -462,9 +479,10 @@ Codex 认证记为 `absent` 后继续同步模型配置。如果复制认证后�
 宿主用 System Shepherd 以目标普通用户运行服务。常驻的 `paseo-host-v2` 执行
 `pylon paseo-host run`，一次性的 `pylon-boxes-autostart` 执行 `pylon box autostart`；
 定时更新入口由 `pylon-auto-update` 服务执行 `pylon auto-update run`，每 5 分钟快进宿主
-受管 pylon 检出并同步 agent-policy，不读写 `~/src/pylon`，不重建或切换 profile，也不重启服务，见
+受管 pylon 检出并同步各来源，不读写 `~/src/pylon`，不重建或切换 profile，也不重启服务，见
 [skills 的定时更新](skills.md#定时更新)。服务定义和开机创建目录由宿主配置负责；
-`pylon-auto-update` 需要目标用户的 `HOME`、`[github_app]` 配置和可读的私钥。
+`pylon-auto-update` 需要目标用户的 `HOME`。有来源使用 `auth = "github_app"` 时还需配置
+`[github_app]` 并提供可读的私钥。
 `box-host` profile 提供 OpenSSH、Git、`gh`、OpenSSL 和 CA 证书。宿主直接申请
 [只读 App token](skills.md#更新策略用的-github-身份)，无须先启动盒子或登录桌面。
 这个用途不增加盒内可领取的仓库或权限。

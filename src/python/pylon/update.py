@@ -13,10 +13,11 @@ import tempfile
 import time
 
 from pylon import box
-from pylon.box.config import ensure_private_dir, host_config_path, read_host_config
+from pylon.box.config import ensure_private_dir, host_config_path, read_host_config, resolve_policy_sources
 from pylon.credentials.app import AppIssuer, AppSigner, GitHubAPI
 from pylon.credentials.broker import CredentialError, Route
 from pylon.policy import skills, source_approval
+from pylon.policy.skills import public_git_env as _public_git_env
 
 DEFAULT_INTERVAL = 300.0
 GIT_TIMEOUT = 60.0
@@ -167,30 +168,16 @@ def _policy_auth(app, problems, remote):
                   (("contents", "read"),))
     api = GitHubAPI()
     issue = AppIssuer(AppSigner(app.app_id, app.private_key), api=api)
-    with tempfile.TemporaryDirectory(prefix="pylon-policy-") as home:
+    with _public_git_env(remote) as network_env:
         try:
             credential = issue(route)
         except CredentialError as error:
             raise skills.Error(f"cannot obtain read-only GitHub App token: {error}") from None
         try:
-            # Keep all personal gh/git configuration and credential stores out of
-            # these children. Reset any checkout-local helpers before adding gh.
-            keep = ("PATH", "SSL_CERT_FILE", "SSL_CERT_DIR", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH",
-                    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
-                    "http_proxy", "https_proxy", "all_proxy", "no_proxy")
             yield {
-                **{key: os.environ[key] for key in keep if key in os.environ},
-                **GIT_ENV, "HOME": home, "GH_CONFIG_DIR": home, "GH_PROMPT_DISABLED": "1",
+                **network_env, "GH_CONFIG_DIR": network_env["HOME"], "GH_PROMPT_DISABLED": "1",
                 "GH_TOKEN": credential.token,
-                "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
-                "GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": os.devnull,
-                "GIT_CONFIG_COUNT": "4",
-                "GIT_CONFIG_KEY_0": "credential.helper", "GIT_CONFIG_VALUE_0": "",
-                "GIT_CONFIG_KEY_1": "credential.https://github.com.helper",
                 "GIT_CONFIG_VALUE_1": "!gh auth git-credential",
-                "GIT_CONFIG_KEY_2": "core.hooksPath", "GIT_CONFIG_VALUE_2": os.devnull,
-                # A generic http.extraHeader reset loses to URL-specific headers.
-                "GIT_CONFIG_KEY_3": f"http.{remote}.extraHeader", "GIT_CONFIG_VALUE_3": "",
             }
         finally:
             try:
@@ -209,37 +196,39 @@ def update_agent_policy(*, sanitize=False, require_app=False):
     failures do not undo already accepted source updates.  sanitize omits
     local hook configuration from errors intended for persistent logs.
     """
-    checkouts = [skills.CHECKOUTS / name for name in skills.SOURCES]
-    policy = skills.CHECKOUTS / skills.POLICY
-    skill_dir = skills.HOOK_DIR
-    hook_args = (checkouts, skill_dir, skills.CLAUDE_SETTINGS)
     messages = []
     problems = []
     sources_ok = False
     try:
         home = Path.home()
         try:
-            app = read_host_config(host_config_path(home), home).github_app
+            path = host_config_path(home)
+            host_cfg = read_host_config(path, home)
         except (box.BoxError, OSError, ValueError) as error:
             # Only the fixed schema messages are safe in unattended logs.
-            if isinstance(error, box.BoxError) and str(error).startswith("[github_app]"):
+            if isinstance(error, box.BoxError) and str(error).startswith(("[github_app]", "[policy]")):
                 raise skills.Error(f"invalid pylon host.toml: {error}") from None
             raise skills.Error("cannot read pylon host.toml; check path, permissions and syntax") from None
-        if require_app and app is None:
+        app = host_cfg.github_app
+        configured = resolve_policy_sources(host_cfg)
+        checkouts, policy = skills.install_paths(configured)
+        hook_checkouts = [skills.CHECKOUTS / name for name, source in configured.items()
+                          if source.allow_hooks]
+        if require_app and app is None and any(s.auth == "github_app" for s in configured.values()):
             raise skills.Error("auto-update requires [github_app] in pylon host.toml")
         authenticate = partial(_policy_auth, app, problems) if app else None
         with skills.source_lock(skills.CHECKOUTS):
-            approved = skills.update_sources(skills.CHECKOUTS, skills.SOURCES,
+            approved = skills.update_sources(skills.CHECKOUTS, configured,
                                              timeout=GIT_TIMEOUT, env=GIT_ENV, lock=False,
-                                             authenticate=authenticate)
+                                             authenticate=authenticate, local_boxes_root=path.parent)
             sources_ok = True
             try:
                 with skills.host_install_lock():
-                    for name, checkout in zip(skills.SOURCES, checkouts):
+                    for name, checkout in zip(configured, checkouts):
                         if name not in approved:
                             raise skills.Error(f"{checkout}: missing checkout")
                         skills.verify_checkout_identity(
-                            checkout, approved[name], skills.SOURCES[name],
+                            checkout, approved[name], configured[name].remote,
                             timeout=GIT_TIMEOUT, env=GIT_ENV,
                         )
                         skills.require_clean_main(
@@ -248,12 +237,16 @@ def update_agent_policy(*, sanitize=False, require_app=False):
                         skills.require_full_checkout(
                             checkout, timeout=GIT_TIMEOUT, env=GIT_ENV,
                         )
-                    problems += skills.link_skills(checkouts, skills.TOOL_DIRS)
-                    problems += skills.link_preferences(policy, skills.GLOBAL_FILES)
-                    wanted, found = skills.skill_hooks(checkouts, skill_dir)
+                    problems += skills.link_skills(checkouts, skills.TOOL_DIRS, skills.CHECKOUTS)
+                    problems += skills.link_preferences(policy, skills.GLOBAL_FILES, skills.CHECKOUTS)
+                    wanted, found = skills.skill_hooks(
+                        checkouts, skills.HOOK_DIR, hook_checkouts=hook_checkouts,
+                        checkouts_root=skills.CHECKOUTS,
+                    )
                     problems += found
                     problems += skills.sync_hooks(
-                        wanted, *hook_args, skills.BACKUPS, include_details=not sanitize,
+                        wanted, checkouts, skills.HOOK_DIR, skills.CLAUDE_SETTINGS, skills.BACKUPS,
+                        include_details=not sanitize, checkouts_root=skills.CHECKOUTS,
                     )
             except (skills.Error, OSError, ValueError) as error:
                 problems.append(f"host skills installation failed: {error}")
@@ -299,15 +292,25 @@ def update_once(*, pylon_checkout=None, pylon_remote=PYLON_REMOTE, git_bin="git"
     except (Error, OSError) as error:
         report["pylon"] = {"error": str(error)}
         report["problems"].append(f"pylon: {error}")
-    policy_checkout = skills.CHECKOUTS / skills.POLICY
-    before = _head(policy_checkout, git_bin=git_bin)
+    home = Path.home()
+    try:
+        sources = resolve_policy_sources(read_host_config(host_config_path(home), home))
+    except (box.BoxError, OSError, ValueError):
+        sources = {}  # update_agent_policy reports the sanitized error.
+    before = {name: _head(skills.CHECKOUTS / name, git_bin) for name in sources}
     messages, problems, sources_ok = update_agent_policy(sanitize=True, require_app=True)
-    after = _head(policy_checkout, git_bin=git_bin)
+    changes = {}
+    for name, old in before.items():
+        new = _head(skills.CHECKOUTS / name, git_bin)
+        changes[name] = {"before": old, "after": new, "changed": old != new}
+    primary = next((name for name, source in sources.items() if source.role == "policy"),
+                   next(iter(sources), None))
     report["agent_policy"] = {
-        "before": before,
-        "after": after,
-        "changed": before != after,
+        "before": changes[primary]["before"] if primary else None,
+        "after": changes[primary]["after"] if primary else None,
+        "changed": any(change["changed"] for change in changes.values()),
         "sources_ok": sources_ok,
+        "sources": changes,
     }
     report["messages"] = messages
     report["problems"] += [f"agent-policy: {problem}" for problem in problems]
@@ -331,12 +334,15 @@ def report_lines(report, *, include_unchanged=False):
             lines.append(f"pylon: up to date ({_short(pylon['after'])})")
 
     policy = report["agent_policy"]
-    if policy["changed"] and policy["sources_ok"]:
-        lines.append(
-            f"agent-policy: updated {_short(policy['before'])}..{_short(policy['after'])}"
-        )
-    elif include_unchanged and policy["sources_ok"] and not report["problems"]:
-        lines.append(f"agent-policy: up to date ({_short(policy['after'])})")
+    if policy["sources_ok"]:
+        sources = policy.get("sources", {"agent-policy": policy})
+        if not sources and include_unchanged:
+            lines.append("agent-policy: no Git sources configured")
+        for name, change in sources.items():
+            if change["changed"]:
+                lines.append(f"{name}: updated {_short(change['before'])}..{_short(change['after'])}")
+            elif include_unchanged and not report["problems"]:
+                lines.append(f"{name}: up to date ({_short(change['after'])})")
     if include_unchanged or policy["changed"]:
         lines += report["messages"]
     return lines, list(report["problems"])

@@ -95,6 +95,70 @@ class ApprovalTest(unittest.TestCase):
                     source_approval.verify([], before, after, "human")
 
 
+class AnonymousApiTest(unittest.TestCase):
+    def setUp(self):
+        self.opener = self.enterContext(mock.patch.object(source_approval, "build_opener"))
+
+    def page(self, events, link=""):
+        response = mock.MagicMock()
+        response.__enter__.return_value = response
+        response.read.return_value = json.dumps(events).encode()
+        response.headers = {"Link": link}
+        return response
+
+    def test_anonymous_approval_follows_next_without_gh_or_authorization(self):
+        source_approval.check(REMOTE, A, A, anonymous=True)
+        self.opener.assert_not_called()
+        url = "https://api.github.com/repos/human/policies/activity?after=cursor"
+        get = self.opener.return_value.open
+        get.side_effect = [self.page([event(B, C, identity=2)], f'<{url}>; rel="next"'),
+                           self.page([event(A, B)])]
+        source_approval.check(REMOTE, A, C, anonymous=True)
+        self.assertIsInstance(self.opener.call_args.args[0], source_approval.NoRedirect)
+        first, second = get.call_args_list
+        self.assertEqual(first.args[0].full_url, "https://api.github.com/repos/human/policies/activity"
+                         "?ref=refs%2Fheads%2Fmain&direction=desc&per_page=100")
+        self.assertEqual(second.args[0].full_url, url)
+        for call in (first, second):
+            headers = {k.lower(): v for k, v in call.args[0].header_items()}
+            self.assertNotIn("authorization", headers)
+            self.assertEqual(headers["accept"], "application/vnd.github+json")
+            self.assertEqual(headers["x-github-api-version"], "2022-11-28")
+            self.assertEqual(headers["user-agent"], "pylon")
+            self.assertLessEqual(call.kwargs["timeout"], 60)
+
+    def test_anonymous_rejects_other_actor_and_untrusted_next(self):
+        get = self.opener.return_value.open
+        get.return_value = self.page([event(A, B, login="other")])
+        with self.assertRaisesRegex(source_approval.Error, "other than"):
+            source_approval.check(REMOTE, A, B, anonymous=True)
+        for url in ("https://api.github.com.example.org/", "http://api.github.com/",
+                    "https://api.github.com/a b", "https://api.github.com/\n"):
+            get.reset_mock()
+            get.return_value = self.page([], f'<{url}>; rel="next"')
+            with self.assertRaisesRegex(source_approval.Error, "next link"):
+                source_approval.check(REMOTE, A, B, anonymous=True)
+            self.assertEqual(get.call_count, 1)
+
+    def test_anonymous_limits_and_redaction(self):
+        get = self.opener.return_value.open
+        get.return_value = self.page([], '<https://api.github.com/next>; rel="next"')
+        with mock.patch.object(source_approval, "MAX_PAGES", 2), self.assertRaisesRegex(
+                source_approval.Error, "too many"):
+            source_approval.check(REMOTE, A, B, anonymous=True)
+        self.assertEqual(get.call_count, 2)
+        with mock.patch.object(source_approval.time, "monotonic", side_effect=[0, 1, 61]), \
+                self.assertRaisesRegex(source_approval.Error, "timed out"):
+            source_approval.check(REMOTE, A, B, anonymous=True)
+        get.return_value.read.return_value = b"upstream-body"
+        with mock.patch.object(source_approval, "MAX_PAGE_BYTES", 5), self.assertRaisesRegex(
+                source_approval.Error, "too large"):
+            source_approval.check(REMOTE, A, B, anonymous=True)
+        with self.assertRaises(source_approval.Error) as caught:
+            source_approval.check(REMOTE, A, B, anonymous=True)
+        self.assertNotIn("upstream-body", str(caught.exception))
+
+
 class ApiTest(unittest.TestCase):
     @mock.patch("pylon.policy.source_approval.subprocess.run")
     def test_cursor_pages_are_read_without_approval_hiding_filters(self, run):
@@ -375,6 +439,77 @@ class CommandTest(unittest.TestCase):
             self.assertIn(f"{Path(directory) / '.qoder/AGENTS.md'}: (none)",
                           result.stdout)
             self.assertEqual(list(Path(directory).iterdir()), [])
+
+    def test_status_and_remove_after_switch_to_zero_sources(self):
+        path = Path(__file__).resolve().parents[4] / "bin/pylon"
+        home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        host = home / ".config/pylon/host.toml"
+        host.parent.mkdir(parents=True)
+        old = home / ".local/share/agent-policies/retired"
+        skill = home / ".agents/skills/old"
+        skill.parent.mkdir(parents=True)
+        skill.symlink_to(os.path.relpath(old / "skills/old", skill.parent))
+        pref = home / ".codex/AGENTS.md"
+        pref.parent.mkdir()
+        pref.symlink_to(old / "preferences.md")
+        local = home / ".agents/skills/local"
+        local.mkdir()
+
+        def run(command):
+            return subprocess.run([str(path), "skills", command], capture_output=True, text=True,
+                                  check=True, env={**os.environ, "HOME": str(home),
+                                                   "XDG_CONFIG_HOME": str(home / ".config")}).stdout
+
+        host.write_text(f'[policy.sources.extra]\nrole = "skills"\nremote = "{REMOTE}"\n')
+        self.assertIn("agent-policies/extra: missing", run("status"))
+        host.write_text("[policy]\nsources = {}\n")
+        status = run("status")
+        self.assertNotIn("agent-policies/", status)
+        self.assertIn(f"{pref}: linked", status)
+        self.assertIn(f"{skill.parent}: old", status)
+        run("remove")
+        self.assertFalse(skill.is_symlink())
+        self.assertFalse(pref.is_symlink())
+        self.assertTrue(local.is_dir())
+
+    def test_broken_config_does_not_prevent_removal_or_disclose_values(self):
+        path = Path(__file__).resolve().parents[4] / "bin/pylon"
+        home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        host = home / ".config/pylon/host.toml"
+        host.parent.mkdir(parents=True)
+        old = home / ".local/share/agent-policies/retired"
+        skill = home / ".agents/skills/old"
+        pref = home / ".codex/AGENTS.md"
+        settings = home / ".claude/settings.json"
+        for entry in (skill, pref, settings):
+            entry.parent.mkdir(parents=True)
+        skill.symlink_to(old / "skills/old")
+        pref.symlink_to(old / "preferences.md")
+        settings.write_text(json.dumps({"hooks": {"SessionStart": [{"hooks": [
+            {"command": "~/.agents/skills/old/start"}, {"command": "echo local"},
+        ]}]}}))
+
+        def run(command, config, message):
+            host.write_text(config)
+            result = subprocess.run([str(path), "skills", command], capture_output=True, text=True,
+                                    env={**os.environ, "HOME": str(home),
+                                         "XDG_CONFIG_HOME": str(home / ".config")})
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(message, result.stderr)
+            self.assertNotIn("bad-value", result.stderr)
+            return result.stdout
+
+        for section in ("policy", "github_app"):
+            status = run("status", f'{section} = "bad-value"', f"invalid pylon host.toml: [{section}]")
+            self.assertIn(f"{pref}: linked", status)
+        status = run("remove", "[bad-value", "cannot read pylon host.toml")
+        self.assertIn(f"{skill.parent}: (none)", status)
+        self.assertIn(f"{pref}: (none)", status)
+        self.assertIn(f"{settings}: hooks (none)", status)
+        self.assertFalse(skill.is_symlink())
+        self.assertFalse(pref.is_symlink())
+        self.assertEqual(json.loads(settings.read_text())["hooks"]["SessionStart"][0]["hooks"],
+                         [{"command": "echo local"}])
 
     def test_update_error_exits_before_installing_any_links_or_hooks(self):
         path = Path(__file__).resolve().parents[4] / "bin/pylon"

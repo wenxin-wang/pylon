@@ -17,8 +17,7 @@ Antigravity CLI 加载会话笔记 hook。
 
 - **全局 skill**：来自一个或多个来源仓库的 `skills/<name>/`（里面有 `SKILL.md`）。
   每个来源有一份只跟 `main` 的检出，所以人在自己的工作副本里切分支，不会改变 agent
-  读到的 skill。来源都是策略仓库，现在只有一个：agent-policy；来源列表在
-  `src/python/pylon/policy/skills.py` 的 `SOURCES`。
+  读到的 skill。宿主可以[配置来源](#配置来源)，默认使用 `agent-policy`。
 - **全局 hook** 由各工具分别加载。宿主 Claude Code 读取合并进 `~/.claude/settings.json`
   的 skill `hooks.json` 声明。盒内 [Codex](#盒内-codex-的系统级-hook)、
   [OpenCode](#盒内-opencode-插件) 和 [Antigravity CLI](#盒内-antigravity-cli)
@@ -58,12 +57,12 @@ skills）由 [boxes](boxes.md#用法与接入) 在建盒和启动时直接链接
 
 所有命令共用 `bin/pylon` 入口，`bin/pylon --help` 列出子命令。
 
-当前正式命令提供来源批准、盒子策略格式检查、快进与宿主链接、hook 安装。来源可包含
+策略仓库和宿主的 `~/.config/pylon/` 都可以放
 `boxes/<盒子名>.toml` 和可选的共用 `boxes/_default.toml`，当前支持 `version = 1`、
 `github.repositories`、`github.permissions`、`shared_paths`、`network.allow_egress`、`ssh.host`
 与 `agent_connect.weixin`，规则见
 [盒子策略格式](projects/261126-contained-agent-v2/box-policy-design.md)。批准与格式
-检查读取同一个固定提交，通过后才更新宿主受管副本。格式错误、与其他已安装来源的盒子
+检查读取同一个固定提交，通过后才更新宿主受管副本。格式错误、与本地策略的盒子
 重名或重复默认策略时，拒绝本来源的候选提交，保留其上一版及现有链接、hook；不会部分
 采用该提交里的授权。
 多个来源依次更新，较早通过的来源不会因后一个来源失败而回滚；链接和 hook 安装只在所有
@@ -104,6 +103,58 @@ OpenCode 的默认全局指令入口是 `~/.config/opencode/AGENTS.md`，Google 
 跨来源盒子重名或重复默认策略；无 `boxes` 的来源也可通过。命令不联网，不执行来源脚本，错误只报告来源、文件、字段与原因，
 不回显策略内容。检查期间观察到本地文件或目录变化就停止；此检查不批准来源，也不替代
 `update` 对提交的检查。
+
+### 配置来源
+
+宿主从 `$XDG_CONFIG_HOME/pylon/host.toml`（默认 `~/.config/pylon/host.toml`）读取来源。
+省略 `[policy]` 时沿用内置的 `agent-policy`。一旦指定 `[policy].sources`，它就替换整个默认列表。
+下面的例子从一个策略仓库读取偏好、skills 和盒子策略，另从一个公开仓库读取 skills。
+使用前请将示例地址换成信任的个人仓库地址。
+
+```toml
+[policy.sources.base]
+role = "policy"
+remote = "https://github.com/OWNER/REPO.git"
+
+[policy.sources.tools]
+role = "skills"
+remote = "https://github.com/OWNER/TOOLS.git"
+```
+
+来源名沿用[盒子名规则](boxes.md#用法与接入)，其中 `host-local` 留给宿主本地盒子策略。
+每个来源都要写 `role` 和 `remote`，地址须与示例格式一致。仓库所有者和仓库名忽略大小写后不能重复。
+
+| `role` | 允许提供的内容 | `auth` 默认值 | `allow_hooks` 默认值 |
+| --- | --- | --- | --- |
+| `policy` | 最多配置一个，可以提供 `preferences.md`、`skills/` 和 `boxes/`。 | `"github_app"` | `true` |
+| `skills` | 可以配置多个。提交根目录出现 `boxes` 或 `preferences.md` 就拒绝更新。 | `"none"` | `false` |
+
+可逐个来源设置认证方式和 hook 开关。关闭 hook 或移除来源后，运行 `pylon skills update`。
+只有本轮所有来源都更新成功，程序才会统一切换宿主链接和 hook，并向盒子分发新快照。
+需要立即停用宿主受管链接和 hook 时，直接运行 `pylon skills remove`。即使 `host.toml` 损坏，
+命令也会先清理，再显示剩余状态、报告配置错误并返回 1。此命令不改变盒内快照。
+
+关闭 hook 并成功同步后，宿主会删除该来源的 Claude Code hook，盒内快照会排除
+Codex、OpenCode 和 Antigravity 的入口。skill 本身及其他脚本仍然可用，
+agent 仍能按说明执行脚本，因此只应添加信任的来源。
+重新启用 Codex 入口后需要重新启动盒子才能登记。
+
+只保留 `skills` 来源时，更新会撤下旧的全局偏好。要停用所有 Git 来源，请用下面的配置
+替换原来的来源表，再运行 `pylon skills update`。
+
+```toml
+[policy]
+sources = {}
+```
+
+此时宿主清理受管链接和 hook，盒子同步时发布空快照并清理旧链接。
+如果已配置来源但一个都还没克隆，盒子会保留原快照。若只有部分来源的检出存在，
+同步和启动盒子都会报错，提示先运行 `pylon skills update`，不会发布残缺快照。
+
+宿主按链接目标识别
+`~/.local/share/agent-policies/<来源>/skills/<名称>` 和同一来源下的 `preferences.md`，
+即使来源已移除也能清理。旧检出、本地普通文件、指向其他位置的链接和盒内配套 skills 均保留。
+[本机盒子策略](boxes.md#用法与接入)与 Git 来源分别管理，停用 Git 来源不会撤销本地授权。
 
 ### 在盒内启用 workshop
 
@@ -207,10 +258,15 @@ Antigravity CLI 1.5.30 恢复会话时没有新的 SessionStart。会话笔记 h
 
 ### 更新策略用的 GitHub 身份
 
-无人登录时，宿主也要能收到撤权变更。`auto-update once` 和 `run` 从
+设为 `auth = "none"` 的来源使用临时家目录匿名拉取，直接向 GitHub API 匿名查询变更记录，
+即使宿主配置了 App 也不用它。只接受指向 `https://api.github.com/` 的下一页链接，
+拒绝重定向，每页最多 4 MiB，最多读取 100 页。全为匿名来源或没有 Git 来源时，
+自动更新无需 `[github_app]`。
+
+只要有一个来源使用 `auth = "github_app"`，`auto-update once` 和 `run` 就要从
 `$XDG_CONFIG_HOME/pylon/host.toml`（默认 `~/.config/pylon/host.toml`）读取
 [`[github_app]`](boxes/github-credentials-guide.md) 的 `app_id` 和 `private_key`。
-App 的安装范围须包含策略来源仓库，且至少能读 Contents。宿主申请的 token 只读，
+App 的安装范围须包含使用它的来源仓库，且至少能读 Contents。宿主申请的 token 只读，
 不用调低同一 App 供盒子开发用的写权限，也无须再保存一份个人登录。缺少配置或签发
 失败时，本轮策略更新报错，保留旧版，下轮重新读取配置并申请凭据。公开的 pylon
 检出仍独立更新。
@@ -218,14 +274,14 @@ App 的安装范围须包含策略来源仓库，且至少能读 Contents。宿�
 用 [Guix 打包的 pylon](guix-packages.md#pylon-策略更新) 运行 `skills` 和 `auto-update`
 时，启动脚本优先使用随包指定的 OpenSSL、Git 和 `gh`。直接运行 `box-host/bin/pylon skills update`
 无需先把 profile 加进 `PATH`。从源码运行 `bin/pylon` 时仍需自行在 `PATH` 中提供
-Git 和 `gh`，使用 App 签名还需要 OpenSSL。
+Git。使用个人登录或 App 时还需要 `gh`，使用 App 签名还需要 OpenSSL。
 
-App 拉取策略和查询变更记录时保留 CA 证书和标准代理环境变量（`HTTP_PROXY`、
+匿名和 App 拉取策略时都保留 CA 证书和标准代理环境变量（`HTTP_PROXY`、
 `HTTPS_PROXY`、`ALL_PROXY`、`NO_PROXY` 及小写形式），不依赖个人 Git 配置。
 各工具按自身规则使用这些变量。受管检出的 `origin` 在日常环境和实际拉取环境中都须
 匹配来源。若两者不同，核对原始地址和 Git 的 `insteadOf` 重写规则，避免从旧镜像更新。
 
-手动执行 `pylon skills update` 时，有 `[github_app]` 就用同一流程，失败时不会换
+手动执行 `pylon skills update` 时，对 `auth = "github_app"` 的来源，有 `[github_app]` 就用同一流程，失败时不会换
 个人身份重试。未配置 App 的独立 skills 安装仍可用个人 `gh` 登录和
 `gh auth setup-git`。如果桌面终端里能用，另一个进程却报 token 无效，先检查该进程
 是否能访问已解锁的 keyring 和会话总线，再决定是否需要重新登录。
@@ -283,18 +339,18 @@ App 拉取策略和查询变更记录时保留 CA 证书和标准代理环境变
 链接成功时不输出，错误不含本地 hook 的完整配置。它**只更新宿主 pylon 检出并更新
 agent 策略分发**，不重新构建或切换 `~/.local/state/pylon/profiles/box-host`，也不重启
 `paseo-host-v2` 或任何盒子；这些软件 profile 的更新以后由 CI 扩展。宿主服务需要提供
-目标用户的 `HOME`、可读的 App 私钥和 CA 证书。工具要求见[更新策略用的 GitHub 身份](#更新策略用的-github-身份)。
+目标用户的 `HOME` 和 CA 证书。使用 App 时还要能读取私钥。工具要求见[更新策略用的 GitHub 身份](#更新策略用的-github-身份)。
 宿主上由 System Shepherd 的 `pylon-auto-update` 服务运行 `pylon auto-update run`，服务定义和启停由
 宿主配置负责。停止服务即可停止定时更新，不会收回
 已经分发的偏好、skills、hook 或盒子策略。
 
 ### 来源批准与恢复
 
-这里的来源仓库是 agent-policy，受管副本保存在宿主（Host）的
+每个 Git 来源的受管副本保存在宿主的
 `~/.local/share/agent-policies/<来源>`；下面的 `main` 都指这个来源仓库的分支。
 它与盒内开发仓库、宿主上供人修改的工作副本分别保存。
-当前来源是个人 GitHub 仓库，固定配置为 `https://github.com/OWNER/REPO.git`。
-`src/python/pylon/policy/source_approval.py` 通过 `gh api` 读取 `main` 的 activity，按最新到最旧
+每个 Git 来源须是个人 GitHub 仓库，配置为 `https://github.com/OWNER/REPO.git`。
+`src/python/pylon/policy/source_approval.py` 通过匿名请求或 `gh api` 读取 `main` 的 activity，按最新到最旧
 逐页获取；不按操作者、类型或时间过滤。先固定本次 fetch 的提交，再从它向前核对
 `after`、`before` 首尾相接，直到宿主上已安装的来源提交；范围内每次变动的 `actor.type` 都须为
 `User`，`actor.login` 都须为配置 URL 中的 `OWNER`。App、其他账号、未知记录、断档、
@@ -371,17 +427,17 @@ PYTHONPATH=src/python python3 -m unittest discover -s test/python/pylon
     文件路径和错误，不输出本地 hook 的完整配置。
 - **每个 session 都会读到什么**：全局 skill 的名字和描述，以及偏好全文。所以来源
   仓库的 `main` 上有什么，所有 agent 都会看到、照着做。来源仓库的改动要经人批准合并。
-- **每个 session 都会跑什么**：skill 声明的 hook。`update` 之后，来源仓库 `main` 上的这些
+- **每个 session 都会跑什么**：允许安装 hook 的来源中，skill 声明的 hook。`update` 之后，来源仓库 `main` 上的这些
   脚本在每个 Claude Code session 开工、压缩等时候自动运行，不经过 agent，用人的权限。
   审批也是那一道：人合并来源仓库的 PR。Claude Code 文档说会自己发现配置文件变了，已经开着的
   session 应该也会用上新的 hook，没实测；这里换文件是改名替换 `settings.json` 链接指向的
   那个文件，文档没说文件监视会不会看到。
-- **网络和凭据。** 每轮为每个来源单独申请一个仅限该仓库的只读 App token。宿主只把
+- **网络和凭据。** 每轮为每个使用 App 的来源单独申请一个仅限该仓库的只读 App token。宿主只把
   它通过 `GH_TOKEN` 交给策略的 Git 克隆或拉取及 `gh api` 查询，使用临时家目录和
   `gh auth git-credential`，不改个人登录，不交给盒子。读取 activity 的身份不影响
   [谁能批准变更](#来源批准与恢复)。每次 Git 网络操作最多等 60 秒，activity 的全部
   分页查询合计最多等 60 秒。
-- **撤销。** 每个来源更新成功或失败后都尝试撤销本次 App token。未确认撤销时
+- **撤销。** 使用 App 的来源更新成功或失败后都尝试撤销本次 App token。未确认撤销时
   报错并给出已核实的到期时间，已批准的版本继续分发。若返回的权限或期限异常，宿主
   拒绝使用，能安全取出 token 时仍尝试撤销。若进程被强制终止，已签发的 token
   可能继续有效到过期（约一小时）。下一轮申请新 token。

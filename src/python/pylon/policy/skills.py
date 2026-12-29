@@ -18,8 +18,8 @@ these skills are not installed globally.
 """
 
 from contextlib import contextmanager, nullcontext
+from dataclasses import dataclass
 import fcntl
-from functools import partial
 import json
 import os
 import re
@@ -72,6 +72,40 @@ GIT_REPO_ENV_VARS = (
 )
 
 
+@dataclass(frozen=True)
+class PolicySource:
+    name: str
+    remote: str
+    role: str = "policy"
+    auth: str = "github_app"
+    allow_hooks: bool = True
+
+
+def normalize_sources(sources):
+    return {name: PolicySource(name, value) if isinstance(value, str) else value
+            for name, value in sources.items()}
+
+
+@contextmanager
+def public_git_env(remote):
+    """Isolate network Git from personal configuration and credential stores."""
+    keep = ("PATH", "SSL_CERT_FILE", "SSL_CERT_DIR", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH",
+            "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+            "http_proxy", "https_proxy", "all_proxy", "no_proxy")
+    with tempfile.TemporaryDirectory(prefix="pylon-policy-") as home:
+        yield {
+            **{key: os.environ[key] for key in keep if key in os.environ},
+            **GIT_NONINTERACTIVE_ENV, "HOME": home,
+            "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": os.devnull,
+            "GIT_CONFIG_COUNT": "4",
+            "GIT_CONFIG_KEY_0": "credential.helper", "GIT_CONFIG_VALUE_0": "",
+            "GIT_CONFIG_KEY_1": "credential.https://github.com.helper", "GIT_CONFIG_VALUE_1": "",
+            "GIT_CONFIG_KEY_2": "core.hooksPath", "GIT_CONFIG_VALUE_2": os.devnull,
+            "GIT_CONFIG_KEY_3": f"http.{remote}.extraHeader", "GIT_CONFIG_VALUE_3": "",
+        }
+
+
 def git_environment(extra=None, *, index_file=None):
     env = {key: value for key, value in os.environ.items()
            if key not in GIT_REPO_ENV_VARS}
@@ -104,7 +138,7 @@ def _git_run(checkout, *args, git_bin, timeout, env, text, network_env=None):
     if result.returncode != 0:
         if network_env is not None:
             # Git and its credential helper can echo credentials on stderr.
-            raise Error(f"git {args[0]} failed with GitHub App authentication "
+            raise Error(f"git {args[0]} failed "
                         f"(exit {result.returncode}); check repository access and connectivity")
         stderr = result.stderr if text else result.stderr.decode("utf-8", "replace")
         raise Error(f"git {' '.join(args)}: {stderr.strip()}")
@@ -122,11 +156,23 @@ def git_bytes(checkout, *args, git_bin="git", timeout=None, env=None):
 
 
 def check_candidate(checkout, remote, before, after, approve, other_checkouts, source_name,
-                    *, git_bin="git", timeout=None, env=None):
+                    *, git_bin="git", timeout=None, env=None, local_boxes_root=None,
+                    network_env=None):
+    source = PolicySource(source_name, remote) if isinstance(remote, str) else remote
     try:
-        approve(remote, before, after)
+        if approve is not None:
+            approve(source.remote, before, after)
+        elif source.auth == "none":
+            source_approval.check(source.remote, before, after, anonymous=True)
+        else:
+            source_approval.check(source.remote, before, after, env=network_env)
     except source_approval.Error as error:
         raise Error(f"{checkout}: source approval failed: {error}") from None
+    if source.role == "skills":
+        if git_bytes(checkout, "ls-tree", "-z", after, "--", "boxes", "preferences.md",
+                     git_bin=git_bin, timeout=timeout, env=env):
+            raise Error(f"{source_name}: skills source cannot contain boxes or preferences.md")
+        return
     try:
         found = [(source_name, box_policy.from_git(
             checkout, after, source=source_name, git_bin=git_bin,
@@ -139,6 +185,9 @@ def check_candidate(checkout, remote, before, after, approve, other_checkouts, s
                 found.append((other.name, box_policy.from_git(
                     other, head, source=other.name, git_bin=git_bin,
                     timeout=timeout, env=env)))
+        if local_boxes_root is not None:
+            found.append(("host-local", box_policy.from_optional_directory(
+                local_boxes_root, source="host-local")))
         box_policy.combine(found)
     except box_policy.Error as error:
         raise Error(f"box policy format check failed: {error}") from None
@@ -709,18 +758,21 @@ def fast_forward(checkout, before, after, *, git_bin="git", timeout=None, env=No
                     f"{after}; repair by hand")
 
 
-def update_checkout(checkout, remote, *, approve=source_approval.check, other_checkouts=(),
+def update_checkout(checkout, remote, *, approve=None, other_checkouts=(), local_boxes_root=None,
                     timeout=None, env=None, git_bin="git", network_env=None):
     """Verify the fixed fetched commit before checking it out or fast-forwarding.
 
     Existing clean main is the locally trusted baseline. A new checkout needs
     approval evidence all the way back to branch creation (the zero commit).
     """
+    source = PolicySource(checkout.name, remote) if isinstance(remote, str) else remote
+    remote = source.remote
     checkout.parent.mkdir(parents=True, exist_ok=True)
-    with (checkout.parent / f".{checkout.name}.update.lock").open("a") as lock:
+    network = public_git_env(remote) if source.auth == "none" else nullcontext(network_env)
+    with network as network_env, (checkout.parent / f".{checkout.name}.update.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        if network_env is not None:
-            approve = partial(approve, env=network_env)
+        checks = dict(git_bin=git_bin, timeout=timeout, env=env, network_env=network_env,
+                      local_boxes_root=local_boxes_root)
         if checkout.is_symlink():
             raise Error(f"{checkout}: managed checkout cannot be a symbolic link")
         if not checkout.exists():
@@ -739,9 +791,8 @@ def update_checkout(checkout, remote, *, approve=source_approval.check, other_ch
                     raise Error(f"{staging}: origin differs from the configured source")
                 after = git(staging, "rev-parse", "HEAD", git_bin=git_bin,
                             timeout=timeout, env=env)
-                check_candidate(staging, remote, "0" * len(after), after, approve,
-                                other_checkouts, checkout.name,
-                                git_bin=git_bin, timeout=timeout, env=env)
+                check_candidate(staging, source, "0" * len(after), after, approve,
+                                other_checkouts, checkout.name, **checks)
                 git(staging, "reset", "--hard", after, git_bin=git_bin,
                     timeout=timeout, env=env)
                 require_clean_main(staging, git_bin=git_bin, timeout=timeout, env=env,
@@ -768,7 +819,7 @@ def update_checkout(checkout, remote, *, approve=source_approval.check, other_ch
             config_env = {k: v for k, v in network_env.items() if k != "GH_TOKEN"}
             if git(checkout, "remote", "get-url", "--all", "origin", git_bin=git_bin,
                    timeout=timeout, network_env=config_env) != remote:
-                raise Error(f"{checkout}: origin differs in the GitHub App fetch environment")
+                raise Error(f"{checkout}: origin differs in the fetch environment")
         with fetched_main(checkout, remote, git_bin=git_bin,
                           timeout=timeout, env=env, network_env=network_env) as after:
             # A force push may be approved by the human, but never silently resets
@@ -781,8 +832,8 @@ def update_checkout(checkout, remote, *, approve=source_approval.check, other_ch
             if not ancestor:
                 raise Error(f"{checkout}: fetched main is not a fast-forward; "
                             "kept the installed version") from None
-            check_candidate(checkout, remote, before, after, approve, other_checkouts,
-                            checkout.name, git_bin=git_bin, timeout=timeout, env=env)
+            check_candidate(checkout, source, before, after, approve, other_checkouts,
+                            checkout.name, **checks)
             require_clean_main(checkout, git_bin=git_bin, timeout=timeout, env=env,
                                include_ignored=True)
             require_full_checkout(checkout, git_bin=git_bin, timeout=timeout, env=env)
@@ -834,28 +885,46 @@ def host_install_lock():
 
 
 def update_sources(root, sources, *, timeout=None, env=None, lock=True, git_bin="git",
-                   authenticate=None):
+                   authenticate=None, local_boxes_root=None):
     """Serialize source updates so duplicate box checks see other installed sources."""
     if lock:
         with source_lock(root):
             return update_sources(root, sources, timeout=timeout, env=env, lock=False,
-                                  git_bin=git_bin, authenticate=authenticate)
-    checkouts = [root / name for name in sources]
+                                  git_bin=git_bin, authenticate=authenticate,
+                                  local_boxes_root=local_boxes_root)
+    configured = normalize_sources(sources)
+    policies = [root / name for name, source in configured.items() if source.role == "policy"]
+    if not policies and local_boxes_root is not None:
+        try:
+            local = box_policy.from_optional_directory(local_boxes_root, source="host-local")
+            box_policy.combine([("host-local", local)])
+        except box_policy.Error as error:
+            raise Error(f"box policy format check failed: {error}") from None
     approved = {}
-    for name, remote in sources.items():
+    for name, source in configured.items():
         checkout = root / name
-        options = {"other_checkouts": [other for other in checkouts if other != checkout]}
+        options = {"other_checkouts": [other for other in policies if other != checkout]}
+        if local_boxes_root is not None:
+            options["local_boxes_root"] = local_boxes_root
         if timeout is not None:
             options["timeout"] = timeout
         if env is not None:
             options["env"] = env
         if git_bin != "git":
             options["git_bin"] = git_bin
-        with (authenticate(remote) if authenticate else nullcontext()) as network_env:
+        use_app = source.auth == "github_app" and authenticate is not None
+        with (authenticate(source.remote) if use_app else nullcontext()) as network_env:
             if network_env is not None:
                 options["network_env"] = network_env
-            approved[name] = update_checkout(checkout, remote, **options)
+            approved[name] = update_checkout(checkout, sources[name], **options)
     return approved
+
+
+def install_paths(configured):
+    checkouts = [CHECKOUTS / name for name in configured]
+    policy = next((CHECKOUTS / name for name, source in configured.items()
+                   if source.role == "policy"), None)
+    return checkouts, policy
 
 
 def skills_in(checkout):
@@ -866,15 +935,29 @@ def skills_in(checkout):
     return sorted(d.name for d in root.iterdir() if (d / "SKILL.md").is_file())
 
 
-def ours(link, checkouts):
-    """Whether link is a symlink into one of the checkouts' skills/."""
+def _managed_checkout(path, checkouts, checkouts_root):
+    return path in checkouts or (checkouts_root is not None and path.parent == checkouts_root
+                                 and path.name not in ("", ".."))
+
+
+def _link_target(link):
+    # Match direct targets, including dangling links, without following user symlinks.
+    target = link.readlink()
+    if target.is_absolute():
+        return target
+    return Path(os.path.abspath(link.parent / target))
+
+
+def ours(link, checkouts, checkouts_root=None):
+    """Match the installed path even when the source has since disappeared."""
     if not link.is_symlink():
         return False
-    target = Path(os.readlink(link))
-    return any(target.parent == c / "skills" for c in checkouts)
+    target = _link_target(link)
+    return (target.name != ".." and target.parent.name == "skills"
+            and _managed_checkout(target.parent.parent, checkouts, checkouts_root))
 
 
-def link_skills(checkouts, tool_dirs):
+def link_skills(checkouts, tool_dirs, checkouts_root=None):
     """Link every skill into every tool dir; drop our links to removed skills.
 
     Returns the problems found. A name offered by two sources is linked from
@@ -895,11 +978,11 @@ def link_skills(checkouts, tool_dirs):
     for tool_dir in tool_dirs:
         tool_dir.mkdir(parents=True, exist_ok=True)
         for link in tool_dir.iterdir():
-            if ours(link, checkouts) and link.name not in wanted:
+            if ours(link, checkouts, checkouts_root) and link.name not in wanted:
                 link.unlink()
         for name, target in wanted.items():
             link = tool_dir / name
-            if ours(link, checkouts):
+            if ours(link, checkouts, checkouts_root):
                 if os.readlink(link) == str(target):
                     continue
                 link.unlink()
@@ -910,20 +993,24 @@ def link_skills(checkouts, tool_dirs):
     return problems
 
 
-def link_preferences(checkout, files):
-    """Link every global instruction file to the checkout's preferences.md.
+def _our_preferences(link, checkout, checkouts_root):
+    if not link.is_symlink():
+        return False
+    target = _link_target(link)
+    return (target.name == "preferences.md"
+            and _managed_checkout(target.parent, (checkout,), checkouts_root))
 
-    Without preferences.md, our links are removed. Returns the problems found;
-    a file that is not our link is left alone and reported.
-    """
+
+def link_preferences(checkout, files, checkouts_root=None):
+    """Retire previous sources' links and leave unrelated local files alone."""
     problems = []
-    target = checkout / "preferences.md"
+    target = checkout / "preferences.md" if checkout else None
     for link in files:
-        if link.is_symlink() and Path(os.readlink(link)) == target:
-            if not target.is_file():
-                link.unlink()
-            continue
-        if not target.is_file():
+        if _our_preferences(link, checkout, checkouts_root):
+            if target and link.readlink() == target and target.is_file():
+                continue
+            link.unlink()
+        if not target or not target.is_file():
             continue
         if link.exists() or link.is_symlink():
             problems.append(f"{link} exists and is not ours; skipped")
@@ -933,20 +1020,19 @@ def link_preferences(checkout, files):
     return problems
 
 
-def remove_preferences(checkout, files):
-    target = checkout / "preferences.md"
+def remove_preferences(checkout, files, checkouts_root=None):
     for link in files:
-        if link.is_symlink() and Path(os.readlink(link)) == target:
+        if _our_preferences(link, checkout, checkouts_root):
             link.unlink()
 
 
-def remove_links(checkouts, tool_dirs):
+def remove_links(checkouts, tool_dirs, checkouts_root=None):
     """Remove every skill link of ours; the checkouts are kept."""
     for tool_dir in tool_dirs:
         if not tool_dir.is_dir():
             continue
         for link in tool_dir.iterdir():
-            if ours(link, checkouts):
+            if ours(link, checkouts, checkouts_root):
                 link.unlink()
 
 
@@ -956,20 +1042,19 @@ def checkout_status(checkout):
     return f"{checkout}: missing"
 
 
-def status(checkouts, tool_dirs):
+def status(checkouts, tool_dirs, checkouts_root=None):
     lines = [checkout_status(c) for c in checkouts]
     for tool_dir in tool_dirs:
         links = [p.name for p in sorted(tool_dir.iterdir())
-                 if ours(p, checkouts)] if tool_dir.is_dir() else []
+                 if ours(p, checkouts, checkouts_root)] if tool_dir.is_dir() else []
         lines.append(f"{tool_dir}: {' '.join(links) or '(none)'}")
     return lines
 
 
-def preferences_status(checkout, files):
+def preferences_status(checkout, files, checkouts_root=None):
     lines = []
-    target = checkout / "preferences.md"
     for link in files:
-        if link.is_symlink() and Path(os.readlink(link)) == target:
+        if _our_preferences(link, checkout, checkouts_root):
             state = "linked"
         elif link.exists() or link.is_symlink():
             state = "not ours"
@@ -985,7 +1070,7 @@ def hook_owner(handler):
     return match.group(1) if match else None
 
 
-def skill_hooks(checkouts, skill_dir):
+def skill_hooks(checkouts, skill_dir, *, hook_checkouts=None, checkouts_root=None):
     """The hooks declared by each skill linked into skill_dir, and problems.
 
     A skill may only declare hooks that run its own code.
@@ -993,9 +1078,12 @@ def skill_hooks(checkouts, skill_dir):
     wanted, problems = {}, []
     if not skill_dir.is_dir():
         return wanted, problems
+    allowed = checkouts if hook_checkouts is None else hook_checkouts
     for link in sorted(skill_dir.iterdir()):
         path = link / HOOKS_FILE
-        if not ours(link, checkouts) or not path.is_file():
+        if not ours(link, checkouts, checkouts_root):
+            continue
+        if _link_target(link).parent.parent not in allowed or not path.is_file():
             continue
         try:
             hooks = json.loads(path.read_text())
@@ -1073,7 +1161,8 @@ def write_settings(path, data, backup_dir):
             tmp.unlink()
 
 
-def sync_hooks(wanted, checkouts, skill_dir, settings, backups, *, include_details=True):
+def sync_hooks(wanted, checkouts, skill_dir, settings, backups, *, include_details=True,
+               checkouts_root=None):
     """Make every settings file hold exactly the wanted skill hooks.
 
     A hook is ours when it runs code under ~/.agents/skills/<name>/ and <name>
@@ -1087,7 +1176,7 @@ def sync_hooks(wanted, checkouts, skill_dir, settings, backups, *, include_detai
         if name is None:
             return False
         entry = skill_dir / name
-        return ours(entry, checkouts) or not (entry.exists() or entry.is_symlink())
+        return ours(entry, checkouts, checkouts_root) or not (entry.exists() or entry.is_symlink())
 
     files, problems = settings_files(settings)
     backup_dir = backups / time.strftime("%Y%m%d-%H%M%S")
