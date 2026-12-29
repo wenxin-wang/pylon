@@ -41,7 +41,7 @@ Paseo 的普通问答、工具输出和审批都留在 Paseo。
 5. 用更新过的盒内 profile 启动该盒子和 Paseo。已运行的盒子需等任务空闲后重建，
    才能挂载专用目录和启动盒内的 `pylon agent-connect listen`。未授权的盒子不挂载。
    在盒内任意项目的 Paseo 会话里，请 agent “发一条测试通知到微信”。
-   使用包含 `agent-connect` skill 的新版 `box-guest` profile 建盒或启动后，新会话可以按需加载 `agent-connect`。
+   宿主订阅 `pylon` 的全局 skills 来源并同步后，新会话可以按需加载 `agent-connect`。
    能看到 skill 不代表本盒有发送权限。没有该 skill 时，也可以让 agent 执行以下命令。
 
    ```sh

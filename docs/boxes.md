@@ -99,23 +99,24 @@
 `/api/terminal-activity` 使用。另有独立的 `OpenCodeBridge` 回环服务。
 盒子沿用上游工具组默认值，开启 `orchestration`、`schedules` 和 `changeRequests`，关闭 `browser`。
 
-`box-guest.scm` 提供 `pylon` 及其四个盒内配套 skill（`pylon-box`、`github-credentials`、
-`agent-connect`、`schedule-guard`，位于 `share/pylon/skills/`），以及
-[lark-cli 和七个配套 skill](guix-packages/lark-cli-guide.md)。
-建盒和启动时，管理程序把这些盒内配套 skill 只链接到盒内 `~/.agents/skills/`、`~/.claude/skills/`
-和 `~/.qoder/skills/`，不写入宿主 Home。
+`box-guest.scm` 提供 `pylon` 以及 [lark-cli 和七个配套 skill](guix-packages/lark-cli-guide.md)。
+建盒和启动时，管理程序把随第三方包交付的盒内配套 skill（当前位于 `share/lark-cli/skills/`）
+只链接到盒内 `~/.agents/skills/`、`~/.claude/skills/` 和 `~/.qoder/skills/`，不写入宿主 Home。
 切换 profile 后只更新或清理仍指向上次记录目标的链接。与全局 skill 同名或路径被本盒文件、
-其他链接占用时，先解决冲突再重试。从策略来源迁入盒内配套 skill 时须按顺序协调升级：
-先将所有共用策略的宿主升级到包含新版管理程序的 `box-host` 并准备好新版 `box-guest` profile，
-再从全局策略来源移除同名旧 skill 并同步，随后尽快切换 `box-guest` 并重启或重建受影响的盒子。
-因为 `pylon skills update` 与自动更新只清理旧的策略链接、不切换 `box-guest` profile，
-在移除旧 skill 生效到盒子按新版 `box-guest` 重启或重建的窗口期内（或把 `box-guest` 回滚到
-旧版 profile 时），这些盒子会暂时缺少这四个 skill。盒内不会自动取得宿主的 lark-cli 登录状态。
+其他链接占用时，先解决冲突再重试。`pylon` 自身维护的盒内工具说明（`pylon-box`、`github-credentials`、
+`agent-connect`、`schedule-guard`、`agent-browser`）与通用工作流 skill 统一放在仓库顶层 `skills/`，
+由宿主在 `host.toml` 中将 `pylon` 配置为 `role = "skills"` 来源热更新分发，修改后无需重打
+`box-guest` profile 或重启盒子。若从旧的 `role = "policy"` 来源迁入同名工作流 skill，须先在旧来源移除同名
+skill 再并列配置 `pylon` 来源（需启用全局 hook 时设置 `allow_hooks = true`）并运行 `pylon skills update`，
+避免跨来源重名阻止快照发布。已有盒子（含运行中与已停机）若曾在 `box.json` 中记录旧版 `share/pylon/skills/` 或
+`share/browser-profile/skills/` 的盒内配套链接，首次 `pylon skills update` 会逐盒报告重名冲突，
+在宿主升级 `pylon` 后将运行中的盒子重启、已停机的盒子下次启动，即可一次性退掉旧链接并切到策略快照（随后可重跑 `pylon box sync-policy`
+复核无冲突）；已进入回收站的旧盒子在 `pylon box restore` 时会自动按当前 `box_profile` 退掉旧配套链接并切到策略快照。
+盒内不会自动取得宿主的 lark-cli 登录状态。
 
-`box-guest.scm` 同时提供 `agent-browser`、`browser-profile` 与配套的盒内 `agent-browser` skill
-（位于 `share/browser-profile/skills/agent-browser`，建盒和启动时随 `pylon` 与 `lark-cli` 的盒内配套
-skill 一并只链接到盒内 `~/.agents/skills/`、`~/.claude/skills/` 和 `~/.qoder/skills/`，不影响宿主 Home 已有的
-`agent-browser` skill）。容器启动时默认将 `/dev/shm` 上限设为 `256m`（按需分配）。
+`box-guest.scm` 同时提供 `agent-browser` 与 `browser-profile`；盒内 `agent-browser` skill 位于本仓库顶层
+`skills/agent-browser/`，随 `pylon` 的全局 skills 来源热更新分发（若宿主 Home 已有由独立 Home 示例等安装的本地
+`agent-browser` skill，宿主侧会保留原文件并报链接冲突，不影响盒内快照接收）。容器启动时默认将 `/dev/shm` 上限设为 `256m`（按需分配）。
 每个盒子的浏览器状态完全独立，保存在各自 HOME 的 `~/.local/state/agent-browser/`（`identity/`、
 `published/`、`tasks/`、`daemons/`、`runtime/`），与宿主及其他盒子隔离；宿主侧的
 `~/.local/state/agent-browser`（以及启盒进程环境中可见的绝对路径 `BROWSER_PROFILE_ROOT` /
@@ -594,7 +595,7 @@ autostart = ["system-dev", "web"]
   归档整个普通工作区会阻止新的追问，但已经通过工作区检查的追问仍可能执行。
   停止宿主接收程序可停止收发。撤销逐盒授权后，新请求会被拒绝，
   已投递的问题仍可能执行，已发送的消息和微信端凭据不会自动撤回。
-- **盒内浏览器。** `box-guest.scm` 为所有盒子提供私有显示浏览器与盒内 `agent-browser` skill。
+- **盒内浏览器。** `box-guest.scm` 为所有盒子提供私有显示浏览器（`agent-browser` 与 `browser-profile`），配套说明由顶层 `skills/agent-browser/` 随全局 skills 来源分发。
   各盒的浏览器登录态与任务副本独立保存在本盒 HOME 的 `~/.local/state/agent-browser/`，不自动读取宿主或
   其他盒子的浏览器数据，也不写回宿主；`shared_paths` 禁止挂载宿主 `~/.local/state/agent-browser`。
   同盒内所有同用户进程均可读写本盒的 `identity/`、`published/` 和未 `finish` 的任务目录（与盒内其他

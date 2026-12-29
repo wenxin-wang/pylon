@@ -2594,136 +2594,131 @@ class BoxManagerTest(unittest.TestCase):
         self.assertEqual((host_snap / "marker.txt").read_text(encoding="utf-8"), "host-only\n")
         self.assertFalse((self.layout.box_home("dev") / ".local/state/agent-browser").exists())
 
-    def test_browser_bundled_skill_is_linked_in_box_and_detects_duplicates(self):
-        home = self.tmp / "browser-skill-home"
+    def test_lark_bundled_skill_is_linked_in_box_and_detects_duplicates(self):
+        self.assertEqual(snapshot.BUNDLED_SKILL_DIRS, ("share/lark-cli/skills",))
+        home = self.tmp / "lark-skill-home"
         home.mkdir()
-        browser_skill = self.guest_profile / "share/browser-profile/skills/agent-browser"
-        browser_skill.mkdir(parents=True)
-        (browser_skill / "SKILL.md").write_text("---\nname: agent-browser\n---\n", encoding="utf-8")
+        lark_skill = self.guest_profile / "share/lark-cli/skills/lark-doc"
+        lark_skill.mkdir(parents=True)
+        (lark_skill / "SKILL.md").write_text("---\nname: lark-doc\n---\n", encoding="utf-8")
 
         _, guest = snapshot.sync_box_policy_links(home, [], [], False, guest_profile=self.guest_profile)
         for root in (".agents", ".claude", ".qoder"):
-            link = home / root / "skills/agent-browser"
-            self.assertEqual(link.readlink(), browser_skill)
-            self.assertEqual(guest[f"{root}/skills/agent-browser"], str(browser_skill))
+            link = home / root / "skills/lark-doc"
+            self.assertEqual(link.readlink(), lark_skill)
+            self.assertEqual(guest[f"{root}/skills/lark-doc"], str(lark_skill))
 
         # Duplicate with agent-policy skill is rejected.
-        with self.assertRaisesRegex(box.BoxError, "duplicate skill 'agent-browser'"):
+        with self.assertRaisesRegex(box.BoxError, "duplicate skill 'lark-doc'"):
             snapshot.sync_box_policy_links(
-                home, [], ["agent-browser"], False,
+                home, [], ["lark-doc"], False,
                 guest_profile=self.guest_profile, previous_guest_links=guest,
             )
 
-        # Duplicate across bundled skill directories is rejected.
-        dup_lark = self.guest_profile / "share/lark-cli/skills/agent-browser"
-        dup_lark.mkdir(parents=True)
-        (dup_lark / "SKILL.md").touch()
-        with self.assertRaisesRegex(box.BoxError, "duplicate skill 'agent-browser' in guest profile"):
-            snapshot.sync_box_policy_links(
-                home, [], [], False,
-                guest_profile=self.guest_profile, previous_guest_links=guest,
-            )
+        # Duplicate across bundled skill directories is rejected when multiple dirs are configured.
+        dup_other = self.guest_profile / "share/other-tool/skills/lark-doc"
+        dup_other.mkdir(parents=True)
+        (dup_other / "SKILL.md").touch()
+        with mock.patch.object(
+            snapshot, "BUNDLED_SKILL_DIRS", ("share/lark-cli/skills", "share/other-tool/skills"),
+        ):
+            with self.assertRaisesRegex(box.BoxError, "duplicate skill 'lark-doc' in guest profile"):
+                snapshot.sync_box_policy_links(
+                    home, [], [], False,
+                    guest_profile=self.guest_profile, previous_guest_links=guest,
+                )
 
-    def test_pylon_bundled_skills_are_linked_and_transition_from_policy(self):
-        expected = ("pylon-box", "github-credentials", "agent-connect", "schedule-guard")
+    def test_pylon_top_level_skills_layout_and_transition_from_legacy_guest_links(self):
+        expected = (
+            "agent-browser",
+            "agent-collaboration",
+            "agent-connect",
+            "github-credentials",
+            "pylon-box",
+            "schedule-guard",
+            "session-notes",
+            "workshop",
+            "writing",
+        )
         repo_root = Path(__file__).resolve().parents[4]
-        skill_root = repo_root / "src/python/pylon/skill"
+        skills_root = repo_root / "skills"
+        self.assertEqual(
+            tuple(sorted(p.name for p in skills_root.iterdir() if p.is_dir())),
+            expected,
+        )
+        for name in expected:
+            self.assertTrue((skills_root / name / "SKILL.md").is_file())
+        self.assertTrue((skills_root / "pylon-box/references/privileged.md").is_file())
+        self.assertFalse((repo_root / "boxes").exists())
+        self.assertFalse((repo_root / "preferences.md").exists())
+        self.assertEqual(list((repo_root / "src/python/pylon/skill").rglob("SKILL.md")), [])
+
         pylon_scm = (repo_root / "src/guix/pylon/packages/pylon.scm").read_text(encoding="utf-8")
-        match = re.search(
-            r'app-skills.*?\'\(([^)]+)\)',
-            pylon_scm,
-            re.DOTALL,
-        )
-        self.assertIsNotNone(match, "pylon.scm must declare bundled skill names under app-skills")
-        packaged = tuple(re.findall(r'"([^"]+)"', match.group(1)))
-        self.assertEqual(packaged, expected)
-        self.assertNotIn("agent-browser", packaged)
-        for name in expected:
-            self.assertTrue((skill_root / name / "SKILL.md").is_file())
-        self.assertTrue((skill_root / "pylon-box/references/privileged.md").is_file())
+        browser_scm = (repo_root / "src/guix/pylon/packages/browser.scm").read_text(encoding="utf-8")
+        self.assertNotIn("share/pylon/skills", pylon_scm)
+        self.assertNotIn("share/browser-profile/skills", browser_scm)
 
-        home = self.tmp / "pylon-skill-home"
+        # Simulate a box created under an older host/guest profile whose box.json still
+        # records legacy guest links under share/pylon/skills and share/browser-profile/skills,
+        # alongside a third-party share/lark-cli/skills entry.
+        home = self.tmp / "legacy-guest-transition-home"
         home.mkdir()
-        # Start with the four skills linked from agent-policy, as in boxes built before bundling.
-        previous_managed, previous_guest = snapshot.sync_box_policy_links(
-            home, [], list(expected), False, guest_profile=self.guest_profile,
-        )
-        for name in expected:
-            self.assertEqual(
-                (home / ".agents/skills" / name).readlink(),
-                config.POLICY_MOUNT / "current/skills" / name,
-            )
-
-        # Policy sync after agent-policy removes the four skills drops old policy links
-        # without touching guest_profile (representing the upgrade window on a running box).
-        window_managed, window_guest = snapshot.sync_box_policy_links(
-            home, previous_managed, [], False,
-            guest_profile=None, previous_guest_links=previous_guest,
-        )
-        self.assertEqual(window_managed, [])
-        self.assertEqual(window_guest, {})
-        for name in expected:
-            for root in (".agents", ".claude", ".qoder"):
-                self.assertFalse((home / root / "skills" / name).exists())
-                self.assertFalse((home / root / "skills" / name).is_symlink())
-
-        # Restore policy links to verify direct single-step transition and conflict checks.
-        previous_managed, previous_guest = snapshot.sync_box_policy_links(
-            home, [], list(expected), False, guest_profile=self.guest_profile,
-        )
-
-        # Populate share/pylon/skills in the guest profile (including nested references/).
-        for name in expected:
-            dst = self.guest_profile / "share/pylon/skills" / name
-            shutil.copytree(skill_root / name, dst)
-
-        # Duplicate with agent-policy is rejected before both sides transition.
-        with self.assertRaisesRegex(box.BoxError, "duplicate skill 'agent-connect' in agent-policy and guest profile"):
-            snapshot.sync_box_policy_links(
-                home, previous_managed, list(expected), False,
-                guest_profile=self.guest_profile, previous_guest_links=previous_guest,
-            )
-
-        # Once agent-policy drops the four skills, one sync replaces policy links with guest links.
-        managed, guest = snapshot.sync_box_policy_links(
-            home, previous_managed, [], False,
-            guest_profile=self.guest_profile, previous_guest_links=previous_guest,
-        )
-        self.assertEqual(managed, [])
-        for name in expected:
+        legacy_pylon = ("pylon-box", "github-credentials", "agent-connect", "schedule-guard")
+        legacy_guest_links = {}
+        for name in legacy_pylon:
             target = self.guest_profile / "share/pylon/skills" / name
+            target.mkdir(parents=True)
+            (target / "SKILL.md").write_text(f"---\nname: {name}\n---\n", encoding="utf-8")
             for root in (".agents", ".claude", ".qoder"):
-                link = home / root / "skills" / name
-                self.assertEqual(link.readlink(), target)
-                self.assertEqual(guest[f"{root}/skills/{name}"], str(target))
-        self.assertTrue((home / ".agents/skills/pylon-box/references/privileged.md").is_file())
+                rel = f"{root}/skills/{name}"
+                link = home / rel
+                link.parent.mkdir(parents=True, exist_ok=True)
+                link.symlink_to(target)
+                legacy_guest_links[rel] = str(target)
+        browser_target = self.guest_profile / "share/browser-profile/skills/agent-browser"
+        browser_target.mkdir(parents=True)
+        (browser_target / "SKILL.md").write_text("---\nname: agent-browser\n---\n", encoding="utf-8")
+        for root in (".agents", ".claude", ".qoder"):
+            rel = f"{root}/skills/agent-browser"
+            link = home / rel
+            link.symlink_to(browser_target)
+            legacy_guest_links[rel] = str(browser_target)
+        lark_target = self.guest_profile / "share/lark-cli/skills/lark-doc"
+        lark_target.mkdir(parents=True)
+        (lark_target / "SKILL.md").write_text("---\nname: lark-doc\n---\n", encoding="utf-8")
+        for root in (".agents", ".claude", ".qoder"):
+            rel = f"{root}/skills/lark-doc"
+            link = home / rel
+            link.symlink_to(lark_target)
+            legacy_guest_links[rel] = str(lark_target)
 
-        # Rolling back to an older guest profile without share/pylon/skills removes guest links.
-        old_profile = _make_fake_guest_profile(self.tmp / "old-guest-profile")
-        rb_managed, rb_guest = snapshot.sync_box_policy_links(
-            home, managed, [], False,
-            guest_profile=old_profile, previous_guest_links=guest,
+        # Running-box sync (guest_profile=None) refuses to overwrite active legacy guest links.
+        with self.assertRaisesRegex(box.BoxError, "duplicate skill in agent-policy and guest profile"):
+            snapshot.sync_box_policy_links(
+                home, [], list(expected), False,
+                guest_profile=None, previous_guest_links=legacy_guest_links,
+            )
+
+        # Starting the box with the updated host pylon retires the legacy guest links and
+        # switches them to the policy snapshot in one step (even before rebuilding box-guest),
+        # while keeping share/lark-cli/skills linked from the guest profile.
+        managed, guest = snapshot.sync_box_policy_links(
+            home, [], list(expected), False,
+            guest_profile=self.guest_profile, previous_guest_links=legacy_guest_links,
         )
-        self.assertEqual(rb_managed, [])
-        self.assertEqual(rb_guest, {})
         for name in expected:
             for root in (".agents", ".claude", ".qoder"):
-                self.assertFalse((home / root / "skills" / name).exists())
-                self.assertFalse((home / root / "skills" / name).is_symlink())
-
-        # Re-link with new guest profile, then verify duplicate across bundled dirs is rejected.
-        managed, guest = snapshot.sync_box_policy_links(
-            home, rb_managed, [], False,
-            guest_profile=self.guest_profile, previous_guest_links=rb_guest,
-        )
-        dup = self.guest_profile / "share/browser-profile/skills/pylon-box"
-        dup.mkdir(parents=True)
-        (dup / "SKILL.md").touch()
-        with self.assertRaisesRegex(box.BoxError, "duplicate skill 'pylon-box' in guest profile"):
-            snapshot.sync_box_policy_links(
-                home, managed, [], False,
-                guest_profile=self.guest_profile, previous_guest_links=guest,
-            )
+                rel = f"{root}/skills/{name}"
+                self.assertIn(rel, managed)
+                self.assertNotIn(rel, guest)
+                self.assertEqual(
+                    (home / rel).readlink(),
+                    config.POLICY_MOUNT / "current/skills" / name,
+                )
+        for root in (".agents", ".claude", ".qoder"):
+            rel = f"{root}/skills/lark-doc"
+            self.assertEqual((home / rel).readlink(), lark_target)
+            self.assertEqual(guest[rel], str(lark_target))
 
     def test_reflection_start_order_and_rollback(self):
         box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)

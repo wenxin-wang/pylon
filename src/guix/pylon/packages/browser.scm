@@ -165,13 +165,6 @@ exec " cage "/bin/cage -- " ungoogled-chromium
                   "/../../../python/pylon/skill/browser_profile.py")
    "browser-profile.py"))
 
-(define browser-box-skill
-  (local-file
-   (string-append (dirname (canonicalize-path
-                           (search-path %load-path "pylon/packages/browser.scm")))
-                  "/../../../python/pylon/skill/agent-browser/SKILL.md")
-   "SKILL.md"))
-
 (define-public browser-profile
   (package
     (name "browser-profile")
@@ -206,14 +199,7 @@ export AGENT_BROWSER_IDLE_TIMEOUT_MS=1800000
 export FONTCONFIG_FILE=" browser-fontconfig "
 export PATH=" agent-browser "/bin:$PATH
 exec " python "/bin/python3 " browser-profile-source " \"$@\"
-"))))
-          (let ((skill-dir (string-append #$output "/share/browser-profile/skills/agent-browser")))
-            (mkdir (string-append #$output "/share"))
-            (mkdir (string-append #$output "/share/browser-profile"))
-            (mkdir (string-append #$output "/share/browser-profile/skills"))
-            (mkdir skill-dir)
-            (copy-file #$browser-box-skill (string-append skill-dir "/SKILL.md"))
-            (chmod (string-append skill-dir "/SKILL.md") #o444)))))
+")))))))
     (home-page (package-home-page agent-browser))
     (synopsis "Private browser display, login snapshots and task profiles")
     (description

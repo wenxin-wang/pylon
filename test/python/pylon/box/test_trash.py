@@ -652,6 +652,92 @@ class LifecycleTest(TrashTest):
         box.restore_box(self.layout, key)
         self.assertTrue((self.home / ".codex/AGENTS.md").is_symlink())
 
+    def test_restore_retires_legacy_guest_links_preserves_lark_and_rejects_local_conflict(self):
+        (self.host / "git").symlink_to(shutil.which("git"))
+        # Populate legacy share/pylon/skills, share/browser-profile/skills, and current share/lark-cli/skills.
+        pylon_target = self.guest / "share/pylon/skills/pylon-box"
+        browser_target = self.guest / "share/browser-profile/skills/agent-browser"
+        lark_target = self.guest / "share/lark-cli/skills/lark-doc"
+        for target, name in (
+            (pylon_target, "pylon-box"),
+            (browser_target, "agent-browser"),
+            (lark_target, "lark-doc"),
+        ):
+            target.mkdir(parents=True, exist_ok=True)
+            (target / "SKILL.md").write_text(f"---\nname: {name}\n---\n", encoding="utf-8")
+
+        legacy_guest_links = {}
+        for name, target in (
+            ("pylon-box", pylon_target),
+            ("agent-browser", browser_target),
+            ("lark-doc", lark_target),
+        ):
+            for root in (".agents", ".claude", ".qoder"):
+                rel = f"{root}/skills/{name}"
+                link = self.home / rel
+                link.parent.mkdir(parents=True, exist_ok=True)
+                if link.is_symlink() or link.exists():
+                    link.unlink()
+                link.symlink_to(target)
+                legacy_guest_links[rel] = str(target)
+        meta_path = self.layout.box_meta("dev")
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        meta["managed_guest_skill_links"] = legacy_guest_links
+        meta_path.write_text(json.dumps(meta), encoding="utf-8")
+
+        # Move the legacy box to trash, then configure a policy snapshot that now provides
+        # pylon-box and agent-browser from the global skills source.
+        key = self.delete()["trash_id"]
+        policy = self.layout.sources_root / "agent-policy"
+        _make_git_repo(policy, remote=skills.SOURCES[skills.POLICY])
+        for name in ("pylon-box", "agent-browser"):
+            skill_dir = policy / "skills" / name
+            skill_dir.mkdir(parents=True)
+            (skill_dir / "SKILL.md").write_text(f"---\nname: {name}\n---\n", encoding="utf-8")
+        _run_git(policy, "add", ".")
+        _run_git(policy, "commit", "-m", "add migrated skills")
+
+        # A local file replacing one of the migrating links blocks restore without losing the trash entry.
+        entry_home = self.layout.trash_entry_dir(key) / "box/home"
+        conflict_path = entry_home / ".agents/skills/agent-browser"
+        conflict_path.unlink()
+        conflict_path.write_text("local file", encoding="utf-8")
+        with self.assertRaisesRegex(box.BoxError, "agent-policy link conflict"):
+            box.restore_box(self.layout, key)
+        self.assertTrue(self.layout.trash_meta(key).exists())
+        self.assertFalse(self.layout.box_dir("dev").exists())
+
+        # Restore the legacy symlink and verify restore_box retires legacy guest links,
+        # switches them to policy links, keeps lark-doc from the guest profile, and persists metadata.
+        conflict_path.unlink()
+        conflict_path.symlink_to(browser_target)
+        box.restore_box(self.layout, key)
+        self.assertFalse(self.layout.trash_meta(key).exists())
+        restored_meta = json.loads(self.layout.box_meta("dev").read_text(encoding="utf-8"))
+        for name in ("pylon-box", "agent-browser"):
+            for root in (".agents", ".claude", ".qoder"):
+                rel = f"{root}/skills/{name}"
+                self.assertEqual((self.home / rel).readlink(), config.POLICY_MOUNT / "current/skills" / name)
+                self.assertIn(rel, restored_meta["managed_policy_links"])
+                self.assertNotIn(rel, restored_meta["managed_guest_skill_links"])
+        for root in (".agents", ".claude", ".qoder"):
+            rel = f"{root}/skills/lark-doc"
+            self.assertEqual((self.home / rel).readlink(), lark_target.resolve())
+            self.assertEqual(restored_meta["managed_guest_skill_links"][rel], str(lark_target.resolve()))
+
+        # Deleting again and restoring with a new box_profile updates lark-doc to the new profile.
+        new_guest = self.tmp / "new-guest-profile"
+        new_lark = new_guest / "share/lark-cli/skills/lark-doc"
+        new_lark.mkdir(parents=True)
+        (new_lark / "SKILL.md").write_text("---\nname: lark-doc\n---\n", encoding="utf-8")
+        key2 = self.delete()["trash_id"]
+        box.restore_box(self.layout, key2, box_profile=new_guest)
+        restored_meta2 = json.loads(self.layout.box_meta("dev").read_text(encoding="utf-8"))
+        for root in (".agents", ".claude", ".qoder"):
+            rel = f"{root}/skills/lark-doc"
+            self.assertEqual((self.home / rel).readlink(), new_lark.resolve())
+            self.assertEqual(restored_meta2["managed_guest_skill_links"][rel], str(new_lark.resolve()))
+
     def test_start_forwards_flags_after_restore(self):
         self.delete()
         options = dict(network=False, publish=False, github_credentials=False, paseo=False,

@@ -36,9 +36,14 @@ Antigravity CLI 加载会话笔记 hook。
 本领域负责确认来源获准、盒子策略格式有效，再准备所有盒子共用的全局偏好和 skills；
 [boxes](boxes.md)负责运行盒子、执行授权和收到通知后应用盒子策略。
 全局 skills 都可被各盒发现和按需加载；资源访问权限仍由盒子策略决定。
-随 `box-guest` profile 交付的盒内配套 skills（如 `pylon`、`lark-cli` 和 `browser-profile` 自带
+随 `box-guest` profile 中第三方软件包交付的盒内配套 skills（当前为 `lark-cli` 自带
 skills）由 [boxes](boxes.md#用法与接入) 在建盒和启动时直接链接到盒内，不经过策略快照，
-也不得与全局 skills 同名。
+也不得与全局 skills 同名。`pylon` 仓库顶层 `skills/` 中的公开全局 skills（含盒内命令说明与通用工作流
+skills）可通过在 `host.toml` 中将 `pylon` 配置为 `role = "skills"` 来源统一热更新分发（若需启用
+`session-notes` 和 `workshop` 的全局 hook，须显式设置 `allow_hooks = true`）。
+如果原 `role = "policy"` 来源仍包含同名工作流 skills，直接并列订阅会触发跨来源重名（宿主撤下重名受管链接与对应 hook，盒内快照拒绝发布），因此迁移时须按顺序操作：
+先在宿主升级到包含新版管理程序的 `pylon`，再合并旧策略来源中移除同名 skills 的提交并在 `host.toml` 中添加 `pylon` 来源（`allow_hooks = true`），随后运行 `pylon skills update`；
+若已有盒子（含运行中与已停机）在 `box.json` 中仍记录旧版 `share/pylon/skills/` 或 `share/browser-profile/skills/` 盒内配套链接，首次同步会针对这些盒子报告旧链接冲突（共享快照本身已更新），运行中的重启、已停机的下次启动即可退役旧链接，之后再运行 `pylon box sync-policy` 或 `pylon skills update` 复查确认即可。
 
 - 批准与格式检查放在现有 `pylon skills update`，两道都过才推进生效来源；失败保留
   上一版，不另建同步程序。格式校验与 boxes 共用一份实现，至少按 operate 维护，
@@ -378,6 +383,8 @@ agent 策略分发**，不重新构建或切换 `~/.local/state/pylon/profiles/b
 
 ```sh
 PYTHONPATH=src/python python3 -m unittest discover -s test/python/pylon
+python3 -m unittest discover -s test/skills
+node --test test/skills/workshop/pylon_opencode.test.mjs
 ```
 
 ## 影响范围

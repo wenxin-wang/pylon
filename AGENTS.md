@@ -38,6 +38,9 @@ Use the workshop skill's default layout, with these pylon-specific details:
 
 - The code namespace is `pylon`: `src/<lang>/pylon/...`, with tests mirroring it at
   `test/<lang>/pylon/...`. `<lang>` is `c`, `python`, `javascript`, `guile`, or `guix`.
+- Public global skills shipped by this repo live in top-level `skills/<name>/`
+  (`SKILL.md`, plus optional `references/`, `scripts/`, and hook manifests), with
+  tests under `test/skills/`. Do not place `SKILL.md` directories under `src/`.
 - Existing `exp/<name>_<yyyymmdd>/` directories keep their names.
 
 ## pylon-specific

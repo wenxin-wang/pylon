@@ -1,0 +1,2148 @@
+#!/usr/bin/env python3
+"""Paseo MCP/CLI delegation helper for the agent-collaboration global skill.
+
+Supports delegation (exec / search / review) and independent sessions (spawn), per-host configurable
+model aliases/defaults/harness mappings in
+$XDG_CONFIG_HOME/agent-collaboration/models.toml, MCP parameter resolution,
+cross-worktree Cwd verification, structured assistant_message extraction, and
+before/after workspace content snapshots for non-mutating search and review
+tasks.
+"""
+
+from __future__ import annotations
+
+import argparse
+from dataclasses import dataclass
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import tomllib
+from typing import Any
+
+
+DEFAULT_BOX_SOCKET = Path("/run/box/paseo.sock")
+DEFAULT_WAIT_TIMEOUT = "10m"
+
+DEFAULT_ALIASES: dict[str, str] = {
+    "gpt": "gpt-6.3-astra",
+    "claude": "claude-opus-5-5",
+    "gemini": "gemini-4-neon",
+    "astra": "gpt-6.3-astra",
+    "sol": "gpt-6.2-sol",
+    "neon": "gemini-4-neon",
+    "opus": "claude-opus-5-5",
+    "sonnet": "claude-sonnet-5-5",
+}
+
+DEFAULT_KIND_MODELS: dict[str, list[str]] = {
+    "exec": ["gpt-6.3-astra", "claude-opus-5-5"],
+    "spawn": ["gemini-4-neon", "claude-opus-5-5", "gpt-6.3-astra"],
+    "review": ["claude-opus-5-5", "gpt-6.3-astra"],
+}
+
+DEFAULT_MODELS: dict[str, dict[str, Any]] = {
+    "gpt-6.3-astra": {
+        "harness": "codex",
+        "model": "gpt-6.3-astra",
+        "effort": "xhigh",
+    },
+    "gpt-6.2-sol": {
+        "harness": "codex",
+        "model": "gpt-6.2-sol",
+        "effort": "xhigh",
+    },
+    "gemini-4-neon": {
+        "harness": "antigravity",
+        "model": "gemini-4-neon",
+        "effort": "high",
+    },
+    "claude-opus-5-5": {
+        "harness": "claude",
+        "model": "claude-opus-5-5",
+        "effort": "high",
+    },
+    "claude-sonnet-5-5": {
+        "harness": "claude",
+        "model": "claude-sonnet-5-5",
+        "effort": "high",
+    },
+}
+
+DEFAULT_HARNESSES: dict[str, dict[str, str]] = {
+    "codex": {
+        "read_mode": "auto",
+        "write_mode": "full-access",
+        "read_guarantee": "soft",
+    },
+    "antigravity": {
+        "read_mode": "plan",
+        "write_mode": "accept-edits",
+        "read_guarantee": "soft",
+    },
+    "claude": {
+        "read_mode": "plan",
+        "write_mode": "acceptEdits",
+        "read_guarantee": "plan",
+    },
+    "opencode": {
+        "read_mode": "plan",
+        "write_mode": "build",
+        "read_guarantee": "soft",
+    },
+    "pi": {
+        "read_mode": "",
+        "write_mode": "",
+        "read_guarantee": "soft",
+    },
+}
+
+DELEGATION_KINDS = ("exec", "search", "review")
+VALID_KINDS = (*DELEGATION_KINDS, "spawn")
+NON_MUTATING_KINDS = ("search", "review")
+
+
+class DelegateError(RuntimeError):
+    """Raised on configuration, validation, or Paseo invocation errors."""
+
+
+@dataclass(frozen=True)
+class ResolvedTarget:
+    kind: str
+    logical_model: str
+    harness: str
+    provider_model_id: str
+    effort: str
+    mode: str
+    read_guarantee: str
+
+
+def default_config_path() -> Path:
+    xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    base = Path(xdg) if xdg else Path.home() / ".config"
+    return base / "agent-collaboration" / "models.toml"
+
+
+def detect_paseo_host(
+    explicit_host: str | None = None, *, box_socket: Path = DEFAULT_BOX_SOCKET
+) -> str | None:
+    if explicit_host:
+        return explicit_host
+    env_host = os.environ.get("PASEO_HOST", "").strip()
+    if env_host:
+        return env_host
+    if box_socket.exists():
+        return f"unix://{box_socket}"
+    return None
+
+
+def infer_model_family(name: str | None) -> str | None:
+    """Normalize a model name or family alias into a comparable family identifier."""
+    if not name:
+        return None
+    low = name.strip().lower()
+    if not low:
+        return None
+    if any(tok in low for tok in ("openai", "gpt", "codex", "astra", "sol", "terra")):
+        return "openai"
+    if any(tok in low for tok in ("anthropic", "claude", "opus", "sonnet", "haiku", "fable")):
+        return "anthropic"
+    if any(tok in low for tok in ("google", "gemini", "neon")):
+        return "google"
+    return low.split("/", 1)[-1].split("-", 1)[0]
+
+
+def _build_ci_map(mapping: dict[str, Any], section: str) -> dict[str, str]:
+    ci: dict[str, str] = {}
+    for key in mapping:
+        lowered = key.lower()
+        if lowered in ci and ci[lowered] != key:
+            raise DelegateError(
+                f"duplicate case-insensitive key in [{section}]: {ci[lowered]!r} vs {key!r}"
+            )
+        ci[lowered] = key
+    return ci
+
+
+def _parse_default_list(kind: str, value: Any) -> list[str] | list[list[str]]:
+    if isinstance(value, str):
+        item = value.strip()
+        if not item:
+            raise DelegateError(f"[defaults].{kind} must be a non-empty string or list of strings")
+        return [item]
+    if isinstance(value, list) and value:
+        if all(isinstance(x, str) and x.strip() for x in value):
+            return [x.strip() for x in value]
+        if all(
+            isinstance(slot, list) and slot and all(isinstance(x, str) and x.strip() for x in slot)
+            for slot in value
+        ):
+            if kind == "spawn" or (kind not in NON_MUTATING_KINDS and len(value) > 1):
+                raise DelegateError(
+                    f"[defaults].{kind} does not support parallel fan-out slots; "
+                    f"only non-mutating kinds ({', '.join(NON_MUTATING_KINDS)}) support nested slot lists"
+                )
+            slots = [[x.strip() for x in slot] for slot in value]
+            return slots[0] if len(slots) == 1 else slots
+    raise DelegateError(
+        f"[defaults].{kind} must be a non-empty string, a list of non-empty strings, "
+        f"or (for search/review) a list of non-empty fallback lists"
+    )
+
+
+def _normalize_default_slots(raw: Any) -> list[list[str]]:
+    if not raw:
+        return []
+    if isinstance(raw, list) and all(isinstance(x, str) for x in raw):
+        return [list(raw)]
+    if isinstance(raw, list) and all(isinstance(x, list) for x in raw):
+        return [list(slot) for slot in raw]
+    raise DelegateError(f"invalid normalized default slots: {raw!r}")
+
+
+def _flatten_default_slots(raw: list[str] | list[list[str]]) -> list[str]:
+    slots = _normalize_default_slots(raw)
+    flat: list[str] = []
+    seen: set[str] = set()
+    for slot in slots:
+        for item in slot:
+            if item not in seen:
+                seen.add(item)
+                flat.append(item)
+    return flat
+
+
+def load_config(config_path: Path | None = None) -> dict[str, Any]:
+    """Load shared defaults overlaid with local XDG models.toml if present."""
+    aliases = dict(DEFAULT_ALIASES)
+    defaults: dict[str, list[str] | list[list[str]]] = {
+        k: list(v) for k, v in DEFAULT_KIND_MODELS.items()
+    }
+    models: dict[str, dict[str, Any]] = {
+        name: {**entry, "harnesses": dict(entry.get("harnesses", {}))}
+        for name, entry in DEFAULT_MODELS.items()
+    }
+    harnesses: dict[str, dict[str, str]] = {
+        name: dict(entry) for name, entry in DEFAULT_HARNESSES.items()
+    }
+
+    path = config_path if config_path is not None else default_config_path()
+    if path.exists():
+        try:
+            raw = tomllib.loads(path.read_text(encoding="utf-8"))
+        except (OSError, tomllib.TOMLDecodeError) as exc:
+            raise DelegateError(f"failed to read config {path}: {exc}") from exc
+
+        if not isinstance(raw, dict):
+            raise DelegateError(f"config {path} must be a TOML table")
+
+        raw_aliases = raw.get("aliases", {})
+        if raw_aliases:
+            if not isinstance(raw_aliases, dict):
+                raise DelegateError("[aliases] must be a table")
+            for k, v in raw_aliases.items():
+                if not isinstance(k, str) or not isinstance(v, str) or not k.strip() or not v.strip():
+                    raise DelegateError(f"invalid alias entry {k!r} = {v!r}")
+                aliases[k.strip()] = v.strip()
+
+        raw_defaults = raw.get("defaults", {})
+        if raw_defaults:
+            if not isinstance(raw_defaults, dict):
+                raise DelegateError("[defaults] must be a table")
+            for kind_name, val in raw_defaults.items():
+                if kind_name not in VALID_KINDS:
+                    raise DelegateError(
+                        f"unknown task kind {kind_name!r} in [defaults]; expected {', '.join(VALID_KINDS)}"
+                    )
+                defaults[kind_name] = _parse_default_list(kind_name, val)
+
+        raw_models = raw.get("models", {})
+        if raw_models:
+            if not isinstance(raw_models, dict):
+                raise DelegateError("[models] must be a table")
+            for name, entry in raw_models.items():
+                if not isinstance(entry, dict):
+                    raise DelegateError(f"[models.{name!r}] must be a table")
+                merged = dict(models.get(name, {}))
+                existing_per_h = dict(merged.get("harnesses", {}))
+                for field in ("harness", "model"):
+                    if field in entry:
+                        val = entry[field]
+                        if not isinstance(val, str) or not val.strip():
+                            raise DelegateError(
+                                f"[models.{name!r}].{field} must be a non-empty string"
+                            )
+                        merged[field] = val.strip()
+                if "effort" in entry:
+                    val = entry["effort"]
+                    if not isinstance(val, str):
+                        raise DelegateError(f"[models.{name!r}].effort must be a string")
+                    merged["effort"] = val.strip()
+                if "harnesses" in entry:
+                    if not isinstance(entry["harnesses"], dict):
+                        raise DelegateError(f"[models.{name!r}.harnesses] must be a table")
+                    for h_name, h_cfg in entry["harnesses"].items():
+                        if not isinstance(h_cfg, dict):
+                            raise DelegateError(
+                                f"[models.{name!r}.harnesses.{h_name!r}] must be a table"
+                            )
+                        existing_per_h[h_name] = {**existing_per_h.get(h_name, {}), **h_cfg}
+                merged["harnesses"] = existing_per_h
+                models[name] = merged
+
+        raw_harnesses = raw.get("harnesses", {})
+        if raw_harnesses:
+            if not isinstance(raw_harnesses, dict):
+                raise DelegateError("[harnesses] must be a table")
+            for name, entry in raw_harnesses.items():
+                if not isinstance(entry, dict):
+                    raise DelegateError(f"[harnesses.{name!r}] must be a table")
+                merged_h = dict(harnesses.get(name, {}))
+                for field in ("read_mode", "write_mode", "read_guarantee"):
+                    if field in entry:
+                        val = entry[field]
+                        if not isinstance(val, str):
+                            raise DelegateError(f"[harnesses.{name!r}].{field} must be a string")
+                        merged_h[field] = val.strip()
+                harnesses[name] = merged_h
+
+    if "search" not in defaults:
+        defaults["search"] = _flatten_default_slots(defaults["review"])
+
+    _build_ci_map(models, "models")
+    _build_ci_map(aliases, "aliases")
+    return {
+        "config_path": str(path),
+        "config_loaded": path.exists(),
+        "aliases": aliases,
+        "defaults": defaults,
+        "models": models,
+        "harnesses": harnesses,
+    }
+
+
+def resolve_target(
+    cfg: dict[str, Any],
+    *,
+    kind: str,
+    model_query: str,
+    effort: str | None = None,
+    harness: str | None = None,
+    provider_model_id: str | None = None,
+    mode: str | None = None,
+) -> ResolvedTarget:
+    """Resolve task kind + alias/logical model + overrides in harness-first order."""
+    if kind not in VALID_KINDS:
+        raise DelegateError(f"unsupported task kind {kind!r}; expected one of {', '.join(VALID_KINDS)}")
+
+    query = (model_query or "").strip()
+    if not query:
+        raise DelegateError("model or alias must be non-empty")
+
+    models: dict[str, dict[str, Any]] = cfg["models"]
+    aliases: dict[str, str] = cfg["aliases"]
+    harnesses: dict[str, dict[str, str]] = cfg["harnesses"]
+
+    models_ci = _build_ci_map(models, "models")
+    aliases_ci = _build_ci_map(aliases, "aliases")
+
+    key = query.lower()
+    if key in models_ci:
+        logical_model = models_ci[key]
+    elif key in aliases_ci:
+        target_name = aliases[aliases_ci[key]]
+        target_key = target_name.lower()
+        if target_key not in models_ci:
+            raise DelegateError(
+                f"alias {query!r} maps to unknown logical model {target_name!r}; "
+                f"available models: {', '.join(sorted(models))}"
+            )
+        logical_model = models_ci[target_key]
+    else:
+        raise DelegateError(
+            f"unknown model or alias {query!r}; "
+            f"models: {', '.join(sorted(models))}; "
+            f"aliases: {', '.join(sorted(aliases))}"
+        )
+
+    model_cfg = models[logical_model]
+    base_harness = model_cfg.get("harness")
+    base_model_id = model_cfg.get("model")
+    base_effort = str(model_cfg.get("effort") or "").strip()
+    if not base_harness or not base_model_id:
+        raise DelegateError(
+            f"incomplete model definition for {logical_model!r}: requires harness and model"
+        )
+
+    # Step 1: determine final harness first.
+    final_harness = harness.strip() if harness else base_harness
+
+    # Step 2: resolve provider_model_id for the final harness (never silently reuse mismatched IDs).
+    per_harness = model_cfg.get("harnesses", {}).get(final_harness, {})
+    if provider_model_id:
+        final_provider_model_id = provider_model_id.strip()
+    elif final_harness == base_harness:
+        final_provider_model_id = base_model_id
+    elif isinstance(per_harness, dict) and per_harness.get("model"):
+        final_provider_model_id = str(per_harness["model"]).strip()
+    else:
+        raise DelegateError(
+            f"harness overridden to {final_harness!r} (configured default is {base_harness!r}) "
+            f"for {logical_model!r}, but no --provider-model-id or "
+            f"[models.{logical_model!r}.harnesses.{final_harness!r}].model was provided"
+        )
+
+    # Step 3: resolve mode from the final harness unless explicitly overridden.
+    harness_cfg = harnesses.get(final_harness, {})
+    mode_key = "read_mode" if kind in NON_MUTATING_KINDS else "write_mode"
+    if mode is not None:
+        final_mode = mode.strip()
+    elif mode_key in harness_cfg:
+        final_mode = harness_cfg[mode_key]
+    else:
+        raise DelegateError(
+            f"no {mode_key} configured for harness {final_harness!r}; pass --mode or configure [harnesses.{final_harness!r}]"
+        )
+
+    configured_guarantee = harness_cfg.get("read_guarantee", "soft")
+    configured_read_mode = harness_cfg.get("read_mode")
+    if (
+        configured_guarantee == "plan"
+        and configured_read_mode
+        and final_mode == configured_read_mode
+    ):
+        read_guarantee = "plan"
+    else:
+        read_guarantee = "soft"
+
+    # Step 4: resolve effort (explicit override > per-harness > model default; empty = omit).
+    if effort is not None:
+        final_effort = effort.strip()
+    elif isinstance(per_harness, dict) and "effort" in per_harness:
+        per_h_effort = per_harness["effort"]
+        if not isinstance(per_h_effort, str):
+            raise DelegateError(
+                f"[models.{logical_model!r}.harnesses.{final_harness!r}].effort must be a string"
+            )
+        final_effort = per_h_effort.strip()
+    else:
+        final_effort = base_effort
+
+    return ResolvedTarget(
+        kind=kind,
+        logical_model=logical_model,
+        harness=final_harness,
+        provider_model_id=final_provider_model_id,
+        effort=final_effort,
+        mode=final_mode,
+        read_guarantee=read_guarantee,
+    )
+
+
+def _order_slot_candidates(
+    cfg: dict[str, Any],
+    raw_candidates: list[str],
+    *,
+    kind: str,
+    avoid_family: str | None = None,
+    effort: str | None = None,
+    harness: str | None = None,
+    provider_model_id: str | None = None,
+    mode: str | None = None,
+    skipped_out: list[dict[str, Any]] | None = None,
+    slot_num: int | None = None,
+) -> list[ResolvedTarget]:
+    resolved: list[ResolvedTarget] = []
+    seen: set[str] = set()
+    for query in raw_candidates:
+        try:
+            target = resolve_target(
+                cfg,
+                kind=kind,
+                model_query=query,
+                effort=effort,
+                harness=harness,
+                provider_model_id=provider_model_id,
+                mode=mode,
+            )
+        except DelegateError as exc:
+            if skipped_out is None:
+                raise
+            entry: dict[str, Any] = {
+                "model": query,
+                "harness": harness or "",
+                "reason": str(exc),
+            }
+            if slot_num is not None:
+                entry["slot"] = slot_num
+            skipped_out.append(entry)
+            continue
+        if target.logical_model not in seen:
+            seen.add(target.logical_model)
+            resolved.append(target)
+
+    avoid = infer_model_family(avoid_family)
+    if not avoid:
+        return resolved
+
+    different = [t for t in resolved if infer_model_family(t.logical_model) != avoid]
+    same = [t for t in resolved if infer_model_family(t.logical_model) == avoid]
+    return different + same
+
+
+def order_default_slots(
+    cfg: dict[str, Any],
+    *,
+    kind: str,
+    avoid_family: str | None = None,
+    effort: str | None = None,
+    harness: str | None = None,
+    provider_model_id: str | None = None,
+    mode: str | None = None,
+    skipped_out: list[dict[str, Any]] | None = None,
+) -> list[list[ResolvedTarget]]:
+    """Build ordered fallback candidates for each configured default slot."""
+    raw_slots = _normalize_default_slots(cfg.get("defaults", {}).get(kind))
+    if not raw_slots:
+        raise DelegateError(f"no default models configured for task kind {kind!r}")
+    is_multi = len(raw_slots) > 1
+    return [
+        _order_slot_candidates(
+            cfg,
+            slot,
+            kind=kind,
+            avoid_family=avoid_family,
+            effort=effort,
+            harness=harness,
+            provider_model_id=provider_model_id,
+            mode=mode,
+            skipped_out=skipped_out,
+            slot_num=(idx + 1) if is_multi else None,
+        )
+        for idx, slot in enumerate(raw_slots)
+    ]
+
+
+def order_default_candidates(
+    cfg: dict[str, Any],
+    *,
+    kind: str,
+    avoid_family: str | None = None,
+    effort: str | None = None,
+    harness: str | None = None,
+    provider_model_id: str | None = None,
+    mode: str | None = None,
+) -> list[ResolvedTarget]:
+    """Build ordered default candidates for a task kind, optionally deprioritizing one model family."""
+    raw_candidates = _flatten_default_slots(cfg.get("defaults", {}).get(kind) or [])
+    if not raw_candidates:
+        raise DelegateError(f"no default models configured for task kind {kind!r}")
+    return _order_slot_candidates(
+        cfg,
+        raw_candidates,
+        kind=kind,
+        avoid_family=avoid_family,
+        effort=effort,
+        harness=harness,
+        provider_model_id=provider_model_id,
+        mode=mode,
+    )
+
+
+def _detached_paseo_env() -> dict[str, str]:
+    env = os.environ.copy()
+    for key in ("PASEO_AGENT_ID", "PASEO_WORKSPACE_ID", "PASEO_AGENT_CWD"):
+        env.pop(key, None)
+    return env
+
+
+def _run_cmd(
+    args: list[str], *, check: bool = True, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
+    try:
+        proc = subprocess.run(args, text=True, capture_output=True, env=env)
+    except FileNotFoundError as exc:
+        prog = args[0] if args else "<unknown>"
+        hint = (
+            "; when using Paseo MCP without the paseo CLI in PATH, pass --no-preflight "
+            "and verify provider/model availability with MCP list_providers/list_models"
+            if prog == "paseo"
+            else ""
+        )
+        raise DelegateError(f"command not found: {prog!r}{hint}") from exc
+    if check and proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip()
+        raise DelegateError(f"command failed (exit {proc.returncode}): {' '.join(args)}\n{detail}")
+    return proc
+
+
+def paseo_base_cmd(host: str | None) -> list[str]:
+    cmd = ["paseo"]
+    if host:
+        cmd.extend(["--host", host])
+    return cmd
+
+
+def _parse_json_stdout(proc: subprocess.CompletedProcess[str], label: str) -> Any:
+    text = (proc.stdout or "").strip()
+    if not text:
+        raise DelegateError(f"{label} returned empty stdout (stderr: {(proc.stderr or '').strip()})")
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise DelegateError(f"{label} returned non-JSON stdout: {exc}\n{text[:400]}") from exc
+
+
+def _enforce_host_provider_guard(
+    target: ResolvedTarget,
+    *,
+    host: str | None,
+    label: str = "",
+    allow_host_provider: bool = False,
+) -> bool:
+    is_box_daemon = host == f"unix://{DEFAULT_BOX_SOCKET}"
+    is_host_provider = target.harness.endswith("-host") or label.startswith("宿主")
+    if not is_box_daemon and is_host_provider and not allow_host_provider:
+        suffix = f" ({label})" if label else ""
+        raise DelegateError(
+            f"provider {target.harness!r}{suffix} is host-privileged; "
+            f"pass --allow-host-provider only with explicit human approval"
+        )
+    return is_host_provider
+
+
+def preflight_target(
+    target: ResolvedTarget,
+    *,
+    host: str | None,
+    allow_host_provider: bool = False,
+) -> dict[str, Any]:
+    """Check provider availability, host-privilege boundary, model ID, and thinking option."""
+    base = paseo_base_cmd(host)
+    providers = _parse_json_stdout(
+        _run_cmd([*base, "provider", "ls", "--json"]), "paseo provider ls"
+    )
+    if not isinstance(providers, list):
+        raise DelegateError("unexpected JSON from paseo provider ls")
+
+    matched = next((p for p in providers if p.get("provider") == target.harness), None)
+    if matched is None:
+        available = [p.get("provider") for p in providers if p.get("status") == "available"]
+        raise DelegateError(
+            f"provider {target.harness!r} not found in Paseo; available: {', '.join(map(str, available))}"
+        )
+    if matched.get("status") != "available":
+        raise DelegateError(
+            f"provider {target.harness!r} is not available (status={matched.get('status')!r})"
+        )
+
+    label = str(matched.get("label") or "")
+    is_host_provider = _enforce_host_provider_guard(
+        target, host=host, label=label, allow_host_provider=allow_host_provider
+    )
+
+    models = _parse_json_stdout(
+        _run_cmd([*base, "provider", "models", target.harness, "--thinking", "--json"]),
+        f"paseo provider models {target.harness}",
+    )
+    if not isinstance(models, list):
+        raise DelegateError("unexpected JSON from paseo provider models")
+
+    model_info = next((m for m in models if m.get("id") == target.provider_model_id), None)
+    if model_info is None:
+        known = [m.get("id") for m in models[:12]]
+        raise DelegateError(
+            f"model {target.provider_model_id!r} not found under provider {target.harness!r}; "
+            f"sample available IDs: {', '.join(map(str, known))}"
+        )
+
+    thinking_ids = model_info.get("thinkingOptionIds") or []
+    if target.effort and thinking_ids and target.effort not in thinking_ids:
+        raise DelegateError(
+            f"effort {target.effort!r} is not supported by {target.harness}/{target.provider_model_id}; "
+            f"supported: {', '.join(thinking_ids)}"
+        )
+
+    return {
+        "provider_label": label,
+        "is_host_provider": is_host_provider,
+        "supported_thinking": thinking_ids,
+    }
+
+
+def select_targets(
+    cfg: dict[str, Any],
+    *,
+    kind: str,
+    model_queries: list[str] | None,
+    effort: str | None,
+    harness: str | None,
+    provider_model_id: str | None,
+    mode: str | None,
+    avoid_family: str | None,
+    host: str | None,
+    allow_host_provider: bool,
+    no_preflight: bool,
+    max_targets: int | None = None,
+) -> tuple[list[ResolvedTarget], list[dict[str, Any] | None], list[dict[str, Any]]]:
+    """Resolve explicit model(s) or select one passing candidate per default slot."""
+    skipped: list[dict[str, Any]] = []
+    queries = [q for q in (model_queries or []) if q is not None]
+    if queries:
+        if len(queries) > 1:
+            if kind not in NON_MUTATING_KINDS:
+                raise DelegateError(f"{kind} tasks do not support multiple --model targets")
+            if provider_model_id:
+                raise DelegateError("--provider-model-id cannot be used with multiple --model targets")
+        targets: list[ResolvedTarget] = []
+        preflights: list[dict[str, Any] | None] = []
+        seen_models: set[str] = set()
+        for query in queries:
+            target = resolve_target(
+                cfg,
+                kind=kind,
+                model_query=query,
+                effort=effort,
+                harness=harness,
+                provider_model_id=provider_model_id,
+                mode=mode,
+            )
+            if target.logical_model in seen_models:
+                raise DelegateError(f"duplicate --model target {target.logical_model!r}")
+            seen_models.add(target.logical_model)
+            if no_preflight:
+                _enforce_host_provider_guard(target, host=host, allow_host_provider=allow_host_provider)
+                preflight = None
+            else:
+                preflight = preflight_target(target, host=host, allow_host_provider=allow_host_provider)
+            targets.append(target)
+            preflights.append(preflight)
+            if max_targets is not None and len(targets) >= max_targets:
+                break
+        return targets, preflights, skipped
+
+    slots = order_default_slots(
+        cfg,
+        kind=kind,
+        avoid_family=avoid_family,
+        effort=effort,
+        harness=harness,
+        provider_model_id=provider_model_id,
+        mode=mode,
+        skipped_out=skipped,
+    )
+    is_multi_slot = len(slots) > 1
+    if is_multi_slot and provider_model_id and (max_targets is None or max_targets > 1):
+        raise DelegateError(
+            "--provider-model-id cannot be used with multi-slot defaults; pass --model explicitly"
+        )
+
+    selected_targets: list[ResolvedTarget] = []
+    selected_preflights: list[dict[str, Any] | None] = []
+    chosen_models: set[str] = set()
+
+    for slot_idx, candidates in enumerate(slots):
+        if max_targets is not None and len(selected_targets) >= max_targets:
+            break
+        for cand in candidates:
+            if cand.logical_model in chosen_models:
+                entry: dict[str, Any] = {
+                    "model": cand.logical_model,
+                    "harness": cand.harness,
+                    "reason": "already selected by an earlier slot",
+                }
+                if is_multi_slot:
+                    entry["slot"] = slot_idx + 1
+                skipped.append(entry)
+                continue
+            try:
+                if no_preflight:
+                    _enforce_host_provider_guard(
+                        cand, host=host, allow_host_provider=allow_host_provider
+                    )
+                    preflight = None
+                else:
+                    preflight = preflight_target(
+                        cand, host=host, allow_host_provider=allow_host_provider
+                    )
+                selected_targets.append(cand)
+                selected_preflights.append(preflight)
+                chosen_models.add(cand.logical_model)
+                break
+            except DelegateError as exc:
+                entry = {"model": cand.logical_model, "harness": cand.harness, "reason": str(exc)}
+                if is_multi_slot:
+                    entry["slot"] = slot_idx + 1
+                skipped.append(entry)
+
+    if not selected_targets:
+        reasons = "; ".join(f"{s['model']}({s['harness']}): {s['reason']}" for s in skipped)
+        prefix = "no permitted default model" if no_preflight else "no available default model"
+        raise DelegateError(f"{prefix} for task kind {kind!r}: {reasons}")
+
+    return selected_targets, selected_preflights, skipped
+
+
+def select_target(
+    cfg: dict[str, Any],
+    *,
+    kind: str,
+    model_query: str | None,
+    effort: str | None,
+    harness: str | None,
+    provider_model_id: str | None,
+    mode: str | None,
+    avoid_family: str | None,
+    host: str | None,
+    allow_host_provider: bool,
+    no_preflight: bool,
+) -> tuple[ResolvedTarget, dict[str, Any] | None, list[dict[str, Any]]]:
+    """Resolve explicit model or select first passing default candidate."""
+    targets, preflights, skipped = select_targets(
+        cfg,
+        kind=kind,
+        model_queries=[model_query] if model_query else None,
+        effort=effort,
+        harness=harness,
+        provider_model_id=provider_model_id,
+        mode=mode,
+        avoid_family=avoid_family,
+        host=host,
+        allow_host_provider=allow_host_provider,
+        no_preflight=no_preflight,
+        max_targets=1,
+    )
+    return targets[0], preflights[0], skipped
+
+
+def _sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _hash_path_state(root: Path, rel_path: str) -> str:
+    full = root / rel_path
+    if full.is_symlink():
+        return f"symlink:{os.readlink(full)}"
+    if not full.exists():
+        return "missing"
+    if full.is_dir():
+        return "dir"
+    return f"file:{_sha256_bytes(full.read_bytes())}"
+
+
+def snapshot_workspace(cwd: Path) -> dict[str, Any]:
+    """Capture git HEAD, diffs, and working-tree content hashes for read-only verification."""
+    root = Path(cwd).expanduser().resolve()
+    git_root = Path(
+        _run_cmd(["git", "-C", str(root), "rev-parse", "--show-toplevel"]).stdout.strip()
+    ).resolve()
+    head = _run_cmd(["git", "-C", str(root), "rev-parse", "HEAD"]).stdout.strip()
+    diff_unstaged = subprocess.run(
+        ["git", "-C", str(root), "diff", "--binary"], capture_output=True, check=True
+    ).stdout
+    diff_staged = subprocess.run(
+        ["git", "-C", str(root), "diff", "--cached", "--binary"], capture_output=True, check=True
+    ).stdout
+    status_proc = subprocess.run(
+        ["git", "-C", str(root), "status", "--porcelain=v1", "-z", "-uall"],
+        capture_output=True,
+        check=True,
+    )
+    entries = status_proc.stdout.split(b"\x00")
+    status_map: dict[str, str] = {}
+    file_hashes: dict[str, str] = {}
+    idx = 0
+    while idx < len(entries):
+        entry = entries[idx]
+        idx += 1
+        if not entry:
+            continue
+        code = entry[:2].decode("utf-8", errors="replace")
+        rel = entry[3:].decode("utf-8", errors="surrogateescape")
+        status_map[rel] = code
+        file_hashes[rel] = _hash_path_state(git_root, rel)
+        if code[0] in ("R", "C") or code[1] in ("R", "C"):
+            if idx < len(entries):
+                orig = entries[idx].decode("utf-8", errors="surrogateescape")
+                idx += 1
+                file_hashes.setdefault(orig, _hash_path_state(git_root, orig))
+
+    return {
+        "cwd": str(root),
+        "head": head,
+        "diff_sha256": _sha256_bytes(diff_unstaged),
+        "cached_diff_sha256": _sha256_bytes(diff_staged),
+        "status": status_map,
+        "file_hashes": file_hashes,
+    }
+
+
+def _validate_snapshot(snapshot: Any, label: str = "snapshot") -> dict[str, Any]:
+    if not isinstance(snapshot, dict):
+        raise DelegateError(f"invalid {label}: expected JSON object")
+    required_str = ("cwd", "head", "diff_sha256", "cached_diff_sha256")
+    for key in required_str:
+        val = snapshot.get(key)
+        if not isinstance(val, str) or not val.strip():
+            raise DelegateError(f"invalid {label}: field {key!r} must be a non-empty string")
+    for key in ("status", "file_hashes"):
+        mapping = snapshot.get(key)
+        if not isinstance(mapping, dict) or not all(
+            isinstance(k, str) and isinstance(v, str) for k, v in mapping.items()
+        ):
+            raise DelegateError(f"invalid {label}: field {key!r} must be a string-to-string object")
+    return snapshot
+
+
+def _load_snapshot_file(path: Path) -> dict[str, Any]:
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise DelegateError(f"failed to read snapshot {path}: {exc}") from exc
+    return _validate_snapshot(raw, f"snapshot {path}")
+
+
+def compare_snapshots(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
+    """Compare two workspace content snapshots, catching edits even to already-modified files."""
+    before = _validate_snapshot(before, "before snapshot")
+    after = _validate_snapshot(after, "after snapshot")
+    before_cwd = Path(before["cwd"]).expanduser().resolve()
+    after_cwd = Path(after["cwd"]).expanduser().resolve()
+    if before_cwd != after_cwd:
+        raise DelegateError(
+            f"snapshot cwd mismatch: before snapshot is for {before_cwd}, current target is {after_cwd}"
+        )
+
+    head_changed = before["head"] != after["head"]
+    diff_changed = before["diff_sha256"] != after["diff_sha256"]
+    cached_diff_changed = before["cached_diff_sha256"] != after["cached_diff_sha256"]
+
+    all_paths = sorted(set(before["file_hashes"]) | set(after["file_hashes"]))
+    changed_paths = [
+        p
+        for p in all_paths
+        if before["file_hashes"].get(p) != after["file_hashes"].get(p)
+        or before["status"].get(p) != after["status"].get(p)
+    ]
+    unchanged = not (head_changed or diff_changed or cached_diff_changed or changed_paths)
+    return {
+        "unchanged": unchanged,
+        "cwd": str(after_cwd),
+        "head_changed": head_changed,
+        "diff_changed": diff_changed,
+        "cached_diff_changed": cached_diff_changed,
+        "changed_paths": changed_paths,
+    }
+
+
+def extract_turn_reply(logs_payload: dict[str, Any], *, after_index: int = 0) -> dict[str, Any]:
+    """Extract current-turn assistant_message texts from `paseo logs --json`."""
+    items = logs_payload.get("items") or []
+    if not isinstance(items, list):
+        raise DelegateError("unexpected logs JSON: 'items' is not a list")
+
+    turn_items = items[after_index:]
+    last_user_idx = -1
+    for i, item in enumerate(turn_items):
+        if isinstance(item, dict) and item.get("type") == "user_message":
+            last_user_idx = i
+    if last_user_idx >= 0:
+        turn_items = turn_items[last_user_idx + 1 :]
+
+    assistant_texts = [
+        str(item.get("text") or "").strip()
+        for item in turn_items
+        if isinstance(item, dict)
+        and item.get("type") == "assistant_message"
+        and str(item.get("text") or "").strip()
+    ]
+    errors = [
+        item
+        for item in turn_items
+        if isinstance(item, dict) and item.get("type") == "error"
+    ]
+    return {
+        "total_log_items": len(items),
+        "turn_assistant_count": len(assistant_texts),
+        "final_reply": assistant_texts[-1] if assistant_texts else "",
+        "assistant_messages": assistant_texts,
+        "turn_errors": errors,
+    }
+
+
+def _extract_agent_id(payload: Any) -> str | None:
+    if isinstance(payload, dict):
+        for key in ("id", "Id", "agentId", "AgentId"):
+            val = payload.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+        nested = payload.get("agent")
+        if isinstance(nested, dict):
+            return _extract_agent_id(nested)
+    elif isinstance(payload, list) and len(payload) == 1:
+        return _extract_agent_id(payload[0])
+    return None
+
+
+def _extract_workspace_id(payload: Any) -> str | None:
+    if isinstance(payload, dict):
+        for key in ("workspaceId", "WorkspaceId", "id", "Id"):
+            val = payload.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+        ws = payload.get("workspace")
+        if isinstance(ws, dict):
+            return _extract_workspace_id(ws)
+    if isinstance(payload, list) and payload:
+        return _extract_workspace_id(payload[0])
+    return None
+
+
+def _ls_agents(host: str | None) -> list[dict[str, Any]]:
+    data = _parse_json_stdout(
+        _run_cmd([*paseo_base_cmd(host), "ls", "-g", "-a", "--json"]), "paseo ls"
+    )
+    if not isinstance(data, list):
+        raise DelegateError("unexpected JSON from paseo ls")
+    return data
+
+
+def _find_agent_in_ls(
+    agents: list[dict[str, Any]], agent_id: str, *, exact: bool = False
+) -> dict[str, Any] | None:
+    needle = (agent_id or "").strip()
+    if not needle:
+        return None
+    for item in agents:
+        if str(item.get("id") or "").strip() == needle:
+            return item
+    if exact:
+        return None
+    prefix_matches = [
+        item for item in agents if str(item.get("id") or "").strip().startswith(needle)
+    ]
+    if len(prefix_matches) == 1:
+        return prefix_matches[0]
+    return None
+
+
+def _resolve_agent_identity(
+    host: str | None, agent_id: str
+) -> tuple[dict[str, Any], dict[str, Any], str | None]:
+    """Resolve canonical agent Id via inspect, then look up its exact paseo ls entry."""
+    inspected = _inspect_agent(host, agent_id)
+    canonical_id = str(inspected.get("Id") or "").strip()
+    if not canonical_id:
+        raise DelegateError(f"cannot verify agent {agent_id!r}: paseo inspect returned no Id")
+    ls_entry = _find_agent_in_ls(_ls_agents(host), canonical_id, exact=True)
+    if ls_entry is None:
+        raise DelegateError(
+            f"cannot verify agent {agent_id!r} (canonical id {canonical_id!r}): not found in paseo ls"
+        )
+    kind_label = (ls_entry.get("labels") or {}).get("kind")
+    return inspected, ls_entry, kind_label
+
+
+def build_create_workspace_command(
+    host: str | None,
+    *,
+    base_ref: str | None,
+    new_branch: str | None = None,
+    title: str | None = None,
+    background: bool = True,
+    isolation: str = "worktree",
+    path: str | None = None,
+    project: str | None = None,
+) -> list[str]:
+    cmd = [
+        *paseo_base_cmd(host),
+        "workspace",
+        "create",
+        "--json",
+        "--isolation",
+        isolation,
+        "--background" if background else "--no-background",
+    ]
+    if isolation == "worktree":
+        if not base_ref or not base_ref.strip():
+            raise DelegateError("worktree requires --base (e.g. refs/remotes/origin/main)")
+        cmd.extend(["--mode", "branch-off", "--base", base_ref.strip()])
+    elif isolation == "local":
+        if path is None:
+            raise DelegateError("local workspace requires --path")
+        if base_ref is not None or new_branch is not None:
+            raise DelegateError("local workspace does not accept --base or --new-branch")
+    else:
+        raise DelegateError(f"unknown workspace isolation {isolation!r}")
+    for flag, value in (("--new-branch", new_branch), ("--path", path), ("--project", project)):
+        if value is not None:
+            value = value.strip()
+            if not value:
+                raise DelegateError(f"{flag} must not be empty")
+            cmd.extend([flag, value])
+    if title:
+        cmd.extend(["--title", title])
+    return cmd
+
+
+def _current_workspace_id(host: str | None) -> str:
+    workspace_id = os.environ.get("PASEO_WORKSPACE_ID", "").strip()
+    if workspace_id:
+        return workspace_id
+    caller_id = os.environ.get("PASEO_AGENT_ID", "").strip()
+    if caller_id:
+        caller = _find_agent_in_ls(_ls_agents(host), caller_id, exact=True)
+        workspace_id = caller.get("workspaceId") if caller else None
+        if isinstance(workspace_id, str) and workspace_id.strip():
+            return workspace_id.strip()
+    raise DelegateError(
+        "cannot determine the caller workspace for exec; pass --workspace <workspace_id> "
+        "or omit --current-workspace and pass --base for a new worktree"
+    )
+
+
+def _resolve_workspace_cwd(host: str | None, workspace_id: str) -> Path | None:
+    for item in _ls_agents(host):
+        if item.get("workspaceId") == workspace_id and item.get("cwd"):
+            return Path(str(item["cwd"])).expanduser().resolve()
+    return None
+
+
+def _inspect_agent(host: str | None, agent_id: str) -> dict[str, Any]:
+    data = _parse_json_stdout(
+        _run_cmd([*paseo_base_cmd(host), "inspect", agent_id, "--json"]), "paseo inspect"
+    )
+    if not isinstance(data, dict):
+        raise DelegateError("unexpected JSON from paseo inspect")
+    return data
+
+
+def _logs_agent(host: str | None, agent_id: str) -> dict[str, Any]:
+    data = _parse_json_stdout(
+        _run_cmd([*paseo_base_cmd(host), "logs", agent_id, "--json"]), "paseo logs"
+    )
+    if not isinstance(data, dict):
+        raise DelegateError("unexpected JSON from paseo logs")
+    return data
+
+
+def _read_task_text(task: str | None, task_file: str | None) -> str:
+    if task is not None and task_file is not None:
+        raise DelegateError("specify either --task or --task-file, not both")
+    if task_file is not None:
+        if task_file == "-":
+            text = sys.stdin.read()
+        else:
+            text = Path(task_file).read_text(encoding="utf-8")
+    elif task is not None:
+        text = task
+    else:
+        raise DelegateError("either --task or --task-file is required")
+    if not text.strip():
+        raise DelegateError("task prompt must be non-empty")
+    return text
+
+
+def build_run_command(
+    target: ResolvedTarget,
+    *,
+    host: str | None,
+    title: str,
+    task: str,
+    base_ref: str | None = None,
+    new_branch: str | None = None,
+    workspace_id: str | None = None,
+    round_num: int | None = None,
+    wait_timeout: str | None = DEFAULT_WAIT_TIMEOUT,
+    no_wait: bool = False,
+) -> list[str]:
+    if target.kind != "review" and round_num is not None:
+        raise DelegateError(f"{target.kind} tasks do not use review --round")
+    if target.kind == "review":
+        if round_num is None:
+            round_num = 1
+        if round_num not in (1, 2, 3):
+            raise DelegateError(f"review --round must be 1, 2, or 3 (max 3 rounds), got {round_num}")
+
+    cmd = [*paseo_base_cmd(host), "run", "--json"]
+    if target.kind == "spawn":
+        if not workspace_id:
+            raise DelegateError("spawn requires a workspace ID for paseo run")
+        cmd.extend(["--no-wait", "--workspace", workspace_id])
+    cmd.extend(["--provider", target.harness])
+    cmd.extend(["--model", target.provider_model_id])
+    if target.effort:
+        cmd.extend(["--thinking", target.effort])
+    if target.mode:
+        cmd.extend(["--mode", target.mode])
+    cmd.extend(["--title", title])
+    if target.kind == "spawn":
+        if task.startswith("-"):
+            cmd.append("--")
+        return [*cmd, task]
+
+    cmd.extend(["--label", f"kind={target.kind}"])
+    cmd.extend(["--label", f"model={target.logical_model}"])
+
+    if target.kind == "review":
+        cmd.extend(["--label", f"round={round_num}"])
+    if workspace_id:
+        cmd.extend(["--workspace", workspace_id])
+    elif target.kind == "exec":
+        if not base_ref:
+            raise DelegateError("exec task requires --base for a new worktree")
+        cmd.extend(["--new-workspace", "worktree", "--worktree-mode", "branch-off", "--base", base_ref])
+        if new_branch:
+            cmd.extend(["--new-branch", new_branch])
+
+    if no_wait:
+        cmd.append("--no-wait")
+    elif wait_timeout:
+        cmd.extend(["--wait-timeout", wait_timeout])
+
+    cmd.append(task)
+    return cmd
+
+
+def _collect_agent_result(
+    host: str | None,
+    agent_id: str,
+    *,
+    after_index: int = 0,
+    expected_cwd: Path | None = None,
+    expected_workspace_id: str | None = None,
+    before_snapshot: dict[str, Any] | None = None,
+    run_exit_code: int = 0,
+    run_payload: Any = None,
+    elapsed_seconds: float | None = None,
+    inspected: dict[str, Any] | None = None,
+    ls_entry: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    if inspected is None:
+        inspected = _inspect_agent(host, agent_id)
+    canonical_id = str(inspected.get("Id") or agent_id).strip()
+    if ls_entry is None:
+        ls_entry = _find_agent_in_ls(_ls_agents(host), canonical_id, exact=bool(inspected.get("Id")))
+    logs = _logs_agent(host, canonical_id)
+    reply_info = extract_turn_reply(logs, after_index=after_index)
+
+    status = str(inspected.get("Status") or "")
+    pending_perms = inspected.get("PendingPermissions") or []
+    actual_workspace_id = ls_entry.get("workspaceId") if ls_entry is not None else None
+    workspace_matches = actual_workspace_id == expected_workspace_id if expected_workspace_id is not None else None
+    actual_cwd_raw = inspected.get("Cwd")
+    actual_cwd = Path(actual_cwd_raw).expanduser().resolve() if actual_cwd_raw else None
+
+    cwd_matches: bool | None = None
+    if expected_cwd is not None:
+        cwd_matches = actual_cwd is not None and actual_cwd == expected_cwd.expanduser().resolve()
+
+    readonly_check: dict[str, Any] | None = None
+    readonly_verified = True
+    if before_snapshot is not None:
+        readonly_verified = False
+        if cwd_matches is True and actual_cwd is not None and actual_cwd.exists():
+            after_snapshot = snapshot_workspace(actual_cwd)
+            readonly_check = compare_snapshots(before_snapshot, after_snapshot)
+            readonly_verified = bool(readonly_check["unchanged"])
+        else:
+            readonly_check = {
+                "unchanged": False,
+                "error": (
+                    f"unable to verify read-only snapshot: cwd_matches={cwd_matches!r}, "
+                    f"actual_cwd={str(actual_cwd) if actual_cwd else None!r}"
+                ),
+            }
+
+    ls_verified = ls_entry is not None
+    ls_status = str(ls_entry.get("status") or "") if ls_entry is not None else ""
+    next_turn_pending = bool(ls_entry.get("nextTurnPending")) if ls_entry is not None else None
+    if ls_entry is not None:
+        bg_raw = ls_entry.get("backgroundWork")
+        if isinstance(bg_raw, dict):
+            bg_count_raw = bg_raw.get("count", 0)
+            background_work_count: int | None = (
+                bg_count_raw if isinstance(bg_count_raw, int) else (1 if bg_count_raw else 0)
+            )
+        else:
+            background_work_count = 0
+        waiting_raw = ls_entry.get("waitingOn", 0)
+        waiting_on_count: int | None = (
+            waiting_raw if isinstance(waiting_raw, int) else (1 if waiting_raw else 0)
+        )
+    else:
+        background_work_count = None
+        waiting_on_count = None
+
+    run_status = ""
+    if isinstance(run_payload, dict):
+        run_status = str(run_payload.get("status") or run_payload.get("Status") or "")
+
+    ls_status_ok = (not ls_status) or (ls_status in ("idle", "closed"))
+    completed_normally = (
+        run_exit_code == 0
+        and run_status.lower() not in ("timeout", "error", "permission")
+        and status in ("idle", "closed")
+        and ls_verified
+        and ls_status_ok
+        and next_turn_pending is False
+        and not pending_perms
+        and background_work_count == 0
+        and waiting_on_count == 0
+        and not reply_info["turn_errors"]
+        and bool(reply_info["final_reply"])
+        and (workspace_matches is not False)
+        and (cwd_matches is not False)
+        and (before_snapshot is None or readonly_verified)
+    )
+
+    return {
+        "agent_id": canonical_id,
+        "workspace_id": actual_workspace_id,
+        "expected_workspace_id": expected_workspace_id,
+        "workspace_matches": workspace_matches,
+        "status": status,
+        "ls_status": ls_status or None,
+        "next_turn_pending": next_turn_pending,
+        "run_exit_code": run_exit_code,
+        "run_status": run_status or None,
+        "completed_normally": completed_normally,
+        "elapsed_seconds": round(elapsed_seconds, 2) if elapsed_seconds is not None else None,
+        "provider": inspected.get("Provider"),
+        "model": inspected.get("Model"),
+        "thinking": inspected.get("Thinking"),
+        "mode": inspected.get("Mode"),
+        "cwd": str(actual_cwd) if actual_cwd else actual_cwd_raw,
+        "expected_cwd": str(expected_cwd.expanduser().resolve()) if expected_cwd else None,
+        "cwd_matches": cwd_matches,
+        "pending_permissions": pending_perms,
+        "background_work_count": background_work_count,
+        "waiting_on": waiting_on_count,
+        "last_usage": inspected.get("LastUsage"),
+        "parent_agent_id": inspected.get("ParentAgentId"),
+        "readonly_check": readonly_check,
+        **reply_info,
+    }
+
+
+def _agent_title(target: ResolvedTarget, title: str | None, round_num: int | None = None) -> str:
+    if title is None:
+        prefix = "session" if target.kind == "spawn" else target.kind
+        if target.kind == "review":
+            prefix = f"review R{round_num or 1}"
+        title = f"{prefix}: {target.logical_model}"
+    return _validate_agent_title(title)
+
+
+def _validate_agent_title(title: str) -> str:
+    title = title.strip()
+    if not title:
+        raise DelegateError("agent title must not be empty")
+    units = _utf16_len(title)
+    if units > 60:
+        raise DelegateError(f"agent title exceeds 60 UTF-16 code units ({units})")
+    return title
+
+
+def build_mcp_create_agent_args(
+    target: ResolvedTarget,
+    *,
+    title: str | None = None,
+    workspace_id: str | None = None,
+    round_num: int | None = None,
+    background: bool | None = None,
+    notify_on_finish: bool | None = None,
+) -> dict[str, Any]:
+    if target.kind != "review" and round_num is not None:
+        raise DelegateError(f"{target.kind} tasks do not use review --round")
+    if round_num is not None and (round_num < 1 or round_num > 3):
+        raise DelegateError(f"review round must be 1, 2, or 3 (got {round_num})")
+    if target.kind == "review" and round_num is None:
+        round_num = 1
+
+    if notify_on_finish is None:
+        notify_on_finish = target.kind != "spawn"
+    if target.kind == "spawn" and background is None:
+        background = False
+
+    settings: dict[str, Any] = {}
+    if target.mode:
+        settings["modeId"] = target.mode
+    if target.effort:
+        settings["thinkingOptionId"] = target.effort
+
+    labels: dict[str, str] = {} if target.kind == "spawn" else {"kind": target.kind}
+    if target.kind == "review" and round_num is not None:
+        labels["round"] = str(round_num)
+
+    payload: dict[str, Any] = {
+        "title": _agent_title(target, title, round_num),
+        "provider": f"{target.harness}/{target.provider_model_id}",
+        "settings": settings,
+        "labels": labels,
+        "notifyOnFinish": notify_on_finish,
+    }
+    if background is not None:
+        payload["background"] = background
+    if workspace_id:
+        payload["workspaceId"] = workspace_id
+    return payload
+
+
+def _utf16_len(text: str) -> int:
+    return len(text.encode("utf-16-le")) // 2
+
+
+def _format_fanout_title(base_title: str, logical_model: str, *, max_utf16: int = 60) -> str:
+    base = base_title.strip()
+    if not base:
+        return ""
+    suffix = f" ({logical_model})"
+    if _utf16_len(base) + _utf16_len(suffix) <= max_utf16:
+        return f"{base}{suffix}"
+    budget = max_utf16 - _utf16_len(suffix)
+    if budget <= 0:
+        return f"{base}{suffix}"
+    trimmed_chars: list[str] = []
+    used = 0
+    for ch in base:
+        ch_units = _utf16_len(ch)
+        if used + ch_units > budget:
+            break
+        trimmed_chars.append(ch)
+        used += ch_units
+    return f"{''.join(trimmed_chars).rstrip()}{suffix}"
+
+
+def _validate_workspace_options(args: argparse.Namespace, *, current_workspace: bool = False) -> None:
+    if args.workspace is not None:
+        if current_workspace:
+            raise DelegateError("--workspace and --current-workspace are mutually exclusive")
+        if not args.workspace.strip():
+            raise DelegateError("--workspace requires a non-empty workspace ID")
+    if args.kind == "exec" and (args.workspace or current_workspace):
+        if args.base is not None or args.new_branch is not None:
+            raise DelegateError("cannot use --base or --new-branch with an existing workspace")
+
+
+def cmd_resolve(args: argparse.Namespace) -> int:
+    _validate_workspace_options(args)
+    cfg = load_config(Path(args.config) if args.config else None)
+    host = detect_paseo_host(args.host)
+    targets, preflights, skipped = select_targets(
+        cfg,
+        kind=args.kind,
+        model_queries=args.model,
+        effort=args.effort,
+        harness=args.harness,
+        provider_model_id=args.provider_model_id,
+        mode=args.mode,
+        avoid_family=args.avoid_family,
+        host=host,
+        allow_host_provider=args.allow_host_provider,
+        no_preflight=args.no_preflight,
+    )
+
+    is_fanout = len(targets) > 1
+    create_workspace = args.kind in ("exec", "spawn") and not args.workspace
+    mcp_previews: list[dict[str, Any]] = []
+    preview_cmds: list[list[str]] = []
+    for target in targets:
+        per_title = (
+            _format_fanout_title(args.title, target.logical_model)
+            if is_fanout and args.title is not None
+            else args.title
+        )
+        mcp_preview = build_mcp_create_agent_args(
+            target,
+            title=per_title,
+            workspace_id=args.workspace,
+            round_num=args.round,
+        )
+        mcp_previews.append(mcp_preview)
+        preview_title = per_title or f"{target.kind}: <title>"
+        preview_cmds.append(
+            build_run_command(
+                target,
+                host=host,
+                title=mcp_preview["title"] if target.kind == "spawn" else preview_title,
+                task="<handoff>" if target.kind == "spawn" else "<delegation brief>",
+                workspace_id="<created_workspace_id>" if create_workspace else args.workspace,
+                round_num=args.round,
+                wait_timeout=args.wait_timeout,
+                no_wait=args.no_wait,
+            )
+        )
+
+    workspace_create_preview = (
+        build_create_workspace_command(
+            host,
+            base_ref=args.base or "refs/remotes/origin/main",
+            new_branch=args.new_branch,
+            title=mcp_previews[0]["title"] if args.kind == "spawn" else args.title,
+            background=args.kind == "exec",
+        )
+        if create_workspace
+        else None
+    )
+    output = {
+        "config_path": cfg["config_path"],
+        "config_loaded": cfg["config_loaded"],
+        "host": host,
+        "fanout": is_fanout,
+        "target": targets[0].__dict__ if not is_fanout else None,
+        "targets": [t.__dict__ for t in targets],
+        "preflight": preflights[0] if not is_fanout else None,
+        "preflights": preflights,
+        "skipped_candidates": skipped,
+        "mcp_create_agent": mcp_previews[0] if not is_fanout else None,
+        "mcp_create_agents": mcp_previews,
+        "workspace_create_command_preview": workspace_create_preview,
+        "command_preview": preview_cmds[0] if not is_fanout else None,
+        "command_previews": preview_cmds,
+    }
+    print(json.dumps(output, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _select_launch_target(
+    args: argparse.Namespace, host: str | None
+) -> tuple[ResolvedTarget, list[dict[str, Any]]]:
+    cfg = load_config(Path(args.config) if args.config else None)
+    if args.model and len(args.model) > 1:
+        raise DelegateError(f"delegate.py {args.subcommand} accepts at most one --model")
+    target, _, skipped = select_target(
+        cfg,
+        kind=args.kind,
+        model_query=args.model[0] if args.model else None,
+        effort=args.effort,
+        harness=args.harness,
+        provider_model_id=args.provider_model_id,
+        mode=args.mode,
+        avoid_family=args.avoid_family,
+        host=host,
+        allow_host_provider=args.allow_host_provider,
+        no_preflight=False,
+    )
+    return target, skipped
+
+
+def _visible_workspace(host: str | None, workspace_id: str, env: dict[str, str]) -> dict[str, Any]:
+    cmd = [*paseo_base_cmd(host), "workspace", "ls", "--background", "--json"]
+    entries = _parse_json_stdout(_run_cmd(cmd, env=env), "paseo workspace ls")
+    if not isinstance(entries, list):
+        raise DelegateError("unexpected JSON from paseo workspace ls")
+    for entry in entries:
+        if isinstance(entry, dict) and entry.get("workspaceId") == workspace_id:
+            if entry.get("background") is not False:
+                raise DelegateError(f"workspace {workspace_id!r} is not confirmed visible (background=false)")
+            return entry
+    raise DelegateError(f"workspace {workspace_id!r} not found")
+
+
+def _cleanup_failed_worktree(host: str | None, workspace_id: str, env: dict[str, str]) -> str:
+    """Archive only when the agent listing confirms that the new worktree is empty."""
+    try:
+        for entry in _ls_agents(host):
+            listed_id = entry.get("workspaceId") if isinstance(entry, dict) else None
+            if not isinstance(listed_id, str) or not listed_id.strip():
+                return "cannot verify an empty workspace"
+            if listed_id.strip() == workspace_id:
+                agent_id = _extract_agent_id(entry)
+                return f"found agent_id={agent_id!r}" if agent_id else "workspace has an agent"
+        _run_cmd([*paseo_base_cmd(host), "workspace", "archive", workspace_id], env=env)
+    except Exception:
+        # Cleanup is best effort and must not mask the original launch error.
+        return "workspace cleanup could not be confirmed"
+    return "archived empty worktree"
+
+
+def _inspect_spawned_agent(host: str | None, agent_id: str) -> dict[str, Any]:
+    inspected = _inspect_agent(host, agent_id)
+    if not isinstance(inspected.get("Id"), str) or not inspected["Id"].strip():
+        raise DelegateError("paseo inspect returned no valid Id")
+    if "ParentAgentId" not in inspected:
+        raise DelegateError("paseo inspect omitted ParentAgentId")
+    status = str(inspected.get("Status") or "").strip().lower()
+    if status in ("error", "archived"):
+        raise DelegateError(f"agent status is {status}")
+    if inspected.get("ArchivedAt"):
+        raise DelegateError("agent is archived (ArchivedAt is set)")
+    return inspected
+
+
+def cmd_spawn(args: argparse.Namespace) -> int:
+    host = detect_paseo_host(args.host)
+    title = _validate_agent_title(args.title) if args.title is not None else None
+    task = _read_task_text(args.task, args.task_file)
+    workspace_id = args.workspace
+    isolation = args.isolation or "worktree"
+    ws_cmd = None
+    if workspace_id is None:
+        ws_cmd = build_create_workspace_command(
+            host,
+            isolation=isolation,
+            base_ref=args.base,
+            new_branch=args.new_branch,
+            path=args.path,
+            project=args.project,
+            background=False,
+        )
+    else:
+        if not workspace_id.strip():
+            raise DelegateError("--workspace requires a non-empty workspace ID")
+        if any(v is not None for v in (args.isolation, args.base, args.new_branch, args.path, args.project)):
+            raise DelegateError(
+                "--workspace cannot be combined with --isolation, --base, --new-branch, --path or --project"
+            )
+
+    target, skipped = _select_launch_target(args, host)
+    if title is None:
+        title = _agent_title(target, None)
+    env = _detached_paseo_env()
+    cwd = None
+    if ws_cmd is not None:
+        ws_cmd.extend(["--title", title])
+        workspace = _parse_json_stdout(_run_cmd(ws_cmd, env=env), "paseo workspace create")
+        workspace_id = _extract_workspace_id(workspace)
+        if not workspace_id:
+            raise DelegateError("paseo workspace create did not return a workspace id")
+        if isinstance(workspace, dict):
+            cwd = workspace.get("cwd")
+    else:
+        cwd = _visible_workspace(host, workspace_id, env).get("cwd")
+
+    cmd = build_run_command(target, host=host, title=title, task=task, workspace_id=workspace_id)
+    agent_id = None
+    try:
+        # A failed run can still return an agent ID. Do not echo the handoff or raw stdout.
+        proc = _run_cmd(cmd, check=False, env=env)
+        try:
+            run_payload = json.loads(proc.stdout or "")
+        except json.JSONDecodeError as exc:
+            if not proc.returncode:
+                raise DelegateError("paseo run returned non-JSON stdout") from exc
+            run_payload = None
+        agent_id = _extract_agent_id(run_payload)
+        if proc.returncode:
+            detail = (proc.stderr or "").replace(" ".join(cmd), "[command]")
+            detail = detail.replace(task.strip(), "[prompt]").strip()[:400]
+            raise DelegateError(f"paseo run failed (exit {proc.returncode}) {detail}".rstrip())
+        if not agent_id:
+            raise DelegateError("paseo run did not return an agent id")
+    except (DelegateError, OSError, ValueError) as exc:
+        context = f"workspace_id={workspace_id!r}"
+        if agent_id:
+            context += f" agent_id={agent_id!r}"
+        elif ws_cmd is not None and isolation == "worktree":
+            context += f" ({_cleanup_failed_worktree(host, workspace_id, env)})"
+        raise DelegateError(f"launch failed for {context}: {exc}") from exc
+
+    # Once an agent exists, leave its workspace intact even if verification fails.
+    try:
+        inspected = _inspect_spawned_agent(host, agent_id)
+        detached = bool(inspected["ParentAgentId"])
+        if detached:
+            _run_cmd([*paseo_base_cmd(host), "agent", "detach", agent_id], env=env)
+            inspected = _inspect_spawned_agent(host, agent_id)
+            if inspected["ParentAgentId"]:
+                raise DelegateError("agent still has a ParentAgentId after detach")
+    except Exception as exc:
+        raise DelegateError(
+            f"verification failed for agent_id={agent_id!r} workspace_id={workspace_id!r}: {exc}"
+        ) from exc
+
+    if not cwd and isinstance(run_payload, dict):
+        cwd = run_payload.get("cwd")
+    output = {
+        "agent_id": agent_id,
+        "workspace_id": workspace_id,
+        "cwd": inspected.get("Cwd") or cwd,
+        "title": title,
+        "parent_agent_id": inspected["ParentAgentId"],
+        "detached": detached,
+        "created_workspace": ws_cmd is not None,
+        "target": target.__dict__,
+        "skipped_candidates": skipped,
+        "run_payload": run_payload,
+    }
+    print(json.dumps(output, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    if args.kind not in DELEGATION_KINDS:
+        raise DelegateError("run accepts exec, search or review. Use delegate.py spawn for a main session")
+    _validate_workspace_options(args, current_workspace=args.current_workspace)
+    host = detect_paseo_host(args.host)
+    target_workspace_id = args.workspace
+    if args.kind == "exec" and args.current_workspace:
+        target_workspace_id = _current_workspace_id(host)
+    task = _read_task_text(args.task, args.task_file)
+    target, skipped = _select_launch_target(args, host)
+
+    expected_cwd = Path(args.cwd).expanduser().resolve() if args.cwd else None
+    if expected_cwd is None and args.workspace:
+        expected_cwd = _resolve_workspace_cwd(host, target_workspace_id)
+    elif expected_cwd is None and target.kind == "exec" and args.current_workspace:
+        caller_cwd = os.environ.get("PASEO_AGENT_CWD", "").strip()
+        expected_cwd = (
+            Path(caller_cwd).expanduser().resolve() if caller_cwd
+            else _resolve_workspace_cwd(host, target_workspace_id) or Path.cwd().resolve()
+        )
+
+    before_snapshot: dict[str, Any] | None = None
+    if target.kind in NON_MUTATING_KINDS:
+        if not args.workspace and not args.current_workspace:
+            raise DelegateError(
+                f"{target.kind} task requires --workspace <workspace_id> (or --current-workspace for the caller workspace)"
+            )
+        if expected_cwd is None and args.workspace:
+            raise DelegateError(
+                f"could not determine cwd for workspace {args.workspace!r} from paseo ls; pass --cwd explicitly"
+            )
+        if expected_cwd is None:
+            expected_cwd = Path.cwd().resolve()
+        before_snapshot = snapshot_workspace(expected_cwd)
+
+    effective_round = args.round
+    if target.kind != "review" and effective_round is not None:
+        raise DelegateError(f"{target.kind} tasks do not use review --round")
+    if target.kind == "review" and effective_round is None:
+        effective_round = 1
+
+    title = args.title
+    if not title:
+        if target.kind == "review":
+            title = f"review R{effective_round}: {target.logical_model}"
+        else:
+            title = f"{target.kind}: {target.logical_model}"
+
+    if target.kind == "exec" and not target_workspace_id:
+        ws_cmd = build_create_workspace_command(
+            host,
+            base_ref=args.base,
+            new_branch=args.new_branch,
+            title=title,
+        )
+        ws_payload = _parse_json_stdout(_run_cmd(ws_cmd), "paseo workspace create")
+        target_workspace_id = _extract_workspace_id(ws_payload)
+        if not target_workspace_id:
+            raise DelegateError(f"paseo workspace create did not return a workspace id: {ws_payload!r}")
+        created_cwd = ws_payload.get("cwd") if isinstance(ws_payload, dict) else None
+        if expected_cwd is None and isinstance(created_cwd, str) and created_cwd.strip():
+            expected_cwd = Path(created_cwd).expanduser().resolve()
+
+    cmd = build_run_command(
+        target,
+        host=host,
+        title=title,
+        task=task,
+        workspace_id=target_workspace_id,
+        round_num=effective_round,
+        wait_timeout=args.wait_timeout,
+        no_wait=args.no_wait,
+    )
+
+    started = time.monotonic()
+    proc = subprocess.run(cmd, text=True, capture_output=True)
+    elapsed = time.monotonic() - started
+
+    run_payload: Any = None
+    stdout_text = (proc.stdout or "").strip()
+    if stdout_text:
+        try:
+            run_payload = json.loads(stdout_text)
+        except json.JSONDecodeError:
+            run_payload = {"raw_stdout": stdout_text}
+
+    agent_id = _extract_agent_id(run_payload)
+    if not agent_id:
+        detail = (proc.stderr or proc.stdout or "").strip()
+        raise DelegateError(f"paseo run did not return an agent id (exit {proc.returncode}): {detail}")
+
+    if args.no_wait:
+        if not target_workspace_id:
+            ls_entry = _find_agent_in_ls(_ls_agents(host), agent_id) or {}
+            target_workspace_id = ls_entry.get("workspaceId")
+        print(
+            json.dumps(
+                {
+                    "agent_id": agent_id,
+                    "workspace_id": target_workspace_id,
+                    "target": target.__dict__,
+                    "skipped_candidates": skipped,
+                    "expected_cwd": str(expected_cwd) if expected_cwd else None,
+                    "before_snapshot": before_snapshot,
+                    "run_payload": run_payload,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return 0
+
+    try:
+        result = _collect_agent_result(
+            host,
+            agent_id,
+            after_index=0,
+            expected_cwd=expected_cwd,
+            expected_workspace_id=target_workspace_id,
+            before_snapshot=before_snapshot,
+            run_exit_code=proc.returncode,
+            run_payload=run_payload,
+            elapsed_seconds=elapsed,
+        )
+    except DelegateError as exc:
+        result = {
+            "agent_id": agent_id,
+            "workspace_id": target_workspace_id,
+            "completed_normally": False,
+            "collect_error": str(exc),
+            "run_exit_code": proc.returncode,
+            "run_payload": run_payload,
+            "elapsed_seconds": round(elapsed, 2),
+            "expected_cwd": str(expected_cwd) if expected_cwd else None,
+            "readonly_check": None,
+        }
+    result["target"] = target.__dict__
+    result["skipped_candidates"] = skipped
+    if before_snapshot is not None and not result["completed_normally"]:
+        result["before_snapshot"] = before_snapshot
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    if result["readonly_check"] and not result["readonly_check"]["unchanged"]:
+        return 3
+    if not result["completed_normally"]:
+        return 2
+    return 0
+
+
+def cmd_send(args: argparse.Namespace) -> int:
+    host = detect_paseo_host(args.host)
+    task = _read_task_text(args.task, args.task_file)
+
+    inspected_before, _, kind_label = _resolve_agent_identity(host, args.agent_id)
+    canonical_id = str(inspected_before["Id"]).strip()
+    if kind_label == "review":
+        raise DelegateError(
+            f"refusing to send follow-up to review agent {canonical_id!r}; "
+            f"start a fresh delegated agent for each review round"
+        )
+    if kind_label not in ("exec", "search"):
+        raise DelegateError(
+            f"refusing to send follow-up to agent {canonical_id!r} with missing or unsupported "
+            f"kind label {kind_label!r}; expected 'exec' or 'search'"
+        )
+
+    expected_cwd: Path | None = None
+    before_snapshot: dict[str, Any] | None = None
+    if kind_label == "search":
+        cwd_raw = inspected_before.get("Cwd")
+        if not cwd_raw:
+            raise DelegateError(f"cannot snapshot search agent {canonical_id!r}: inspect returned no Cwd")
+        expected_cwd = Path(cwd_raw).expanduser().resolve()
+        before_snapshot = snapshot_workspace(expected_cwd)
+
+    before_logs = _logs_agent(host, canonical_id)
+    before_count = len(before_logs.get("items") or [])
+
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".md", delete=False) as tf:
+        tf.write(task)
+        prompt_file = Path(tf.name)
+
+    try:
+        cmd = [*paseo_base_cmd(host), "send", "--json", "--prompt-file", str(prompt_file)]
+        if args.no_wait:
+            cmd.append("--no-wait")
+        cmd.append(canonical_id)
+
+        started = time.monotonic()
+        proc = subprocess.run(cmd, text=True, capture_output=True)
+        elapsed = time.monotonic() - started
+    finally:
+        prompt_file.unlink(missing_ok=True)
+
+    send_payload: Any = None
+    if (proc.stdout or "").strip():
+        try:
+            send_payload = json.loads(proc.stdout)
+        except json.JSONDecodeError:
+            send_payload = {"raw_stdout": proc.stdout.strip()}
+
+    if args.no_wait:
+        print(
+            json.dumps(
+                {
+                    "agent_id": canonical_id,
+                    "before_item_count": before_count,
+                    "expected_cwd": str(expected_cwd) if expected_cwd else None,
+                    "before_snapshot": before_snapshot,
+                    "send_exit_code": proc.returncode,
+                    "send_payload": send_payload,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return 0 if proc.returncode == 0 else 2
+
+    try:
+        result = _collect_agent_result(
+            host,
+            canonical_id,
+            after_index=before_count,
+            expected_cwd=expected_cwd,
+            before_snapshot=before_snapshot,
+            run_exit_code=proc.returncode,
+            run_payload=send_payload,
+            elapsed_seconds=elapsed,
+        )
+    except DelegateError as exc:
+        result = {
+            "agent_id": canonical_id,
+            "completed_normally": False,
+            "collect_error": str(exc),
+            "run_exit_code": proc.returncode,
+            "run_payload": send_payload,
+            "elapsed_seconds": round(elapsed, 2),
+            "expected_cwd": str(expected_cwd) if expected_cwd else None,
+            "readonly_check": None,
+        }
+    result["before_item_count"] = before_count
+    if before_snapshot is not None and not result["completed_normally"]:
+        result["before_snapshot"] = before_snapshot
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    if result["readonly_check"] and not result["readonly_check"]["unchanged"]:
+        return 3
+    return 0 if result["completed_normally"] else 2
+
+
+def cmd_collect(args: argparse.Namespace) -> int:
+    expected_workspace_id = None
+    if args.workspace is not None:
+        expected_workspace_id = args.workspace.strip()
+        if not expected_workspace_id:
+            raise DelegateError("--workspace requires a non-empty workspace ID")
+    host = detect_paseo_host(args.host)
+
+    def inspect_delegation(agent_id: str) -> tuple[dict[str, Any], dict[str, Any], str]:
+        inspected, ls_entry, kind_label = _resolve_agent_identity(host, agent_id)
+        if kind_label not in DELEGATION_KINDS:
+            raise DelegateError(
+                f"cannot collect agent {agent_id!r}: missing or unsupported kind label "
+                f"{kind_label!r}; expected one of {', '.join(DELEGATION_KINDS)}"
+            )
+        return inspected, ls_entry, kind_label
+
+    inspected, ls_entry, kind_label = inspect_delegation(args.agent_id)
+    canonical_id = str(inspected["Id"]).strip()
+    elapsed = None
+    wait_exit = 0
+    wait_payload: Any = None
+    if args.wait:
+        started = time.monotonic()
+        cmd = [*paseo_base_cmd(host), "wait", "--json"]
+        if args.wait_timeout_seconds is not None:
+            cmd.extend(["--timeout", str(args.wait_timeout_seconds)])
+        cmd.append(canonical_id)
+        proc = subprocess.run(cmd, text=True, capture_output=True)
+        wait_exit = proc.returncode
+        if (proc.stdout or "").strip():
+            try:
+                wait_payload = json.loads(proc.stdout)
+            except json.JSONDecodeError:
+                wait_payload = {"raw_stdout": proc.stdout.strip()}
+        elapsed = time.monotonic() - started
+        inspected, ls_entry, kind_label = inspect_delegation(canonical_id)
+
+    before_snapshot: dict[str, Any] | None = None
+    if args.before_snapshot:
+        before_snapshot = _load_snapshot_file(Path(args.before_snapshot).expanduser())
+    elif kind_label != "exec":
+        raise DelegateError(
+            f"collect for {kind_label} agent {inspected['Id']!r} requires --before-snapshot"
+        )
+
+    expected_cwd = (
+        Path(args.cwd).expanduser().resolve()
+        if args.cwd
+        else (Path(before_snapshot["cwd"]).expanduser().resolve() if before_snapshot else None)
+    )
+    result = _collect_agent_result(
+        host,
+        canonical_id,
+        after_index=args.after_index,
+        expected_cwd=expected_cwd,
+        expected_workspace_id=expected_workspace_id,
+        before_snapshot=before_snapshot,
+        run_exit_code=wait_exit,
+        run_payload=wait_payload,
+        elapsed_seconds=elapsed,
+        inspected=inspected,
+        ls_entry=ls_entry,
+    )
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    if result["readonly_check"] and not result["readonly_check"]["unchanged"]:
+        return 3
+    if not result["completed_normally"]:
+        return 2
+    return 0
+
+
+def cmd_snapshot(args: argparse.Namespace) -> int:
+    cwd = Path(args.cwd).expanduser().resolve()
+    if not cwd.exists():
+        raise DelegateError(f"snapshot directory does not exist: {cwd}")
+    current = snapshot_workspace(cwd)
+    if args.compare:
+        before = _load_snapshot_file(Path(args.compare).expanduser())
+        diff = compare_snapshots(before, current)
+        print(json.dumps(diff, ensure_ascii=False, indent=2))
+        return 0 if diff["unchanged"] else 3
+
+    rendered = json.dumps(current, ensure_ascii=False, indent=2)
+    if args.out:
+        out_path = Path(args.out).expanduser()
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(rendered + "\n", encoding="utf-8")
+        print(
+            json.dumps(
+                {"snapshot_path": str(out_path.resolve()), "cwd": str(cwd), "git_head": current.get("head")},
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return 0
+
+    print(rendered)
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="delegate.py",
+        description="Delegate Paseo tasks or start an independent main session.",
+    )
+    sub = parser.add_subparsers(dest="subcommand", required=True)
+
+    def add_common_target_args(p: argparse.ArgumentParser) -> None:
+        p.add_argument(
+            "--model",
+            action="append",
+            help=(
+                "Logical model name or alias (e.g. gpt, astra, opus); omit to use [defaults]. "
+                "Repeat in resolve for explicit parallel search/review fan-out"
+            ),
+        )
+        p.add_argument(
+            "--avoid-family",
+            help="Move this model family to the end of each default list (default: keep configured order)",
+        )
+        p.add_argument("--effort", help="Override thinking effort (--thinking)")
+        p.add_argument("--harness", help="Override Paseo provider/harness")
+        p.add_argument("--provider-model-id", help="Override backend model ID for the final harness")
+        p.add_argument("--mode", help="Override Paseo --mode")
+        p.add_argument("--config", help="Override models.toml path")
+        p.add_argument("--host", help="Explicit Paseo --host endpoint")
+        p.add_argument("--allow-host-provider", action="store_true", help="Allow host-privileged providers")
+        p.add_argument("--title", help="Agent title")
+        p.add_argument("--base", help="Base ref for a new worktree (e.g. refs/remotes/origin/main)")
+        p.add_argument("--new-branch", help="Optional new branch name for a new worktree")
+        p.add_argument("--workspace", help="Use an existing workspace by ID")
+
+    def add_round_and_wait_args(p: argparse.ArgumentParser) -> None:
+        p.add_argument("--round", type=int, help="Review round number (1, 2, or 3)")
+        p.add_argument("--wait-timeout", default=DEFAULT_WAIT_TIMEOUT, help="Wait timeout (default: 10m)")
+        p.add_argument("--no-wait", action="store_true", help="Return immediately after launching agent")
+
+    p_resolve = sub.add_parser("resolve", help="Resolve model/defaults/harness/mode/effort and preview command")
+    p_resolve.add_argument("--kind", required=True, choices=VALID_KINDS)
+    add_common_target_args(p_resolve)
+    add_round_and_wait_args(p_resolve)
+    p_resolve.add_argument(
+        "--no-preflight",
+        action="store_true",
+        help="Skip Paseo CLI preflight in resolve (static *-host guard still applies; verify label/model via MCP)",
+    )
+    p_resolve.set_defaults(func=cmd_resolve)
+
+    p_run = sub.add_parser("run", help="Launch a delegated agent for an exec, search, or review task")
+    p_run.add_argument("--kind", required=True, metavar="{" + ",".join(DELEGATION_KINDS) + "}")
+    add_common_target_args(p_run)
+    add_round_and_wait_args(p_run)
+    p_run.add_argument("--task", help="Inline delegation brief")
+    p_run.add_argument("--task-file", help="Path to UTF-8 delegation brief file, or '-' for stdin")
+    p_run.add_argument("--cwd", help="Expected target cwd for verification and search/review snapshots")
+    p_run.add_argument(
+        "--current-workspace",
+        action="store_true",
+        help="Use the caller workspace instead of specifying --workspace or creating a worktree",
+    )
+    p_run.set_defaults(func=cmd_run)
+
+    p_spawn = sub.add_parser("spawn", help="Start an independent visible main session")
+    add_common_target_args(p_spawn)
+    p_spawn.add_argument("--task", help="Inline handoff prompt")
+    p_spawn.add_argument("--task-file", help="Path to UTF-8 handoff prompt, or '-' for stdin")
+    p_spawn.add_argument("--isolation", choices=("worktree", "local"), help="New workspace type (default: worktree)")
+    p_spawn.add_argument("--path", help="Source checkout for a worktree or required directory for local")
+    p_spawn.add_argument("--project", help="Existing project ID for a new workspace")
+    p_spawn.set_defaults(func=cmd_spawn, kind="spawn")
+
+    p_send = sub.add_parser(
+        "send",
+        help="Send follow-up instructions to an existing exec or search agent (refuses review agents)",
+    )
+    p_send.add_argument("agent_id", help="Existing exec or search agent ID")
+    p_send.add_argument("--task", help="Inline follow-up message")
+    p_send.add_argument("--task-file", help="Path to UTF-8 follow-up message file, or '-' for stdin")
+    p_send.add_argument("--host", help="Explicit Paseo --host endpoint")
+    p_send.add_argument("--no-wait", action="store_true", help="Return immediately without waiting")
+    p_send.set_defaults(func=cmd_send)
+
+    p_collect = sub.add_parser("collect", help="Wait (optional), inspect, and extract reply for an agent")
+    p_collect.add_argument("agent_id", help="Agent ID")
+    p_collect.add_argument("--host", help="Explicit Paseo --host endpoint")
+    p_collect.add_argument("--wait", action="store_true", help="Call paseo wait before inspecting")
+    p_collect.add_argument("--wait-timeout-seconds", type=int, help="Optional timeout in seconds for paseo wait")
+    p_collect.add_argument("--after-index", type=int, default=0, help="Log item index boundary for current turn")
+    p_collect.add_argument("--cwd", help="Expected cwd to check against inspected Cwd")
+    p_collect.add_argument("--workspace", help="Expected workspace ID to verify against agent workspaceId")
+    p_collect.add_argument(
+        "--before-snapshot",
+        help="Before-run snapshot JSON to verify target-worktree immutability (required for search/review; exit 3 if changed)",
+    )
+    p_collect.set_defaults(func=cmd_collect)
+
+    p_snap = sub.add_parser(
+        "snapshot",
+        help="Capture or compare a workspace content snapshot (for non-mutating search and review tasks)",
+    )
+    p_snap.add_argument("cwd", help="Target workspace directory to snapshot")
+    p_snap.add_argument("--out", help="Write snapshot JSON to this file")
+    p_snap.add_argument(
+        "--compare",
+        help="Compare current workspace state against a previously saved snapshot JSON (exit 3 if changed)",
+    )
+    p_snap.set_defaults(func=cmd_snapshot)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        return args.func(args)
+    except DelegateError as exc:
+        print(f"delegate.py error: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
