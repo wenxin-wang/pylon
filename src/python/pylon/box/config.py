@@ -26,6 +26,7 @@ SCP_REMOTE_RE = re.compile(r"^[^/:\s]+:[^:\s].*$")
 
 POLICY_MOUNT = Path("/run/box-agent-policy")
 CREDENTIALS_MOUNT = Path("/run/box-credentials")
+CODEX_AUTH_MOUNT = Path("/run/box-codex-auth")
 AGENT_CONNECT_MOUNT = Path("/run/agent-connect")
 PUBLISH_MOUNT = Path("/run/box-publish")
 PUBLISH_SOCKET_NAME = "publish.sock"
@@ -255,6 +256,10 @@ class Layout:
     @property
     def policy_snapshot_lock(self):
         return self.state_root / "agent-policy-snapshot.lock"
+
+    @property
+    def codex_auth_dir(self):
+        return self.state_root / "codex-auth"
 
     @property
     def podman_root(self):

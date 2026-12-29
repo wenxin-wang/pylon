@@ -13,7 +13,9 @@ import secrets
 import stat
 import tomllib
 
-MODES = ("login", "copy-host")
+MODES = ("shared", "login", "copy-host")
+SHARED_MOUNT = Path("/run/box-codex-auth")
+SHARED_FILES = ("auth.json", "auth.lock")
 MAX_AUTH_SIZE = 1024 * 1024
 
 
@@ -30,7 +32,7 @@ def read_config(path=None):
         raise ValueError("box configuration accepts only codex.auth")
     mode = codex.get("auth", "copy-host")
     if mode not in MODES:
-        raise ValueError("codex.auth must be login or copy-host")
+        raise ValueError("codex.auth must be shared, login, or copy-host")
     return mode
 
 
@@ -115,12 +117,49 @@ def host_credentials(host_home):
     return content
 
 
-def initialize(home, mode, *, host_home=None):
-    """Copy once, retaining any existing private auth file without reading it."""
+def ensure_shared_links(home, *, shared_mount=SHARED_MOUNT):
+    """Link box ~/.codex/{auth.json,auth.lock} into the shared mount directory."""
+    mount = Path(shared_mount)
+    if not mount.is_absolute():
+        raise ValueError("shared Codex auth mount must be an absolute directory")
+    with directory(home, private=True) as parent, directory(".codex", parent=parent, private=True, create=True) as target:
+        missing = []
+        for filename in SHARED_FILES:
+            expected = str(mount / filename)
+            try:
+                info = os.stat(filename, dir_fd=target, follow_symlinks=False)
+            except FileNotFoundError:
+                missing.append((filename, expected))
+                continue
+            if not stat.S_ISLNK(info.st_mode):
+                raise ValueError(
+                    f"Codex {filename} already exists in box and is not a symlink to {expected!r}"
+                )
+            current = os.readlink(filename, dir_fd=target)
+            if current != expected:
+                raise ValueError(
+                    f"Codex {filename} is a symlink to an unexpected target, expected {expected!r}"
+                )
+        for filename, expected in missing:
+            try:
+                os.symlink(expected, filename, dir_fd=target)
+            except FileExistsError:
+                info = os.stat(filename, dir_fd=target, follow_symlinks=False)
+                if not stat.S_ISLNK(info.st_mode) or os.readlink(filename, dir_fd=target) != expected:
+                    raise ValueError(
+                        f"Codex {filename} appeared during initialization and is not a symlink to {expected!r}"
+                    ) from None
+    return "shared"
+
+
+def initialize(home, mode, *, host_home=None, shared_mount=SHARED_MOUNT):
+    """Initialize Codex credentials in shared, login, or one-time copy-host mode."""
     if mode not in MODES:
-        raise ValueError("codex.auth must be login or copy-host")
+        raise ValueError("codex.auth must be shared, login, or copy-host")
     if mode == "login":
         return "login"
+    if mode == "shared":
+        return ensure_shared_links(home, shared_mount=shared_mount)
     with directory(home, private=True) as parent, directory(".codex", parent=parent, private=True) as target:
         if retained(target):
             return "retained"
