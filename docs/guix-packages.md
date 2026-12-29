@@ -34,9 +34,9 @@ guix time-machine -C env/guix/channels-lock.scm -- build -L src/guix \
 `antigravity-cli`、`claude-code`、`codex`、`opencode`、`paseo`、`qoder-cli`，求值时加 `-L src/guix`。当前只支持 x86_64-linux，
 Pylon 尚未声明为供其他 channel 自动加载的正式 Guix channel。
 
-Google Antigravity CLI（1.5.30）安装 `agy`，修补 ELF interpreter 并通过包装脚本禁用内置自动更新
+Google Antigravity CLI（1.6.4）安装 `agy`，修补 ELF interpreter 并通过包装脚本禁用内置自动更新
 （`AGY_CLI_DISABLE_AUTO_UPDATE=true`）；更新时按官方安装脚本核对 Linux amd64 发行清单与 SHA512，
-同步版本、URL 中的构建编号和 Guix SHA256。Claude Code（2.1.348）、OpenCode（2.5.1）与 Qoder CLI（1.1.113）
+同步版本、URL 中的构建编号和 Guix SHA256。Claude Code（2.1.358）、OpenCode（2.6.7）与 Qoder CLI（1.2.7）
 固定官方单文件 Linux 二进制，只修补 ELF interpreter，不导出 `LD_LIBRARY_PATH`（Claude Code 入口额外禁用自动更新与安装检查；
 Qoder CLI 更新时按官方 `channels/manifest.json` 核对 Linux amd64 发行包与 SHA256）；Codex 固定官方静态发行包与
 匹配的 Code Mode helper，并传播 Linux workspace sandbox 需要通过 PATH 调用的 `bubblewrap`；Paseo
@@ -92,7 +92,7 @@ out=$(guix time-machine -C env/guix/channels-lock.scm -- build -L src/guix \
 
 ### 飞书与浏览器
 
-`(pylon packages lark)` 提供 `lark-cli` 1.0.101，固定官方 Linux amd64 静态发行包，
+`(pylon packages lark)` 提供 `lark-cli` 1.0.102，固定官方 Linux amd64 静态发行包，
 从同版本 Git 标签安装 `lark-doc`、`lark-base`、`lark-sheets`、`lark-wiki`、
 `lark-im`、`lark-event` 和 `lark-shared`。入口默认关闭 CLI 和 skill 更新提醒。独立构建：
 
@@ -104,7 +104,7 @@ guix time-machine -C env/guix/channels-lock.scm -- build -L src/guix \
 升级时同步核对发行包与检出的哈希、七个 skill 目录的内容差异及 `lark-cli --version`。
 独立 profile、盒内链接和沙箱写入路径见 [lark-cli 指南](guix-packages/lark-cli-guide.md)。
 
-可选浏览器包位于 `(pylon packages browser)`：`agent-browser` 固定上游 0.45.0
+可选浏览器包位于 `(pylon packages browser)`：`agent-browser` 固定上游 0.45.1
 静态发行包和对应 skills；`browser-profile` 包含本仓库维护的
 `src/python/pylon/skill/browser_profile.py`、私有 Cage/Wayland 显示入口、字体配置，以及供
 [boxes](boxes.md#用法与接入) 仅在盒内链接的 `share/browser-profile/skills/agent-browser/SKILL.md`

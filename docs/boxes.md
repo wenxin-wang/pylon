@@ -80,8 +80,8 @@
 旧笔记可能被其他盒子改过，程序不会迁移或删除它们。切换后恢复旧会话时，钩子读不到原来的待办。
 
 启动后在盒内拉起监听
-`unix:///run/box/paseo.sock` 的 Paseo daemon。Paseo v0.21.3 使用这个 Unix socket 作主监听时，
-还会在本盒回环地址 `127.0.0.1:0` 自动分配一个端口，供 `/mcp/agents` 和
+`unix:///run/box/paseo.sock` 的 Paseo daemon。Paseo v0.23.0 使用这个 Unix socket 作主监听时，
+还会在本盒回环地址 `127.0.0.1:0` 自动分配一个端口，供 `/_internal/mcp/agents` 和
 `/api/terminal-activity` 使用。另有独立的 `OpenCodeBridge` 回环服务。
 盒子沿用上游工具组默认值，开启 `orchestration`、`schedules` 和 `changeRequests`，关闭 `browser`。
 
@@ -316,13 +316,13 @@ mode = "full-access"
 变化时原地更新。任务必须以新建 agent（`new-agent`）为目标，状态为 `active` 或
 `paused`，暂停的任务不会自动恢复。pylon 管理提示词、周期、时区和目标配置中的
 `provider`、`model`、`thinkingOptionId`、`modeId`、`cwd`、`archiveOnFinish`。
-核对时，Paseo CLI 返回的模型和推理选项缺失或为 `null` 都按未指定处理；Paseo 0.21.3
+核对时，Paseo CLI 返回的模型和推理选项缺失或为 `null` 都按未指定处理；Paseo 0.23.0
 的持久存储不接受这两个字段为 `null`，不要手工在任务文件里写 `null`。以下情况会报错并
 保留原任务。
 
 - 任务已指定模型，但宿主省略了 `model`。请显式填写要用的模型。要恢复由 Paseo 自动选择
   模型，须删除任务再由 pylon 重建。
-- 任务的 `thinkingOptionId` 与宿主的 `thinking` 不一致。Paseo 0.21.3 的命令行只在创建时
+- 任务的 `thinkingOptionId` 与宿主的 `thinking` 不一致。Paseo 0.23.0 的命令行只在创建时
   接受 `--thinking`，新增、修改或取消这个选项都须删除任务再重建。
 - 有多个同名任务，或任务设有运行次数上限（`maxRuns`）、到期时间（`expiresAt`）或其他
   额外目标配置。
@@ -346,7 +346,7 @@ Codex 认证初始化使用 `pylon.box.codex_auth`；Claude Code、OpenCode 与 
 - Codex 复制 `auth.json`。
 - Claude Code 复制已有的 `.credentials.json`，从 `settings.json` 复制整段 `env`、
   `model` 和 `skipDangerousModePermissionPrompt`，不复制宿主顶层 `hooks`。
-- OpenCode 2.5.1 从宿主的 `~/.local/share/opencode/opencode.db` 导出凭据，
+- OpenCode 从宿主的 `~/.local/share/opencode/opencode.db` 导出凭据，
   导入本盒的数据库，并复制宿主整份 `~/.config/opencode/opencode.json`（如有）。
 - Google Antigravity CLI 从宿主私有 OAuth 文件或已解锁的桌面 Secret Service keyring
   导出凭据，写入盒内 `~/.gemini/antigravity-cli/` 文件存储。

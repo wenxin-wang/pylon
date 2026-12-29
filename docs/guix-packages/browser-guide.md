@@ -4,7 +4,7 @@
 部署和身份由使用方管理。首例验收见
 [归档 TODO](../archive/projects/261203-guix-profile-composition/TODO.md)。
 
-`paseo-browser.scm` 在精简 Home 上增加 agent-browser 0.45.0、`browser-profile`
+`paseo-browser.scm` 在精简 Home 上增加 agent-browser 0.45.1、`browser-profile`
 和 `~/.agents/skills/agent-browser/SKILL.md`；原 `paseo.scm` 仍可独立使用。
 软件来自固定 channel、上游哈希和本仓库声明，不下载 Chrome for Testing，
 不导入其他用户的浏览器身份。

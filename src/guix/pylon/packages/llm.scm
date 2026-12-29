@@ -55,15 +55,15 @@ and Google Antigravity.  Install the selected agents separately on PATH.")
 (define-public antigravity-cli
   (package
     (name "antigravity-cli")
-    (version "1.5.30")
+    (version "1.6.4")
     (source
      (origin
        (method url-fetch)
        (uri (string-append
              "https://storage.googleapis.com/antigravity-public/antigravity-cli/"
-             version "-6546581994995712/linux-x64/cli_linux_x64.tar.gz"))
+             version "-4620199824064512/linux-x64/cli_linux_x64.tar.gz"))
        (sha256
-        (base32 "0q300gdmlacc6jjrp4gn071n3y77rhwww6x789mwp4hlqzrllvvi"))))
+        (base32 "1w3z876kcdhhb84ap6zf6f9az97qmv13242a8yzm16nqzf84q0v7"))))
     (build-system copy-build-system)
     (supported-systems '("x86_64-linux"))
     (arguments
@@ -101,7 +101,7 @@ Client Protocol server.  This package disables the built-in updater.")
 (define-public codex
   (package
     (name "codex")
-    (version "0.177.3")
+    (version "0.180.0")
     (source
      (origin
        (method url-fetch)
@@ -109,7 +109,7 @@ Client Protocol server.  This package disables the built-in updater.")
              "https://github.com/openai/codex/releases/download/rust-v"
              version "/codex-x86_64-unknown-linux-musl.tar.gz"))
        (sha256
-        (base32 "06hr7v4dcylnqbn93a7fa9r8cl8vfk6fr1ky50vggki50lm3z65x"))))
+        (base32 "0250isxwjivrijzas7wqqgfhcr8bb0xpp7snpzq59wcqlwad0way"))))
     (build-system copy-build-system)
     (supported-systems '("x86_64-linux"))
     (inputs
@@ -120,7 +120,7 @@ Client Protocol server.  This package disables the built-in updater.")
                  "https://github.com/openai/codex/releases/download/rust-v"
                  version "/codex-code-mode-host-x86_64-unknown-linux-musl.tar.gz"))
            (sha256
-            (base32 "1khj4l9ijsixpxq17bf1yzsg8c4qyidzvr05pfkrcdq9pdn6v87k"))))))
+            (base32 "163ccflydf87mq806lx4jndqap2rvkdcn32fw00n5540l5nc9s1d"))))))
     (arguments
      (list
       #:strip-binaries? #f
@@ -155,7 +155,7 @@ This package installs the upstream static executable and matching Code Mode host
 (define-public claude-code
   (package
     (name "claude-code")
-    (version "2.1.348")
+    (version "2.1.358")
     (source
      (origin
        (method url-fetch)
@@ -164,7 +164,7 @@ This package installs the upstream static executable and matching Code Mode host
              "86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases/"
              version "/linux-x64/claude"))
        (sha256
-        (base32 "0msjrk7h9kv10dk2a51qicmvhf4qlnaai5y70rykcqgy772937ab"))))
+        (base32 "1m8p0r2fs27wxq6j9kghwii9jl4bw3flcsj6gmi3w1glpc3791ml"))))
     (build-system copy-build-system)
     (supported-systems '("x86_64-linux"))
     (arguments
@@ -206,7 +206,7 @@ installs the official standalone Linux binary with auto-updates disabled.")
 (define-public opencode
   (package
     (name "opencode")
-    (version "2.5.1")
+    (version "2.6.7")
     (source
      (origin
        (method url-fetch)
@@ -214,7 +214,7 @@ installs the official standalone Linux binary with auto-updates disabled.")
              "https://github.com/anomalyco/opencode/releases/download/v"
              version "/opencode-linux-x64.tar.gz"))
        (sha256
-        (base32 "1vqx55j7p1kgp29d7bxgd57h8lk907ybbxd18bm9h731vsrrzys4"))))
+        (base32 "05vjm25hnx5ydnsz11h2zma55v3zcckq52d1wc9aqq0j3vrsi32j"))))
     (build-system copy-build-system)
     (supported-systems '("x86_64-linux"))
     (arguments
@@ -247,7 +247,7 @@ as an HTTP/ACP server.  This package installs the official Linux executable.")
 (define-public paseo
   (package
     (name "paseo")
-    (version "0.21.3")
+    (version "0.23.0")
     (source
      (origin
        (method url-fetch)
@@ -255,7 +255,7 @@ as an HTTP/ACP server.  This package installs the official Linux executable.")
              "https://github.com/getpaseo/paseo/releases/download/v" version
              "/Paseo-" version "-amd64.deb"))
        (sha256
-        (base32 "1s0aacb5kvi6ggzapfq5lnina25ddhjm908xmgqxwcr9n13wh0nz"))))
+        (base32 "159d7y7yvg71s59wlyj0a7rfq4axjl3qk2i56klz4lc6az1wiw15"))))
     (build-system chromium-binary-build-system)
     (arguments
      (list
@@ -326,7 +326,7 @@ client.  Run paseo-desktop for the GUI or paseo for the CLI.")
 (define-public qoder-cli
   (package
     (name "qoder-cli")
-    (version "1.1.113")
+    (version "1.2.7")
     (source
      (origin
        (method url-fetch)
@@ -334,7 +334,7 @@ client.  Run paseo-desktop for the GUI or paseo for the CLI.")
              "https://qoder-ide.oss-accelerate.aliyuncs.com/qodercli/releases/"
              version "/qodercli-linux-x64.tar.gz"))
        (sha256
-        (base32 "05xkzqp5n1wa40hyp3wvzf4z1ph09ag6318y78gccdhmxkp3kbfr"))))
+        (base32 "1q2k871azvzh3h4mjd31h26i1f11kib7nrq6a62vqns6kz305vkv"))))
     (build-system copy-build-system)
     (supported-systems '("x86_64-linux"))
     (arguments
