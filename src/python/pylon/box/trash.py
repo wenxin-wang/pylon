@@ -597,16 +597,22 @@ def _prepare_restore(layout, directory, metadata, box_profile, host_profile):
             raise BoxError("unsafe paseo.pid directory")
         pid.unlink()
 
+    previous_managed = box_snapshot.managed_links(metadata)
+    previous_guest = metadata.get("managed_guest_skill_links", {})
+
     def save(managed, guest_links):
-        if managed != box_snapshot.managed_links(metadata):
+        if managed != previous_managed:
             box_snapshot.record_links(updated, managed)
+        if guest_links != previous_guest:
+            updated["managed_guest_skill_links"] = guest_links
         if updated != metadata:
             atomic_write_json(directory / "box.json", updated)
 
     snapshot = box_snapshot.sync_agent_policy_snapshot(layout, host_profile=host_profile)
     box_snapshot.sync_box_policy_links(
-        home, box_snapshot.managed_links(metadata), *(snapshot or (None, False)),
-        previous_guest_links=metadata.get("managed_guest_skill_links", {}), save=save,
+        home, previous_managed, *(snapshot or (None, False)),
+        guest_profile=Path(updated["box_profile"]),
+        previous_guest_links=previous_guest, save=save,
     )
     return updated["box_profile"]
 
