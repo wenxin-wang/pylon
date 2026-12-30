@@ -1016,6 +1016,108 @@ class DelegateWrapperTest(unittest.TestCase):
             pf = delegate.preflight_target(t_ult, host=None, allow_host_provider=False)
         self.assertEqual(pf["supported_thinking"], [])
 
+    def test_preflight_retries_loading_provider_and_fails_fast_otherwise(self):
+        cfg = delegate.load_config(self.tmp / "missing.toml")
+        target = delegate.resolve_target(
+            cfg,
+            kind="review",
+            model_query="neon",
+            harness="opencode",
+            provider_model_id="custom/model-a",
+        )
+
+        ls_loading = subprocess.CompletedProcess(
+            [], 0, json.dumps([{"provider": "opencode", "status": "loading", "label": "OpenCode"}]), ""
+        )
+        ls_ready = subprocess.CompletedProcess(
+            [], 0, json.dumps([{"provider": "opencode", "status": "available", "label": "OpenCode"}]), ""
+        )
+        models_ready = subprocess.CompletedProcess(
+            [], 0, json.dumps([{"id": "custom/model-a", "thinkingOptionIds": ["high"]}]), ""
+        )
+
+        # Transient loading state recovers once provider warmup finishes.
+        with (
+            mock.patch.object(
+                delegate,
+                "_run_cmd",
+                side_effect=[ls_loading, ls_loading, ls_ready, models_ready],
+            ) as run_cmd,
+            mock.patch.object(delegate.time, "sleep") as sleep,
+        ):
+            pf = delegate.preflight_target(target, host=None, allow_host_provider=False)
+        self.assertEqual(pf["provider_label"], "OpenCode")
+        self.assertEqual(pf["supported_thinking"], ["high"])
+        self.assertEqual(run_cmd.call_count, 4)
+        self.assertEqual([c.args[0] for c in sleep.call_args_list], [0.5, 1.0])
+
+        # Exhausting the retry budget while still loading raises the loading error.
+        with (
+            mock.patch.object(delegate, "_run_cmd", side_effect=[ls_loading] * 5),
+            mock.patch.object(delegate.time, "sleep") as sleep,
+            self.assertRaisesRegex(delegate.DelegateError, r"status='loading'"),
+        ):
+            delegate.preflight_target(target, host=None, allow_host_provider=False)
+        self.assertEqual(
+            [c.args[0] for c in sleep.call_args_list],
+            list(delegate.PREFLIGHT_RETRY_DELAYS),
+        )
+
+        # Host-privileged providers fail immediately even while loading (no retry sleep).
+        ls_host_loading = subprocess.CompletedProcess(
+            [], 0, json.dumps([{"provider": "opencode", "status": "loading", "label": "宿主 OpenCode"}]), ""
+        )
+        host_target = delegate.resolve_target(
+            cfg,
+            kind="review",
+            model_query="astra",
+            harness="codex-host",
+            provider_model_id="gpt-6.3-astra",
+            mode="auto",
+        )
+        ls_codex_host_loading = subprocess.CompletedProcess(
+            [], 0, json.dumps([{"provider": "codex-host", "status": "loading", "label": "Codex"}]), ""
+        )
+        for label, tgt, resp in (
+            ("host-label-loading", target, ls_host_loading),
+            ("host-suffix-loading", host_target, ls_codex_host_loading),
+        ):
+            with (
+                self.subTest(host_guard=label),
+                mock.patch.object(delegate, "_run_cmd", side_effect=[resp]),
+                mock.patch.object(delegate.time, "sleep") as sleep,
+                self.assertRaisesRegex(delegate.DelegateError, r"host-privileged"),
+            ):
+                delegate.preflight_target(tgt, host=None, allow_host_provider=False)
+            sleep.assert_not_called()
+
+        # Permanent, cached-catalog, JSON, CLI, and effort errors fail immediately without sleeping.
+        ls_unavail = subprocess.CompletedProcess(
+            [], 0, json.dumps([{"provider": "opencode", "status": "unavailable", "label": "OpenCode"}]), ""
+        )
+        models_missing = subprocess.CompletedProcess([], 0, json.dumps([{"id": "other/model"}]), "")
+        models_bad_effort = subprocess.CompletedProcess(
+            [], 0, json.dumps([{"id": "custom/model-a", "thinkingOptionIds": ["low"]}]), ""
+        )
+        models_bad_json = subprocess.CompletedProcess([], 0, "{bad", "")
+        for label, responses, err_re in (
+            ("missing-provider", [subprocess.CompletedProcess([], 0, "[]", "")], r"not found in Paseo"),
+            ("unavailable-provider", [ls_unavail], r"status='unavailable'"),
+            ("model-missing", [ls_ready, models_missing], r"not found under provider 'opencode'"),
+            ("models-error", [ls_ready, delegate.DelegateError("command failed (exit 1)")], r"command failed"),
+            ("unsupported-effort", [ls_ready, models_bad_effort], r"effort 'high' is not supported"),
+            ("bad-models-json", [ls_ready, models_bad_json], r"non-JSON"),
+            ("missing-cli", [delegate.DelegateError("command not found: 'paseo'")], r"command not found"),
+        ):
+            with (
+                self.subTest(fail_fast=label),
+                mock.patch.object(delegate, "_run_cmd", side_effect=responses),
+                mock.patch.object(delegate.time, "sleep") as sleep,
+                self.assertRaisesRegex(delegate.DelegateError, err_re),
+            ):
+                delegate.preflight_target(target, host=None, allow_host_provider=False)
+            sleep.assert_not_called()
+
     def test_parallel_fanout_defaults_fallback_dedup_and_search_flatten(self):
         cfg_file = self.tmp / "models.toml"
         cfg_file.write_text(

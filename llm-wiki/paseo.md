@@ -69,10 +69,16 @@ sources:
   - https://github.com/getpaseo/paseo/blob/v0.21.3/packages/server/src/server/agent/tools/paseo-tools.ts
   - https://github.com/getpaseo/paseo/blob/v0.21.3/packages/server/src/server/agent/create-agent/intent.ts
   - https://github.com/getpaseo/paseo/blob/v0.21.3/packages/app/src/subagents/select.ts
+  - https://github.com/getpaseo/paseo/blob/v0.23.0/packages/server/src/server/agent/providers/opencode/v2/readiness.ts
+  - https://github.com/getpaseo/paseo/blob/v0.23.0/packages/server/src/server/agent/providers/opencode/v2/agent.ts
+  - https://github.com/getpaseo/paseo/blob/v0.23.0/packages/server/src/server/session/provider/provider-catalog-session.ts
+  - https://github.com/getpaseo/paseo/blob/v0.23.0/packages/server/src/server/agent/provider-refresh-schedule.ts
+  - https://github.com/getpaseo/paseo/blob/v0.23.0/packages/cli/src/commands/provider/ls.ts
+  - https://github.com/getpaseo/paseo/blob/v0.23.0/packages/cli/src/commands/provider/models.ts
   - https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/paseo/daemon-guide.md
   - https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/contained-agent/container-guide.md
   - https://github.com/wenxin-wang/uraj/blob/1e434fd433fb872225f2d20cca9df174ff278d77/docs/projects/261115-contained-agent-v2/paseo-connected-hosts-review-20261115.md
-checked: 2026-12-19
+checked: 2026-12-30
 ---
 
 # Paseo
@@ -454,3 +460,32 @@ The missing-`ps` failure below was observed at v0.15.4 only.
 - A fresh provider snapshot can still say `loading` after the socket exists.
   Wait for the requested provider and check its diagnostic's resolved path and
   version; a successful CLI `--version` check is insufficient.
+
+## OpenCode v2 provider readiness (0.23.0)
+
+Checked against v0.23.0 source on 2026-12-30.
+
+- `paseo provider ls` ([ls.ts](https://github.com/getpaseo/paseo/blob/v0.23.0/packages/cli/src/commands/provider/ls.ts))
+  maps snapshot status `"ready"` to `"available"` and leaves `"loading"` as `"loading"`.
+- `paseo provider models` ([models.ts](https://github.com/getpaseo/paseo/blob/v0.23.0/packages/cli/src/commands/provider/models.ts))
+  sends `list_provider_models_request`, which reads the daemon's provider snapshot
+  ([provider-catalog-session.ts](https://github.com/getpaseo/paseo/blob/v0.23.0/packages/server/src/server/session/provider/provider-catalog-session.ts)):
+  it awaits `warmUpSnapshotForCwd` only when the entry is missing or `"loading"`. Once
+  the snapshot entry is `"ready"` (or `"error"`), repeated `paseo provider models` calls
+  return the cached snapshot directly without re-running `fetchCatalog`. Refreshing an
+  already-cached partial catalog requires an explicit `refresh_providers_snapshot_request`
+  (available to app/RPC clients, not exposed as a `paseo provider` CLI flag) or the
+  30-minute background refresh schedule
+  ([provider-refresh-schedule.ts](https://github.com/getpaseo/paseo/blob/v0.23.0/packages/server/src/server/agent/provider-refresh-schedule.ts)).
+- When `fetchCatalog` does run for OpenCode v2
+  ([agent.ts](https://github.com/getpaseo/paseo/blob/v0.23.0/packages/server/src/server/agent/providers/opencode/v2/agent.ts)),
+  it waits via `waitForLocationReady`
+  ([readiness.ts](https://github.com/getpaseo/paseo/blob/v0.23.0/packages/server/src/server/agent/providers/opencode/v2/readiness.ts)),
+  which returns as soon as `plugin.list` reports `data.length > 0`. It does not wait for
+  all plugins to finish activating or for asynchronous gateway model discovery to finish;
+  if `provider.list` is still empty, `fetchCatalog` throws `"OpenCode has no connected
+  providers..."`, causing `paseo provider models` to exit non-zero.
+- `createSession` ([agent.ts](https://github.com/getpaseo/paseo/blob/v0.23.0/packages/server/src/server/agent/providers/opencode/v2/agent.ts))
+  does not call `waitForLocationReady`; it creates the session directly on the target
+  `cwd`, leaving first-turn model readiness to OpenCode's own prompt preparation
+  (see [opencode](opencode.md)).
