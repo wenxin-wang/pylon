@@ -55,6 +55,7 @@ pylon box create --privileged --start
   盒内执行 `ssh -F /run/box-ssh/config pylon-host id` 验证新连接。如果通过 SSH 操作，
   请保留原连接，直到确认新连接能登录且宿主账号正确。
 - 若需停 `privileged`，请提前安排在宿主上完成后续操作。[停盒](#停盒和清理)会断开当前连接。
+  仅需在现有宿主配置下重启或重建 `privileged` 时，见[从盒内重启或重建特权盒子](#从盒内重启或重建特权盒子)。
 
 ## 创建和授权
 
@@ -113,3 +114,53 @@ SSH 可能仍可用。需要立即断开时，单独执行 `pylon box stop privi
 
 断开 SSH 不会撤销已执行的操作。即使是 SSH 前台命令，也可能在断开后继续运行。
 另行核对留在宿主的任务、其他登录入口和有效授权。
+
+### 从盒内重启或重建特权盒子
+
+不要直接在 SSH 前台执行 `pylon box stop privileged && pylon box start privileged` 或
+`pylon box rebuild privileged`。`stop` 与 `rebuild` 都会先清理宿主 SSH（向已登记的 `sshd`
+会话进程组发送 `SIGTERM`，超时后 `SIGKILL`），随后移除并停止 `privileged` 容器。连接和盒内
+会话会随即断开，既无法可靠取得执行结果，宿主侧命令也可能继续在后台运行或因输出管道关闭而失败，
+容易误判状态或重复执行。
+
+经人明确确认从 `privileged` 盒内重启或重建本盒时，先核对当前需要保留的启动选项（如
+`--no-network`、`--no-github-credentials`、`--no-paseo`、`--no-nested-podman`、
+`--no-gpu`），因为 `pylon box start` 和 `pylon box rebuild` 都[不会沿用上次的启动选项](../boxes.md#用法与接入)。
+然后通过 `ssh -F /run/box-ssh/config pylon-host` 在宿主启动一个后台 `tmux` 会话
+（`tmux new-session -d`）。`tmux` 服务端在独立会话中运行，不随 SSH 断开或 `privileged` 停盒而
+退出，可以把停盒、启动（或重建）和结果日志完整落盘。先确认宿主已安装 `tmux`，并给 `pylon`
+（以及不在默认 `PATH` 中的 `tmux`）使用显式路径；在停盒前预留几秒延迟，让本次 SSH 调用先正常返回、
+盒内会话在断连前把日志路径报给人。
+
+```sh
+ssh -F /run/box-ssh/config pylon-host '
+set -eu
+TMUX_BIN=$(command -v tmux || true)
+[ -n "$TMUX_BIN" ] || { echo "tmux not found on host" >&2; exit 1; }
+PYLON_BIN="$HOME/.local/state/pylon/profiles/box-host/bin/pylon"
+LOG=$(mktemp "${TMPDIR:-/tmp}/restart-privileged.XXXXXX.log")
+"$TMUX_BIN" new-session -d -s restart-privileged sh -c '\''
+  exec >"$1" 2>&1
+  sleep 5
+  "$2" box stop privileged &&
+  "$2" box start privileged &&
+  "$2" box status privileged
+  rc=$?
+  echo "done rc=$rc"
+  exit "$rc"
+'\'' _ "$LOG" "$PYLON_BIN"
+echo "started tmux session restart-privileged; log=$LOG"
+'
+```
+
+- 原盒子启用了 `--no-network` 等限制选项时，必须把对应参数显式加到 `box start privileged` 或
+  `box rebuild privileged` 后，否则会恢复默认权限。
+- 如需重建而非普通重启，将 `box stop privileged && box start privileged` 替换为
+  `"$2" box rebuild privileged`（按需附带 `--box-profile` 及原有启动选项）。
+- 若宿主已存在同名会话（`duplicate session`），先查看原会话是否在执行重启，不要盲目覆盖。
+- 重启期间 `privileged` 内的会话会短暂断开。恢复连接后，读取输出的日志路径并用
+  `pylon box status privileged` 确认启动结果。
+- 如果停盒、启动或重建失败，或断连后无法再通过 SSH 连回宿主，不能假设容器已停止（例如停盒关闭 SSH
+  后 Podman 查询失败，或启动失败后的清理未完成），须由人在宿主终端查看日志并用
+  `pylon box status privileged` 核对实际状态后再恢复。如果宿主未安装 `tmux`，把重启或重建留给人在
+  宿主终端执行。
