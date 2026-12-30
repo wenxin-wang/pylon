@@ -21,7 +21,7 @@ Antigravity CLI 加载会话笔记 hook。
 - **全局 hook** 由各工具分别加载。宿主 Claude Code 读取合并进 `~/.claude/settings.json`
   的 skill `hooks.json` 声明。盒内 [Codex](#盒内-codex-的系统级-hook)、
   [OpenCode](#盒内-opencode-插件) 和 [Antigravity CLI](#盒内-antigravity-cli)
-  各自只认指定的入口文件，来源是同一份只读策略快照。
+  按同一份只读策略快照登记入口，执行时使用本盒选中的 skill。
   宿主 Codex 的配置保持不变。
 - **偏好**：策略仓库里的 `preferences.md`，链接成各工具的全局说明文件，每个 session
   都会加载。所有盒子共用这份偏好，只写工作要求，不写个人或组织的隐私。
@@ -36,27 +36,44 @@ Antigravity CLI 加载会话笔记 hook。
 本领域负责确认来源获准、盒子策略格式有效，再准备所有盒子共用的全局偏好和 skills；
 [boxes](boxes.md)负责运行盒子、执行授权和收到通知后应用盒子策略。
 全局 skills 都可被各盒发现和按需加载；资源访问权限仍由盒子策略决定。
-随 `box-guest` profile 中第三方软件包交付的盒内配套 skills（当前为 `lark-cli` 自带
-skills）由 [boxes](boxes.md#用法与接入) 在建盒和启动时直接链接到盒内，不经过策略快照，
-也不得与全局 skills 同名。`pylon` 仓库顶层 `skills/` 中的公开全局 skills（含盒内命令说明与通用工作流
-skills）可通过在 `host.toml` 中将 `pylon` 配置为 `role = "skills"` 来源统一热更新分发（若需启用
-`session-notes` 和 `workshop` 的全局 hook，须显式设置 `allow_hooks = true`）。
-如果原 `role = "policy"` 来源仍包含同名工作流 skills，直接并列订阅会触发跨来源重名（宿主撤下重名受管链接与对应 hook，盒内快照拒绝发布），因此迁移时须按顺序操作：
-先在宿主升级到包含新版管理程序的 `pylon`，再合并旧策略来源中移除同名 skills 的提交并在 `host.toml` 中添加 `pylon` 来源（`allow_hooks = true`），随后运行 `pylon skills update`；
-若已有盒子（含运行中与已停机）在 `box.json` 中仍记录旧版 `share/pylon/skills/` 或 `share/browser-profile/skills/` 盒内配套链接，首次同步会针对这些盒子报告旧链接冲突（共享快照本身已更新），运行中的重启、已停机的下次启动即可退役旧链接，之后再运行 `pylon box sync-policy` 或 `pylon skills update` 复查确认即可。
+[盒内配套 skill](guix-packages/lark-cli-guide.md) 由 boxes 从软件包链接到盒内，不经过策略快照。
+
+要把本仓库顶层 `skills/` 作为全局来源，先升级宿主 pylon，在原策略来源中移除同名 skill，
+再把 `pylon` 配成 `role = "skills"` 并运行 `pylon skills update`。若需启用 `session-notes`
+和 `workshop` 的全局 hook，须显式设置 `allow_hooks = true`。旧盒子若仍登记了
+`share/pylon/skills/` 或 `share/browser-profile/skills/` 的同名链接，首次同步会报冲突。
+下次启动或重建会清理旧链接，之后可用 `pylon box sync-policy` 复查。
 
 - 批准与格式检查放在现有 `pylon skills update`，两道都过才推进生效来源；失败保留
   上一版，不另建同步程序。格式校验与 boxes 共用一份实现，至少按 operate 维护，
   校验入口不要求先启动管理服务。
 - 从已核实的固定提交准备完整偏好、全局 skills 及其配套文件，检查通过后再供盒子读取，
   记录文件清单与文件内容的 SHA-256 值，用于核对内容是否相同。程序只更新自己创建的
-  偏好和 skill 链接；路径被本盒文件占用时报告冲突，不覆盖。来源删除内容时处理旧版本
+  偏好、skill 和 hook 链接。来源删除内容时处理旧版本
   与程序创建的对应链接，清理失败报告未删除的文件与链接。
   创建、启动、恢复盒子和更新来源时共用同一套 agent 策略快照与链接检查。
   程序拒绝跟随盒内 HOME 中的父目录符号链接。
 - 来源同步、批准检查和策略文件准备由本领域维护；boxes 读取盒子策略时再次校验格式，
   按配置执行挂载、网络、设备与凭据授权，每次领取凭据时重新检查当前授权。
   实际模块或命令依赖随接入登记在领域表，保持一份共享实现。
+
+### 盒内链接与本地覆盖
+
+盒内先用本盒放在工具入口的文件、目录或符号链接（也可以指向本盒自己的 profile）。
+其余入口由宿主提供，依次来自共享策略快照、热更新 profile、旧版 guest profile。
+宿主对重名的检查独立于本地覆盖。Git 来源之间、快照和软件包之间、两个热更新 profile
+之间或同一个 profile 的多个配套目录之间重名都会报错。升级期间，热更新 profile 和旧版
+guest profile 同时提供同名 skill 时，采用热更新 profile。
+
+- 要在本盒试用某个 skill，先确认对应入口是受管链接，移走链接后再放入本地版本。
+  `~/.agents/skills/<name>`、`~/.claude/skills/<name>` 和 `~/.qoder/skills/<name>`
+  各自独立。只替换第一个入口会同时影响通过它加载的 hook。
+- 也可以直接替换 `~/.config/opencode/plugins/pylon-<name>.js` 或 `~/.gemini/config/hooks.json`。
+  同步和启动会保留这些位置的本地内容，并从 `box.json` 撤下对应的受管记录。
+  未登记的链接即使指向预期目标也归本盒管理。旧版已登记且仍指向快照的 hook 链接会自动迁移。
+- `pylon box status <name>` 的 `local_overrides` 列出覆盖项。三个入口都覆盖时只列 skill 名，
+  部分覆盖时标明目录，hook 列出相对路径。移走本地版本后，下次同步或启动会补回仍需的链接。
+- 全局偏好入口被占用仍会报错。管理程序不会沿盒内 HOME 的父目录符号链接查找或写入文件。
 
 ## 用法
 
@@ -90,7 +107,7 @@ bin/pylon skills remove   # 删除宿主受管链接和 hook，保留检出与�
 bin/pylon box-policy check /path/to/source  # 只检查待审工作目录，不同步、不签发凭据
 ```
 
-从任何一份 pylon 检出运行都行，链接总是指向 `~/.local/share/agent-policies/<来源>`。
+从任何一份 pylon 检出运行都行，宿主的全局 skill 链接指向 `~/.local/share/agent-policies/<来源>`。
 来源合并新的 skill 后跑一次 `update`；agent 新开的 session 才会读到。
 
 OpenCode 的默认全局指令入口是 `~/.config/opencode/AGENTS.md`，Google Antigravity 的
@@ -100,7 +117,7 @@ OpenCode 的默认全局指令入口是 `~/.config/opencode/AGENTS.md`，Google 
 `~/.qoder/AGENTS.md`（不读取 `~/.claude/CLAUDE.md`），用户级 skill 入口是
 `~/.qoder/skills/<name>/SKILL.md`。`update` 把这些入口都链接到同一份 `preferences.md`，
 并把全局 skill 链接进 `~/.qoder/skills/`；`status` 报告链接状态，`remove` 只删除本程序创建的
-链接。入口已有其他文件或符号链接时，`update` 报告冲突并保留原内容。更新后新开会话即可使用
+链接。宿主入口已有其他文件或符号链接时，`update` 报告冲突并保留原内容。更新后新开会话即可使用
 获准的偏好。OpenCode 与 Google Antigravity 的接入只安装全局偏好入口（Google Antigravity 的
 全局 skill 沿用 `~/.agents/skills/`）。
 
@@ -190,14 +207,15 @@ skill 提供 `scripts/pylon-codex.py` 时，才会注册为系统级 SessionStar
 不会注册到 Codex，也不会因事件格式不同阻止盒子启动。
 
 - 入口和 OpenCode 插件的 skill 名只匹配 ASCII 字母、数字、下划线和连字符。命令使用
-  盒内 profile 的 `/usr/bin/python3 -I` 和只读快照的脚本绝对路径，并设置
+  盒内固定的 `/usr/bin/python3 -I` 执行 `"$HOME/.agents/skills/<name>/scripts/pylon-codex.py"`，
+  文件不存在就跳过。执行时设置
   `PYLON_HOOK_HARNESS=codex`。在开工、恢复和压缩后，Codex 会在盒内以当前用户身份
   执行这些命令，包括在未信任项目中。项目 hook 仍走原有信任流程。
 - 首次升级时，先让运行中的宿主更新服务和手动命令都使用新版，运行
   `pylon skills update`，再停下并启动或重建盒子。新开 Codex 进程在 `/hooks` 看系统项。
   旧版常驻进程能更新脚本，不能安装新入口。若先启动了盒子，待来源同步后再启动一次。
-- 新增入口要重新启动盒子。已注册的脚本随快照切换，删除入口并同步后，下次触发
-  会跳过已消失的文件，重启盒子后移除登记。退回旧版来源时也按此处理。
+- 新增入口要重新启动盒子。撤下来源中的入口后，已注册的命令仍会执行本盒保留的同名脚本，
+  直到重启盒子移除登记。退回旧版来源时也按此处理。
   回退 pylon 前先用新版撤销入口，防止旧进程继续使用。`skills remove` 只清理宿主。
 - [会话笔记](projects/261122-reflection/reflection-design.md#session-笔记)以当前文件为准。
   新会话只有路径、没有待办是正常的。如果连路径也没有，先在 `/hooks` 检查系统项。
@@ -211,16 +229,16 @@ workshop 入口和 wiki 索引共用一个处理器。生成注册文件时，�
 ### 盒内 OpenCode 插件
 
 获准的全局 skill 提供 `scripts/pylon-opencode.js` 时，快照同步会创建
-`~/.config/opencode/plugins/pylon-<skill>.js`，链接到只读快照。OpenCode 2.5.1
+`~/.config/opencode/plugins/pylon-<skill>.js`，通过相对链接加载
+`~/.agents/skills/<skill>/scripts/pylon-opencode.js`。插件从 `~/.agents/skills/` 取脚本，
+workshop 仍从快照读取 `preferences.md`。OpenCode 2.5.1
 会在构建模型请求和压缩摘要时调用会话笔记插件。它按原生会话 ID 读取待办，用当前项目
 目录生成 wiki 索引。没有 `llm-wiki/` 时该插件只送待办。自动起标题不带这些内容。
 
 当来源提供 workshop 插件时，普通请求还会核对根目录 `AGENTS.md` 与客户端已加载的规则。
 两处都确认启用才发送全局入口。压缩摘要不会额外加入这份入口。
 
-插件的受管记录单独保存在 `box.json` 的 `managed_hook_links`。旧版定时更新只会
-重写自己认识的 skill 和偏好记录。链接位置被本地文件或未登记链接占用时会保留并报错。
-核对路径和目标，备份并移走冲突项后重跑 `pylon skills update`。
+插件的受管记录保存在 `box.json` 的 `managed_hook_links`。
 来源删除插件时同步会移除受管链接。切换版本后要让 OpenCode 服务重新加载插件。
 旧版运行中的盒子缺少 `/usr/bin/python3`，定时更新暂不添加插件，下次启动盒子时安装。
 
@@ -247,10 +265,11 @@ PYTHONPATH=src/python python3 test/python/pylon/box/check_workshop_hooks.py
 
 ### 盒内 Antigravity CLI
 
-在盒内，`~/.gemini/config/hooks.json` 只链接到只读快照中
-`skills/session-notes/antigravity-hooks.json` 这一份配置。其他 skill 放同名文件无效。
-有本地文件或未登记链接时，同步或启动会报冲突。保留原文件，核对内容并移走冲突项后
-重跑 `pylon skills update`。从来源删除入口再同步即可撤销链接，旧进程需要重新加载。
+管理程序将 `~/.gemini/config/hooks.json` 链接到
+`~/.agents/skills/session-notes/antigravity-hooks.json`。其他 skill 放同名文件无效。
+配置仅在 `scripts/antigravity.py` 存在时运行它。该脚本先从 `~/.agents/skills/`
+查找笔记和索引脚本，找不到时回到随入口一起分发的 skill 目录查找。
+从来源删除入口再同步即可撤销受管链接，旧进程需要重新加载。
 它和 OpenCode 插件共用受管记录。停机后根文件系统已清理的盒子也会在下次启动时补装。
 
 Antigravity CLI 1.5.30 恢复会话时没有新的 SessionStart。会话笔记 hook 在模型调用前
@@ -467,7 +486,8 @@ node --test test/skills/workshop/pylon_opencode.test.mjs
 
 ### 盒子接入的影响范围
 
-- **全局 hook。** 获准的系统 hook 和插件以盒内用户身份在各项目中执行。它们读取本盒的
+- **全局 hook。** 系统 hook 和插件以盒内用户身份在各项目中执行。本地覆盖可以改变执行的代码，
+  不经过宿主来源批准。只把可信脚本放在这些入口。默认的笔记和索引脚本读取本盒的
   待办和当前仓库的索引，工具会把输出交给选定的模型。项目文件仍按不可信输入处理。
   [Antigravity CLI 的笔记 hook](#盒内-antigravity-cli) 还会在本机检查当前会话末尾的标记。
   Codex 项目 hook 的审批独立于全局配置。配置来源、冲突和撤销见[全局 hook](#盒内-codex-的系统级-hook)。

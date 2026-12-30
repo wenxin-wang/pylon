@@ -25,6 +25,8 @@ REMOTE_URL_RE = re.compile(r"^(?:https?|ssh|git)://")
 SCP_REMOTE_RE = re.compile(r"^[^/:\s]+:[^:\s].*$")
 
 POLICY_MOUNT = Path("/run/box-agent-policy")
+PROFILES_MOUNT = Path("/run/box-profiles")
+HOT_PROFILES = ("box-harnesses", "lark-cli")
 CREDENTIALS_MOUNT = Path("/run/box-credentials")
 CODEX_AUTH_MOUNT = Path("/run/box-codex-auth")
 AGENT_CONNECT_MOUNT = Path("/run/agent-connect")
@@ -248,12 +250,22 @@ class Layout:
         return self.state_root / "paseo-host"
 
     @property
+    def profiles_dir(self):
+        return self.state_root / "profiles"
+
+    def hot_profile(self, name):
+        return self.profiles_dir / name
+
+    def hot_profiles(self):
+        return tuple((name, self.hot_profile(name)) for name in HOT_PROFILES)
+
+    @property
     def host_profile(self):
-        return self.state_root / "profiles/box-host"
+        return self.profiles_dir / "box-host"
 
     @property
     def guest_profile(self):
-        return self.state_root / "profiles/box-guest"
+        return self.profiles_dir / "box-guest"
 
     @property
     def policy_snapshot_dir(self):

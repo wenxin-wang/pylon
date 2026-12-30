@@ -30,7 +30,7 @@ GitHub 的 installation access token 首次写英文全名，后文简称 App to
 | 归档（archives） | 项目、领域、资源中不再活跃但仍值得保留的材料，放在 `docs/archive/`，供查考 |
 | skill | 给 agent 的一份说明，一个目录，里面有 `SKILL.md` |
 | 全局 skill（global skill） | 所有 session 都能用的 skill，来自各 Git 来源的 `skills/<name>/`，由 skills 模块装给各工具。 |
-| 盒内配套 skill（bundled box skill） | 随 `box-guest` profile 中的第三方软件包（当前为 `lark-cli`）交付的盒内专用 skill，建盒和启动时由 boxes 仅链接到盒内工具目录，不写入宿主 Home，也不得与全局 skill 或其他盒内配套 skill 同名 |
+| 盒内配套 skill（bundled box skill） | 随软件包（当前为 `lark-cli`）交付的 skill，由 boxes 从热更新 profile 或旧版 `box-guest` 链接到盒内工具目录，不写入宿主 Home |
 | 项目 skill（project skill） | 只在某个仓库里用的 skill，内容放在 `.claude/skills/<name>/`，`.agents/skills` 是指向 `.claude/skills` 的符号链接；工具从当前检出的分支读取，不用全局安装 |
 | agent 策略（agent policy） | 指导 agent 工作的全局偏好和 skills，包含 skill 所需的脚本、hook 定义和资源；所有盒子共用相同内容，资源访问权限由盒子策略另行规定 |
 | 声明式配置（declarative configuration） | 写明希望达到的状态，由程序计算和执行所需调整；状态已经符合配置时，无须重复修改 |
@@ -125,6 +125,7 @@ GitHub 的 installation access token 首次写英文全名，后文简称 App to
 |---|---|
 | Google Antigravity CLI | Google 的终端 coding agent，Guix 包名为 `antigravity-cli`，命令为 `agy`，Paseo provider ID 为 `antigravity` |
 | Guix profile（profile） | 一组 Guix 软件包组成的环境，有独立的 generation 和回滚入口；提供软件和搜索路径，本身不启动服务，也不提供进程或权限隔离 |
+| 热更新 profile（hot profile） | 宿主通过 `/run/box-profiles` 只读提供给盒子的 Guix profile。宿主切换 generation 后，盒内新调用的命令和重新读取的配套 skill 随之切换 |
 | generation（代际） | Guix 为 profile 或 Guix Home 保存的一次版本；当前选中的 generation 与运行进程实际使用的 generation 可以不同，切换时须分别核对；应用数据另行保留 |
 | Guix Home | 声明和部署一个用户的软件 profile、环境变量、配置文件和用户服务的 Guix 工具；可以独立部署，也可以嵌入 Guix System |
 | 环境组合（environment composition） | 用 Guix profile、程序启动入口和宿主配置组合出可运行的环境；profile 可以由 Guix Home 管理或单独安装，按实际更新范围划分部署单位 |

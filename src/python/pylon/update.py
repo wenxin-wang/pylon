@@ -14,6 +14,7 @@ import time
 
 from pylon import box
 from pylon.box.config import ensure_private_dir, host_config_path, read_host_config, resolve_policy_sources
+from pylon.box.snapshot import summarize_local_overrides
 from pylon.credentials.app import AppIssuer, AppSigner, GitHubAPI
 from pylon.credentials.broker import CredentialError, Route
 from pylon.policy import skills, source_approval
@@ -154,7 +155,10 @@ def sync_box_policy_links(layout, names=(), *, host_profile=None,
         if item["status"] == "failed":
             problems.append(f"{item['name']}: policy link sync failed: {item['error']}")
         else:
-            messages.append(f"{item['name']}: policy links synced")
+            message = f"{item['name']}: policy links synced"
+            if item["overrides"]:
+                message += f" (box-local overrides: {summarize_local_overrides(item['overrides'])})"
+            messages.append(message)
     return messages, problems
 
 

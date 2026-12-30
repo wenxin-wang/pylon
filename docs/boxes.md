@@ -51,8 +51,8 @@
 不阻塞 Paseo 启动或回滚。定时任务可在开头登记本次运行，确认目标达成后再标记完成；
 未标记完成而被自动归档的运行会在结束后自动取消归档并尝试加上状态前缀。
 
-`pylon box`（实现位于 `src/python/pylon/box/`，宿/盒双 profile 见
-`env/guix/manifests/box-host.scm` 与 `env/guix/manifests/box-guest.scm`）提供盒子管理命令：
+`pylon box` 的实现位于 `src/python/pylon/box/`，各 profile 的清单位于
+`env/guix/manifests/`。盒子管理命令包括
 `create`、`start`、`autostart`、`enter`、`rebuild`、`stop`、`delete`、`trash`、`restore`、`list`、`status`、`add-repo`、`sync-auth`、
 `sync-models`、`sync-policy`、`refresh-paseo`、`apply-network`、`publish`、`unpublish`、`ports`。
 盒子名和策略文件名共用同一规则：1-63 个小写字母或数字，连字符只能出现在字母数字之间
@@ -99,20 +99,28 @@
 `/api/terminal-activity` 使用。另有独立的 `OpenCodeBridge` 回环服务。
 盒子沿用上游工具组默认值，开启 `orchestration`、`schedules` 和 `changeRequests`，关闭 `browser`。
 
-`box-guest.scm` 提供 `pylon` 以及 [lark-cli 和七个配套 skill](guix-packages/lark-cli-guide.md)。
-建盒和启动时，管理程序把随第三方包交付的盒内配套 skill（当前位于 `share/lark-cli/skills/`）
-只链接到盒内 `~/.agents/skills/`、`~/.claude/skills/` 和 `~/.qoder/skills/`，不写入宿主 Home。
-切换 profile 后只更新或清理仍指向上次记录目标的链接。与全局 skill 同名或路径被本盒文件、
-其他链接占用时，先解决冲突再重试。`pylon` 自身维护的盒内工具说明（`pylon-box`、`github-credentials`、
-`agent-connect`、`schedule-guard`、`agent-browser`）与通用工作流 skill 统一放在仓库顶层 `skills/`，
-由宿主在 `host.toml` 中将 `pylon` 配置为 `role = "skills"` 来源热更新分发，修改后无需重打
-`box-guest` profile 或重启盒子。若从旧的 `role = "policy"` 来源迁入同名工作流 skill，须先在旧来源移除同名
-skill 再并列配置 `pylon` 来源（需启用全局 hook 时设置 `allow_hooks = true`）并运行 `pylon skills update`，
-避免跨来源重名阻止快照发布。已有盒子（含运行中与已停机）若曾在 `box.json` 中记录旧版 `share/pylon/skills/` 或
-`share/browser-profile/skills/` 的盒内配套链接，首次 `pylon skills update` 会逐盒报告重名冲突，
-在宿主升级 `pylon` 后将运行中的盒子重启、已停机的盒子下次启动，即可一次性退掉旧链接并切到策略快照（随后可重跑 `pylon box sync-policy`
-复核无冲突）；已进入回收站的旧盒子在 `pylon box restore` 时会自动按当前 `box_profile` 退掉旧配套链接并切到策略快照。
-盒内不会自动取得宿主的 lark-cli 登录状态。
+宿主用 `box-host` 管理盒子。盒内的 `box-guest` 提供 pylon、Paseo 和基础工具，
+启动时固定 generation。另有两个**热更新 profile**，宿主切换 generation 后，盒内新启动的
+命令就能用新版。已经运行的进程不会自动切换。
+
+| 热更新 profile | 提供的内容 |
+|---|---|
+| `box-harnesses` | Antigravity CLI、Claude Code、Codex、OpenCode |
+| `lark-cli` | [飞书命令和七个配套 skill](guix-packages/lark-cli-guide.md)，登录状态仍由各盒管理 |
+
+首次升级时，先在宿主按同名 `.scm` 清单开头的命令构建这两个 profile，再更新宿主 pylon
+和 `box-guest`。新版 `box-guest` 已移出这些程序，缺少对应 profile 时不会自动安装。
+旧盒子需停下再启动或重建一次，才会挂载 `/run/box-profiles`。在此之前，
+`pylon box sync-policy` 保留旧盒子的配套链接。
+
+盒内 `PATH` 依次查找 `~/.local/bin`、`/run/box-helpers`（启用嵌套 Podman 时）、
+`/run/box-profiles/box-harnesses/bin`、`/run/box-profiles/lark-cli/bin` 和启动时的
+guest profile 的 `bin`。配套 skill 增删后运行 `pylon box sync-policy`。
+本盒可以单独覆盖 skill 和 hook，见[盒内链接与本地覆盖](skills.md#盒内链接与本地覆盖)。
+
+`pylon-box`、`github-credentials`、`agent-connect`、`schedule-guard` 和 `agent-browser`
+等说明来自本仓库顶层 `skills/`。将 `pylon` 配成[全局 skill 来源](skills.md#与-boxes-的分工)
+后，更新说明无需重建盒子。从回收站恢复旧盒子时，管理程序会按当前快照和 profile 更新链接。
 
 `box-guest.scm` 同时提供 `agent-browser` 与 `browser-profile`；盒内 `agent-browser` skill 位于本仓库顶层
 `skills/agent-browser/`，随 `pylon` 的全局 skills 来源热更新分发（若宿主 Home 已有由独立 Home 示例等安装的本地
@@ -163,11 +171,12 @@ Google Antigravity CLI（`agy`）的终端沙箱需要读取 `/gnu/store` 里的
   显式配置 `[policy]` 下的 `sources = {}` 时，命令发布空快照并清理指定盒子的旧受管链接。
   可以在命令后列出一个或多个盒名，只维护这些盒子 HOME 中的链接。快照始终共享，
   其他盒子的已有链接也会看到新版内容，已删除的目标可能暂时留下断链。
-- 命令逐盒加锁，遇到盒子忙或本地文件冲突会报告盒名和原因，继续处理其他盒子，
+- 命令逐盒加锁，遇到盒子忙或全局偏好入口冲突会报告盒名和原因，继续处理其他盒子，
   最后返回非零。共享快照和成功的盒子保留更新。例如只有 `dev` 盒子忙，等它空闲后
   运行 `bin/pylon box sync-policy dev` 就能补齐它的链接。也可以直接重跑
   `bin/pylon skills update`。同步不切换 guest profile，也不更新认证或网络规则。
-- 未登记的本地链接即使指向同一目标，也会报告冲突。若报 `rollback incomplete`，
+- 未登记的偏好链接即使指向同一目标也会报冲突。skill 和 hook 的本地覆盖会列在
+  `box-local overrides` 中，不阻止同步或启动。若报 `rollback incomplete`，
   先逐项核对列出的盒内相对路径，移走确认要让给程序管理的入口，再重试。
 - 删除旧链接前，程序会把待删对象移到宿主上 `box.json` 旁边核对。若盒内同时保存了
   本地文件，程序会尝试放回原处，不覆盖后续保存。放回或清理失败时，请核对报错中
@@ -395,8 +404,8 @@ provider/模型快照（使用 `shared` 模式的盒子会跳过 Codex 并报告
 
 #### OpenCode 凭据
 
-建盒和同步时，管理程序依次从盒内 profile、宿主 profile 和 `PATH` 查找 `opencode`。
-运行中的盒子使用启动时登记的 guest generation。更新选中的 profile 后，盒子切换版本前仍用原来的命令。
+建盒和同步时，管理程序依次从 `box-harnesses`、`lark-cli`、guest profile、宿主 profile
+和 `PATH` 查找 `opencode`。需要从运行中盒子的 guest profile 取命令时，使用启动时登记的 generation。
 宿主与盒内的 `opencode.db` 及已有的 `-wal`、`-shm`、`-journal` 文件必须是当前用户拥有的普通文件，
 不能有其他硬链接。宿主数据库权限必须为 `0600`。管理程序只读打开宿主文件，把数据库和日志复制到
 权限为 `0700` 的临时目录，让 SQLite 在副本上重建共享内存索引。管理程序只在这份快照上运行
@@ -555,6 +564,10 @@ autostart = ["system-dev", "web"]
 切换，随后复查。缺少运行记录时显示 `None`，不能据此确认切换成功。
 指定 `rebuild --box-profile` 时，停盒成功后才保存新选择。随后启动失败也会保留这个选择。
 
+`hot_profile[名称]` 显示宿主当前选中的路径，缺失时显示 `absent`。它不能证明旧盒子已有挂载，
+也不代表某个进程正在用这个版本。热更新 profile 不按盒登记 GC root。盒子运行期间，
+执行 `guix gc` 前要保留最近几代，尤其是仍有进程使用的 generation。
+
 停止辅助进程前核对本次开机标识、PID 和进程启动时间。内核支持时通过 `pidfd` 发送信号，
 否则在核实身份后调用 `kill`。起停时清理旧版纯数字或损坏的 PID 文件，不据此发信号。
 `status` 和 `list` 不修改 PID 文件。若无法核实专用 SSH agent 的进程身份，且 socket 仍可连接，
@@ -617,6 +630,9 @@ autostart = ["system-dev", "web"]
   使用，能访问宿主回环服务。它有独立的临时 HOME，只读访问 store、证书、名称解析文件
   和盒子 Paseo socket 目录，可写自己的持久数据目录。配对的 app 仍可在该容器里开终端。
   系统部署、服务重启及新增目标机权限须另有人的明确授权。
+- **热更新 profile。** 每盒只读挂载宿主整个 `$XDG_STATE_HOME/pylon/profiles`
+  （默认 `~/.local/state/pylon/profiles`）到 `/run/box-profiles`。即使没有加入 `PATH`，
+  目录中的其他内容也对所有盒子可见。这里仅放可共享的软件，切勿存放私有数据。
 - **数据。** 本盒 HOME、仓库与 worktree、Paseo 身份、Podman 数据和回收站是持久状态。
   [本机盒子分工](#本机盒子分工)只导出 `[boxes.roles]`，本机所有盒子都能读到，
   包括特权盒子。不要写入秘密或只供某一个盒子看的信息。

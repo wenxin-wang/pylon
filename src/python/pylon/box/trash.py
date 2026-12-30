@@ -611,7 +611,7 @@ def _prepare_restore(layout, directory, metadata, box_profile, host_profile):
     snapshot = box_snapshot.sync_agent_policy_snapshot(layout, host_profile=host_profile)
     box_snapshot.sync_box_policy_links(
         home, previous_managed, *(snapshot or (None, False)),
-        guest_profile=Path(updated["box_profile"]),
+        guest_profile=Path(updated["box_profile"]), hot_profiles=layout.hot_profiles(),
         previous_guest_links=previous_guest, save=save,
     )
     return updated["box_profile"]

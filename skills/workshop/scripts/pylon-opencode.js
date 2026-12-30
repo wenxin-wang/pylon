@@ -1,17 +1,19 @@
 // OpenCode rebuilds system context on each request. Leave summaries to session-notes.
 import { execFile } from "node:child_process"
 import { readFile, realpath } from "node:fs/promises"
+import os from "node:os"
+import path from "node:path"
 import { promisify } from "node:util"
 
 const run = promisify(execFile)
 const policy = "/run/box-agent-policy/current"
-const script = policy + "/skills/workshop/scripts/workshop_context.py"
+const script = path.join(os.homedir(), ".agents/skills/workshop/scripts/workshop_context.py")
 const heading = "Instructions from: "
 
 async function preferences() {
   try {
-    const path = await realpath(policy + "/preferences.md")
-    return heading + path + "\n" + await readFile(path, "utf8") + "\n\n"
+    const file = await realpath(policy + "/preferences.md")
+    return heading + file + "\n" + await readFile(file, "utf8") + "\n\n"
   } catch {
     return ""
   }

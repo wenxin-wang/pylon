@@ -1,9 +1,11 @@
 // OpenCode v2 builds a fresh system prompt for each request, including summaries.
 import { execFile } from "node:child_process"
+import os from "node:os"
+import path from "node:path"
 import { promisify } from "node:util"
 
 const run = promisify(execFile)
-const skills = "/run/box-agent-policy/current/skills"
+const skills = path.join(os.homedir(), ".agents/skills")
 
 async function read(script, args, options) {
   try {

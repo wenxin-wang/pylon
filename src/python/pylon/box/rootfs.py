@@ -18,6 +18,7 @@ from pylon.box.config import (
     NETWORK_READY_NAME,
     PASEO_SOCKET_NAME,
     POLICY_MOUNT,
+    PROFILES_MOUNT,
     PUBLISH_MOUNT,
     podman_env,
     resolve_tool,
@@ -216,7 +217,7 @@ def codex_hooks(current):
         name = path.parents[1].name
         if not re.fullmatch(r"[\w-]+", name, re.ASCII) or not path.is_file():
             continue
-        script = POLICY_MOUNT / "current" / path.relative_to(current)
+        script = f'"$HOME/.agents/skills/{name}/scripts/pylon-codex.py"'
         # A skill can disappear between box starts. Never copy a shell command
         # from a skill or look up a user-writable executable on PATH.
         env = "PYLON_HOOK_HARNESS=codex"
@@ -261,6 +262,7 @@ def build_rootfs(
         str(BOX_RUN_MOUNT).lstrip("/"),
         str(BOX_HELPERS_MOUNT).lstrip("/"),
         str(POLICY_MOUNT).lstrip("/"),
+        str(PROFILES_MOUNT).lstrip("/"),
         str(CREDENTIALS_MOUNT).lstrip("/"),
         str(PUBLISH_MOUNT).lstrip("/"),
         "tmp",

@@ -17,10 +17,16 @@ from pylon.box import BoxError, Layout, paseo_host, publish as box_publish  # no
 from pylon.box.config import (  # noqa: E402
     TRASH_RETENTION_DAYS, host_config_path, read_host_config, resolve_policy_sources,
 )
+from pylon.box.snapshot import summarize_local_overrides  # noqa: E402
 from pylon.credentials import client  # noqa: E402
 from pylon.credentials.app import AppIssuer, AppSigner  # noqa: E402
 from pylon.credentials.broker import Broker, CredentialError, PublishedPolicy, serve  # noqa: E402
 from pylon.policy import box_policy, skills  # noqa: E402
+
+
+def print_start_overrides(result):
+    if result["local_overrides"]:
+        print(f"box-local overrides: {summarize_local_overrides(result['local_overrides'])}")
 
 
 def sync_policy_links(layout, names=(), *, host_profile=None):
@@ -311,6 +317,7 @@ def box_command(args):
                     f"nested_podman={started['nested_podman']}, "
                     f"gpu={len(started['gpu_devices'])}, github_credentials={started['github_credentials']})"
                 )
+                print_start_overrides(started)
         elif args.action == "start":
             started = box.start_box(
                 layout,
@@ -329,6 +336,7 @@ def box_command(args):
                 f"nested_podman={started['nested_podman']}, "
                 f"gpu={len(started['gpu_devices'])}, github_credentials={started['github_credentials']})"
             )
+            print_start_overrides(started)
         elif args.action == "stop":
             stopped = box.stop_box(layout, args.name, host_profile=host_profile)
             print(f"stopped box {stopped['name']}")
@@ -372,6 +380,7 @@ def box_command(args):
                 host_profile=host_profile,
             )
             print(f"rebuilt box {rebuilt['name']} (profile={rebuilt['box_profile']})")
+            print_start_overrides(rebuilt)
         elif args.action == "enter":
             command = list(args.command)
             if command and command[0] == "--":
@@ -399,6 +408,10 @@ def box_command(args):
             print(f"selected_box_profile: {item['selected_box_profile']}")
             if item["state"] == "running":
                 print(f"running_box_profile: {item['running_box_profile']}")
+            for profile, path in item["hot_profiles"].items():
+                print(f"hot_profile[{profile}]: {path or 'absent'}")
+            if item["local_skill_overrides"]:
+                print(f"local_overrides: {summarize_local_overrides(item['local_skill_overrides'])}")
             print(f"codex_auth: {item['codex_auth']}")
             print(f"claude_auth: {item['claude_auth']}")
             print(f"opencode_auth: {item['opencode_auth']}")
