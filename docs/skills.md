@@ -44,6 +44,9 @@ Antigravity CLI 加载会话笔记 hook。
 `share/pylon/skills/` 或 `share/browser-profile/skills/` 的同名链接，能确定盒子实际使用的
 guest profile 时，同步会直接迁移链接。无法确定时，同步仍会报重名冲突，直到盒子重启或重建。
 
+顶层的 [box-software](../skills/box-software/SKILL.md) 说明如何在[盒内安装软件](boxes.md#在盒内安装软件)，
+以及如何只在本盒升级 `lark-cli` 和七个配套 skill。它随全局 skill 来源同步。
+
 - 批准与格式检查放在现有 `pylon skills update`，两道都过才推进生效来源；失败保留
   上一版，不另建同步程序。格式校验与 boxes 共用一份实现，至少按 operate 维护，
   校验入口不要求先启动管理服务。

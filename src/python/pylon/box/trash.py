@@ -1,5 +1,6 @@
 """Inspect a running box, move its persistent state to trash and restore it."""
 
+from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 import json
 import math
@@ -8,6 +9,7 @@ from pathlib import Path
 import subprocess
 
 from pylon.box import (
+    gc_roots,
     paseo as box_paseo,
     rootfs as box_rootfs,
     shared_paths as box_shared_paths,
@@ -382,6 +384,9 @@ def _inspect_locked(layout, name, *, host_profile, podman_bin, paseo_bin):
             ) from error
         raise
     skip = (*_SKIP, *box_shared_paths.shared_home_skip_paths(layout, metadata))
+    profiles = layout.box_guix_profiles_dir(name)
+    if profiles.is_relative_to(layout.owner_home):
+        skip += (str(profiles.relative_to(layout.owner_home)),)
     shared_destinations = list(box_shared_paths.shared_destinations_from_metadata(metadata))
     report = {
         "name": name,
@@ -628,6 +633,8 @@ def restore_box(
     start=False,
     box_profile=None,
     network=True,
+    fhs=True,
+    guix_daemon=True,
     publish=True,
     github_credentials=True,
     paseo=True,
@@ -639,40 +646,50 @@ def restore_box(
     paseo_bin=None,
     nft_bin=None,
     nsenter_bin=None,
+    guix_bin=None,
 ):
-    with trash_lock(layout):
-        record = _resolve_record(layout, target)
-        trash_id = record["trash_id"]
-        name = record["name"]
-        entry = layout.trash_entry_dir(trash_id)
-        directory = entry / "box"
-        if directory.is_symlink():
-            raise BoxError(f"unsafe box directory for {trash_id}")
-        metadata = _read_metadata(directory / "box.json")
-        if metadata["name"] != name or not isinstance(metadata.get("box_profile"), str):
-            raise BoxError(f"mismatched box metadata for {trash_id}")
-        if os.path.lexists(layout.box_dir(name)):
-            raise BoxError(f"box {name!r} already exists")
-        layout.boxes_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-        # Finish preparing the box before it becomes visible to concurrent starts.
-        with skills.source_lock(layout.sources_root, shared=True):
-            profile = _prepare_restore(layout, directory, metadata, box_profile, host_profile)
-            directory.rename(layout.box_dir(name))
-        restored_at = datetime.now(timezone.utc).isoformat()
-        layout.trash_meta(trash_id).unlink()
-        entry.rmdir()
+    with ExitStack() as restoring:
+        with trash_lock(layout):
+            record = _resolve_record(layout, target)
+            trash_id = record["trash_id"]
+            name = record["name"]
+            entry = layout.trash_entry_dir(trash_id)
+            directory = entry / "box"
+            if directory.is_symlink():
+                raise BoxError(f"unsafe box directory for {trash_id}")
+            metadata = _read_metadata(directory / "box.json")
+            if metadata["name"] != name or not isinstance(metadata.get("box_profile"), str):
+                raise BoxError(f"mismatched box metadata for {trash_id}")
+            if os.path.lexists(layout.box_dir(name)):
+                raise BoxError(f"box {name!r} already exists")
+            layout.boxes_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            # Finish preparing the box before it becomes visible to concurrent starts.
+            with skills.source_lock(layout.sources_root, shared=True):
+                profile = _prepare_restore(layout, directory, metadata, box_profile, host_profile)
+                # Keep starts and deletes out while we replace generation links.
+                restoring.enter_context(box_lock(layout, name, directory=directory))
+                directory.rename(layout.box_dir(name))
+            restored_at = datetime.now(timezone.utc).isoformat()
+            layout.trash_meta(trash_id).unlink()
+            entry.rmdir()
+
+        roots_report = gc_roots.reregister_profile_gc_roots(
+            layout.box_guix_profiles_dir(name), guix_bin=guix_bin,
+        )
 
     start_result = None
     if start:
         try:
             start_result = start_box(
                 layout, name, network=network, publish=publish, github_credentials=github_credentials,
+                fhs=fhs, guix_daemon=guix_daemon,
                 paseo=paseo, nested_podman=nested_podman, gpu=gpu, host_profile=host_profile,
                 podman_bin=podman_bin, pylon_bin=pylon_bin, paseo_bin=paseo_bin,
                 nft_bin=nft_bin, nsenter_bin=nsenter_bin,
             )
         except (BoxError, OSError, ValueError) as error:
-            raise BoxError(f"restored box {name!r}, but start failed: {error}") from None
+            warnings = "".join(f"\nwarning: {msg}" for msg in gc_roots.profile_root_warnings(roots_report))
+            raise BoxError(f"restored box {name!r}, but start failed: {error}{warnings}") from None
     return {
         "name": name,
         "trash_id": trash_id,
@@ -680,4 +697,5 @@ def restore_box(
         "box_profile": profile,
         "started": start,
         "start_result": start_result,
+        "guix_profile_roots": roots_report,
     }

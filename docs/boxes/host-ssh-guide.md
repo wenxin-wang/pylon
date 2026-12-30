@@ -124,8 +124,9 @@ SSH 可能仍可用。需要立即断开时，单独执行 `pylon box stop privi
 容易误判状态或重复执行。
 
 经人明确确认从 `privileged` 盒内重启或重建本盒时，先核对当前需要保留的启动选项（如
-`--no-network`、`--no-github-credentials`、`--no-paseo`、`--no-nested-podman`、
-`--no-gpu`），因为 `pylon box start` 和 `pylon box rebuild` 都[不会沿用上次的启动选项](../boxes.md#用法与接入)。
+`--no-network`、`--no-guix-daemon`、`--no-fhs`、`--no-github-credentials`、
+`--no-paseo`、`--no-nested-podman`、`--no-gpu`），因为 `pylon box start` 和
+`pylon box rebuild` 都[不会沿用上次的启动选项](../boxes.md#用法与接入)。
 然后通过 `ssh -F /run/box-ssh/config pylon-host` 在宿主启动一个后台 `tmux` 会话
 （`tmux new-session -d`）。`tmux` 服务端在独立会话中运行，不随 SSH 断开或 `privileged` 停盒而
 退出，可以把停盒、启动（或重建）和结果日志完整落盘。先确认宿主已安装 `tmux`，并给 `pylon`

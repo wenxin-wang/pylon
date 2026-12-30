@@ -5,11 +5,14 @@
 (use-modules (gnu packages admin)
              (gnu packages base)
              (gnu packages bash)
+             (gnu packages compression)
              (gnu packages containers)
              (gnu packages file-systems)
+             (gnu packages gcc)
              (gnu packages less)
              (gnu packages linux)
              (gnu packages nss)
+             (gnu packages package-management)
              (gnu packages python)
              (gnu packages rust-apps)
              (gnu packages ssh)
@@ -34,6 +37,11 @@
        shadow
        libcap
        util-linux
+       ;; Guix's regular loader ignores /etc/ld.so.cache outside the store.
+       glibc-for-fhs
+       (list gcc "lib")
+       zlib
+       guix
        python
        bash
        coreutils

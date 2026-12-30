@@ -63,6 +63,7 @@ RESERVED_ABSOLUTE_SUBTREES = (
     "/proc",
     "/sys",
     "/etc",
+    "/var/guix/daemon-socket",
     "/var/tmp",
     "/root",
     "/boot",

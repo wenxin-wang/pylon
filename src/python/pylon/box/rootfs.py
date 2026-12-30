@@ -7,6 +7,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 
 from pylon.box.config import (
     BOX_HELPERS_MOUNT,
@@ -211,6 +212,45 @@ def _write_rootfs_file(path, content, *, mode=0o644):
     path.chmod(mode)
 
 
+def has_fhs_loader(guest_profile):
+    lib = guest_profile / "lib"
+    return lib.is_dir() and any(
+        path.is_file() and os.access(path, os.X_OK) for path in lib.glob("ld-linux-*.so.*")
+    )
+
+
+def _setup_fhs_rootfs(rootfs, guest_profile, root_owned):
+    if not has_fhs_loader(guest_profile):
+        print(f"warning: no Linux loader in {guest_profile}/lib, skipping FHS setup", file=sys.stderr)
+        return False
+
+    lib = (guest_profile / "lib").resolve()
+    for rel in ("lib", "lib64", "usr/lib", "usr/lib64"):
+        (rootfs / rel).symlink_to(lib)
+    conf = rootfs / "etc/ld.so.conf"
+    _write_rootfs_file(conf, f"{lib}\n")
+    root_owned.append(conf)
+
+    # Use the pinned guest tools and never update symlinks in the store.
+    cache = rootfs / "etc/ld.so.cache"
+    for ldconfig in (guest_profile / "sbin/ldconfig", guest_profile / "bin/ldconfig"):
+        if not ldconfig.is_file() or not os.access(ldconfig, os.X_OK):
+            continue
+        result = subprocess.run(
+            [str(ldconfig), "-C", str(cache), "-f", str(conf), "-X"],
+            capture_output=True, text=True,
+        )
+        if result.returncode:
+            raise BoxError(f"ldconfig failed: {result.stderr.strip()}")
+        cache.chmod(0o644)
+        root_owned.append(cache)
+        break
+    else:
+        print(f"warning: no ldconfig in {guest_profile}, /etc/ld.so.cache was not generated",
+              file=sys.stderr)
+    return True
+
+
 def codex_hooks(current):
     """Select explicit entry points at boot. Updates still replace the scripts."""
     handlers = []
@@ -248,7 +288,9 @@ def build_rootfs(
     extra_mount_dirs=(),
     chown_root_files=False,
     opencode_wrapper=False,
+    fhs=False,
 ):
+    """Rebuild the disposable root and report whether the FHS loader was configured."""
     remove_tree(rootfs, layout, podman_bin=podman_bin, host_profile=host_profile)
     rootfs.mkdir(mode=0o755, parents=True)
     rootfs.chmod(0o755)
@@ -298,6 +340,7 @@ def build_rootfs(
         (rootfs / "usr/bin/env").symlink_to(env_bin.resolve())
 
     root_owned = []
+    fhs_enabled = bool(fhs) and _setup_fhs_rootfs(rootfs, guest_profile, root_owned)
     passwd_path = rootfs / "etc/passwd"
     _write_rootfs_file(
         passwd_path,
@@ -383,6 +426,7 @@ def build_rootfs(
 
     if chown_root_files:
         chown_rootfs_etc(rootfs, root_owned, layout, podman_bin=podman_bin, host_profile=host_profile)
+    return fhs_enabled
 
 
 def find_ca_bundle(guest_profile):

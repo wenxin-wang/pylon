@@ -31,7 +31,7 @@ from pylon import box
 from pylon.box import config, lifecycle as box_lifecycle, paseo, rootfs as box_rootfs, snapshot
 from pylon.credentials import client
 from pylon.credentials.broker import CredentialError
-from pylon.policy import skills
+from pylon.policy import box_policy, skills
 
 
 def _run_git(cwd, *args):
@@ -113,6 +113,11 @@ def _make_fake_guest_profile(path):
     setcap = sbin_dir / "setcap"
     setcap.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     setcap.chmod(0o755)
+    (path / "lib").mkdir(exist_ok=True)
+    (path / "lib/ld-linux-x86-64.so.2").touch(mode=0o755)
+    ldconfig = sbin_dir / "ldconfig"
+    ldconfig.write_text('#!/bin/sh\n: > "$2"\n')
+    ldconfig.chmod(0o755)
     certs = path / "etc/ssl/certs"
     certs.mkdir(parents=True, exist_ok=True)
     (certs / "ca-certificates.crt").write_text("dummy-ca\n", encoding="utf-8")
@@ -287,6 +292,7 @@ class BoxManagerTest(unittest.TestCase):
         main = runpy.run_path(str(entry))["main"]
         result = {
             "name": "dev", "network": "none", "network_isolated": False, "paseo": False,
+            "fhs": True, "guix_daemon": False,
             "schedule_guard": False, "nested_podman": False, "gpu_devices": [], "github_credentials": False,
             "box_profile": str(self.guest_profile), "local_overrides": [".agents/skills/demo"],
         }
@@ -299,6 +305,26 @@ class BoxManagerTest(unittest.TestCase):
                         mock.patch.object(sys, "stdout", output):
                     self.assertEqual(main(), 0)
                 self.assertIn("box-local overrides: demo (.agents)", output.getvalue())
+                if args[0] != "rebuild":
+                    self.assertIn("fhs=True, guix_daemon=False", output.getvalue())
+
+    def test_cli_can_disable_fhs_and_daemon_on_start_and_rebuild(self):
+        entry = Path(__file__).resolve().parents[4] / "bin/pylon"
+        main = runpy.run_path(str(entry))["main"]
+        for action in ("start", "rebuild"):
+            with (
+                self.subTest(action=action),
+                mock.patch.object(config.Layout, "default", return_value=self.layout),
+                mock.patch.object(box, f"{action}_box") as run,
+                mock.patch.object(sys, "stdout"),
+                mock.patch.object(sys, "argv", [
+                    str(entry), "box", action, "dev", "--no-fhs", "--no-guix-daemon",
+                ]),
+            ):
+                self.assertEqual(main(), 0)
+                self.assertTrue(run.call_args.kwargs["network"])
+                self.assertFalse(run.call_args.kwargs["fhs"])
+                self.assertFalse(run.call_args.kwargs["guix_daemon"])
 
     def test_models_config_is_per_box_and_only_replaced_on_explicit_force(self):
         rel = Path(".config/agent-collaboration/models.toml")
@@ -758,7 +784,7 @@ class BoxManagerTest(unittest.TestCase):
             box.create_box(self.layout, name, codex_auth_mode="login", host_home=self.owner_home)
             with self.subTest(name=name), \
                     mock.patch.object(box_lifecycle, "container_state", side_effect=["absent", current]) as inspect, \
-                    mock.patch.object(subprocess, "run", side_effect=KeyboardInterrupt), \
+                    mock.patch.object(box_lifecycle.box_shared_paths, "run_container", side_effect=KeyboardInterrupt), \
                     mock.patch.object(box_lifecycle, "_remove_container", return_value=removed) as remove, \
                     self.assertRaises(KeyboardInterrupt) as caught:
                 self._minimal_start(name)
@@ -963,7 +989,7 @@ class BoxManagerTest(unittest.TestCase):
                 box.create_box(self.layout, name, codex_auth_mode="login", host_home=self.owner_home)
                 self._minimal_start(name)
                 wrappers = self.layout.box_runtime(name) / "rootfs/etc/pylon/wrappers"
-                path = [str(self.owner_home / ".local/bin")]
+                path = [str(self.owner_home / ".local/bin"), str(self.layout.box_guix_profile(name) / "bin")]
                 if profile:
                     source = Path(box_rootfs.__file__).with_name("opencode_wrapper.py")
                     self.assertEqual((wrappers / "opencode").read_bytes(), source.read_bytes())
@@ -2616,7 +2642,8 @@ class BoxManagerTest(unittest.TestCase):
         self.assertIn(f"GH_CONFIG_DIR={config.GH_CONFIG_DIR}", run_call)
         self.assertIn(f"type=bind,source={self.layout.profiles_dir},destination=/run/box-profiles,readonly=true",
                       run_call)
-        self.assertIn(f"PATH={self.owner_home}/.local/bin:/run/box-profiles/box-harnesses/bin:"
+        self.assertIn(f"PATH={self.owner_home}/.local/bin:{self.layout.box_guix_profile('system-dev')}/bin:"
+                      f"/run/box-profiles/box-harnesses/bin:"
                       f"/run/box-profiles/lark-cli/bin:{self.guest_profile}/bin", run_call)
         self.assertIn("--network=pasta", run_call)
         self.assertIn("--security-opt=no-new-privileges", run_call)
@@ -2748,6 +2775,246 @@ class BoxManagerTest(unittest.TestCase):
             calls,
             [[str(self.fake_podman), "unshare", "rm", "-rf", "--", str(target)]],
         )
+
+    def test_fhs_uses_resolved_lib_and_guest_ldconfig_and_marks_files_root_owned(self):
+        root = self.tmp / "rootfs"
+        guest = self.guest_profile
+        lib = self.tmp / "real-lib"
+        (guest / "lib").rename(lib)
+        (guest / "lib").symlink_to(lib)
+        conf, cache = root / "etc/ld.so.conf", root / "etc/ld.so.cache"
+        for subdir in ("sbin", "bin"):
+            tool = guest / subdir / "ldconfig"
+            tool.write_text("#!/bin/sh\nexit 1\n")
+            tool.chmod(0o755)
+        for subdir in ("sbin", "bin"):
+            tool = guest / subdir / "ldconfig"
+            tool.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$2"\nchmod 600 "$2"\n')
+            with self.subTest(subdir=subdir), mock.patch.object(box_rootfs, "chown_rootfs_etc") as chown:
+                self.assertTrue(box_rootfs.build_rootfs(root, guest, self.layout, fhs=True, chown_root_files=True))
+                for rel in ("lib", "lib64", "usr/lib", "usr/lib64"):
+                    self.assertEqual((root / rel).readlink(), lib)
+                self.assertEqual(conf.read_text(), f"{lib}\n")
+                self.assertEqual(cache.read_text().splitlines(), ["-C", str(cache), "-f", str(conf), "-X"])
+                for path in (conf, cache):
+                    self.assertIn(path, chown.call_args.args[1])
+                    self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o644)
+            tool.chmod(0o644)
+
+    def test_fhs_ldconfig_error_aborts_but_missing_tool_keeps_loader(self):
+        root = self.tmp / "rootfs"
+        guest = self.guest_profile
+        (guest / "sbin/ldconfig").unlink()
+        ldconfig = guest / "bin/ldconfig"
+        ldconfig.write_text("#!/bin/sh\necho 'cache write failed' >&2\nexit 1\n")
+        ldconfig.chmod(0o755)
+        with self.assertRaisesRegex(box.BoxError, "ldconfig.*cache write failed"):
+            box_rootfs.build_rootfs(root, guest, self.layout, fhs=True)
+        ldconfig.unlink()
+        with redirect_stderr(io.StringIO()) as stderr:
+            self.assertTrue(box_rootfs.build_rootfs(root, guest, self.layout, fhs=True))
+        self.assertIn(f"warning: no ldconfig in {guest}", stderr.getvalue())
+        self.assertIn("/etc/ld.so.cache was not generated", stderr.getvalue())
+        for rel in ("lib", "lib64"):
+            self.assertEqual((root / rel).readlink(), (guest / "lib").resolve())
+        self.assertTrue((root / "etc/ld.so.conf").is_file())
+        self.assertFalse((root / "etc/ld.so.cache").exists())
+        self.assertFalse(box_rootfs.build_rootfs(root, guest, self.layout))
+        self.assertFalse((root / "lib64").is_symlink())
+        self.assertFalse((root / "etc/ld.so.conf").exists())
+
+    def test_old_guest_warns_and_starts_without_fhs(self):
+        lib = self.guest_profile / "lib"
+        (lib / "ld-linux-x86-64.so.2").unlink()
+        self.assertFalse(box_rootfs.has_fhs_loader(self.guest_profile))
+        lib.rmdir()
+        box.create_box(self.layout, "old", codex_auth_mode="login", host_home=self.owner_home)
+        with redirect_stderr(io.StringIO()) as stderr:
+            started = self._minimal_start("old")
+        self.assertIn("skipping FHS", stderr.getvalue())
+        self.assertIs(started["fhs"], False)
+        root = self.layout.box_runtime("old") / "rootfs"
+        for rel in ("lib", "lib64", "usr/lib", "usr/lib64", "etc/ld.so.conf", "etc/ld.so.cache"):
+            self.assertFalse(os.path.lexists(root / rel))
+
+    def test_fhs_rejects_non_executable_and_dangling_loaders(self):
+        loader = self.guest_profile / "lib/ld-linux-x86-64.so.2"
+        loader.chmod(0o644)
+        self.assertFalse(box_rootfs.has_fhs_loader(self.guest_profile))
+        loader.unlink()
+        loader.symlink_to("missing-loader")
+        box.create_box(self.layout, "broken", codex_auth_mode="login", host_home=self.owner_home)
+        with redirect_stderr(io.StringIO()) as stderr:
+            started = self._minimal_start("broken")
+        self.assertIn("skipping FHS", stderr.getvalue())
+        self.assertIs(started["fhs"], False)
+        root = self.layout.box_runtime("broken") / "rootfs"
+        self.assertFalse(os.path.lexists(root / "lib64"))
+        self.assertFalse((root / "etc/ld.so.cache").exists())
+
+    def test_daemon_mount_requires_network_enabled_daemon_and_real_socket(self):
+        directory = self.tmp / "daemon-socket"
+        directory.mkdir()
+        sock = directory / "socket"
+        alias = self.tmp / "alias"
+        alias.symlink_to(directory)
+        (directory / "link").symlink_to(sock)
+        (directory / "file").touch()
+        opts = dict(publish=False, github_credentials=False, paseo=False, gpu=False,
+                    nested_podman=False, podman_bin=self.fake_podman,
+                    nft_bin=self.fake_nft, nsenter_bin=self.fake_nsenter)
+        dest = config.GUIX_DAEMON_SOCKET_DIR
+        self.assertEqual(config.GUIX_DAEMON_SOCKET, Path("/var/guix/daemon-socket/socket"))
+        with socket.socket(socket.AF_UNIX) as listener:
+            listener.bind(str(sock))
+            for name, path, flags in (
+                ("default", sock, {}),
+                ("offline", sock, {"network": False}),
+                ("disabled", sock, {"guix_daemon": False}),
+                ("missing", directory / "absent", {}),
+                ("file", directory / "file", {}),
+                ("link", directory / "link", {}),
+                ("symlink-parent", alias / "socket", {}),
+            ):
+                with self.subTest(name=name):
+                    box.create_box(self.layout, name, codex_auth_mode="login", host_home=self.owner_home)
+                    with mock.patch.object(box_lifecycle, "GUIX_DAEMON_SOCKET", path):
+                        started = box.start_box(self.layout, name, **opts, **flags)
+                    root = self.layout.box_runtime(name) / "rootfs"
+                    expected = name == "default"
+                    self.assertIs(started["guix_daemon"], expected)
+                    self.assertEqual((root / dest.relative_to("/")).is_dir(), expected)
+                    self.assertIs(started["fhs"], True)
+                    run = next(json.loads(line) for line in reversed(self.podman_log.read_text().splitlines())
+                               if '"run"' in line)
+                    self.assertEqual([arg for arg in run if str(dest) in arg],
+                                     [f"type=bind,source={directory},destination={dest},readonly=true"]
+                                     if expected else [])
+                    profiles = self.layout.box_guix_profiles_dir(name)
+                    self.assertIn(f"type=bind,source={profiles},destination={profiles}", run)
+                    self.assertTrue((root / profiles.relative_to("/")).is_dir())
+                    self.assertIn(f"PYLON_BOX_GUIX_PROFILE={profiles}/user", run)
+                    self.assertEqual(started["box_guix_profile"], str(profiles / "user"))
+                    self.assertFalse(any("LD_LIBRARY_PATH" in arg for arg in run))
+            rebuilt = box.rebuild_box(self.layout, "disabled", guix_daemon_socket=sock, fhs=False, **opts)
+            self.assertTrue(rebuilt["guix_daemon"])
+            self.assertFalse(rebuilt["fhs"])
+            self.assertFalse((self.layout.box_runtime("disabled") / "rootfs/lib64").is_symlink())
+
+    def test_box_profile_is_private_and_persists_at_the_same_home_path_offline(self):
+        layout = replace(self.layout, state_root=self.owner_home / ".local/state/pylon")
+        _make_fake_guest_profile(layout.guest_profile)
+        opts = dict(network=False, paseo=False, github_credentials=False, nested_podman=False,
+                    gpu=False, podman_bin=self.fake_podman)
+        box.create_box(layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
+        profiles = layout.box_guix_profiles_dir("dev")
+        self.assertEqual(profiles, layout.box_dir("dev") / "guix-profiles")
+        self.assertEqual(stat.S_IMODE(profiles.stat().st_mode), 0o700)
+        self.assertEqual(list(profiles.iterdir()), [])
+        user = layout.box_guix_profile("dev")
+        self.assertEqual(user, profiles / "user")
+        status = box.box_status(layout, "dev", podman_bin=self.fake_podman)
+        self.assertEqual(status["box_guix_profile"], str(user))
+        self.assertIsNone(status["box_guix_profile_target"])
+        profiles.rmdir()  # Simulate a box created before the profile mount existed.
+        started = box.start_box(layout, "dev", **opts)
+        self.assertEqual(started["box_guix_profile"], str(user))
+        mount = layout.box_home("dev") / profiles.relative_to(self.owner_home)
+        self.assertTrue(mount.is_dir())
+        self.assertEqual(list(profiles.iterdir()), [])
+        self.assertFalse((layout.box_runtime("dev") / "rootfs" / profiles.relative_to("/")).exists())
+
+        generation = profiles / "user-1-link"
+        generation.symlink_to(self.guest_profile)
+        user.symlink_to(generation.name)
+        box.rebuild_box(layout, "dev", guix_daemon=False, **opts)
+        status = box.box_status(layout, "dev", podman_bin=self.fake_podman)
+        self.assertEqual(status["box_guix_profile_target"], str(self.guest_profile))
+        runs = [json.loads(line) for line in self.podman_log.read_text().splitlines() if '"run"' in line]
+        self.assertEqual(len(runs), 2)
+        for run in runs:
+            self.assertIn(f"type=bind,source={profiles},destination={profiles}", run)
+            self.assertIn(f"PYLON_BOX_GUIX_PROFILE={user}", run)
+            self.assertFalse(any(str(config.GUIX_DAEMON_SOCKET_DIR) in arg for arg in run))
+        self.assertTrue((user / "bin/python3").is_file())
+        self.assertEqual(list(mount.iterdir()), [])
+
+    def test_guix_profile_status_matches_mount_and_env_through_state_alias(self):
+        alias = self.tmp / "state-alias"
+        alias.symlink_to(self.layout.state_root)
+        layout = replace(self.layout, state_root=alias)
+        box.create_box(layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
+        started = box.start_box(layout, "dev", network=False, paseo=False, nested_podman=False,
+                                gpu=False, podman_bin=self.fake_podman)
+        status = box.box_status(layout, "dev", podman_bin=self.fake_podman)
+        profiles = self.layout.box_dir("dev") / "guix-profiles"
+        self.assertEqual(status["box_guix_profile"], str(profiles / "user"))
+        self.assertEqual(started["box_guix_profile"], status["box_guix_profile"])
+        run = next(json.loads(line) for line in self.podman_log.read_text().splitlines() if '"run"' in line)
+        self.assertIn(f"PYLON_BOX_GUIX_PROFILE={profiles}/user", run)
+        self.assertIn(f"type=bind,source={profiles},destination={profiles}", run)
+
+    def test_custom_state_home_reserves_profile_mount_for_create_and_add_repo(self):
+        layout = replace(self.layout, state_root=self.owner_home / "state/pylon")
+        _make_fake_guest_profile(layout.guest_profile)
+        mount = "~/state/pylon/boxes/dev/guix-profiles"
+        targets = ("~/state/pylon/boxes/dev", mount, f"{mount}/repo")
+        for target in targets:
+            with self.subTest(create=target), self.assertRaisesRegex(box.BoxError, "overlaps.*guix-profiles"):
+                box.create_box(layout, "dev", repos=[f"~/src/local={target}"],
+                               codex_auth_mode="login", host_home=self.owner_home)
+        box.create_box(layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
+        for target in targets:
+            with self.subTest(add=target), self.assertRaisesRegex(box.BoxError, "overlaps.*guix-profiles"):
+                box.add_repo(layout, "dev", "~/src/local", target=target)
+
+    def test_guix_profile_mount_refuses_to_hide_existing_files(self):
+        layout = replace(self.layout, state_root=self.owner_home / "state/pylon")
+        _make_fake_guest_profile(layout.guest_profile)
+        box.create_box(layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
+        mount = layout.box_home("dev") / layout.box_guix_profiles_dir("dev").relative_to(self.owner_home)
+        mount.mkdir(parents=True)
+        (mount / ".keep").write_text("local work")
+        with self.assertRaisesRegex(box.BoxError, "Guix profiles mount point.*Move existing files aside"):
+            box.start_box(layout, "dev", network=False, paseo=False, nested_podman=False,
+                          gpu=False, podman_bin=self.fake_podman)
+        self.assertEqual((mount / ".keep").read_text(), "local work")
+        self.assertNotIn('"run"', self.podman_log.read_text())
+
+    def test_guix_profile_mount_refuses_symlinks_in_home_or_at_source(self):
+        layout = replace(self.layout, state_root=self.owner_home / ".local/state/pylon")
+        _make_fake_guest_profile(layout.guest_profile)
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        for name in ("ancestor", "leaf", "source"):
+            with self.subTest(name=name):
+                box.create_box(layout, name, codex_auth_mode="login", host_home=self.owner_home)
+                profiles = layout.box_guix_profiles_dir(name)
+                home = layout.box_home(name)
+                if name == "source":
+                    profiles.rmdir()
+                    link = profiles
+                elif name == "ancestor":
+                    link = home / ".local/state/pylon"
+                else:
+                    link = home / profiles.relative_to(self.owner_home)
+                    link.parent.mkdir(parents=True)
+                link.symlink_to(outside)
+                with self.assertRaisesRegex(box.BoxError, "not a real directory|unsafe runtime directory"):
+                    box.start_box(layout, name, network=False, paseo=False, nested_podman=False,
+                                  gpu=False, podman_bin=self.fake_podman)
+                self.assertEqual(list(outside.iterdir()), [])
+        self.assertNotIn('"run"', self.podman_log.read_text())
+
+    def test_reserved_profile_and_daemon_mount_paths(self):
+        box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
+        for target in ("~/.local/state", "~/.local/state/pylon", "~/.local/state/pylon/boxes/repo"):
+            with self.subTest(target=target), self.assertRaisesRegex(box.BoxError, "overlaps"):
+                box.add_repo(self.layout, "dev", "~/src/local", target=target)
+        for path in ("/var/guix", "/var/guix/daemon-socket", "~/.local/state/pylon/boxes"):
+            with self.subTest(path=path), self.assertRaisesRegex(box_policy.Error, "reserved"):
+                policy = f'version = 1\n[[shared_paths]]\npath = "{path}"\nmode = "ro"\n'
+                box_policy.parse(policy.encode(), source="local", path="boxes/dev.toml")
 
     def test_build_rootfs_sets_readable_modes_under_umask_077(self):
         runtime = self.tmp / "umask-runtime"
@@ -3093,7 +3360,8 @@ class BoxManagerTest(unittest.TestCase):
         self.assertIn("--group-add=keep-groups", run_call)
         self.assertIn("--security-opt=unmask=/proc/*", run_call)
         self.assertIn(f"--tmpfs={config.BOX_HELPERS_MOUNT}:rw,suid,exec,mode=755", run_call)
-        self.assertIn(f"PATH={self.owner_home}/.local/bin:{config.BOX_HELPERS_MOUNT}:/etc/pylon/wrappers:"
+        self.assertIn(f"PATH={self.owner_home}/.local/bin:{config.BOX_HELPERS_MOUNT}:"
+                      f"{self.layout.box_guix_profile('full-box')}/bin:/etc/pylon/wrappers:"
                       f"/run/box-profiles/box-harnesses/bin:/run/box-profiles/lark-cli/bin:{self.guest_profile}/bin",
                       run_call)
         self.assertIn("--tmpfs=/var/tmp:rw,mode=1777", run_call)
@@ -3277,6 +3545,7 @@ class BoxManagerTest(unittest.TestCase):
             "agent-browser",
             "agent-collaboration",
             "agent-connect",
+            "box-software",
             "github-credentials",
             "pylon-box",
             "schedule-guard",

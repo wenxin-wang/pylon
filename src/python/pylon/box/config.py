@@ -27,6 +27,8 @@ SCP_REMOTE_RE = re.compile(r"^[^/:\s]+:[^:\s].*$")
 POLICY_MOUNT = Path("/run/box-agent-policy")
 PROFILES_MOUNT = Path("/run/box-profiles")
 HOT_PROFILES = ("box-harnesses", "lark-cli")
+GUIX_DAEMON_SOCKET_DIR = Path("/var/guix/daemon-socket")
+GUIX_DAEMON_SOCKET = GUIX_DAEMON_SOCKET_DIR / "socket"
 CREDENTIALS_MOUNT = Path("/run/box-credentials")
 CODEX_AUTH_MOUNT = Path("/run/box-codex-auth")
 AGENT_CONNECT_MOUNT = Path("/run/agent-connect")
@@ -62,6 +64,7 @@ RESERVED_HOME_DIRS = (
     ".cache",
     ".paseo",
     ".local/state/agents",
+    ".local/state/pylon",
 )
 
 CODEX_SEED_SCALARS = frozenset({
@@ -310,6 +313,14 @@ class Layout:
 
     def box_podman_dir(self, name):
         return self.box_dir(name) / "podman"
+
+    def box_guix_profiles_dir(self, name):
+        # Resolve state directory aliases, but leave the mount source itself
+        # available for a no-follow directory check.
+        return self.box_dir(name).resolve() / "guix-profiles"
+
+    def box_guix_profile(self, name):
+        return self.box_guix_profiles_dir(name) / "user"
 
     def box_meta(self, name):
         return self.box_dir(name) / "box.json"
@@ -736,8 +747,8 @@ def atomic_write_text(path, text):
 
 
 @contextmanager
-def box_lock(layout, name):
-    lock_path = layout.box_lock(name)
+def box_lock(layout, name, *, directory=None):
+    lock_path = layout.box_lock(name) if directory is None else directory / "box.lock"
     try:
         stream = lock_path.open("r+")
     except (FileNotFoundError, NotADirectoryError):
