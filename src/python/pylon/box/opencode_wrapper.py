@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Let Paseo replace a long-lived OpenCode server after its last active turn."""
+"""Let Paseo replace a long-lived OpenCode server once its sessions and projects are idle."""
 
 import base64
 import json
@@ -11,6 +11,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 
@@ -43,19 +44,54 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def _get_json(opener, url, headers):
+    request = urllib.request.Request(url, headers=headers)
+    with opener.open(request, timeout=2.0) as response:
+        if response.status != 200:
+            return None
+        return json.load(response)
+
+
+def _location_idle(opener, server_url, headers, directory):
+    query = urllib.parse.urlencode({"location[directory]": directory})
+    for endpoint, busy in (("shell", ("running",)), ("pty", (None, "running"))):
+        body = _get_json(opener, f"{server_url}/api/{endpoint}?{query}", headers)
+        if not isinstance(body, dict) or not isinstance(body.get("data"), list):
+            return False
+        for item in body["data"]:
+            if not isinstance(item, dict) or item.get("status") in busy:
+                return False
+    for endpoint in ("permission/request", "form"):
+        body = _get_json(opener, f"{server_url}/api/{endpoint}?{query}", headers)
+        if not isinstance(body, dict) or body.get("data") != []:
+            return False
+    return True
+
+
 def _idle(server_url):
     try:
-        request = urllib.request.Request(server_url + "/api/session/active")
+        headers = {}
         password = os.environ.get("OPENCODE_PASSWORD") or os.environ.get("OPENCODE_SERVER_PASSWORD")
         if password:
             token = base64.b64encode(("opencode:" + password).encode()).decode("ascii")
-            request.add_header("Authorization", "Basic " + token)
+            headers["Authorization"] = "Basic " + token
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
-        with opener.open(request, timeout=2.0) as response:
-            if response.status != 200:
+        sessions = _get_json(opener, server_url + "/api/session/active", headers)
+        if not isinstance(sessions, dict) or sessions.get("data") != {}:
+            return False
+
+        # Background commands and pending requests can outlive a session turn.
+        locations = _get_json(opener, server_url + "/api/debug/location", headers)
+        if not isinstance(locations, list):
+            return False
+        directories = []
+        for location in locations:
+            directory = location.get("directory") if isinstance(location, dict) else None
+            if not isinstance(directory, str) or not directory:
                 return False
-            body = json.load(response)
-            return isinstance(body, dict) and body.get("data") == {}
+            directories.append(directory)
+        return all(_location_idle(opener, server_url, headers, directory)
+                   for directory in dict.fromkeys(directories))
     except urllib.error.HTTPError as error:
         error.close()
         return False

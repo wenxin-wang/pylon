@@ -2,6 +2,7 @@
 
 import base64
 import http.server
+from itertools import repeat
 import json
 import os
 from pathlib import Path
@@ -16,6 +17,7 @@ import threading
 import time
 import unittest
 from unittest import mock
+import urllib.parse
 
 from pylon.box import opencode_wrapper as wrapper
 
@@ -56,6 +58,22 @@ sys.exit(27)
 
 IDLE = (200, b'{"data":{}}')
 BUSY = (200, b'{"data":{"session":{"type":"running"}}}')
+ACTIVE = "/api/session/active"
+LOCATIONS = "/api/debug/location"
+EMPTY = (200, b'{"data":[]}')
+
+
+def project_path(endpoint, directory):
+    return f"/api/{endpoint}?" + urllib.parse.urlencode({"location[directory]": directory})
+
+
+def project_routes(*directories):
+    locations = [{"directory": directory} for directory in directories]
+    routes = {LOCATIONS: (200, json.dumps(locations).encode())}
+    for directory in directories:
+        for endpoint in ("shell", "pty", "permission/request", "form"):
+            routes[project_path(endpoint, directory)] = EMPTY
+    return routes
 
 
 class OpenCodeWrapperTest(unittest.TestCase):
@@ -158,21 +176,26 @@ class OpenCodeWrapperTest(unittest.TestCase):
         self.expect(proc.stdout, b"ing on " + url.encode() + b"\r\nafter\x00")
         return proc
 
-    def endpoint(self, replies, password=None):
+    def endpoint(self, replies, password=None, routes=None):
         expected = None
         if password:
             expected = "Basic " + base64.b64encode(("opencode:" + password).encode()).decode()
         checks = []
         sequence = iter(replies)
+        if routes is None:
+            routes = project_routes("/project")
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def log_message(self, *args):
                 pass
 
             def do_GET(self):
-                valid = self.path == "/api/session/active" and self.headers.get("Authorization") == expected
-                checks.append((time.monotonic(), valid))
-                status, body = next(sequence, BUSY)
+                valid = self.headers.get("Authorization") == expected
+                checks.append((self.path, time.monotonic(), valid))
+                if self.path == ACTIVE:
+                    status, body = next(sequence, BUSY)
+                else:
+                    status, body = routes.get(self.path, (404, b""))
                 self.send_response(status if valid else 401)
                 if status == 302:
                     self.send_header("Location", "/redirect")
@@ -212,9 +235,10 @@ class OpenCodeWrapperTest(unittest.TestCase):
         self.switch(self.b)
         self.assertEqual(proc.wait(timeout=5), 0)
         self.assertEqual(proc.stderr.read(), b"SIGTERM\n")
-        self.assertEqual(len(checks), len(replies))
-        self.assertTrue(all(valid for _, valid in checks))
-        self.assertGreaterEqual(checks[-1][0] - checks[-2][0], 0.075)
+        times = [t for path, t, _ in checks if path == ACTIVE]
+        self.assertEqual(len(times), len(replies))
+        self.assertTrue(all(valid and path != "/redirect" for path, _, valid in checks))
+        self.assertGreaterEqual(times[-1] - times[-2], 0.075)
 
     def test_rollback_during_second_check_and_later_local_override(self):
         restored = threading.Event()
@@ -236,8 +260,82 @@ class OpenCodeWrapperTest(unittest.TestCase):
         self.assertIsNone(proc.poll())
         (self.local / "opencode").symlink_to(self.b)
         self.assertEqual(proc.wait(timeout=3), 0)
-        self.assertEqual(len(checks), 4)
+        self.assertEqual(sum(path == ACTIVE for path, _, _ in checks), 4)
         self.assertEqual(proc.stderr.read(), b"SIGTERM\n")
+
+    def test_background_shell_in_second_project_delays_reload_until_finished(self):
+        project = "/tmp/second & +项目"
+        routes = project_routes("/first", "/first", project)
+        shell = project_path("shell", project)
+        routes[shell] = (200, b'{"data":[{"status":"running"}]}')
+
+        def replies():
+            # The session list stays empty throughout the background command.
+            yield IDLE
+            yield IDLE
+            routes[shell] = (200, b'{"data":[{"status":"completed"}]}')
+            yield IDLE
+            yield IDLE
+
+        url, checks = self.endpoint(replies(), routes=routes)
+        proc = self.serve(url)
+        self.switch(self.b)
+        self.assertEqual(proc.wait(timeout=3), 0)
+        self.assertEqual(proc.stderr.read(), b"SIGTERM\n")
+        full = [ACTIVE, *routes]
+        busy = full[:full.index(shell) + 1]
+        self.assertEqual([path for path, _, _ in checks], busy * 2 + full * 2)
+
+    def test_project_activity_or_location_failure_resets_idle_confirmation(self):
+        project = "/project"
+        for path, response in (
+            (project_path("pty", project), (200, b'{"data":[{"status":"running"}]}')),
+            (project_path("pty", project), (200, b'{"data":[{}]}')),
+            (project_path("permission/request", project), (200, b'{"data":[{}]}')),
+            (project_path("form", project), (200, b'{"data":[{}]}')),
+            (LOCATIONS, (500, b'[]')),
+        ):
+            with self.subTest(path=path, response=response):
+                routes = project_routes(project)
+
+                def replies():
+                    yield IDLE
+                    original = routes[path]
+                    routes[path] = response
+                    yield IDLE
+                    yield IDLE
+                    routes[path] = original
+                    yield IDLE
+                    yield IDLE
+
+                self.switch(self.a)
+                url, checks = self.endpoint(replies(), routes=routes)
+                proc = self.serve(url)
+                self.switch(self.b)
+                self.assertEqual(proc.wait(timeout=3), 0)
+                self.assertEqual(sum(route == ACTIVE for route, _, _ in checks), 5)
+
+    @mock.patch.dict(os.environ, {}, clear=True)
+    def test_unexpected_project_responses_are_busy(self):
+        routes = project_routes("/project")
+        url, _ = self.endpoint(repeat(IDLE), routes=routes)
+        for path, original in routes.items():
+            with self.subTest(path=path, status=201):
+                routes[path] = (201, original[1])
+                self.assertFalse(wrapper._idle(url))
+            invalid = [b"bad JSON", b"{}", b'{"data":{}}']
+            if path == LOCATIONS:
+                invalid.extend([b"[null]", b"[{}]", b'[{"directory":""}]', b'[{"directory":1}]'])
+            else:
+                invalid.extend([b"[]", b'{"data":[null]}'])
+            for body in invalid:
+                with self.subTest(path=path, body=body):
+                    routes[path] = (200, body)
+                    self.assertFalse(wrapper._idle(url))
+            routes[path] = original
+        self.assertTrue(wrapper._idle(url))
+        routes[LOCATIONS] = (200, b"[]")
+        self.assertTrue(wrapper._idle(url))
 
     def test_timeout_is_busy(self):
         with mock.patch("urllib.request.OpenerDirector.open", side_effect=TimeoutError) as probe:

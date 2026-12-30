@@ -124,8 +124,9 @@ guest profile 的 `bin`。配套 skill 增删后运行 `pylon box sync-policy`�
 盒子启动时，如果热更新 profile 或 guest profile 提供了 OpenCode，管理程序就会安装
 `/etc/pylon/wrappers/opencode`，无需重建 `box-guest`。脚本只监看 `opencode serve`，
 其他命令直接执行。切换 `box-harnesses` 的 generation 后，如果 `PATH` 指向了另一个
-OpenCode 可执行文件，脚本会通过回环地址查询旧服务的 `/api/session/active`。
-连续两次确认没有运行中的会话后，脚本才停止旧服务。检查失败时旧服务继续运行。
+OpenCode 可执行文件，脚本会通过回环地址查询旧服务的 `/api/session/active`，
+并逐个检查已加载的项目目录。只有连续两次确认没有活跃会话、运行中的后台命令或伪终端（PTY），
+也没有待处理的权限请求或表单，脚本才会停止旧服务。检查失败时旧服务继续运行。
 下次交互时 Paseo 会启动新版，无需重启盒子。设置 `PYLON_OPENCODE_WRAPPER=0` 可关闭自动退出。
 
 **回滚到不支持热更新 profile 的 pylon** 时，按以下顺序操作，避免重启后找不到客户端。
