@@ -586,6 +586,7 @@ def _prepare_restore(layout, directory, metadata, box_profile, host_profile):
     ):
         raise BoxError("unsafe box HOME or .paseo directory")
     updated = metadata.copy()
+    updated["profiles_mount"] = True
     if box_profile is not None:
         updated["box_profile"] = str(expand_owner_path(box_profile, layout.owner_home))
     lock = directory / "box.lock"

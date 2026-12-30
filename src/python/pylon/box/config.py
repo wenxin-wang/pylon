@@ -784,6 +784,8 @@ def load_meta(layout, name):
             or not isinstance(data.get("box_profile"), str) or not data["box_profile"].strip()):
         raise BoxError(f"unsupported metadata format for box {name!r}")
     hook_links_format(data)
+    if "profiles_mount" in data and type(data["profiles_mount"]) is not bool:
+        raise BoxError(f"invalid profiles_mount for box {name!r}")
     for field in ("managed_policy_links", "managed_hook_links"):
         managed = data.get(field, [])
         if not isinstance(managed, list) or not all(isinstance(link, str) for link in managed):

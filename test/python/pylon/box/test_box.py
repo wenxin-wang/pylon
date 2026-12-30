@@ -1313,6 +1313,86 @@ class BoxManagerTest(unittest.TestCase):
         self._minimal_start("idle")
         self.assertEqual((self.layout.box_home("idle") / ".agents/skills/lark-doc").readlink(), old)
 
+    def _start_pre_upgrade_box(self):
+        self.layout.host_config.parent.mkdir(parents=True)
+        self.layout.host_config.write_text("[policy]\nsources = {}\n")
+        box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
+        self._minimal_start("dev")
+        (self.layout.box_runtime("dev") / "rootfs/run/box-profiles").rmdir()
+        meta = config.load_meta(self.layout, "dev")
+        del meta["profiles_mount"]
+        config.atomic_write_json(self.layout.box_meta("dev"), meta)
+        return replace(self.layout, runtime_root=self.tmp / "other-runtime/boxes")
+
+    def test_cross_runtime_sync_preserves_legacy_skills_until_restart(self):
+        _add_bundled_skill(self.guest_profile)
+        other = self._start_pre_upgrade_box()
+        home = self.layout.box_home("dev")
+        meta = config.load_meta(self.layout, "dev")
+        # The selected guest has moved on, but the running box still uses the old store links.
+        meta["box_profile"] = str(_make_fake_guest_profile(self.tmp / "next"))
+        old = "/gnu/store/old-box-guest/share/lark-cli/skills/lark-doc"
+        links = {f"{root}/skills/lark-doc": old for root in snapshot.SKILL_ROOTS}
+        for rel in links:
+            (home / rel).unlink()
+            (home / rel).symlink_to(old)
+        meta["managed_guest_skill_links"] = links
+        config.atomic_write_json(self.layout.box_meta("dev"), meta)
+
+        def check_pinned_links():
+            self.assertEqual(box.sync_policy(other)[0]["status"], "synced")
+            current = config.load_meta(other, "dev")
+            self.assertNotIn("profiles_mount", current)
+            self.assertEqual(current["managed_guest_skill_links"], links)
+            self.assertEqual({rel: os.readlink(home / rel) for rel in links}, links)
+            self.assertEqual(snapshot.detect_local_overrides(other, "dev", current), [])
+
+        check_pinned_links()
+        hot = self.layout.hot_profile("lark-cli")
+        _add_bundled_skill(hot)
+        _add_bundled_skill(hot, "new")
+        (home / ".agents/skills/new").mkdir()
+        check_pinned_links()
+
+        box.stop_box(self.layout, "dev", podman_bin=self.fake_podman)
+        self._minimal_start("dev")
+        current = config.load_meta(other, "dev")
+        self.assertIs(current["profiles_mount"], True)
+        for rel in links:
+            self.assertEqual(os.readlink(home / rel), "/run/box-profiles/lark-cli/share/lark-cli/skills/lark-doc")
+        self.assertEqual(snapshot.detect_local_overrides(other, "dev", current), [".agents/skills/new"])
+
+    def test_cross_runtime_sync_auth_skips_hot_profile_until_restart(self):
+        other = self._start_pre_upgrade_box()
+        hot = self.layout.hot_profile("box-harnesses")
+        (hot / "bin").mkdir(parents=True)
+        for profile in (self.guest_profile, hot):
+            shutil.copy(self.guest_profile / "bin/sh", profile / "bin/opencode")
+
+        def sync_opencode():
+            with mock.patch.object(box_lifecycle.agent_auth, "initialize_opencode", return_value="absent") as init:
+                box.sync_auth(other, "dev", agents=("opencode",), host_home=self.owner_home,
+                              podman_bin=self.fake_podman, refresh_paseo_daemon=False)
+                return init.call_args.kwargs["opencode_bin"]
+
+        self.assertEqual(sync_opencode(), self.guest_profile / "bin/opencode")
+        self.assertNotIn("profiles_mount", config.load_meta(other, "dev"))
+        box.stop_box(self.layout, "dev", podman_bin=self.fake_podman)
+        self._minimal_start("dev")
+        self.assertEqual(sync_opencode(), hot / "bin/opencode")
+
+    def test_profiles_mount_requires_a_boolean_when_present(self):
+        meta = box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
+        self.assertIs(config.load_meta(self.layout, "dev")["profiles_mount"], True)
+        meta["profiles_mount"] = False
+        config.atomic_write_json(self.layout.box_meta("dev"), meta)
+        self.assertIs(config.load_meta(self.layout, "dev")["profiles_mount"], False)
+        for invalid in (0, 1, "true", None):
+            with self.subTest(invalid=invalid):
+                config.atomic_write_json(self.layout.box_meta("dev"), {**meta, "profiles_mount": invalid})
+                with self.assertRaisesRegex(box.BoxError, "profiles_mount"):
+                    config.load_meta(self.layout, "dev")
+
     def test_sync_detects_guest_collision_after_all_three_slots_are_released(self):
         _add_bundled_skill(self.guest_profile)
         repo = self.layout.sources_root / skills.POLICY

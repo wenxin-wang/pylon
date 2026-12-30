@@ -741,9 +741,12 @@ class LifecycleTest(TrashTest):
         (self.guest / skill / "SKILL.md").touch()
         meta = config.load_meta(self.layout, "dev")
         del meta["hook_links_format"]
+        del meta["profiles_mount"]
         config.atomic_write_json(self.layout.box_meta("dev"), meta)
         box.restore_box(self.layout, self.delete()["trash_id"])
-        self.assertEqual(config.load_meta(self.layout, "dev")["hook_links_format"], 2)
+        restored = config.load_meta(self.layout, "dev")
+        self.assertEqual(restored["hook_links_format"], 2)
+        self.assertIs(restored["profiles_mount"], True)
         local = self.home / ".claude/skills/lark-doc"
         self.assertEqual(local.readlink(), self.guest / skill)
         local.unlink()

@@ -41,8 +41,8 @@ Antigravity CLI 加载会话笔记 hook。
 要把本仓库顶层 `skills/` 作为全局来源，先升级宿主 pylon，在原策略来源中移除同名 skill，
 再把 `pylon` 配成 `role = "skills"` 并运行 `pylon skills update`。若需启用 `session-notes`
 和 `workshop` 的全局 hook，须显式设置 `allow_hooks = true`。旧盒子若仍登记了
-`share/pylon/skills/` 或 `share/browser-profile/skills/` 的同名链接，首次同步会报冲突。
-下次启动或重建会清理旧链接，之后可用 `pylon box sync-policy` 复查。
+`share/pylon/skills/` 或 `share/browser-profile/skills/` 的同名链接，能确定盒子实际使用的
+guest profile 时，同步会直接迁移链接。无法确定时，同步仍会报重名冲突，直到盒子重启或重建。
 
 - 批准与格式检查放在现有 `pylon skills update`，两道都过才推进生效来源；失败保留
   上一版，不另建同步程序。格式校验与 boxes 共用一份实现，至少按 operate 维护，

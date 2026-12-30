@@ -755,6 +755,7 @@ def create_box(
             "name": name,
             "created_at": datetime.now(timezone.utc).isoformat(),
             "box_profile": str(profile_path),
+            "profiles_mount": True,
             "codex_auth": auth_mode,
             "codex_auth_result": auth_result,
             "claude_auth": claude_mode,
@@ -1255,8 +1256,10 @@ def _start_box_locked(
         ]
         shared_meta = [item.to_metadata() for item in resolved_shared]
         ssh_runtime = str(runtime.resolve()) if policy.host_ssh else None
-        if (metadata.get("shared_paths", []) != shared_meta
+        if (metadata.get("profiles_mount") is not True
+                or metadata.get("shared_paths", []) != shared_meta
                 or metadata.get("host_ssh_runtime") != ssh_runtime):
+            metadata["profiles_mount"] = True
             metadata["shared_paths"] = shared_meta
             if ssh_runtime:
                 metadata["host_ssh_runtime"] = ssh_runtime
@@ -1712,8 +1715,10 @@ def sync_auth(
                     )
                 elif agent == "opencode":
                     guest_profile = metadata["box_profile"]
-                    hot_profiles = layout.hot_profiles()
                     rootfs = layout.box_runtime(name) / "rootfs"
+                    hot_profiles = layout.hot_profiles()
+                    if not box_snapshot.has_profiles_mount(rootfs, metadata):
+                        hot_profiles = ()
                     running = layout.gcroots_dir / f"box-{name}-guest"
                     registered = running.is_symlink()
                     if registered or rootfs.is_dir():
@@ -1722,8 +1727,6 @@ def sync_auth(
                             if not registered or not running.is_dir():
                                 raise BoxError(f"cannot determine running guest profile for box {name!r}")
                             guest_profile = running.resolve(strict=True)
-                            if not box_snapshot.has_profiles_mount(rootfs):
-                                hot_profiles = ()
                     results["opencode"] = agent_auth.initialize_opencode(
                         home, "copy-host", host_home=host_home, force=force, allow_missing=allow_missing,
                         opencode_bin=_opencode_bin(guest_profile, host_profile or layout.host_profile,
@@ -1841,7 +1844,7 @@ def _sync_box_links(layout, name, metadata, snapshot, *, guest_profile=None):
     if guest_profile is None:
         rootfs = layout.box_runtime(name) / "rootfs"
         guest_profile = box_snapshot.active_guest_profile(layout, name, metadata)
-        if not box_snapshot.has_profiles_mount(rootfs):
+        if not box_snapshot.has_profiles_mount(rootfs, metadata):
             hot_profiles = None
         # Leave existing hooks and their format alone until the interpreter is available.
         if snapshot and rootfs.is_dir() and not (rootfs / "usr/bin/python3").is_symlink():

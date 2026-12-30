@@ -476,9 +476,12 @@ def _managed_target(rel, current, previous, *, allow_legacy_hooks):
     return current == previous[rel] or (allow_legacy_hooks and current == _legacy_policy_target(rel))
 
 
-def has_profiles_mount(rootfs):
-    """Only boxes still running with a pre-upgrade rootfs lack the mount."""
-    return not rootfs.is_dir() or (rootfs / str(PROFILES_MOUNT).lstrip("/")).is_dir()
+def has_profiles_mount(rootfs, metadata=None):
+    """A missing rootfs can also mean the box is running under another runtime directory."""
+    mount = rootfs / str(PROFILES_MOUNT).lstrip("/")
+    if metadata is not None and metadata.get("profiles_mount") is not True:
+        return mount.is_dir()
+    return not rootfs.is_dir() or mount.is_dir()
 
 
 def active_guest_profile(layout, name, metadata):
@@ -486,7 +489,7 @@ def active_guest_profile(layout, name, metadata):
     running = layout.gcroots_dir / f"box-{name}-guest"
     if running.is_symlink() and running.is_dir():
         return running
-    if not (layout.box_runtime(name) / "rootfs").is_dir():
+    if metadata.get("profiles_mount") is True and not (layout.box_runtime(name) / "rootfs").is_dir():
         selected = Path(metadata["box_profile"])
         if selected.is_dir():
             return selected
@@ -507,7 +510,7 @@ def detect_local_overrides(layout, name, metadata):
         paths.update(hook_links(snapshot))
     guest_profile = active_guest_profile(layout, name, metadata)
     profiles = [guest_profile] if guest_profile is not None else []
-    if has_profiles_mount(layout.box_runtime(name) / "rootfs"):
+    if has_profiles_mount(layout.box_runtime(name) / "rootfs", metadata):
         profiles.extend(path for _, path in layout.hot_profiles())
     for profile in profiles:
         paths.update(_skill_paths(skill for _, skill in _bundled_skills(profile.resolve())))
