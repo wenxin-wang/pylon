@@ -27,6 +27,7 @@ from typing import Any
 
 DEFAULT_BOX_SOCKET = Path("/run/box/paseo.sock")
 DEFAULT_WAIT_TIMEOUT = "10m"
+PREFLIGHT_RETRY_DELAYS: tuple[float, ...] = (0.5, 1.0, 1.5, 2.0)
 
 DEFAULT_ALIASES: dict[str, str] = {
     "gpt": "gpt-6.3-astra",
@@ -615,35 +616,56 @@ def _enforce_host_provider_guard(
     return is_host_provider
 
 
+def _preflight_wait(remaining_delays: list[float]) -> bool:
+    if not remaining_delays:
+        return False
+    time.sleep(remaining_delays.pop(0))
+    return True
+
+
 def preflight_target(
     target: ResolvedTarget,
     *,
     host: str | None,
     allow_host_provider: bool = False,
+    retry_delays: tuple[float, ...] = PREFLIGHT_RETRY_DELAYS,
 ) -> dict[str, Any]:
-    """Check provider availability, host-privilege boundary, model ID, and thinking option."""
+    """Check provider availability, host-privilege boundary, model ID, and thinking option.
+
+    Retries with short bounded backoff while a provider snapshot is still ``loading``,
+    while failing fast on host-privilege guardrails, permanent provider states, and
+    already-cached catalog mismatches.
+    """
     base = paseo_base_cmd(host)
-    providers = _parse_json_stdout(
-        _run_cmd([*base, "provider", "ls", "--json"]), "paseo provider ls"
-    )
-    if not isinstance(providers, list):
-        raise DelegateError("unexpected JSON from paseo provider ls")
+    remaining_delays = list(retry_delays)
 
-    matched = next((p for p in providers if p.get("provider") == target.harness), None)
-    if matched is None:
-        available = [p.get("provider") for p in providers if p.get("status") == "available"]
-        raise DelegateError(
-            f"provider {target.harness!r} not found in Paseo; available: {', '.join(map(str, available))}"
+    while True:
+        providers = _parse_json_stdout(
+            _run_cmd([*base, "provider", "ls", "--json"]), "paseo provider ls"
         )
-    if matched.get("status") != "available":
-        raise DelegateError(
-            f"provider {target.harness!r} is not available (status={matched.get('status')!r})"
+        if not isinstance(providers, list):
+            raise DelegateError("unexpected JSON from paseo provider ls")
+
+        matched = next((p for p in providers if p.get("provider") == target.harness), None)
+        if matched is None:
+            available = [p.get("provider") for p in providers if p.get("status") == "available"]
+            raise DelegateError(
+                f"provider {target.harness!r} not found in Paseo; available: {', '.join(map(str, available))}"
+            )
+
+        label = str(matched.get("label") or "")
+        is_host_provider = _enforce_host_provider_guard(
+            target, host=host, label=label, allow_host_provider=allow_host_provider
         )
 
-    label = str(matched.get("label") or "")
-    is_host_provider = _enforce_host_provider_guard(
-        target, host=host, label=label, allow_host_provider=allow_host_provider
-    )
+        status = matched.get("status")
+        if status == "available":
+            break
+        if status == "loading" and _preflight_wait(remaining_delays):
+            continue
+        raise DelegateError(
+            f"provider {target.harness!r} is not available (status={status!r})"
+        )
 
     models = _parse_json_stdout(
         _run_cmd([*base, "provider", "models", target.harness, "--thinking", "--json"]),
