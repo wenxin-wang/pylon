@@ -25,6 +25,8 @@ REMOTE_URL_RE = re.compile(r"^(?:https?|ssh|git)://")
 SCP_REMOTE_RE = re.compile(r"^[^/:\s]+:[^:\s].*$")
 
 POLICY_MOUNT = Path("/run/box-agent-policy")
+PROFILES_MOUNT = Path("/run/box-profiles")
+HOT_PROFILES = ("box-harnesses", "lark-cli")
 CREDENTIALS_MOUNT = Path("/run/box-credentials")
 CODEX_AUTH_MOUNT = Path("/run/box-codex-auth")
 AGENT_CONNECT_MOUNT = Path("/run/agent-connect")
@@ -248,12 +250,22 @@ class Layout:
         return self.state_root / "paseo-host"
 
     @property
+    def profiles_dir(self):
+        return self.state_root / "profiles"
+
+    def hot_profile(self, name):
+        return self.profiles_dir / name
+
+    def hot_profiles(self):
+        return tuple((name, self.hot_profile(name)) for name in HOT_PROFILES)
+
+    @property
     def host_profile(self):
-        return self.state_root / "profiles/box-host"
+        return self.profiles_dir / "box-host"
 
     @property
     def guest_profile(self):
-        return self.state_root / "profiles/box-guest"
+        return self.profiles_dir / "box-guest"
 
     @property
     def policy_snapshot_dir(self):
@@ -753,6 +765,13 @@ def trash_lock(layout):
             fcntl.flock(stream, fcntl.LOCK_UN)
 
 
+def hook_links_format(metadata):
+    version = metadata.get("hook_links_format", 1)
+    if type(version) is not int or version not in (1, 2):
+        raise BoxError(f"invalid hook_links_format for box {metadata['name']!r}")
+    return version
+
+
 def load_meta(layout, name):
     meta_path = layout.box_meta(name)
     if not meta_path.is_file():
@@ -764,6 +783,9 @@ def load_meta(layout, name):
     if (not isinstance(data, dict) or data.get("format") != 1 or data.get("name") != name
             or not isinstance(data.get("box_profile"), str) or not data["box_profile"].strip()):
         raise BoxError(f"unsupported metadata format for box {name!r}")
+    hook_links_format(data)
+    if "profiles_mount" in data and type(data["profiles_mount"]) is not bool:
+        raise BoxError(f"invalid profiles_mount for box {name!r}")
     for field in ("managed_policy_links", "managed_hook_links"):
         managed = data.get(field, [])
         if not isinstance(managed, list) or not all(isinstance(link, str) for link in managed):

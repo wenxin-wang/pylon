@@ -652,7 +652,7 @@ class LifecycleTest(TrashTest):
         box.restore_box(self.layout, key)
         self.assertTrue((self.home / ".codex/AGENTS.md").is_symlink())
 
-    def test_restore_retires_legacy_guest_links_preserves_lark_and_rejects_local_conflict(self):
+    def test_restore_retires_legacy_guest_links_preserves_lark_and_local_override(self):
         (self.host / "git").symlink_to(shutil.which("git"))
         # Populate legacy share/pylon/skills, share/browser-profile/skills, and current share/lark-cli/skills.
         pylon_target = self.guest / "share/pylon/skills/pylon-box"
@@ -697,26 +697,23 @@ class LifecycleTest(TrashTest):
         _run_git(policy, "add", ".")
         _run_git(policy, "commit", "-m", "add migrated skills")
 
-        # A local file replacing one of the migrating links blocks restore without losing the trash entry.
+        # One locally replaced slot stays outside both sets of managed links.
         entry_home = self.layout.trash_entry_dir(key) / "box/home"
-        conflict_path = entry_home / ".agents/skills/agent-browser"
+        override = ".agents/skills/agent-browser"
+        conflict_path = entry_home / override
         conflict_path.unlink()
         conflict_path.write_text("local file", encoding="utf-8")
-        with self.assertRaisesRegex(box.BoxError, "agent-policy link conflict"):
-            box.restore_box(self.layout, key)
-        self.assertTrue(self.layout.trash_meta(key).exists())
-        self.assertFalse(self.layout.box_dir("dev").exists())
-
-        # Restore the legacy symlink and verify restore_box retires legacy guest links,
-        # switches them to policy links, keeps lark-doc from the guest profile, and persists metadata.
-        conflict_path.unlink()
-        conflict_path.symlink_to(browser_target)
         box.restore_box(self.layout, key)
         self.assertFalse(self.layout.trash_meta(key).exists())
         restored_meta = json.loads(self.layout.box_meta("dev").read_text(encoding="utf-8"))
         for name in ("pylon-box", "agent-browser"):
             for root in (".agents", ".claude", ".qoder"):
                 rel = f"{root}/skills/{name}"
+                if rel == override:
+                    self.assertEqual((self.home / rel).read_text(), "local file")
+                    self.assertNotIn(rel, restored_meta["managed_policy_links"])
+                    self.assertNotIn(rel, restored_meta["managed_guest_skill_links"])
+                    continue
                 self.assertEqual((self.home / rel).readlink(), config.POLICY_MOUNT / "current/skills" / name)
                 self.assertIn(rel, restored_meta["managed_policy_links"])
                 self.assertNotIn(rel, restored_meta["managed_guest_skill_links"])
@@ -737,6 +734,67 @@ class LifecycleTest(TrashTest):
             rel = f"{root}/skills/lark-doc"
             self.assertEqual((self.home / rel).readlink(), new_lark.resolve())
             self.assertEqual(restored_meta2["managed_guest_skill_links"][rel], str(new_lark.resolve()))
+
+    def test_restore_uses_current_hot_profile_and_preserves_box_local_skill(self):
+        skill = "share/lark-cli/skills/lark-doc"
+        (self.guest / skill).mkdir(parents=True)
+        (self.guest / skill / "SKILL.md").touch()
+        meta = config.load_meta(self.layout, "dev")
+        del meta["hook_links_format"]
+        del meta["profiles_mount"]
+        config.atomic_write_json(self.layout.box_meta("dev"), meta)
+        box.restore_box(self.layout, self.delete()["trash_id"])
+        restored = config.load_meta(self.layout, "dev")
+        self.assertEqual(restored["hook_links_format"], 2)
+        self.assertIs(restored["profiles_mount"], True)
+        local = self.home / ".claude/skills/lark-doc"
+        self.assertEqual(local.readlink(), self.guest / skill)
+        local.unlink()
+        local.symlink_to("local-copy")
+        key = self.delete()["trash_id"]
+        hot = self.layout.hot_profile("lark-cli")
+        (hot / skill).mkdir(parents=True)
+        (hot / skill / "SKILL.md").touch()
+        box.restore_box(self.layout, key)
+        target = config.PROFILES_MOUNT / "lark-cli" / skill
+        self.assertEqual(local.readlink(), Path("local-copy"))
+        links = config.load_meta(self.layout, "dev")["managed_guest_skill_links"]
+        self.assertEqual(links, {f"{root}/skills/lark-doc": str(target) for root in (".agents", ".qoder")})
+        for rel in links:
+            self.assertEqual((self.home / rel).readlink(), target)
+
+    def test_restore_migrates_hooks_only_once_and_reports_local_overrides_on_start(self):
+        (self.host / "git").symlink_to(shutil.which("git"))
+        policy = self.layout.sources_root / skills.POLICY
+        _make_git_repo(policy, remote=skills.SOURCES[skills.POLICY])
+        skill = policy / "skills/demo"
+        (skill / "scripts").mkdir(parents=True)
+        (skill / "SKILL.md").touch()
+        (skill / "scripts/pylon-opencode.js").touch()
+        _run_git(policy, "add", ".")
+        _run_git(policy, "commit", "-m", "demo plugin")
+        rel = ".config/opencode/plugins/pylon-demo.js"
+        old = config.POLICY_MOUNT / "current/skills/demo/scripts/pylon-opencode.js"
+        plugin = self.home / rel
+        plugin.parent.mkdir()
+        plugin.symlink_to(old)
+        meta = config.load_meta(self.layout, "dev")
+        del meta["hook_links_format"]
+        meta["managed_hook_links"] = [rel]
+        config.atomic_write_json(self.layout.box_meta("dev"), meta)
+        box.restore_box(self.layout, self.delete()["trash_id"])
+        self.assertEqual(os.readlink(plugin), "../../../.agents/skills/demo/scripts/pylon-opencode.js")
+        self.assertEqual(config.load_meta(self.layout, "dev")["hook_links_format"], 2)
+
+        plugin.unlink()
+        plugin.symlink_to(old)
+        key = self.delete()["trash_id"]
+        code, output = self.cli("restore", key, "--start", "--no-network", "--no-github-credentials",
+                                "--no-paseo", "--no-nested-podman", "--no-gpu")
+        self.assertEqual(code, 0, output)
+        self.assertIn(f"box-local overrides: {rel}", output)
+        self.assertEqual(plugin.readlink(), old)
+        self.assertEqual(config.load_meta(self.layout, "dev")["managed_hook_links"], [])
 
     def test_start_forwards_flags_after_restore(self):
         self.delete()

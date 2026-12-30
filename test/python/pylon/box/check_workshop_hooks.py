@@ -50,6 +50,9 @@ class Endpoint(http.server.BaseHTTPRequestHandler):
 def check(server, client, binary, case):
     with tempfile.TemporaryDirectory() as tmp:
         home = Path(tmp)
+        workshop = home / ".agents/skills/workshop"
+        workshop.parent.mkdir(parents=True)
+        workshop.symlink_to(POLICY / "skills/workshop")
         repo = home / "repo"
         subprocess.run(["git", "init", "-q", repo], check=True)
         rule = RULE if case != "plain" else "This project mentions workshop only."
@@ -67,7 +70,8 @@ def check(server, client, binary, case):
             config = home / ".config/opencode"
             plugins = config / "plugins"
             plugins.mkdir(parents=True)
-            (plugins / "pylon-workshop.js").symlink_to(POLICY / "skills/workshop/scripts/pylon-opencode.js")
+            (plugins / "pylon-workshop.js").symlink_to(
+                "../../../.agents/skills/workshop/scripts/pylon-opencode.js")
             (config / "opencode.json").write_text(json.dumps({
                 "model": "deepseek/deepseek-flash",
                 "provider": {"deepseek": {"options": {"baseURL": url, "apiKey": "fixture"}}},

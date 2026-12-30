@@ -2,12 +2,15 @@
 
 # lark-cli 与配套 skill
 
-[contained-agent-v2 盒子](../boxes.md#用法与接入)的 `box-guest.scm` 已包含 `lark-cli`。
-建盒和启动时自动链接七个 skill。已有盒子更新 `box-guest` profile 后，停下再启动
-或重建盒子，再开新的 agent 会话。盒内无需执行下面的宿主安装步骤。
+[盒子](../boxes.md#用法与接入)通过宿主的 `lark-cli` 热更新 profile 使用飞书命令和七个配套 skill。
+请先[在宿主构建](#在宿主构建和使用)。已经有这个 profile 的宿主可以沿用。新版 `box-guest.scm`
+不再包含 `lark-cli`，旧盒子首次升级要停下再启动或重建，以取得只读挂载。
 
-宿主独立 profile 是日常工作迁入 v2 盒子前的临时用法。它独立于
-`uraj-home-reconfigure`，以后 Guix 配置迁到 `pylon` 或 `sketchpad` 时也可沿用。
+建盒、启动、恢复或同步策略时，管理程序将盒内 skill 链接到
+`/run/box-profiles/lark-cli/share/lark-cli/skills/<name>`。更新或回滚 profile 后，
+同名入口随之切换。增删 skill 时，在宿主运行 `pylon box sync-policy`，再开新的 agent 会话。
+盒内无需手动配置 `PATH` 或创建链接。若仍有旧进程运行，执行 `guix gc` 前保留它们使用的 generation。
+
 程序和 skill 取自[同一上游版本](https://github.com/larksuite/cli/releases)，
 入口默认关闭程序和 skill 的更新提醒。更新时审阅包定义及 skill 变化，重新构建 profile。
 
@@ -41,7 +44,7 @@ guix time-machine -C env/guix/channels-lock.scm -- package -L src/guix \
   -p "$profile" -m env/guix/manifests/lark-cli.scm
 ```
 
-在需要运行 CLI 的 shell 或启动 agent 的环境中加入 profile。独立 profile 带有
+若还要直接在宿主上运行 CLI，可在对应 shell 中加入 profile。它带有
 `nss-certs`，未指定 HTTPS 证书包时可用它生成的 CA 文件：
 
 ```sh
@@ -66,7 +69,7 @@ for dir in "$HOME/.agents/skills" "$HOME/.claude/skills" "$HOME/.qoder/skills"; 
 done
 ```
 
-迁入盒子后，从宿主启动环境撤掉上面的 PATH 和证书设置。以下命令只移除仍指向该
+只在盒内使用时，保留 profile 本身，撤掉宿主启动环境中的 PATH 和证书设置。以下命令只移除仍指向该
 profile 的链接，保留另行改过的链接和登录数据：
 
 ```sh

@@ -54,7 +54,10 @@ def previous(path, cid):
 
 def render(script, *args, **options):
     try:
-        result = subprocess.run([sys.executable, "-I", SKILLS / script, *args],
+        path = Path.home() / ".agents/skills" / script
+        if not path.is_file():
+            path = SKILLS / script
+        result = subprocess.run([sys.executable, "-I", path, *args],
                                 stdin=subprocess.DEVNULL, capture_output=True, text=True,
                                 timeout=5, **options)
     except (OSError, subprocess.TimeoutExpired, UnicodeError):

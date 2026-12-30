@@ -44,9 +44,9 @@ class AntigravityTest(unittest.TestCase):
 
     def test_registration_and_independent_changes(self):
         config = json.loads((SKILL / "antigravity-hooks.json").read_text())
+        script = '"$HOME/.agents/skills/session-notes/scripts/antigravity.py"'
         self.assertEqual(config, {"pylon-session-notes": {"PreInvocation": [{
-            "type": "command", "command": "/usr/bin/python3 -I /run/box-agent-policy/current/"
-            "skills/session-notes/scripts/antigravity.py"}]}})
+            "type": "command", "command": f"if [ -f {script} ]; then /usr/bin/python3 -I {script}; fi"}]}})
         start = self.run_hook()
         self.assertEqual(len(start), 2)
         self.assertIn(str(self.todo), start[0])
@@ -66,6 +66,23 @@ class AntigravityTest(unittest.TestCase):
         with self.path.open("a") as stream:
             print(json.dumps({"type": "CHECKPOINT", "content": "private summary"}), file=stream)
         self.assertEqual(self.run_hook(), [changed, index])
+
+    def test_box_local_scripts_override_independently(self):
+        skills = self.home / ".agents/skills"
+        wiki = skills / "workshop/scripts/llm_wiki_index.py"
+        wiki.parent.mkdir(parents=True)
+        wiki.write_text("print('box wiki')")
+        notes, index = self.run_hook()
+        self.assertIn(str(self.todo), notes)
+        self.assertIn("box wiki", index)
+
+        script = skills / "session-notes/scripts/session_notes.py"
+        script.parent.mkdir(parents=True)
+        script.write_text("print('box notes')")
+        wiki.unlink()
+        notes, index = self.run_hook()
+        self.assertIn("box notes", notes)
+        self.assertIn("Test page", index)
 
     def test_scope_and_fallback(self):
         start = self.run_hook()

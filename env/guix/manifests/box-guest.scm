@@ -17,18 +17,12 @@
              (gnu packages virtualization)
              (guix profiles)
              (pylon packages browser)
-             (pylon packages lark)
              (pylon packages llm)
              (pylon packages pylon))
 
 (packages->manifest
  (list pylon
-       antigravity-cli
-       claude-code
-       codex
-       opencode
        paseo
-       lark-cli
        agent-browser
        browser-profile
        github-cli

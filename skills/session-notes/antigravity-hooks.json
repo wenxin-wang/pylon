@@ -2,7 +2,7 @@
   "pylon-session-notes": {
     "PreInvocation": [{
       "type": "command",
-      "command": "/usr/bin/python3 -I /run/box-agent-policy/current/skills/session-notes/scripts/antigravity.py"
+      "command": "if [ -f \"$HOME/.agents/skills/session-notes/scripts/antigravity.py\" ]; then /usr/bin/python3 -I \"$HOME/.agents/skills/session-notes/scripts/antigravity.py\"; fi"
     }]
   }
 }

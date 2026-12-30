@@ -12,7 +12,8 @@ import uuid
 from pathlib import Path
 
 from pylon.box.config import (
-    BoxError, POLICY_MOUNT, atomic_write_text, read_host_config, resolve_policy_sources, resolve_tool,
+    BoxError, POLICY_MOUNT, PROFILES_MOUNT, atomic_write_text, hook_links_format, read_host_config,
+    resolve_policy_sources, resolve_tool,
 )
 from pylon.policy import box_policy, skills
 
@@ -313,6 +314,7 @@ def _open_dir_chain(home_fd, dir_parts, *, create):
         raise
 
 
+SKILL_ROOTS = (".agents", ".claude", ".qoder")
 PREFERENCE_LINKS = (
     ".codex/AGENTS.md",
     ".claude/CLAUDE.md",
@@ -327,27 +329,54 @@ def managed_links(metadata):
     return sorted(metadata.get("managed_policy_links", []) + metadata.get("managed_hook_links", []))
 
 
-def record_links(metadata, links):
+def record_links(metadata, links, *, hooks_reconciled=True):
     hooks = [p for p in links if p == ANTIGRAVITY_SLOT or p.startswith(OPENCODE_SLOT)]
     metadata["managed_policy_links"] = [p for p in links if p not in hooks]
-    metadata["managed_hook_links"] = hooks
+    if hooks_reconciled:
+        metadata["managed_hook_links"] = hooks
+        metadata["hook_links_format"] = 2
 
 
-def _expected_policy_target(rel):
-    """Return the snapshot target for a managed slot, or None for other paths."""
-    if rel == ANTIGRAVITY_SLOT:
-        return str(POLICY_MOUNT / "current" / ANTIGRAVITY_CONFIG)
+def _skill_paths(names):
+    return {f"{root}/skills/{name}" for name in names for root in SKILL_ROOTS}
+
+
+def _skill_slot(rel):
+    parts = Path(rel).parts
+    if len(parts) == 3 and parts[0] in SKILL_ROOTS and parts[1] == "skills" and parts[2] != "..":
+        return parts[0], parts[2]
+    return None
+
+
+def _opencode_skill(rel):
     if rel.startswith(OPENCODE_SLOT) and rel.endswith(".js"):
         name = rel[len(OPENCODE_SLOT):-3]
         if re.fullmatch(r"[\w-]+", name, re.ASCII):
-            return str(POLICY_MOUNT / "current/skills" / name / OPENCODE_PLUGIN)
+            return name
+    return None
+
+
+def _legacy_policy_target(rel):
+    """Pre-upgrade hook links bypassed the skill selected in the box."""
+    if rel == ANTIGRAVITY_SLOT:
+        return str(POLICY_MOUNT / "current" / ANTIGRAVITY_CONFIG)
+    name = _opencode_skill(rel)
+    if name:
+        return str(POLICY_MOUNT / "current/skills" / name / OPENCODE_PLUGIN)
+    return None
+
+
+def _expected_policy_target(rel):
     if rel in PREFERENCE_LINKS:
         return str(POLICY_MOUNT / "current/preferences.md")
-    parts = Path(rel).parts
-    if len(parts) == 3 and parts[0] in (".agents", ".claude", ".qoder") and parts[1] == "skills":
-        name = parts[2]
-        if name not in ("", ".", ".."):
-            return str(POLICY_MOUNT / "current/skills" / name)
+    slot = _skill_slot(rel)
+    if slot:
+        return str(POLICY_MOUNT / "current/skills" / slot[1])
+    if rel == ANTIGRAVITY_SLOT:
+        return "../../.agents/skills/session-notes/antigravity-hooks.json"
+    name = _opencode_skill(rel)
+    if name:
+        return f"../../../.agents/skills/{name}/{OPENCODE_PLUGIN}"
     return None
 
 
@@ -356,43 +385,170 @@ BUNDLED_SKILL_DIRS = (
 )
 
 
-def _guest_skill_links(guest_profile, policy_paths):
-    links = {}
-    profile = guest_profile.resolve()
+def _bundled_skills(profile):
     for subdir in BUNDLED_SKILL_DIRS:
-        bundled = profile / subdir
-        for skill in sorted(bundled.glob("*")):
-            if not (skill / "SKILL.md").is_file():
-                continue
-            for root in (".agents", ".claude", ".qoder"):
-                rel = f"{root}/skills/{skill.name}"
-                if rel in policy_paths:
-                    raise BoxError(f"duplicate skill {skill.name!r} in agent-policy and guest profile")
-                if rel in links:
-                    raise BoxError(f"duplicate skill {skill.name!r} in guest profile")
-                links[rel] = str(skill)
+        for skill in sorted((profile / subdir).glob("*")):
+            if (skill / "SKILL.md").is_file():
+                yield subdir, skill.name
+
+
+def _profile_skill_links(profiles, policy_paths):
+    links = {}
+    for name, path in profiles:
+        profile = path.resolve()
+        # Inspect one generation, but let hot links follow the next switch.
+        target = PROFILES_MOUNT / name if name else profile
+        source = "hot profiles" if name else "guest profile"
+        for subdir, skill in _bundled_skills(profile):
+            paths = _skill_paths([skill])
+            if paths & policy_paths:
+                raise BoxError(f"duplicate skill {skill!r} in agent-policy and {source}")
+            if paths.intersection(links):
+                raise BoxError(f"duplicate skill {skill!r} in {source}")
+            for rel in sorted(paths):
+                links[rel] = str(target / subdir / skill)
     return links
 
 
+def _guest_skill_links(guest_profile, hot_profiles, policy_paths, previous_guest_links):
+    """Return links to reconcile and links pinned until the next start."""
+    hot = _profile_skill_links(hot_profiles or (), policy_paths)
+    if guest_profile is not None:
+        guest = _profile_skill_links([(None, guest_profile)], policy_paths)
+        # During rollout the same package can still be in the old guest profile.
+        return guest | hot, {}
+
+    # A running box may use a different generation from the guest profile symlink.
+    pinned = {}
+    for rel, target in previous_guest_links.items():
+        if hot_profiles is not None and (rel in hot or Path(target).is_relative_to(PROFILES_MOUNT)):
+            continue
+        if rel in policy_paths:
+            raise BoxError(f"duplicate skill in agent-policy and guest profile: {rel}")
+        pinned[rel] = target
+    return hot, pinned
+
+
+def summarize_local_overrides(paths):
+    roots = {}
+    hooks = []
+    for rel in paths:
+        slot = _skill_slot(rel)
+        if slot:
+            root, name = slot
+            roots.setdefault(name, set()).add(root)
+        else:
+            hooks.append(rel)
+    summary = []
+    for name, found in sorted(roots.items()):
+        if len(found) == len(SKILL_ROOTS):
+            summary.append(name)
+        else:
+            summary.append(f"{name} ({', '.join(sorted(found))})")
+    return ", ".join(summary + sorted(hooks))
+
+
+def _read_slot(parent_fd, name):
+    """Return None for an absent slot, an empty string for a non-link, or its link text."""
+    try:
+        if not stat.S_ISLNK(os.lstat(name, dir_fd=parent_fd).st_mode):
+            return ""
+        return os.readlink(name, dir_fd=parent_fd)
+    except FileNotFoundError:
+        return None
+
+
+def _inspect_slot(home_fd, parts):
+    parent_fd = _open_dir_chain(home_fd, parts[:-1], create=False)
+    if parent_fd is None:
+        return None
+    try:
+        return _read_slot(parent_fd, parts[-1])
+    except OSError as error:
+        raise BoxError(f"{'/'.join(parts)}: cannot inspect link ({error})") from None
+    finally:
+        os.close(parent_fd)
+
+
+def _managed_target(rel, current, previous, *, allow_legacy_hooks):
+    if not current or rel not in previous:
+        return False
+    return current == previous[rel] or (allow_legacy_hooks and current == _legacy_policy_target(rel))
+
+
+def has_profiles_mount(rootfs, metadata=None):
+    """A missing rootfs can also mean the box is running under another runtime directory."""
+    mount = rootfs / str(PROFILES_MOUNT).lstrip("/")
+    if metadata is not None and metadata.get("profiles_mount") is not True:
+        return mount.is_dir()
+    return not rootfs.is_dir() or mount.is_dir()
+
+
+def active_guest_profile(layout, name, metadata):
+    """Use the pinned generation first. Never guess a running box's guest profile."""
+    running = layout.gcroots_dir / f"box-{name}-guest"
+    if running.is_symlink() and running.is_dir():
+        return running
+    if metadata.get("profiles_mount") is True and not (layout.box_runtime(name) / "rootfs").is_dir():
+        selected = Path(metadata["box_profile"])
+        if selected.is_dir():
+            return selected
+    return None
+
+
+def detect_local_overrides(layout, name, metadata):
+    """Check known slots without following guest links, creating paths or publishing policy."""
+    allow_legacy_hooks = hook_links_format(metadata) == 1
+    previous = {rel: _expected_policy_target(rel) for rel in managed_links(metadata)}
+    previous.update(metadata.get("managed_guest_skill_links", {}))
+    paths = set(previous) - set(PREFERENCE_LINKS)
+    # Once a slot is released, it no longer appears in box.json. Rediscover it
+    # from the shared snapshot and the profiles visible to this box.
+    snapshot = layout.policy_snapshot_dir / "current"
+    if (snapshot / "skills").is_dir():
+        paths.update(_skill_paths(p.name for p in (snapshot / "skills").iterdir()))
+        paths.update(hook_links(snapshot))
+    guest_profile = active_guest_profile(layout, name, metadata)
+    profiles = [guest_profile] if guest_profile is not None else []
+    if has_profiles_mount(layout.box_runtime(name) / "rootfs", metadata):
+        profiles.extend(path for _, path in layout.hot_profiles())
+    for profile in profiles:
+        paths.update(_skill_paths(skill for _, skill in _bundled_skills(profile.resolve())))
+    if not paths:
+        return []
+
+    overrides = []
+    home_fd = _open_box_home_fd(layout.box_home(name))
+    try:
+        for rel in sorted(paths):
+            current = _inspect_slot(home_fd, _split_safe_rel(rel))
+            if current is not None and not _managed_target(
+                    rel, current, previous, allow_legacy_hooks=allow_legacy_hooks):
+                overrides.append(rel)
+    finally:
+        os.close(home_fd)
+    return overrides
+
+
 def _remove_managed_link(home, home_fd, parts, target):
-    """Only unlink in the host-only box directory, never under a racing guest."""
+    """Isolate the link in the host-only directory and report whether it was removed."""
     rel = "/".join(parts)
     try:
         parent_fd = _open_dir_chain(home_fd, parts[:-1], create=False)
     except (BoxError, OSError) as error:
         raise BoxError(f"{rel}: {error}") from None
     if parent_fd is None:
-        return
+        return False
     name = parts[-1]
     try:
         held = home.parent / f".policy-link-{uuid.uuid4().hex}"
         try:
             before = os.lstat(name, dir_fd=parent_fd)
             if not stat.S_ISLNK(before.st_mode) or os.readlink(name, dir_fd=parent_fd) != target:
-                return
+                return False
             os.rename(name, held, src_dir_fd=parent_fd)
         except FileNotFoundError:
-            return
+            return False
         except OSError as error:
             raise BoxError(f"{rel}: cannot isolate managed link ({error.strerror or error})") from None
 
@@ -409,111 +565,100 @@ def _remove_managed_link(home, home_fd, parts, target):
                            f"({error.strerror})") from None
         if changed:
             raise BoxError(f"{rel}: changed during cleanup; preserved replacement")
+        return True
     finally:
         os.close(parent_fd)
 
 
 def sync_box_policy_links(home, previous_managed, skill_names, has_preferences, hook_paths=(), *,
-                          guest_profile=None, previous_guest_links=None, save=None):
-    """Sync policy links and, only when given a profile, its bundled skills."""
+                          guest_profile=None, hot_profiles=None, previous_guest_links=None,
+                          allow_legacy_hooks=True, save=None):
+    """Reconcile host links and release skill and hook slots occupied by the box."""
     previous_guest_links = previous_guest_links or {}
-    previous = previous_guest_links.copy() if guest_profile is not None else {}
+    previous = {}
     desired = {}
     if skill_names is None:
         # Without a checkout, reserve the last snapshot's names but leave its links alone.
         policy_paths = set(previous_managed)
     else:
-        policy_paths = {f"{root}/skills/{name}" for name in skill_names
-                        for root in (".agents", ".claude", ".qoder")}
+        policy_paths = _skill_paths(skill_names)
         policy_paths.update(hook_paths)
         if has_preferences:
             policy_paths.update(PREFERENCE_LINKS)
-        previous.update((rel, _expected_policy_target(rel)) for rel in previous_managed)
+        previous = {rel: _expected_policy_target(rel) for rel in previous_managed}
         desired = {rel: _expected_policy_target(rel) for rel in sorted(policy_paths)}
 
-    if guest_profile is None:
-        # A running box may still use a different generation from the profile symlink.
-        overlap = policy_paths.intersection(previous_guest_links)
-        if overlap:
-            raise BoxError(f"duplicate skill in agent-policy and guest profile: {min(overlap)}")
-        guest_links = previous_guest_links
-    else:
-        guest_links = _guest_skill_links(guest_profile, policy_paths)
-        desired.update(guest_links)
-    # A profile switch retires the old target even when the skill name is unchanged.
-    stale_rels = sorted(rel for rel, target in previous.items() if desired.get(rel) != target)
-    if not desired and not stale_rels:
+    guest_links, pinned = _guest_skill_links(guest_profile, hot_profiles, policy_paths, previous_guest_links)
+    previous.update((rel, target) for rel, target in previous_guest_links.items() if rel not in pinned)
+    desired.update(guest_links)
+    if not desired and not previous:
         if save is not None:
-            save(sorted(policy_paths), guest_links)
-        return sorted(policy_paths), guest_links
-    desired_parts = {rel: _split_safe_rel(rel) for rel in desired}
-    stale_parts = {rel: _split_safe_rel(rel) for rel in stale_rels}
+            save(sorted(policy_paths), pinned)
+        return sorted(policy_paths), pinned, []
 
+    parts_by_rel = {rel: _split_safe_rel(rel) for rel in previous.keys() | desired.keys()}
+    overrides = set()
     home_fd = _open_box_home_fd(home)
     try:
-        # Phase 1: validate existing parent chains and detect link conflicts before mutating anything.
-        for parts in stale_parts.values():
-            fd = _open_dir_chain(home_fd, parts[:-1], create=False)
-            if fd is not None:
-                os.close(fd)
-
+        # Check every parent and strict preference slot before changing HOME.
+        stale = {}
         conflicts = []
-        for rel, target in desired.items():
-            parts = desired_parts[rel]
-            parent_fd = _open_dir_chain(home_fd, parts[:-1], create=False)
-            if parent_fd is None:
+        for rel in sorted(parts_by_rel):
+            current = _inspect_slot(home_fd, parts_by_rel[rel])
+            if current is None:
                 continue
-            try:
-                try:
-                    st = os.lstat(parts[-1], dir_fd=parent_fd)
-                except FileNotFoundError:
-                    continue
-                if stat.S_ISLNK(st.st_mode):
-                    current = os.readlink(parts[-1], dir_fd=parent_fd)
-                    if rel not in previous and current == target:
-                        kind = "guest skill" if rel in guest_links else "policy"
-                        conflicts.append(f"{rel}: unregistered {kind} symlink")
-                    elif current != previous.get(rel):
-                        conflicts.append(f"{rel}: symlink points elsewhere")
-                else:
+            if _managed_target(rel, current, previous, allow_legacy_hooks=allow_legacy_hooks):
+                if current != desired.get(rel) and _expected_policy_target(rel) is not None:
+                    stale[rel] = current
+            elif rel in desired:
+                if rel not in PREFERENCE_LINKS:
+                    overrides.add(rel)
+                elif not current:
                     conflicts.append(f"{rel}: occupied by local file or directory")
-            finally:
-                os.close(parent_fd)
+                elif current == desired[rel]:
+                    conflicts.append(f"{rel}: unregistered policy symlink")
+                else:
+                    conflicts.append(f"{rel}: symlink points elsewhere")
         if conflicts:
             raise BoxError("agent-policy link conflict in box HOME: " + "; ".join(conflicts))
 
-        # Phase 2: remove stale managed links strictly within box HOME.
-        for rel in stale_rels:
-            if _expected_policy_target(rel) is None:
-                continue
-            _remove_managed_link(home, home_fd, stale_parts[rel], previous[rel])
-
-        # Create or update desired links strictly via no-follow parent fds.
-        # Roll back links created in this call on partial failure so retries do
-        # not see them as unregistered local links.
+        # Until the metadata write succeeds, both sides of a migration must
+        # be reversible, including a failure partway through stale cleanup.
+        removed = []
         created = []
         try:
+            for rel, target in stale.items():
+                parts = parts_by_rel[rel]
+                if _remove_managed_link(home, home_fd, parts, target):
+                    removed.append((parts, target))
+
             for rel, target in desired.items():
-                parts = desired_parts[rel]
+                if rel in overrides:
+                    continue
+                parts = parts_by_rel[rel]
                 parent_fd = _open_dir_chain(home_fd, parts[:-1], create=True)
                 try:
-                    try:
-                        st = os.lstat(parts[-1], dir_fd=parent_fd)
-                    except FileNotFoundError:
-                        os.symlink(target, parts[-1], dir_fd=parent_fd)
-                        created.append((parts, target))
+                    name = parts[-1]
+                    current = _read_slot(parent_fd, name)
+                    if current is None:
+                        try:
+                            os.symlink(target, name, dir_fd=parent_fd)
+                            created.append((parts, target))
+                            continue
+                        except FileExistsError:
+                            # A guest saved a replacement during creation.
+                            current = _read_slot(parent_fd, name)
+                    if current == target and previous.get(rel) == target:
                         continue
-                    if not stat.S_ISLNK(st.st_mode):
-                        raise BoxError(f"agent-policy link conflict in box HOME: {rel}: occupied by local file or directory")
-                    if previous.get(rel) != target:
-                        raise BoxError(f"agent-policy link conflict in box HOME: {rel}: unexpected symlink")
-                    if os.readlink(parts[-1], dir_fd=parent_fd) != target:
-                        raise BoxError(f"agent-policy link conflict in box HOME: {rel}: symlink points elsewhere")
+                    if rel in PREFERENCE_LINKS:
+                        raise BoxError(f"agent-policy link conflict in box HOME: {rel}: changed during sync")
+                    overrides.add(rel)
                 finally:
                     os.close(parent_fd)
-            # A failed metadata write must not strand newly created, unrecorded links.
+            managed = sorted(policy_paths - overrides)
+            guest_links = pinned | {rel: target for rel, target in guest_links.items() if rel not in overrides}
             if save is not None:
-                save(sorted(policy_paths), guest_links)
+                save(managed, guest_links)
         except BaseException as error:
             failures = []
             for parts, target in reversed(created):
@@ -523,6 +668,17 @@ def sync_box_policy_links(home, previous_managed, skill_names, has_preferences, 
                     failures.append(str(failure))
                 except OSError as failure:
                     failures.append(f"{'/'.join(parts)} ({failure})")
+            for parts, target in reversed(removed):
+                try:
+                    parent_fd = _open_dir_chain(home_fd, parts[:-1], create=True)
+                    try:
+                        os.symlink(target, parts[-1], dir_fd=parent_fd)
+                    except FileExistsError:
+                        pass  # Preserve a concurrent guest save.
+                    finally:
+                        os.close(parent_fd)
+                except (BoxError, OSError) as failure:
+                    failures.append(f"{'/'.join(parts)}: cannot restore link ({failure})")
             if failures:
                 raise BoxError(f"{error}; rollback incomplete; check before retrying: "
                                + "; ".join(failures)) from error
@@ -530,4 +686,4 @@ def sync_box_policy_links(home, previous_managed, skill_names, has_preferences, 
     finally:
         os.close(home_fd)
 
-    return sorted(policy_paths), guest_links
+    return managed, guest_links, sorted(overrides)

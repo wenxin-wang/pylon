@@ -39,10 +39,12 @@ from pylon.box.config import (
     CREDENTIALS_MOUNT,
     DEFAULT_PUBLISH_PORT_RANGE,
     GH_CONFIG_DIR,
+    HOT_PROFILES,
     NETWORK_READY_NAME,
     PASEO_LISTEN_URI,
     PASEO_SOCKET_NAME,
     POLICY_MOUNT,
+    PROFILES_MOUNT,
     PUBLISH_MOUNT,
     PUBLISH_SOCKET_NAME,
     RESERVED_HOME_DIRS,
@@ -52,6 +54,7 @@ from pylon.box.config import (
     container_state,
     ensure_private_dir,
     expand_owner_path,
+    hook_links_format,
     is_remote_url,
     load_meta,
     parse_repo_spec,
@@ -572,9 +575,10 @@ def _sync_models(layout, name, host_home, *, force=False):
         raise BoxError(f"agent-collaboration models.toml sync failed: {error}") from None
 
 
-def _opencode_bin(guest_profile, host_profile):
+def _opencode_bin(guest_profile, host_profile, *, hot_profiles=()):
     try:
-        return resolve_tool("opencode", guest_profile, host_profile, allow_path=True)
+        hot = [path for _, path in hot_profiles]
+        return resolve_tool("opencode", *hot, guest_profile, host_profile, allow_path=True)
     except BoxError:
         return None
 
@@ -712,7 +716,8 @@ def create_box(
         try:
             opencode_result = agent_auth.initialize_opencode(
                 home, opencode_mode, host_home=host_home, allow_missing=(opencode_auth_mode is None),
-                opencode_bin=_opencode_bin(profile_path, host_profile or layout.host_profile),
+                opencode_bin=_opencode_bin(profile_path, host_profile or layout.host_profile,
+                                           hot_profiles=layout.hot_profiles()),
                 host_profile=host_profile or layout.host_profile,
             )
         except (OSError, ValueError) as error:
@@ -750,6 +755,7 @@ def create_box(
             "name": name,
             "created_at": datetime.now(timezone.utc).isoformat(),
             "box_profile": str(profile_path),
+            "profiles_mount": True,
             "codex_auth": auth_mode,
             "codex_auth_result": auth_result,
             "claude_auth": claude_mode,
@@ -766,8 +772,8 @@ def create_box(
             snapshot = box_snapshot.sync_agent_policy_snapshot(
                 layout, host_profile=host_profile
             ) or (None, False)
-            managed_links, guest_links = box_snapshot.sync_box_policy_links(
-                home, (), *snapshot, guest_profile=profile_path
+            managed_links, guest_links, _ = box_snapshot.sync_box_policy_links(
+                home, (), *snapshot, guest_profile=profile_path, hot_profiles=layout.hot_profiles(),
             )
             box_snapshot.record_links(metadata, managed_links)
             metadata["managed_guest_skill_links"] = guest_links
@@ -1054,7 +1060,7 @@ def _start_box_locked(
         snapshot = box_snapshot.sync_agent_policy_snapshot(
             layout, host_profile=host_profile, expected_revisions=revisions
         )
-        _sync_box_links(layout, name, metadata, snapshot, guest_profile=guest_profile)
+        overrides = _sync_box_links(layout, name, metadata, snapshot, guest_profile=guest_profile)
 
     runtime = layout.box_runtime(name)
     runtime.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -1157,6 +1163,9 @@ def _start_box_locked(
         # Even the first policy update must be visible without restarting the box.
         layout.policy_snapshot_dir.mkdir(mode=0o755, exist_ok=True)
         mounts.append((layout.policy_snapshot_dir.resolve(), str(POLICY_MOUNT), True))
+        # Mount the directory so Guix can switch generations under the running box.
+        layout.profiles_dir.mkdir(mode=0o755, parents=True, exist_ok=True)
+        mounts.append((layout.profiles_dir.resolve(), str(PROFILES_MOUNT), True))
         if cred_dir is not None:
             mounts.append((cred_dir.resolve(), str(CREDENTIALS_MOUNT), True))
         if codex_auth_dir is not None:
@@ -1172,6 +1181,7 @@ def _start_box_locked(
         path_entries = [str(layout.owner_home / ".local/bin")]
         if nested_podman:
             path_entries.append(str(BOX_HELPERS_MOUNT))
+        path_entries.extend(str(PROFILES_MOUNT / profile / "bin") for profile in HOT_PROFILES)
         path_entries.append(str(guest_profile / "bin"))
 
         box_env = {
@@ -1246,8 +1256,10 @@ def _start_box_locked(
         ]
         shared_meta = [item.to_metadata() for item in resolved_shared]
         ssh_runtime = str(runtime.resolve()) if policy.host_ssh else None
-        if (metadata.get("shared_paths", []) != shared_meta
+        if (metadata.get("profiles_mount") is not True
+                or metadata.get("shared_paths", []) != shared_meta
                 or metadata.get("host_ssh_runtime") != ssh_runtime):
+            metadata["profiles_mount"] = True
             metadata["shared_paths"] = shared_meta
             if ssh_runtime:
                 metadata["host_ssh_runtime"] = ssh_runtime
@@ -1321,6 +1333,7 @@ def _start_box_locked(
             "gpu_devices": [str(d) for d in gpu_devices],
             "shared_paths": shared_meta,
             "box_profile": metadata["box_profile"],
+            "local_overrides": overrides,
         }
     except BaseException as start_error:
         processes_stopped = True
@@ -1543,6 +1556,7 @@ def box_status(
     layout,
     name,
     *,
+    include_overrides=True,
     host_profile=None,
     podman_bin=None,
     nft_bin=None,
@@ -1586,6 +1600,10 @@ def box_status(
         "box_profile": metadata["box_profile"],
         "selected_box_profile": str(selected.resolve()) if selected.exists() else None,
         "running_box_profile": str(running.resolve()) if state == "running" and running.is_symlink() else None,
+        "hot_profiles": {profile: str(path.resolve()) if path.exists() else None
+                         for profile, path in layout.hot_profiles()},
+        "local_skill_overrides": (box_snapshot.detect_local_overrides(layout, name, metadata)
+                                  if include_overrides else None),
         "codex_auth": metadata.get("codex_auth"),
         "claude_auth": metadata.get("claude_auth"),
         "opencode_auth": metadata.get("opencode_auth"),
@@ -1697,9 +1715,13 @@ def sync_auth(
                     )
                 elif agent == "opencode":
                     guest_profile = metadata["box_profile"]
+                    rootfs = layout.box_runtime(name) / "rootfs"
+                    hot_profiles = layout.hot_profiles()
+                    if not box_snapshot.has_profiles_mount(rootfs, metadata):
+                        hot_profiles = ()
                     running = layout.gcroots_dir / f"box-{name}-guest"
                     registered = running.is_symlink()
-                    if registered or (layout.box_runtime(name) / "rootfs").is_dir():
+                    if registered or rootfs.is_dir():
                         state = container_state(layout, name, podman_bin=podman_bin, host_profile=host_profile)
                         if state == "running":
                             if not registered or not running.is_dir():
@@ -1707,7 +1729,8 @@ def sync_auth(
                             guest_profile = running.resolve(strict=True)
                     results["opencode"] = agent_auth.initialize_opencode(
                         home, "copy-host", host_home=host_home, force=force, allow_missing=allow_missing,
-                        opencode_bin=_opencode_bin(guest_profile, host_profile or layout.host_profile),
+                        opencode_bin=_opencode_bin(guest_profile, host_profile or layout.host_profile,
+                                                   hot_profiles=hot_profiles),
                         host_profile=host_profile or layout.host_profile,
                     )
                 elif agent == "antigravity":
@@ -1809,30 +1832,42 @@ def _box_names(layout):
 
 
 def list_boxes(layout, *, host_profile=None, podman_bin=None):
-    return [box_status(layout, name, host_profile=host_profile, podman_bin=podman_bin)
+    return [box_status(layout, name, host_profile=host_profile, podman_bin=podman_bin, include_overrides=False)
             for name in _box_names(layout)]
 
 
 def _sync_box_links(layout, name, metadata, snapshot, *, guest_profile=None):
-    # A pre-upgrade box has no fixed interpreter for global hooks. Install them
-    # when the next start builds the new rootfs, never via a guest PATH.
-    if guest_profile is None and snapshot and not (
-        layout.box_runtime(name) / "rootfs/usr/bin/python3"
-    ).is_symlink():
-        snapshot = snapshot[:2]
+    hot_profiles = layout.hot_profiles()
     previous = box_snapshot.managed_links(metadata)
+    # With no checkout, any existing hook records must wait for a real snapshot.
+    hooks_reconciled = snapshot is not None or not metadata.get("managed_hook_links")
+    if guest_profile is None:
+        rootfs = layout.box_runtime(name) / "rootfs"
+        guest_profile = box_snapshot.active_guest_profile(layout, name, metadata)
+        if not box_snapshot.has_profiles_mount(rootfs, metadata):
+            hot_profiles = None
+        # Leave existing hooks and their format alone until the interpreter is available.
+        if snapshot and rootfs.is_dir() and not (rootfs / "usr/bin/python3").is_symlink():
+            snapshot = snapshot[:2]
+            previous = metadata.get("managed_policy_links", [])
+            hooks_reconciled = False
     previous_guest = metadata.get("managed_guest_skill_links", {})
+    allow_legacy_hooks = hook_links_format(metadata) == 1
 
     def save(managed, guest_links):
-        if managed != previous or guest_links != previous_guest:
-            box_snapshot.record_links(metadata, managed)
-            metadata["managed_guest_skill_links"] = guest_links
-            atomic_write_json(layout.box_meta(name), metadata)
+        if managed != previous or guest_links != previous_guest or (hooks_reconciled and allow_legacy_hooks):
+            updated = metadata.copy()
+            box_snapshot.record_links(updated, managed, hooks_reconciled=hooks_reconciled)
+            updated["managed_guest_skill_links"] = guest_links
+            atomic_write_json(layout.box_meta(name), updated)
+            metadata.update(updated)
 
-    box_snapshot.sync_box_policy_links(
+    _, _, overrides = box_snapshot.sync_box_policy_links(
         layout.box_home(name), previous, *(snapshot or (None, False)),
-        guest_profile=guest_profile, previous_guest_links=previous_guest, save=save,
+        guest_profile=guest_profile, hot_profiles=hot_profiles, previous_guest_links=previous_guest,
+        allow_legacy_hooks=allow_legacy_hooks, save=save,
     )
+    return overrides
 
 
 def _box_meta_exists_or_inaccessible(path):
@@ -1938,8 +1973,8 @@ def sync_policy(layout, names=(), *, host_profile=None, expected_revisions=None,
             try:
                 with box_lock(layout, name):
                     metadata = load_meta(layout, name)
-                    _sync_box_links(layout, name, metadata, snapshot)
-                results.append({"name": name, "status": "synced"})
+                    overrides = _sync_box_links(layout, name, metadata, snapshot)
+                results.append({"name": name, "status": "synced", "overrides": overrides})
             except (BoxError, OSError, ValueError) as error:
                 results.append({"name": name, "status": "failed", "error": str(error)})
     return results

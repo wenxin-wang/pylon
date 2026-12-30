@@ -1418,6 +1418,23 @@ esac
 
 
 class UpdateCycleTest(unittest.TestCase):
+    def test_box_local_overrides_are_reported_as_success(self):
+        paths = [f"{root}/skills/demo" for root in (".qoder", ".agents", ".claude")]
+        paths.extend([".gemini/config/hooks.json", ".qoder/skills/partial", ".agents/skills/partial"])
+        results = [
+            {"name": "dev", "status": "synced", "overrides": paths},
+            {"name": "other", "status": "synced", "overrides": []},
+            {"name": "busy", "status": "failed", "error": "locked"},
+        ]
+        with mock.patch.object(update.box, "sync_policy", return_value=results):
+            messages, problems = update.sync_box_policy_links(mock.sentinel.layout)
+        self.assertEqual(messages, [
+            "dev: policy links synced (box-local overrides: demo, partial (.agents, .qoder), "
+            ".gemini/config/hooks.json)",
+            "other: policy links synced",
+        ])
+        self.assertEqual(problems, ["busy: policy link sync failed: locked"])
+
     def report(self, *, pylon=None, policy=None, messages=None, problems=None):
         return {
             "pylon": pylon,
