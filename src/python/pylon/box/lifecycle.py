@@ -40,6 +40,8 @@ from pylon.box.config import (
     CREDENTIALS_MOUNT,
     DEFAULT_PUBLISH_PORT_RANGE,
     GH_CONFIG_DIR,
+    GUIX_DAEMON_SOCKET,
+    GUIX_DAEMON_SOCKET_DIR,
     HOT_PROFILES,
     NETWORK_READY_NAME,
     PASEO_LISTEN_URI,
@@ -683,6 +685,7 @@ def create_box(
         home = layout.box_home(name)
         home.mkdir(mode=0o700)
         layout.box_podman_dir(name).mkdir(mode=0o700)
+        ensure_private_dir(layout.box_guix_profiles_dir(name), layout.uid)
         for rel in (".codex", ".claude", ".agents/skills", ".claude/skills",
                     ".qoder/skills", ".config/opencode", ".local/share/opencode",
                     ".gemini/antigravity-cli",
@@ -926,6 +929,9 @@ def start_box(
     name,
     *,
     network=True,
+    fhs=True,
+    guix_daemon=True,
+    guix_daemon_socket=None,
     publish=True,
     github_credentials=True,
     paseo=True,
@@ -944,6 +950,7 @@ def start_box(
         state = container_state(layout, name, podman_bin=podman_bin, host_profile=host_profile)
         return _start_box_locked(
             layout, name, metadata, state, network=network, publish=publish,
+            fhs=fhs, guix_daemon=guix_daemon, guix_daemon_socket=guix_daemon_socket,
             github_credentials=github_credentials, paseo=paseo, nested_podman=nested_podman, gpu=gpu,
             host_profile=host_profile, podman_bin=podman_bin, pylon_bin=pylon_bin,
             paseo_bin=paseo_bin, nft_bin=nft_bin, nsenter_bin=nsenter_bin,
@@ -981,6 +988,29 @@ def _resolve_schedule_guard_bin(guest_profile):
     return pylon_bin
 
 
+def _ensure_home_mount_dir(home, rel):
+    home_fd = box_snapshot._open_box_home_fd(home)
+    mount_fd = None
+    try:
+        mount_fd = box_snapshot._open_dir_chain(home_fd, rel.parts, create=True)
+    finally:
+        os.close(home_fd)
+        if mount_fd is not None:
+            os.close(mount_fd)
+
+
+def _guix_daemon_dir(sock_path):
+    sock_path = GUIX_DAEMON_SOCKET if sock_path is None else Path(sock_path)
+    try:
+        parent = sock_path.parent.resolve(strict=True)
+        if parent == sock_path.parent.absolute() and stat.S_ISSOCK(sock_path.lstat().st_mode):
+            return parent
+    except (OSError, RuntimeError):
+        # Hosts without a daemon can still use packages installed earlier.
+        pass
+    return None
+
+
 def _start_box_locked(
     layout,
     name,
@@ -988,6 +1018,9 @@ def _start_box_locked(
     state,
     *,
     network=True,
+    fhs=True,
+    guix_daemon=True,
+    guix_daemon_socket=None,
     publish=True,
     github_credentials=True,
     paseo=True,
@@ -1040,7 +1073,7 @@ def _start_box_locked(
         )
 
     home = layout.box_home(name)
-    (home / ".local/share/containers/storage").mkdir(mode=0o700, parents=True, exist_ok=True)
+    _ensure_home_mount_dir(home, Path(".local/share/containers/storage"))
     layout.box_podman_dir(name).mkdir(mode=0o700, parents=True, exist_ok=True)
     if paseo:
         box_paseo.ensure_paseo_config(home)
@@ -1065,6 +1098,19 @@ def _start_box_locked(
             layout, host_profile=host_profile, expected_revisions=revisions
         )
         overrides = _sync_box_links(layout, name, metadata, snapshot, guest_profile=guest_profile)
+
+    # The host daemon must be able to follow the exact generation paths
+    # registered by the in-box Guix client, including after a box restart.
+    guix_profiles = ensure_private_dir(layout.box_guix_profiles_dir(name), layout.uid).resolve()
+    box_guix_profile = guix_profiles / "user"
+    if guix_profiles.is_relative_to(layout.owner_home):
+        _ensure_home_mount_dir(home, guix_profiles.relative_to(layout.owner_home))
+    else:
+        extra_mount_dirs.append(guix_profiles)
+
+    daemon_dir = _guix_daemon_dir(guix_daemon_socket) if network and guix_daemon else None
+    if daemon_dir is not None:
+        extra_mount_dirs.append(str(GUIX_DAEMON_SOCKET_DIR))
 
     runtime = layout.box_runtime(name)
     runtime.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -1113,10 +1159,11 @@ def _start_box_locked(
         schedule_guard_bin=guard_bin,
         sleep_bin=sleep_bin,
     )
-    box_rootfs.build_rootfs(
+    fhs_enabled = box_rootfs.build_rootfs(
         rootfs,
         guest_profile,
         layout,
+        fhs=fhs,
         ca_bundle=ca_bundle,
         podman_bin=podman_bin,
         host_profile=host_profile,
@@ -1153,10 +1200,13 @@ def _start_box_locked(
         mounts = [
             (Path("/gnu/store"), "/gnu/store", True),
             (home.resolve(), str(layout.owner_home), False),
+            (guix_profiles, str(guix_profiles), False),
             (layout.box_podman_dir(name).resolve(),
              str(layout.owner_home / ".local/share/containers/storage"), False),
             (run_dir.resolve(), str(BOX_RUN_MOUNT), False),
         ]
+        if daemon_dir is not None:
+            mounts.append((daemon_dir, str(GUIX_DAEMON_SOCKET_DIR), True))
         if policy.host_ssh:
             process = host_ssh.launch(runtime, layout.uid, host_profile)
             _record_child(runtime / "ssh.pid", process)
@@ -1186,6 +1236,7 @@ def _start_box_locked(
         path_entries = [str(layout.owner_home / ".local/bin")]
         if nested_podman:
             path_entries.append(str(BOX_HELPERS_MOUNT))
+        path_entries.append(str(box_guix_profile / "bin"))
         if install_opencode_wrapper:
             path_entries.append(str(BOX_WRAPPERS_MOUNT))
         path_entries.extend(str(PROFILES_MOUNT / profile / "bin") for profile in HOT_PROFILES)
@@ -1197,6 +1248,7 @@ def _start_box_locked(
             "PATH": ":".join(path_entries),
             "GH_CONFIG_DIR": GH_CONFIG_DIR,
             "PYLON_BOX_NAME": name,
+            "PYLON_BOX_GUIX_PROFILE": str(box_guix_profile),
             "PASEO_HOME": str(layout.owner_home / ".paseo"),
             "PASEO_LISTEN": PASEO_LISTEN_URI,
             "TERM": os.environ.get("TERM", "xterm-256color"),
@@ -1326,6 +1378,9 @@ def _start_box_locked(
             "name": name,
             "container": container_name(name),
             "network": network_mode,
+            "fhs": fhs_enabled,
+            "guix_daemon": daemon_dir is not None,
+            "box_guix_profile": str(box_guix_profile),
             "host_ssh": policy.host_ssh,
             "network_isolated": network_result is not None,
             "allow_egress": network_result["allow_egress"] if network_result is not None else [],
@@ -1429,6 +1484,9 @@ def rebuild_box(
     *,
     box_profile=None,
     network=True,
+    fhs=True,
+    guix_daemon=True,
+    guix_daemon_socket=None,
     publish=True,
     github_credentials=True,
     paseo=True,
@@ -1452,6 +1510,7 @@ def rebuild_box(
         state = container_state(layout, name, podman_bin=podman_bin, host_profile=host_profile)
         return _start_box_locked(
             layout, name, metadata, state, network=network, publish=publish,
+            fhs=fhs, guix_daemon=guix_daemon, guix_daemon_socket=guix_daemon_socket,
             github_credentials=github_credentials, paseo=paseo, nested_podman=nested_podman, gpu=gpu,
             host_profile=host_profile, podman_bin=podman_bin, pylon_bin=pylon_bin,
             paseo_bin=paseo_bin, nft_bin=nft_bin, nsenter_bin=nsenter_bin,
@@ -1600,11 +1659,14 @@ def box_status(
         else "stopped"
     )
     selected = Path(metadata["box_profile"])
+    box_guix_profile = layout.box_guix_profile(name)
     running = layout.gcroots_dir / f"box-{name}-guest"
     return {
         "name": name,
         "state": state,
         "box_profile": metadata["box_profile"],
+        "box_guix_profile": str(box_guix_profile),
+        "box_guix_profile_target": str(box_guix_profile.resolve()) if box_guix_profile.exists() else None,
         "selected_box_profile": str(selected.resolve()) if selected.exists() else None,
         "running_box_profile": str(running.resolve()) if state == "running" and running.is_symlink() else None,
         "hot_profiles": {profile: str(path.resolve()) if path.exists() else None

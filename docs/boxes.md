@@ -116,9 +116,10 @@
 停机盒子使用当前选中的 guest profile。
 
 盒内 `PATH` 依次查找 `~/.local/bin`、`/run/box-helpers`（启用嵌套 Podman 时）、
-`/etc/pylon/wrappers`（装有 OpenCode 包装脚本时）、
+`$PYLON_BOX_GUIX_PROFILE/bin`、`/etc/pylon/wrappers`（装有 OpenCode 包装脚本时）、
 `/run/box-profiles/box-harnesses/bin`、`/run/box-profiles/lark-cli/bin` 和启动时的
-guest profile 的 `bin`。配套 skill 增删后运行 `pylon box sync-policy`。
+guest profile 的 `bin`。本盒自行安装的 `opencode` 会优先于包装脚本。
+宿主增删配套 skill 后运行 `pylon box sync-policy`。
 本盒可以单独覆盖 skill 和 hook，见[盒内链接与本地覆盖](skills.md#盒内链接与本地覆盖)。
 
 盒子启动时，如果热更新 profile 或 guest profile 提供了 OpenCode，管理程序就会安装
@@ -135,7 +136,7 @@ OpenCode 可执行文件，脚本会通过回环地址查询旧服务的 `/api/s
 2. 将 `box-guest` 切回包含四个客户端和 `lark-cli` 的 generation。单独指定 profile 的盒子也要核对。
 3. 再回滚宿主 pylon 和常驻更新程序，重启各盒，核对命令和 skill 链接。启动时要重新指定原有的限制选项。
 
-`pylon-box`、`github-credentials`、`agent-connect`、`schedule-guard` 和 `agent-browser`
+`pylon-box`、`box-software`、`github-credentials`、`agent-connect`、`schedule-guard` 和 `agent-browser`
 等说明来自本仓库顶层 `skills/`。将 `pylon` 配成[全局 skill 来源](skills.md#与-boxes-的分工)
 后，更新说明无需重建盒子。从回收站恢复旧盒子时，管理程序会按当前快照和 profile 更新链接。
 
@@ -266,6 +267,41 @@ Paseo v0.21.3 的 [app 会保留已保存的名字](https://github.com/getpaseo/
 见 [GitHub 凭据入口](boxes/github-credentials-guide.md)。
 凭据实现位于 `src/python/pylon/credentials/`，从已接受的策略仓库和本机文件读取授权，并复用盒子策略
 字段检查；不自行批准或推进来源。
+
+### 在盒内安装软件
+
+每盒都有自己的可写 Guix profile，停盒或重建后仍可用。首次使用前，在宿主按
+[`box-guest.scm`](../env/guix/manifests/box-guest.scm) 开头的命令更新 guest profile，
+再用新版 pylon 启动或重建盒子。联网盒子默认可连接宿主 `guix-daemon`。
+在盒内可用以下命令安装和检查软件，其他安装方法见 [box-software](../skills/box-software/SKILL.md)。
+
+```sh
+guix package -p "$PYLON_BOX_GUIX_PROFILE" -i jq
+jq --version
+```
+
+宿主把 `$XDG_STATE_HOME/pylon/boxes/<name>/guix-profiles/`（默认在 `~/.local/state` 下）
+按解析后的同一绝对路径挂入盒子。初始目录为空，第一次安装时 Guix 创建 `user` 链接。
+每次运行 `guix package` 都要用 `-p "$PYLON_BOX_GUIX_PROFILE"` 指定这个链接，
+这样宿主才能按登记的路径找到每个 generation，保留它的 GC root。不要在盒内使用默认的 `~/.guix-profile`。
+宿主用 `pylon box status <name>` 查看 `box_guix_profile` 和当前目标，链接缺失或失效时显示 `empty`。
+
+也可以把可信的 Linux 可执行文件放进 `~/.local/bin`。盒子默认提供部分 FHS 兼容路径，
+包括 `/lib64/ld-linux-x86-64.so.2` 和 `/etc/ld.so.cache`。新版 guest 提供
+`glibc-for-fhs`、`libstdc++` 和 zlib。普通 Guix glibc 的加载器会跳过系统缓存。
+旧 guest 缺少加载器时，pylon 会告警并继续启动。缺少其他库时，可改用 Guix 包或嵌套 Podman。
+
+`start` 和 `create --start` 输出的 `fhs` 和 `guix_daemon` 分别表示是否配置了加载器、
+是否挂载了 daemon 目录。以下选项适用于 `start`、`rebuild` 和 `restore --start`，
+只对本次启动有效。`create --start` 和自动启动使用默认值。
+
+| 选项 | 本次启动的效果 |
+|---|---|
+| `--no-fhs` | 不创建兼容路径和库缓存。 |
+| `--no-guix-daemon` | 保留盒子联网能力，跳过宿主 Guix socket。 |
+| `--no-network` | 同时关闭盒子联网和宿主 Guix socket，已授权的宿主 SSH 仍可用。 |
+
+没有 socket 时仍挂载本盒 profile，之前装好的软件可以继续使用。
 
 ### 本机盒子分工
 
@@ -485,8 +521,9 @@ Codex 认证记为 `absent` 后继续同步模型配置。如果复制认证后�
   stash、可能未推送的提交、非空 Podman 卷或正在启动和运行的 Paseo agent。
   Git 只比较本地已有的远端跟踪引用，不联网核实。扫描覆盖已登记仓库、盒内 HOME
   下带 `.git` 的目录及 Git 列出的关联 worktree，跳过符号链接、Git 内部目录、
-  session 笔记、Podman 存储目录及共享路径。主仓库在共享目录、关联 worktree 在盒内时，仍检查
-  盒内工作文件，跳过共享的分支和 stash；主仓库在盒内、关联 worktree 在共享目录时，仍检查
+  session 笔记、`~/.local/state/pylon`、Podman 存储目录及共享路径。主仓库在共享目录、
+  关联 worktree 在盒内时，仍检查盒内工作文件，跳过共享的分支和 stash。
+  主仓库在盒内、关联 worktree 在共享目录时，仍检查
   盒内 Git 元数据中的未推送提交和暂存区改动。卷单独检查。
 - `incomplete` 表示有项目无法核实，例如盒子已停、疑似裸仓库、卷不可读或 Paseo
   无响应。可先取消，启动盒子或排查警告后重试。
@@ -501,6 +538,11 @@ Codex 认证记为 `absent` 后继续同步模型配置。如果复制认证后�
 同名记录有多份时用 ID，已有同名盒子时拒绝覆盖。加 `--start` 可立即启动，沿用原
 `server-id` 和会话，按当前策略授权并按配置重新登记。若恢复已成功但启动失败，
 修复后用 `pylon box start <name>` 重试。需要的服务端口须重新发布。
+
+`guix-profiles/` 随盒子移入回收站。宿主 `/var/guix/gcroots/auto/` 中的 GC root
+仍指向原路径。盒子在回收站期间，Guix 垃圾回收可能清除失效的登记和失去引用的包。
+恢复会把目录放回原路径，但不会重新登记 GC root 或下载软件。恢复后核对
+`box_guix_profile` 和实际命令，必要时在联网盒子中重新安装。
 
 ### 无桌面登录时启动
 
@@ -651,6 +693,15 @@ autostart = ["system-dev", "web"]
 - **热更新 profile。** 每盒只读挂载宿主整个 `$XDG_STATE_HOME/pylon/profiles`
   （默认 `~/.local/state/pylon/profiles`）到 `/run/box-profiles`。即使没有加入 `PATH`，
   目录中的其他内容也对所有盒子可见。这里仅放可共享的软件，切勿存放私有数据。
+- **盒内安装与 FHS。** 本盒可以改写自己的 `guix-profiles/` 和 `~/.local/bin`，其中的命令
+  能覆盖宿主提供的同名工具。默认把 `/lib`、`/lib64`、`/usr/lib`、`/usr/lib64` 链到
+  启动时的 guest profile。管理程序用其中的 `ldconfig` 生成本盒缓存，不设置
+  `LD_LIBRARY_PATH`。需要停用时用 `--no-fhs` 重建。
+- **宿主 Guix 服务。** 联网时若 `/var/guix/daemon-socket/socket` 是 Unix socket，
+  默认只读挂载其所在目录。只读限制目录改动，盒内进程仍可连接并请求下载或构建。
+  宿主发起的下载绕过盒内出站 `nftables` 规则，构建和下载占用宿主资源，可能耗尽
+  共享的 `/gnu/store` 磁盘。盒内仍只读挂载 store。需要限制这项访问时，停盒后用
+  `--no-guix-daemon` 或 `--no-network` 启动。共享路径也不能覆盖 daemon 目录。
 - **数据。** 本盒 HOME、仓库与 worktree、Paseo 身份、Podman 数据和回收站是持久状态。
   [本机盒子分工](#本机盒子分工)只导出 `[boxes.roles]`，本机所有盒子都能读到，
   包括特权盒子。不要写入秘密或只供某一个盒子看的信息。

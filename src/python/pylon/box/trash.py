@@ -36,7 +36,7 @@ from pylon.box.lifecycle import _stop_box_locked, start_box
 from pylon.policy import skills
 
 
-_SKIP = (".local/share/containers/storage", ".local/state/agents", ".git")
+_SKIP = (".local/share/containers/storage", ".local/state/agents", ".local/state/pylon", ".git")
 
 # Only the guest interprets repository paths or runs Git and nested Podman.
 _INSPECT = r"""
@@ -628,6 +628,8 @@ def restore_box(
     start=False,
     box_profile=None,
     network=True,
+    fhs=True,
+    guix_daemon=True,
     publish=True,
     github_credentials=True,
     paseo=True,
@@ -667,6 +669,7 @@ def restore_box(
         try:
             start_result = start_box(
                 layout, name, network=network, publish=publish, github_credentials=github_credentials,
+                fhs=fhs, guix_daemon=guix_daemon,
                 paseo=paseo, nested_podman=nested_podman, gpu=gpu, host_profile=host_profile,
                 podman_bin=podman_bin, pylon_bin=pylon_bin, paseo_bin=paseo_bin,
                 nft_bin=nft_bin, nsenter_bin=nsenter_bin,

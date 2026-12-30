@@ -140,13 +140,15 @@ class InspectionTest(TrashTest):
         _run_git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
         _run_git(repo, "branch", "-u", "origin/main")
         _run_git(repo, "branch", "already-pushed")
-        for skip in (".local/share/containers/storage", ".local/state/agents"):
+        for skip in (".local/share/containers/storage", ".local/state/agents",
+                     ".local/state/pylon/boxes/dev/guix-profiles"):
             (self.home / skip / "ignored/.git").mkdir(parents=True)
         (self.home / "link").symlink_to(self.home / ".cache")
         report = self.inspect()
         self.assertTrue(report["clean"], report)
         self.assertIn("no fetch", report["coverage"])
         self.assertIn(".local/state/agents", report["coverage"])
+        self.assertIn(".local/state/pylon", report["coverage"])
 
     def test_linked_worktrees_and_common_repo_findings(self):
         repo = self.home / "main"
@@ -474,6 +476,36 @@ class LifecycleTest(TrashTest):
         for path in outside:
             self.assertEqual((path / "keep").read_text(), "untouched")
 
+    def test_restore_keeps_guix_generations_and_remounts_original_path_offline(self):
+        profile = self.layout.box_guix_profile("dev")
+        code, output = self.cli("status", "dev")
+        self.assertEqual(code, 0, output)
+        self.assertIn(f"box_guix_profile: {profile} -> empty", output)
+        generation = profile.with_name("user-1-link")
+        generation.symlink_to(self.guest)
+        profile.symlink_to(generation.name)
+        key = self.delete()["trash_id"]
+        self.assertFalse(os.path.lexists(profile))
+        trashed = self.layout.trash_entry_dir(key) / "box/guix-profiles/user"
+        self.assertEqual(trashed.readlink(), Path("user-1-link"))
+        self.assertEqual(trashed.resolve(strict=True), self.guest)
+
+        restored = box.restore_box(self.layout, key, start=True, network=False, paseo=False,
+                                   nested_podman=False, gpu=False, github_credentials=False)
+        started = restored["start_result"]
+        self.assertTrue(started["fhs"])
+        self.assertFalse(started["guix_daemon"])
+        self.assertEqual(started["box_guix_profile"], str(profile))
+        run = next(json.loads(line) for line in self.log.read_text().splitlines() if '"run"' in line)
+        self.assertIn(f"type=bind,source={profile.parent},destination={profile.parent}", run)
+        self.assertEqual(profile.resolve(strict=True), self.guest)
+        box.stop_box(self.layout, "dev")
+        code, output = self.cli("status", "dev")
+        self.assertEqual(code, 0, output)
+        self.assertIn(f"box_guix_profile: {profile} -> {self.guest}", output)
+        generation.unlink()
+        self.assertIsNone(box.box_status(self.layout, "dev")["box_guix_profile_target"])
+
     def test_unregister_failure_leaves_stopped_box_for_retry(self):
         self.state.write_text(json.dumps({"pylon-box-dev": "running"}))
         self.configure_paseo(fail=True)
@@ -798,7 +830,8 @@ class LifecycleTest(TrashTest):
 
     def test_start_forwards_flags_after_restore(self):
         self.delete()
-        options = dict(network=False, publish=False, github_credentials=False, paseo=False,
+        options = dict(network=False, fhs=False, guix_daemon=False, publish=False,
+                       github_credentials=False, paseo=False,
                        nested_podman=False, gpu=False, host_profile="host", podman_bin="podman",
                        pylon_bin="pylon", paseo_bin="paseo", nft_bin="nft", nsenter_bin="nsenter")
         with mock.patch.object(trash, "start_box", return_value={"name": "dev"}) as start:
@@ -827,16 +860,20 @@ class LifecycleTest(TrashTest):
         self.assertEqual(name, "dev")
         self.assertIn(expires, output)
         self.assertIn(f"pylon box restore {key}", output)
-        code, output = self.cli("restore", key, "--no-network")
-        self.assertEqual(code, 1)
-        self.assertIn("--start", output)
+        for flag in ("--no-network", "--no-fhs", "--no-guix-daemon"):
+            code, output = self.cli("restore", key, flag)
+            self.assertEqual(code, 1)
+            self.assertIn("--start", output)
         code, output = self.cli("restore", key)
         self.assertEqual(code, 0, output)
         self.assertIn("pylon box start dev", output)
         self.delete()
-        code, output = self.cli("restore", "dev", "--start", "--box-profile", str(self.guest),
-                                "--no-network", "--no-github-credentials", "--no-paseo",
-                                "--no-nested-podman", "--no-gpu")
+        with mock.patch.object(trash, "start_box", wraps=box.start_box) as start:
+            code, output = self.cli("restore", "dev", "--start", "--box-profile", str(self.guest),
+                                    "--no-network", "--no-github-credentials", "--no-paseo",
+                                    "--no-nested-podman", "--no-gpu", "--no-fhs", "--no-guix-daemon")
+        self.assertFalse(start.call_args.kwargs["guix_daemon"])
+        self.assertFalse(start.call_args.kwargs["fhs"])
         self.assertEqual(code, 0, output)
         self.assertIn("started box dev (network=none)", output)
         self.assertEqual(json.loads(self.state.read_text())["pylon-box-dev"]["status"], "running")

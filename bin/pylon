@@ -29,6 +29,18 @@ def print_start_overrides(result):
         print(f"box-local overrides: {summarize_local_overrides(result['local_overrides'])}")
 
 
+def print_started(started):
+    print(
+        f"started box {started['name']} (network={started['network']}, "
+        f"isolated={started['network_isolated']}, "
+        f"fhs={started['fhs']}, guix_daemon={started['guix_daemon']}, "
+        f"paseo={started['paseo']}, schedule_guard={started['schedule_guard']}, "
+        f"nested_podman={started['nested_podman']}, "
+        f"gpu={len(started['gpu_devices'])}, github_credentials={started['github_credentials']})"
+    )
+    print_start_overrides(started)
+
+
 def sync_policy_links(layout, names=(), *, host_profile=None):
     messages, problems = host_update.sync_box_policy_links(
         layout, names, host_profile=host_profile,
@@ -310,33 +322,21 @@ def box_command(args):
             )
             if args.start:
                 started = box.start_box(layout, args.name, host_profile=host_profile)
-                print(
-                    f"started box {started['name']} (network={started['network']}, "
-                    f"isolated={started['network_isolated']}, "
-                    f"paseo={started['paseo']}, schedule_guard={started['schedule_guard']}, "
-                    f"nested_podman={started['nested_podman']}, "
-                    f"gpu={len(started['gpu_devices'])}, github_credentials={started['github_credentials']})"
-                )
-                print_start_overrides(started)
+                print_started(started)
         elif args.action == "start":
             started = box.start_box(
                 layout,
                 args.name,
                 network=not args.no_network,
+                fhs=not args.no_fhs,
+                guix_daemon=not args.no_guix_daemon,
                 github_credentials=not args.no_github_credentials,
                 paseo=not args.no_paseo,
                 nested_podman=not args.no_nested_podman,
                 gpu=not args.no_gpu,
                 host_profile=host_profile,
             )
-            print(
-                f"started box {started['name']} (network={started['network']}, "
-                f"isolated={started['network_isolated']}, "
-                f"paseo={started['paseo']}, schedule_guard={started['schedule_guard']}, "
-                f"nested_podman={started['nested_podman']}, "
-                f"gpu={len(started['gpu_devices'])}, github_credentials={started['github_credentials']})"
-            )
-            print_start_overrides(started)
+            print_started(started)
         elif args.action == "stop":
             stopped = box.stop_box(layout, args.name, host_profile=host_profile)
             print(f"stopped box {stopped['name']}")
@@ -351,12 +351,13 @@ def box_command(args):
                 print(f"{item['trash_id']}\t{item['name']}\t{item['deleted_at']}\t{item['expires_at']}\t{status}")
         elif args.action == "restore":
             if not args.start and any((
-                args.no_network, args.no_github_credentials, args.no_paseo,
+                args.no_network, args.no_fhs, args.no_guix_daemon, args.no_github_credentials, args.no_paseo,
                 args.no_nested_podman, args.no_gpu,
             )):
                 raise BoxError("startup options require --start")
             restored = box.restore_box(
                 layout, args.target, start=args.start, box_profile=args.box_profile,
+                fhs=not args.no_fhs, guix_daemon=not args.no_guix_daemon,
                 network=not args.no_network, github_credentials=not args.no_github_credentials,
                 paseo=not args.no_paseo, nested_podman=not args.no_nested_podman,
                 gpu=not args.no_gpu, host_profile=host_profile,
@@ -374,6 +375,8 @@ def box_command(args):
                 args.name,
                 box_profile=args.box_profile,
                 network=not args.no_network,
+                fhs=not args.no_fhs,
+                guix_daemon=not args.no_guix_daemon,
                 github_credentials=not args.no_github_credentials,
                 paseo=not args.no_paseo,
                 nested_podman=not args.no_nested_podman,
@@ -406,6 +409,7 @@ def box_command(args):
             print(f"name: {item['name']}")
             print(f"state: {item['state']}")
             print(f"box_profile: {item['box_profile']}")
+            print(f"box_guix_profile: {item['box_guix_profile']} -> {item['box_guix_profile_target'] or 'empty'}")
             print(f"selected_box_profile: {item['selected_box_profile']}")
             if item["state"] == "running":
                 print(f"running_box_profile: {item['running_box_profile']}")
@@ -644,7 +648,11 @@ def main():
 
     startup = argparse.ArgumentParser(add_help=False)
     startup.add_argument("--no-network", action="store_true",
-                         help="disable pasta networking (does not disable authorized host SSH)")
+                         help="disable pasta networking and the Guix daemon mount (keeps authorized host SSH)")
+    startup.add_argument("--no-fhs", action="store_true",
+                         help="omit the FHS library links and loader cache")
+    startup.add_argument("--no-guix-daemon", action="store_true",
+                         help="omit the host Guix daemon socket even with networking enabled")
     startup.add_argument("--no-github-credentials", action="store_true",
                          help="do not start the per-box GitHub credentials service")
     startup.add_argument("--no-paseo", action="store_true",
