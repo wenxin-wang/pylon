@@ -3549,6 +3549,7 @@ class BoxManagerTest(unittest.TestCase):
             "github-credentials",
             "pylon-box",
             "schedule-guard",
+            "scheduled-handoff",
             "session-notes",
             "workshop",
             "writing",
