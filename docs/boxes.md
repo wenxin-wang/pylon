@@ -111,12 +111,20 @@
 首次升级时，先在宿主按同名 `.scm` 清单开头的命令构建这两个 profile，再更新宿主 pylon
 和 `box-guest`。新版 `box-guest` 已移出这些程序，缺少对应 profile 时不会自动安装。
 旧盒子需停下再启动或重建一次，才会挂载 `/run/box-profiles`。在此之前，
-`pylon box sync-policy` 保留旧盒子的配套链接。
+`pylon box sync-policy` 只从启动时登记的 guest profile 取配套 skill。
+运行中的盒子缺少有效的 guest GC root 时，同步保留原有的 guest 链接，避免误用其他版本。
+停机盒子使用当前选中的 guest profile。
 
 盒内 `PATH` 依次查找 `~/.local/bin`、`/run/box-helpers`（启用嵌套 Podman 时）、
 `/run/box-profiles/box-harnesses/bin`、`/run/box-profiles/lark-cli/bin` 和启动时的
 guest profile 的 `bin`。配套 skill 增删后运行 `pylon box sync-policy`。
 本盒可以单独覆盖 skill 和 hook，见[盒内链接与本地覆盖](skills.md#盒内链接与本地覆盖)。
+
+**回滚到不支持热更新 profile 的 pylon** 时，按以下顺序操作，避免重启后找不到客户端。
+
+1. 先用新版 pylon [撤销受管 hook 并处理本地覆盖](skills.md#盒内链接与本地覆盖)，确认各盒同步成功。
+2. 将 `box-guest` 切回包含四个客户端和 `lark-cli` 的 generation。单独指定 profile 的盒子也要核对。
+3. 再回滚宿主 pylon 和常驻更新程序，重启各盒，核对命令和 skill 链接。启动时要重新指定原有的限制选项。
 
 `pylon-box`、`github-credentials`、`agent-connect`、`schedule-guard` 和 `agent-browser`
 等说明来自本仓库顶层 `skills/`。将 `pylon` 配成[全局 skill 来源](skills.md#与-boxes-的分工)
@@ -405,7 +413,8 @@ provider/模型快照（使用 `shared` 模式的盒子会跳过 Codex 并报告
 #### OpenCode 凭据
 
 建盒和同步时，管理程序依次从 `box-harnesses`、`lark-cli`、guest profile、宿主 profile
-和 `PATH` 查找 `opencode`。需要从运行中盒子的 guest profile 取命令时，使用启动时登记的 generation。
+和 `PATH` 查找 `opencode`。对尚未挂载 `/run/box-profiles` 的运行中旧盒子，`sync-auth`
+跳过前两个 profile，从启动时登记的 guest generation 开始查找。
 宿主与盒内的 `opencode.db` 及已有的 `-wal`、`-shm`、`-journal` 文件必须是当前用户拥有的普通文件，
 不能有其他硬链接。宿主数据库权限必须为 `0600`。管理程序只读打开宿主文件，把数据库和日志复制到
 权限为 `0700` 的临时目录，让 SQLite 在副本上重建共享内存索引。管理程序只在这份快照上运行

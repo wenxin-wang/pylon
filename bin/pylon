@@ -365,6 +365,7 @@ def box_command(args):
             print(f"restored box {name} from {restored['trash_id']} (profile={restored['box_profile']})")
             if restored["started"]:
                 print(f"started box {name} (network={restored['start_result']['network']})")
+                print_start_overrides(restored["start_result"])
             else:
                 print(f"Start with 'pylon box start {name}'")
         elif args.action == "rebuild":

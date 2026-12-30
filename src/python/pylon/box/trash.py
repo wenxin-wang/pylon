@@ -22,6 +22,7 @@ from pylon.box.config import (
     container_name,
     container_state,
     expand_owner_path,
+    hook_links_format,
     load_meta,
     podman_base_cmd,
     podman_env,
@@ -575,6 +576,7 @@ def _resolve_record(layout, target):
 
 
 def _prepare_restore(layout, directory, metadata, box_profile, host_profile):
+    allow_legacy_hooks = hook_links_format(metadata) == 1
     # These paths are under guest control. Never follow a guest symlink to a
     # host directory when removing the old PID or updating policy links.
     home = directory / "home"
@@ -600,19 +602,20 @@ def _prepare_restore(layout, directory, metadata, box_profile, host_profile):
     previous_managed = box_snapshot.managed_links(metadata)
     previous_guest = metadata.get("managed_guest_skill_links", {})
 
+    snapshot = box_snapshot.sync_agent_policy_snapshot(layout, host_profile=host_profile)
+
     def save(managed, guest_links):
-        if managed != previous_managed:
+        if snapshot is not None or not metadata.get("managed_hook_links"):
             box_snapshot.record_links(updated, managed)
         if guest_links != previous_guest:
             updated["managed_guest_skill_links"] = guest_links
         if updated != metadata:
             atomic_write_json(directory / "box.json", updated)
 
-    snapshot = box_snapshot.sync_agent_policy_snapshot(layout, host_profile=host_profile)
     box_snapshot.sync_box_policy_links(
         home, previous_managed, *(snapshot or (None, False)),
         guest_profile=Path(updated["box_profile"]), hot_profiles=layout.hot_profiles(),
-        previous_guest_links=previous_guest, save=save,
+        previous_guest_links=previous_guest, allow_legacy_hooks=allow_legacy_hooks, save=save,
     )
     return updated["box_profile"]
 

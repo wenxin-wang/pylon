@@ -70,10 +70,18 @@ guest profile 同时提供同名 skill 时，采用热更新 profile。
   各自独立。只替换第一个入口会同时影响通过它加载的 hook。
 - 也可以直接替换 `~/.config/opencode/plugins/pylon-<name>.js` 或 `~/.gemini/config/hooks.json`。
   同步和启动会保留这些位置的本地内容，并从 `box.json` 撤下对应的受管记录。
-  未登记的链接即使指向预期目标也归本盒管理。旧版已登记且仍指向快照的 hook 链接会自动迁移。
+  未登记的链接即使指向预期目标也归本盒管理。旧版已登记且仍指向快照的 hook 链接只迁移一次。
+  `box.json` 记下 `hook_links_format = 2` 后，手动改回旧绝对路径也算本地覆盖。
 - `pylon box status <name>` 的 `local_overrides` 列出覆盖项。三个入口都覆盖时只列 skill 名，
   部分覆盖时标明目录，hook 列出相对路径。移走本地版本后，下次同步或启动会补回仍需的链接。
 - 全局偏好入口被占用仍会报错。管理程序不会沿盒内 HOME 的父目录符号链接查找或写入文件。
+
+回滚到旧版 pylon 前，先用新版将相关来源的 `allow_hooks` 设为 `false`，运行
+`pylon skills update` 撤销受管 hook 链接。逐盒检查 `pylon box status <name>`，
+备份并移走会与旧版冲突的本地覆盖，重跑 `pylon box sync-policy` 确认成功。
+然后将 `box-guest` 切回包含客户端和 `lark-cli` 的 generation，
+再回滚宿主 pylon 和常驻更新程序，按[盒子回滚顺序](boxes.md#用法与接入)重启各盒。
+`pylon skills remove` 只清理宿主。
 
 ## 用法
 
@@ -214,9 +222,8 @@ skill 提供 `scripts/pylon-codex.py` 时，才会注册为系统级 SessionStar
 - 首次升级时，先让运行中的宿主更新服务和手动命令都使用新版，运行
   `pylon skills update`，再停下并启动或重建盒子。新开 Codex 进程在 `/hooks` 看系统项。
   旧版常驻进程能更新脚本，不能安装新入口。若先启动了盒子，待来源同步后再启动一次。
-- 新增入口要重新启动盒子。撤下来源中的入口后，已注册的命令仍会执行本盒保留的同名脚本，
-  直到重启盒子移除登记。退回旧版来源时也按此处理。
-  回退 pylon 前先用新版撤销入口，防止旧进程继续使用。`skills remove` 只清理宿主。
+- 新增入口要重新启动盒子。从来源移除入口并同步后，已注册的命令在脚本不存在时会跳过。
+  只有本地覆盖在同一路径保留了脚本，命令才会继续执行它。重启盒子后移除登记。
 - [会话笔记](projects/261122-reflection/reflection-design.md#session-笔记)以当前文件为准。
   新会话只有路径、没有待办是正常的。如果连路径也没有，先在 `/hooks` 检查系统项。
   不要把秘密写入待办或索引。
@@ -270,7 +277,8 @@ PYTHONPATH=src/python python3 test/python/pylon/box/check_workshop_hooks.py
 配置仅在 `scripts/antigravity.py` 存在时运行它。该脚本先从 `~/.agents/skills/`
 查找笔记和索引脚本，找不到时回到随入口一起分发的 skill 目录查找。
 从来源删除入口再同步即可撤销受管链接，旧进程需要重新加载。
-它和 OpenCode 插件共用受管记录。停机后根文件系统已清理的盒子也会在下次启动时补装。
+它和 OpenCode 插件共用受管记录。停机盒子同步时也会更新这两类链接并报告本地覆盖。
+运行中的旧盒子如果缺少固定的 `/usr/bin/python3`，则等下次启动再处理。
 
 Antigravity CLI 1.5.30 恢复会话时没有新的 SessionStart。会话笔记 hook 在模型调用前
 分别检查待办和 wiki 索引。首次加载、内容变化或压缩后补发需要的部分。没有 wiki 就跳过。

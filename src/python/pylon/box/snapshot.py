@@ -12,7 +12,7 @@ import uuid
 from pathlib import Path
 
 from pylon.box.config import (
-    BoxError, POLICY_MOUNT, PROFILES_MOUNT, atomic_write_text, read_host_config,
+    BoxError, POLICY_MOUNT, PROFILES_MOUNT, atomic_write_text, hook_links_format, read_host_config,
     resolve_policy_sources, resolve_tool,
 )
 from pylon.policy import box_policy, skills
@@ -329,10 +329,12 @@ def managed_links(metadata):
     return sorted(metadata.get("managed_policy_links", []) + metadata.get("managed_hook_links", []))
 
 
-def record_links(metadata, links):
+def record_links(metadata, links, *, hooks_reconciled=True):
     hooks = [p for p in links if p == ANTIGRAVITY_SLOT or p.startswith(OPENCODE_SLOT)]
     metadata["managed_policy_links"] = [p for p in links if p not in hooks]
-    metadata["managed_hook_links"] = hooks
+    if hooks_reconciled:
+        metadata["managed_hook_links"] = hooks
+        metadata["hook_links_format"] = 2
 
 
 def _skill_paths(names):
@@ -468,10 +470,10 @@ def _inspect_slot(home_fd, parts):
         os.close(parent_fd)
 
 
-def _managed_target(rel, current, previous):
+def _managed_target(rel, current, previous, *, allow_legacy_hooks):
     if not current or rel not in previous:
         return False
-    return current == previous[rel] or current == _legacy_policy_target(rel)
+    return current == previous[rel] or (allow_legacy_hooks and current == _legacy_policy_target(rel))
 
 
 def has_profiles_mount(rootfs):
@@ -479,8 +481,21 @@ def has_profiles_mount(rootfs):
     return not rootfs.is_dir() or (rootfs / str(PROFILES_MOUNT).lstrip("/")).is_dir()
 
 
+def active_guest_profile(layout, name, metadata):
+    """Use the pinned generation first. Never guess a running box's guest profile."""
+    running = layout.gcroots_dir / f"box-{name}-guest"
+    if running.is_symlink() and running.is_dir():
+        return running
+    if not (layout.box_runtime(name) / "rootfs").is_dir():
+        selected = Path(metadata["box_profile"])
+        if selected.is_dir():
+            return selected
+    return None
+
+
 def detect_local_overrides(layout, name, metadata):
     """Check known slots without following guest links, creating paths or publishing policy."""
+    allow_legacy_hooks = hook_links_format(metadata) == 1
     previous = {rel: _expected_policy_target(rel) for rel in managed_links(metadata)}
     previous.update(metadata.get("managed_guest_skill_links", {}))
     paths = set(previous) - set(PREFERENCE_LINKS)
@@ -490,8 +505,8 @@ def detect_local_overrides(layout, name, metadata):
     if (snapshot / "skills").is_dir():
         paths.update(_skill_paths(p.name for p in (snapshot / "skills").iterdir()))
         paths.update(hook_links(snapshot))
-    running = layout.gcroots_dir / f"box-{name}-guest"
-    profiles = [running if running.is_symlink() else Path(metadata["box_profile"])]
+    guest_profile = active_guest_profile(layout, name, metadata)
+    profiles = [guest_profile] if guest_profile is not None else []
     if has_profiles_mount(layout.box_runtime(name) / "rootfs"):
         profiles.extend(path for _, path in layout.hot_profiles())
     for profile in profiles:
@@ -504,7 +519,8 @@ def detect_local_overrides(layout, name, metadata):
     try:
         for rel in sorted(paths):
             current = _inspect_slot(home_fd, _split_safe_rel(rel))
-            if current is not None and not _managed_target(rel, current, previous):
+            if current is not None and not _managed_target(
+                    rel, current, previous, allow_legacy_hooks=allow_legacy_hooks):
                 overrides.append(rel)
     finally:
         os.close(home_fd)
@@ -512,24 +528,24 @@ def detect_local_overrides(layout, name, metadata):
 
 
 def _remove_managed_link(home, home_fd, parts, target):
-    """Only unlink in the host-only box directory, never under a racing guest."""
+    """Isolate the link in the host-only directory and report whether it was removed."""
     rel = "/".join(parts)
     try:
         parent_fd = _open_dir_chain(home_fd, parts[:-1], create=False)
     except (BoxError, OSError) as error:
         raise BoxError(f"{rel}: {error}") from None
     if parent_fd is None:
-        return
+        return False
     name = parts[-1]
     try:
         held = home.parent / f".policy-link-{uuid.uuid4().hex}"
         try:
             before = os.lstat(name, dir_fd=parent_fd)
             if not stat.S_ISLNK(before.st_mode) or os.readlink(name, dir_fd=parent_fd) != target:
-                return
+                return False
             os.rename(name, held, src_dir_fd=parent_fd)
         except FileNotFoundError:
-            return
+            return False
         except OSError as error:
             raise BoxError(f"{rel}: cannot isolate managed link ({error.strerror or error})") from None
 
@@ -546,12 +562,14 @@ def _remove_managed_link(home, home_fd, parts, target):
                            f"({error.strerror})") from None
         if changed:
             raise BoxError(f"{rel}: changed during cleanup; preserved replacement")
+        return True
     finally:
         os.close(parent_fd)
 
 
 def sync_box_policy_links(home, previous_managed, skill_names, has_preferences, hook_paths=(), *,
-                          guest_profile=None, hot_profiles=None, previous_guest_links=None, save=None):
+                          guest_profile=None, hot_profiles=None, previous_guest_links=None,
+                          allow_legacy_hooks=True, save=None):
     """Reconcile host links and release skill and hook slots occupied by the box."""
     previous_guest_links = previous_guest_links or {}
     previous = {}
@@ -586,7 +604,7 @@ def sync_box_policy_links(home, previous_managed, skill_names, has_preferences, 
             current = _inspect_slot(home_fd, parts_by_rel[rel])
             if current is None:
                 continue
-            if _managed_target(rel, current, previous):
+            if _managed_target(rel, current, previous, allow_legacy_hooks=allow_legacy_hooks):
                 if current != desired.get(rel) and _expected_policy_target(rel) is not None:
                     stale[rel] = current
             elif rel in desired:
@@ -601,13 +619,16 @@ def sync_box_policy_links(home, previous_managed, skill_names, has_preferences, 
         if conflicts:
             raise BoxError("agent-policy link conflict in box HOME: " + "; ".join(conflicts))
 
-        for rel, target in stale.items():
-            _remove_managed_link(home, home_fd, parts_by_rel[rel], target)
-
-        # Roll back links created in this call on partial failure so retries do
-        # not see them as unregistered local links.
+        # Until the metadata write succeeds, both sides of a migration must
+        # be reversible, including a failure partway through stale cleanup.
+        removed = []
         created = []
         try:
+            for rel, target in stale.items():
+                parts = parts_by_rel[rel]
+                if _remove_managed_link(home, home_fd, parts, target):
+                    removed.append((parts, target))
+
             for rel, target in desired.items():
                 if rel in overrides:
                     continue
@@ -644,6 +665,17 @@ def sync_box_policy_links(home, previous_managed, skill_names, has_preferences, 
                     failures.append(str(failure))
                 except OSError as failure:
                     failures.append(f"{'/'.join(parts)} ({failure})")
+            for parts, target in reversed(removed):
+                try:
+                    parent_fd = _open_dir_chain(home_fd, parts[:-1], create=True)
+                    try:
+                        os.symlink(target, parts[-1], dir_fd=parent_fd)
+                    except FileExistsError:
+                        pass  # Preserve a concurrent guest save.
+                    finally:
+                        os.close(parent_fd)
+                except (BoxError, OSError) as failure:
+                    failures.append(f"{'/'.join(parts)}: cannot restore link ({failure})")
             if failures:
                 raise BoxError(f"{error}; rollback incomplete; check before retrying: "
                                + "; ".join(failures)) from error

@@ -950,6 +950,24 @@ class BoxManagerTest(unittest.TestCase):
             self.assertEqual(init.call_count, 2)
             self.assertEqual(init.call_args.kwargs["opencode_bin"], profiles / "box-harnesses/bin/opencode")
 
+    def test_sync_auth_skips_unmounted_hot_profile_on_running_legacy_box(self):
+        selected = self.tmp / "selected"
+        selected.symlink_to(self.guest_profile)
+        hot = self.layout.hot_profile("box-harnesses")
+        next_guest = _make_fake_guest_profile(self.tmp / "next")
+        for profile in (self.guest_profile, next_guest, hot):
+            (profile / "bin").mkdir(parents=True, exist_ok=True)
+            shutil.copy(self.guest_profile / "bin/sh", profile / "bin/opencode")
+        box.create_box(self.layout, "dev", box_profile=selected, codex_auth_mode="login", host_home=self.owner_home)
+        self._minimal_start("dev")
+        (self.layout.box_runtime("dev") / "rootfs/run/box-profiles").rmdir()
+        selected.unlink()
+        selected.symlink_to(next_guest)
+        with mock.patch.object(box_lifecycle.agent_auth, "initialize_opencode", return_value="absent") as init:
+            box.sync_auth(self.layout, "dev", agents=("opencode",), host_home=self.owner_home,
+                          podman_bin=self.fake_podman, refresh_paseo_daemon=False)
+            self.assertEqual(init.call_args.kwargs["opencode_bin"], self.guest_profile / "bin/opencode")
+
     def test_validate_box_name(self):
         for good in ("system-dev", "a0-b1", "a", "a" * 63):
             self.assertEqual(config.validate_box_name(good), good)
@@ -1285,15 +1303,91 @@ class BoxManagerTest(unittest.TestCase):
                                  config.PROFILES_MOUNT / "lark-cli/share/lark-cli/skills" / skill)
             self.assertEqual((root / "legacy").readlink(), pinned)
         shutil.rmtree(hot)
-        box.sync_policy(self.layout)
+        self.assertTrue(all(row["status"] == "synced" for row in box.sync_policy(self.layout)))
         for name in ("live", "idle"):
             root = self.layout.box_home(name) / ".agents/skills"
-            self.assertFalse((root / "lark-doc").is_symlink())
+            self.assertEqual((root / "lark-doc").readlink(), old)
             self.assertFalse((root / "new").is_symlink())
             self.assertEqual((root / "legacy").readlink(), pinned)
-            self.assertEqual(len(config.load_meta(self.layout, name)["managed_guest_skill_links"]), 3)
+            self.assertEqual(len(config.load_meta(self.layout, name)["managed_guest_skill_links"]), 6)
         self._minimal_start("idle")
         self.assertEqual((self.layout.box_home("idle") / ".agents/skills/lark-doc").readlink(), old)
+
+    def test_sync_detects_guest_collision_after_all_three_slots_are_released(self):
+        _add_bundled_skill(self.guest_profile)
+        repo = self.layout.sources_root / skills.POLICY
+        _make_git_repo(repo, remote=skills.SOURCES[skills.POLICY])
+        box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
+        self._minimal_start("dev")
+        (self.layout.box_runtime("dev") / "rootfs/run/box-profiles").rmdir()
+        home = self.layout.box_home("dev")
+        paths = [f"{root}/skills/lark-doc" for root in snapshot.SKILL_ROOTS]
+        for rel in paths:
+            (home / rel).unlink()
+            (home / rel).mkdir()
+        self.assertEqual(box.sync_policy(self.layout)[0]["overrides"], paths)
+        self.assertEqual(config.load_meta(self.layout, "dev")["managed_guest_skill_links"], {})
+
+        _add_bundled_skill(repo, subdir="skills")
+        _run_git(repo, "add", ".")
+        _run_git(repo, "commit", "-m", "conflict with active guest")
+        result, = box.sync_policy(self.layout)
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("duplicate skill 'lark-doc' in agent-policy and guest profile", result["error"])
+        self.assertTrue(all((home / rel).is_dir() for rel in paths))
+
+    def test_running_guest_fallback_releases_restores_and_checks_parents(self):
+        self.layout.host_config.parent.mkdir(parents=True)
+        self.layout.host_config.write_text("[policy]\nsources = {}\n")
+        selected = self.tmp / "selected"
+        selected.symlink_to(self.guest_profile)
+        guest = _add_bundled_skill(self.guest_profile)
+        hot = self.layout.hot_profile("lark-cli")
+        _add_bundled_skill(hot)
+        box.create_box(self.layout, "dev", box_profile=selected, codex_auth_mode="login", host_home=self.owner_home)
+        self._minimal_start("dev")
+        selected.unlink()
+        selected.symlink_to(_make_fake_guest_profile(self.tmp / "next"))
+        rel = ".agents/skills/lark-doc"
+        link = self.layout.box_home("dev") / rel
+        self.assertTrue(link.readlink().is_relative_to(config.PROFILES_MOUNT))
+        shutil.rmtree(hot)
+        self.assertEqual(box.sync_policy(self.layout)[0]["overrides"], [])
+        self.assertEqual(link.readlink(), guest)
+        link.unlink()
+        link.write_text("local")
+        self.assertEqual(box.sync_policy(self.layout)[0]["overrides"], [rel])
+        self.assertEqual(link.read_text(), "local")
+        meta = config.load_meta(self.layout, "dev")
+        self.assertNotIn(rel, meta["managed_guest_skill_links"])
+        self.assertEqual(snapshot.detect_local_overrides(self.layout, "dev", meta), [rel])
+        link.unlink()
+        self.assertEqual(box.sync_policy(self.layout)[0]["overrides"], [])
+        self.assertEqual(link.readlink(), guest)
+        self.assertEqual(config.load_meta(self.layout, "dev")["managed_guest_skill_links"][rel], str(guest))
+
+        link.unlink()
+        link.parent.rmdir()
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        link.parent.symlink_to(outside)
+        self.assertIn("not a real directory", box.sync_policy(self.layout)[0]["error"])
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_list_boxes_skips_unsafe_override_scan_but_status_remains_strict(self):
+        _add_bundled_skill(self.guest_profile)
+        for name in ("bad", "good"):
+            box.create_box(self.layout, name, codex_auth_mode="login", host_home=self.owner_home)
+        parent = self.layout.box_home("bad") / ".agents/skills"
+        outside = self.tmp / "outside"
+        parent.rename(outside)
+        parent.symlink_to(outside)
+        rows = box.list_boxes(self.layout, podman_bin=self.fake_podman)
+        self.assertEqual([row["name"] for row in rows], ["bad", "good"])
+        self.assertTrue(all(row["local_skill_overrides"] is None for row in rows))
+        with self.assertRaisesRegex(box.BoxError, "not a real directory"):
+            box.box_status(self.layout, "bad", podman_bin=self.fake_podman)
+        self.assertEqual(box.box_status(self.layout, "good", podman_bin=self.fake_podman)["local_skill_overrides"], [])
 
     def test_duplicate_host_skills_fail_even_with_local_overrides(self):
         home = self.tmp / "box-home"
@@ -1338,15 +1432,17 @@ class BoxManagerTest(unittest.TestCase):
         bundled = self.guest_profile / "share/lark-cli/skills/lark-doc"
         bundled.mkdir(parents=True)
         (bundled / "SKILL.md").touch()
+        selected = self.tmp / "selected"
+        selected.symlink_to(self.guest_profile)
         for name in ("live", "idle"):
-            box.create_box(self.layout, name, codex_auth_mode="login", host_home=self.owner_home)
+            box.create_box(self.layout, name, box_profile=selected, codex_auth_mode="login", host_home=self.owner_home)
         self._minimal_start("live")
         calls = self.podman_log.read_text()
         self.assertIn(f"source={self.layout.policy_snapshot_dir},destination={config.POLICY_MOUNT},readonly=true",
                       calls)
         # Simulate switching the profile symlink while the running box stays pinned.
-        self.guest_profile.rename(self.tmp / "old-profile")
-        _make_fake_guest_profile(self.guest_profile)
+        selected.unlink()
+        selected.symlink_to(_make_fake_guest_profile(self.tmp / "new-profile"))
         repo = self.layout.sources_root / skills.POLICY
         _make_git_repo(repo, remote=skills.SOURCES[skills.POLICY])
         (repo / "preferences.md").write_text("first")
@@ -1372,11 +1468,12 @@ class BoxManagerTest(unittest.TestCase):
         idle = self.layout.box_home("idle")
         plugin = ".config/opencode/plugins/pylon-example.js"
         self.assertTrue((live / plugin).is_symlink())
-        self.assertFalse((idle / plugin).is_symlink())
+        self.assertTrue((idle / plugin).is_symlink())
         self.assertEqual(config.load_meta(self.layout, "live")["managed_hook_links"], [plugin])
+        self.assertEqual((live / ".agents/skills/lark-doc").readlink(), bundled)
+        self.assertFalse((idle / ".agents/skills/lark-doc").is_symlink())
         for home in (live, idle):
             self.assertTrue((home / ".codex/AGENTS.md").is_symlink())
-            self.assertEqual((home / ".agents/skills/lark-doc").readlink(), bundled)
             for root in (".agents", ".claude", ".qoder"):
                 self.assertEqual((home / root / "skills/example").readlink(),
                                  config.POLICY_MOUNT / "current/skills/example")
@@ -1520,6 +1617,134 @@ class BoxManagerTest(unittest.TestCase):
         self.assertEqual(snapshot.managed_links(restored), snapshot.managed_links(meta))
         self.assertEqual(restored["managed_guest_skill_links"], meta["managed_guest_skill_links"])
         self.assertTrue(all((home / rel).is_symlink() for rel in paths))
+
+    def _legacy_hook_box(self):
+        repo = self.layout.sources_root / skills.POLICY
+        _make_git_repo(repo, remote=skills.SOURCES[skills.POLICY])
+        hooks = {
+            snapshot.OPENCODE_SLOT + "demo.js": "demo/scripts/pylon-opencode.js",
+            snapshot.ANTIGRAVITY_SLOT: "session-notes/antigravity-hooks.json",
+        }
+        for script in hooks.values():
+            _add_bundled_skill(repo, script.split("/")[0], "skills")
+            path = repo / "skills" / script
+            path.parent.mkdir(exist_ok=True)
+            path.touch()
+        _run_git(repo, "add", ".")
+        _run_git(repo, "commit", "-m", "hook adapters")
+        meta = box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
+        self.assertEqual(meta.pop("hook_links_format"), 2)
+        config.atomic_write_json(self.layout.box_meta("dev"), meta)
+        home = self.layout.box_home("dev")
+        for rel, script in hooks.items():
+            link = home / rel
+            link.unlink()
+            link.symlink_to(config.POLICY_MOUNT / "current/skills" / script)
+        return home, hooks
+
+    def test_sync_migrates_legacy_hooks_once_then_yields_to_absolute_links(self):
+        home, hooks = self._legacy_hook_box()
+        self.assertEqual(box.box_status(self.layout, "dev", podman_bin=self.fake_podman)["local_skill_overrides"], [])
+        self.assertEqual(box.sync_policy(self.layout)[0]["overrides"], [])
+        meta = config.load_meta(self.layout, "dev")
+        self.assertEqual(meta["hook_links_format"], 2)
+        self.assertEqual(meta["managed_hook_links"], sorted(hooks))
+        for rel, script in hooks.items():
+            link = home / rel
+            prefix = "../../" if rel == snapshot.ANTIGRAVITY_SLOT else "../../../"
+            self.assertEqual(os.readlink(link), prefix + ".agents/skills/" + script)
+            link.unlink()
+            link.symlink_to(config.POLICY_MOUNT / "current/skills" / script)
+
+        for _ in range(2):
+            self.assertEqual(snapshot.detect_local_overrides(self.layout, "dev", meta), sorted(hooks))
+            self.assertEqual(box.sync_policy(self.layout)[0]["overrides"], sorted(hooks))
+            meta = config.load_meta(self.layout, "dev")
+            self.assertEqual(meta["managed_hook_links"], [])
+            for rel, script in hooks.items():
+                self.assertEqual((home / rel).readlink(), config.POLICY_MOUNT / "current/skills" / script)
+
+    def test_old_rootfs_defers_hook_migration_without_losing_ownership(self):
+        home, hooks = self._legacy_hook_box()
+        meta = config.load_meta(self.layout, "dev")
+        meta["hook_links_format"] = 1
+        config.atomic_write_json(self.layout.box_meta("dev"), meta)
+        rootfs = self.layout.box_runtime("dev") / "rootfs"
+        rootfs.mkdir(parents=True)
+        # Force a metadata write even though the hooks cannot be reconciled yet.
+        local = home / ".agents/skills/demo"
+        local.unlink()
+        local.mkdir()
+        self.assertEqual(box.sync_policy(self.layout)[0]["overrides"], [".agents/skills/demo"])
+        deferred = config.load_meta(self.layout, "dev")
+        self.assertEqual(deferred["hook_links_format"], 1)
+        self.assertEqual(deferred["managed_hook_links"], sorted(hooks))
+        for rel, script in hooks.items():
+            self.assertEqual((home / rel).readlink(), config.POLICY_MOUNT / "current/skills" / script)
+        rootfs.rmdir()
+        self._minimal_start("dev")
+        self.assertEqual(config.load_meta(self.layout, "dev")["hook_links_format"], 2)
+        self.assertTrue(all(not (home / rel).readlink().is_absolute() for rel in hooks))
+
+    def test_stopped_box_sync_reports_local_plugin(self):
+        home, _ = self._legacy_hook_box()
+        plugin = snapshot.OPENCODE_SLOT + "demo.js"
+        (home / plugin).unlink()
+        (home / plugin).write_text("local plugin")
+        self.assertFalse((self.layout.box_runtime("dev") / "rootfs").exists())
+        self.assertEqual(box.sync_policy(self.layout)[0]["overrides"], [plugin])
+        self.assertEqual((home / plugin).read_text(), "local plugin")
+        meta = config.load_meta(self.layout, "dev")
+        self.assertEqual(meta["managed_hook_links"], [snapshot.ANTIGRAVITY_SLOT])
+        self.assertEqual(snapshot.detect_local_overrides(self.layout, "dev", meta), [plugin])
+
+    def test_hook_links_format_rejects_non_integer_and_unknown_versions(self):
+        meta = box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
+        for invalid in (True, False, None, 1.0, "2", 0, 3):
+            with self.subTest(invalid=invalid):
+                config.atomic_write_json(self.layout.box_meta("dev"), {**meta, "hook_links_format": invalid})
+                with self.assertRaisesRegex(box.BoxError, "hook_links_format"):
+                    config.load_meta(self.layout, "dev")
+
+    def test_failed_hook_migration_restores_previous_links_and_retries(self):
+        home, hooks = self._legacy_hook_box()
+        before = config.load_meta(self.layout, "dev")
+        rename = os.rename
+
+        def fail_second_removal(name, target, **kwargs):
+            if name == "hooks.json":
+                raise PermissionError("second removal failed")
+            return rename(name, target, **kwargs)
+
+        with mock.patch.object(os, "rename", side_effect=fail_second_removal):
+            self.assertIn("second removal failed", box.sync_policy(self.layout)[0]["error"])
+        for rel, script in hooks.items():
+            self.assertEqual((home / rel).readlink(), config.POLICY_MOUNT / "current/skills" / script)
+        with mock.patch.object(box_lifecycle, "atomic_write_json", side_effect=OSError("disk full")):
+            self.assertIn("disk full", box.sync_policy(self.layout)[0]["error"])
+        self.assertEqual(config.load_meta(self.layout, "dev"), before)
+        for rel, script in hooks.items():
+            self.assertEqual((home / rel).readlink(), config.POLICY_MOUNT / "current/skills" / script)
+        self.assertEqual(box.sync_policy(self.layout)[0]["overrides"], [])
+        self.assertEqual(config.load_meta(self.layout, "dev")["hook_links_format"], 2)
+
+    def test_rollback_preserves_concurrent_guest_file_and_rejects_redirected_parent(self):
+        home, hooks = self._legacy_hook_box()
+        plugin = home / (snapshot.OPENCODE_SLOT + "demo.js")
+        config_file = home / snapshot.ANTIGRAVITY_SLOT
+        outside = self.tmp / "outside"
+        outside.mkdir()
+
+        def fail_save(*_):
+            plugin.write_text("guest edit")
+            config_file.parent.rmdir()
+            config_file.parent.symlink_to(outside)
+            raise OSError("disk full")
+
+        with self.assertRaisesRegex(box.BoxError, "rollback incomplete.*hooks.json.*cannot restore"):
+            snapshot.sync_box_policy_links(home, list(hooks), [], False, save=fail_save)
+        self.assertEqual(plugin.read_text(), "guest edit")
+        self.assertEqual(list(outside.iterdir()), [])
 
     def test_legacy_hooks_migrate_or_retire_only_if_registered(self):
         home = self.layout.box_home("dev")

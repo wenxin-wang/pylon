@@ -765,6 +765,13 @@ def trash_lock(layout):
             fcntl.flock(stream, fcntl.LOCK_UN)
 
 
+def hook_links_format(metadata):
+    version = metadata.get("hook_links_format", 1)
+    if type(version) is not int or version not in (1, 2):
+        raise BoxError(f"invalid hook_links_format for box {metadata['name']!r}")
+    return version
+
+
 def load_meta(layout, name):
     meta_path = layout.box_meta(name)
     if not meta_path.is_file():
@@ -776,6 +783,7 @@ def load_meta(layout, name):
     if (not isinstance(data, dict) or data.get("format") != 1 or data.get("name") != name
             or not isinstance(data.get("box_profile"), str) or not data["box_profile"].strip()):
         raise BoxError(f"unsupported metadata format for box {name!r}")
+    hook_links_format(data)
     for field in ("managed_policy_links", "managed_hook_links"):
         managed = data.get(field, [])
         if not isinstance(managed, list) or not all(isinstance(link, str) for link in managed):

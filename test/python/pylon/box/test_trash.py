@@ -739,7 +739,11 @@ class LifecycleTest(TrashTest):
         skill = "share/lark-cli/skills/lark-doc"
         (self.guest / skill).mkdir(parents=True)
         (self.guest / skill / "SKILL.md").touch()
+        meta = config.load_meta(self.layout, "dev")
+        del meta["hook_links_format"]
+        config.atomic_write_json(self.layout.box_meta("dev"), meta)
         box.restore_box(self.layout, self.delete()["trash_id"])
+        self.assertEqual(config.load_meta(self.layout, "dev")["hook_links_format"], 2)
         local = self.home / ".claude/skills/lark-doc"
         self.assertEqual(local.readlink(), self.guest / skill)
         local.unlink()
@@ -755,6 +759,39 @@ class LifecycleTest(TrashTest):
         self.assertEqual(links, {f"{root}/skills/lark-doc": str(target) for root in (".agents", ".qoder")})
         for rel in links:
             self.assertEqual((self.home / rel).readlink(), target)
+
+    def test_restore_migrates_hooks_only_once_and_reports_local_overrides_on_start(self):
+        (self.host / "git").symlink_to(shutil.which("git"))
+        policy = self.layout.sources_root / skills.POLICY
+        _make_git_repo(policy, remote=skills.SOURCES[skills.POLICY])
+        skill = policy / "skills/demo"
+        (skill / "scripts").mkdir(parents=True)
+        (skill / "SKILL.md").touch()
+        (skill / "scripts/pylon-opencode.js").touch()
+        _run_git(policy, "add", ".")
+        _run_git(policy, "commit", "-m", "demo plugin")
+        rel = ".config/opencode/plugins/pylon-demo.js"
+        old = config.POLICY_MOUNT / "current/skills/demo/scripts/pylon-opencode.js"
+        plugin = self.home / rel
+        plugin.parent.mkdir()
+        plugin.symlink_to(old)
+        meta = config.load_meta(self.layout, "dev")
+        del meta["hook_links_format"]
+        meta["managed_hook_links"] = [rel]
+        config.atomic_write_json(self.layout.box_meta("dev"), meta)
+        box.restore_box(self.layout, self.delete()["trash_id"])
+        self.assertEqual(os.readlink(plugin), "../../../.agents/skills/demo/scripts/pylon-opencode.js")
+        self.assertEqual(config.load_meta(self.layout, "dev")["hook_links_format"], 2)
+
+        plugin.unlink()
+        plugin.symlink_to(old)
+        key = self.delete()["trash_id"]
+        code, output = self.cli("restore", key, "--start", "--no-network", "--no-github-credentials",
+                                "--no-paseo", "--no-nested-podman", "--no-gpu")
+        self.assertEqual(code, 0, output)
+        self.assertIn(f"box-local overrides: {rel}", output)
+        self.assertEqual(plugin.readlink(), old)
+        self.assertEqual(config.load_meta(self.layout, "dev")["managed_hook_links"], [])
 
     def test_start_forwards_flags_after_restore(self):
         self.delete()

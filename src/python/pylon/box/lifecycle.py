@@ -54,6 +54,7 @@ from pylon.box.config import (
     container_state,
     ensure_private_dir,
     expand_owner_path,
+    hook_links_format,
     is_remote_url,
     load_meta,
     parse_repo_spec,
@@ -1552,6 +1553,7 @@ def box_status(
     layout,
     name,
     *,
+    include_overrides=True,
     host_profile=None,
     podman_bin=None,
     nft_bin=None,
@@ -1597,7 +1599,8 @@ def box_status(
         "running_box_profile": str(running.resolve()) if state == "running" and running.is_symlink() else None,
         "hot_profiles": {profile: str(path.resolve()) if path.exists() else None
                          for profile, path in layout.hot_profiles()},
-        "local_skill_overrides": box_snapshot.detect_local_overrides(layout, name, metadata),
+        "local_skill_overrides": (box_snapshot.detect_local_overrides(layout, name, metadata)
+                                  if include_overrides else None),
         "codex_auth": metadata.get("codex_auth"),
         "claude_auth": metadata.get("claude_auth"),
         "opencode_auth": metadata.get("opencode_auth"),
@@ -1709,18 +1712,22 @@ def sync_auth(
                     )
                 elif agent == "opencode":
                     guest_profile = metadata["box_profile"]
+                    hot_profiles = layout.hot_profiles()
+                    rootfs = layout.box_runtime(name) / "rootfs"
                     running = layout.gcroots_dir / f"box-{name}-guest"
                     registered = running.is_symlink()
-                    if registered or (layout.box_runtime(name) / "rootfs").is_dir():
+                    if registered or rootfs.is_dir():
                         state = container_state(layout, name, podman_bin=podman_bin, host_profile=host_profile)
                         if state == "running":
                             if not registered or not running.is_dir():
                                 raise BoxError(f"cannot determine running guest profile for box {name!r}")
                             guest_profile = running.resolve(strict=True)
+                            if not box_snapshot.has_profiles_mount(rootfs):
+                                hot_profiles = ()
                     results["opencode"] = agent_auth.initialize_opencode(
                         home, "copy-host", host_home=host_home, force=force, allow_missing=allow_missing,
                         opencode_bin=_opencode_bin(guest_profile, host_profile or layout.host_profile,
-                                                   hot_profiles=layout.hot_profiles()),
+                                                   hot_profiles=hot_profiles),
                         host_profile=host_profile or layout.host_profile,
                     )
                 elif agent == "antigravity":
@@ -1822,31 +1829,40 @@ def _box_names(layout):
 
 
 def list_boxes(layout, *, host_profile=None, podman_bin=None):
-    return [box_status(layout, name, host_profile=host_profile, podman_bin=podman_bin)
+    return [box_status(layout, name, host_profile=host_profile, podman_bin=podman_bin, include_overrides=False)
             for name in _box_names(layout)]
 
 
 def _sync_box_links(layout, name, metadata, snapshot, *, guest_profile=None):
     hot_profiles = layout.hot_profiles()
+    previous = box_snapshot.managed_links(metadata)
+    # With no checkout, any existing hook records must wait for a real snapshot.
+    hooks_reconciled = snapshot is not None or not metadata.get("managed_hook_links")
     if guest_profile is None:
         rootfs = layout.box_runtime(name) / "rootfs"
+        guest_profile = box_snapshot.active_guest_profile(layout, name, metadata)
         if not box_snapshot.has_profiles_mount(rootfs):
             hot_profiles = None
-        # Wait for the next start to install hooks if the fixed interpreter is missing.
-        if snapshot and not (rootfs / "usr/bin/python3").is_symlink():
+        # Leave existing hooks and their format alone until the interpreter is available.
+        if snapshot and rootfs.is_dir() and not (rootfs / "usr/bin/python3").is_symlink():
             snapshot = snapshot[:2]
-    previous = box_snapshot.managed_links(metadata)
+            previous = metadata.get("managed_policy_links", [])
+            hooks_reconciled = False
     previous_guest = metadata.get("managed_guest_skill_links", {})
+    allow_legacy_hooks = hook_links_format(metadata) == 1
 
     def save(managed, guest_links):
-        if managed != previous or guest_links != previous_guest:
-            box_snapshot.record_links(metadata, managed)
-            metadata["managed_guest_skill_links"] = guest_links
-            atomic_write_json(layout.box_meta(name), metadata)
+        if managed != previous or guest_links != previous_guest or (hooks_reconciled and allow_legacy_hooks):
+            updated = metadata.copy()
+            box_snapshot.record_links(updated, managed, hooks_reconciled=hooks_reconciled)
+            updated["managed_guest_skill_links"] = guest_links
+            atomic_write_json(layout.box_meta(name), updated)
+            metadata.update(updated)
 
     _, _, overrides = box_snapshot.sync_box_policy_links(
         layout.box_home(name), previous, *(snapshot or (None, False)),
-        guest_profile=guest_profile, hot_profiles=hot_profiles, previous_guest_links=previous_guest, save=save,
+        guest_profile=guest_profile, hot_profiles=hot_profiles, previous_guest_links=previous_guest,
+        allow_legacy_hooks=allow_legacy_hooks, save=save,
     )
     return overrides
 
