@@ -214,7 +214,9 @@ def _write_rootfs_file(path, content, *, mode=0o644):
 
 def has_fhs_loader(guest_profile):
     lib = guest_profile / "lib"
-    return lib.is_dir() and any(lib.glob("ld-linux-*.so.*"))
+    return lib.is_dir() and any(
+        path.is_file() and os.access(path, os.X_OK) for path in lib.glob("ld-linux-*.so.*")
+    )
 
 
 def _setup_fhs_rootfs(rootfs, guest_profile, root_owned):
@@ -243,6 +245,9 @@ def _setup_fhs_rootfs(rootfs, guest_profile, root_owned):
         cache.chmod(0o644)
         root_owned.append(cache)
         break
+    else:
+        print(f"warning: no ldconfig in {guest_profile}, /etc/ld.so.cache was not generated",
+              file=sys.stderr)
     return True
 
 

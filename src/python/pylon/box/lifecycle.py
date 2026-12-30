@@ -74,8 +74,11 @@ from pylon.box.gc_roots import register_runtime_gc_root
 from pylon.policy import box_policy, skills
 
 
-def _check_target_overlap(target, owner_home, existing_targets):
-    reserved = [owner_home / rel for rel in RESERVED_HOME_DIRS]
+def _check_target_overlap(layout, name, target, existing_targets):
+    reserved = [layout.owner_home / rel for rel in RESERVED_HOME_DIRS]
+    profiles = layout.box_guix_profiles_dir(name)
+    if profiles.is_relative_to(layout.owner_home):
+        reserved.append(profiles)
     for other in reserved + list(existing_targets):
         if target.is_relative_to(other) or other.is_relative_to(target):
             raise BoxError(f"repository target {target} overlaps with {other}")
@@ -653,7 +656,7 @@ def create_box(
     targets = []
     for spec in repos:
         source, is_remote, target = parse_repo_spec(spec, layout.owner_home)
-        _check_target_overlap(target, layout.owner_home, targets)
+        _check_target_overlap(layout, name, target, targets)
         parsed_repos.append((source, is_remote, target))
         targets.append(target)
     if targets:
@@ -796,7 +799,7 @@ def add_repo(layout, name, source, *, target=None, host_profile=None, git_bin=No
             source, layout.owner_home, explicit_target=target
         )
         existing_targets = [Path(entry["target"]) for entry in metadata.get("repositories", [])]
-        _check_target_overlap(parsed_target, layout.owner_home, existing_targets)
+        _check_target_overlap(layout, name, parsed_target, existing_targets)
         policy, _ = box_shared_paths.load_box_policy(layout, name, host_profile=host_profile)
         declared_shared = [
             box_shared_paths.expand_policy_path(layout, item.path) for item in policy.shared_paths
@@ -988,11 +991,16 @@ def _resolve_schedule_guard_bin(guest_profile):
     return pylon_bin
 
 
-def _ensure_home_mount_dir(home, rel):
+def _ensure_home_mount_dir(home, rel, *, require_empty=False):
     home_fd = box_snapshot._open_box_home_fd(home)
     mount_fd = None
     try:
         mount_fd = box_snapshot._open_dir_chain(home_fd, rel.parts, create=True)
+        if require_empty and os.listdir(mount_fd):
+            raise BoxError(
+                f"box Guix profiles mount point {rel} is not empty. "
+                "Move existing files aside before starting the box."
+            )
     finally:
         os.close(home_fd)
         if mount_fd is not None:
@@ -1101,10 +1109,10 @@ def _start_box_locked(
 
     # The host daemon must be able to follow the exact generation paths
     # registered by the in-box Guix client, including after a box restart.
-    guix_profiles = ensure_private_dir(layout.box_guix_profiles_dir(name), layout.uid).resolve()
+    guix_profiles = ensure_private_dir(layout.box_guix_profiles_dir(name), layout.uid)
     box_guix_profile = guix_profiles / "user"
     if guix_profiles.is_relative_to(layout.owner_home):
-        _ensure_home_mount_dir(home, guix_profiles.relative_to(layout.owner_home))
+        _ensure_home_mount_dir(home, guix_profiles.relative_to(layout.owner_home), require_empty=True)
     else:
         extra_mount_dirs.append(guix_profiles)
 

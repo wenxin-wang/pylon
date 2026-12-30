@@ -282,6 +282,8 @@ jq --version
 
 宿主把 `$XDG_STATE_HOME/pylon/boxes/<name>/guix-profiles/`（默认在 `~/.local/state` 下）
 按解析后的同一绝对路径挂入盒子。初始目录为空，第一次安装时 Guix 创建 `user` 链接。
+如果挂载点位于盒内 HOME，创建盒子和添加仓库时都不能把仓库放在与它重叠的路径。
+若挂载点已有文件，启动会中止。先移走这些文件，避免挂载后看不到它们。
 每次运行 `guix package` 都要用 `-p "$PYLON_BOX_GUIX_PROFILE"` 指定这个链接，
 这样宿主才能按登记的路径找到每个 generation，保留它的 GC root。不要在盒内使用默认的 `~/.guix-profile`。
 宿主用 `pylon box status <name>` 查看 `box_guix_profile` 和当前目标，链接缺失或失效时显示 `empty`。
@@ -289,7 +291,12 @@ jq --version
 也可以把可信的 Linux 可执行文件放进 `~/.local/bin`。盒子默认提供部分 FHS 兼容路径，
 包括 `/lib64/ld-linux-x86-64.so.2` 和 `/etc/ld.so.cache`。新版 guest 提供
 `glibc-for-fhs`、`libstdc++` 和 zlib。普通 Guix glibc 的加载器会跳过系统缓存。
-旧 guest 缺少加载器时，pylon 会告警并继续启动。缺少其他库时，可改用 Guix 包或嵌套 Podman。
+加载器缺失或不可执行时，pylon 会告警并跳过 FHS 设置。缺少可执行的 `ldconfig` 时，
+盒子仍有兼容路径，但会告警并跳过缓存生成。
+
+缓存不包含 `$PYLON_BOX_GUIX_PROFILE/lib`。单独把库装进本盒 profile，不能让下载的
+程序自动找到它。可用 Guix 安装工具本身，让程序通过自己的 `RUNPATH` 找到依赖，
+也可以用嵌套 Podman 运行工具。
 
 `start` 和 `create --start` 输出的 `fhs` 和 `guix_daemon` 分别表示是否配置了加载器、
 是否挂载了 daemon 目录。以下选项适用于 `start`、`rebuild` 和 `restore --start`，
@@ -521,7 +528,7 @@ Codex 认证记为 `absent` 后继续同步模型配置。如果复制认证后�
   stash、可能未推送的提交、非空 Podman 卷或正在启动和运行的 Paseo agent。
   Git 只比较本地已有的远端跟踪引用，不联网核实。扫描覆盖已登记仓库、盒内 HOME
   下带 `.git` 的目录及 Git 列出的关联 worktree，跳过符号链接、Git 内部目录、
-  session 笔记、`~/.local/state/pylon`、Podman 存储目录及共享路径。主仓库在共享目录、
+  session 笔记、本盒的 `guix-profiles/` 挂载点、Podman 存储目录及共享路径。主仓库在共享目录、
   关联 worktree 在盒内时，仍检查盒内工作文件，跳过共享的分支和 stash。
   主仓库在盒内、关联 worktree 在共享目录时，仍检查
   盒内 Git 元数据中的未推送提交和暂存区改动。卷单独检查。
@@ -541,8 +548,9 @@ Codex 认证记为 `absent` 后继续同步模型配置。如果复制认证后�
 
 `guix-profiles/` 随盒子移入回收站。宿主 `/var/guix/gcroots/auto/` 中的 GC root
 仍指向原路径。盒子在回收站期间，Guix 垃圾回收可能清除失效的登记和失去引用的包。
-恢复会把目录放回原路径，但不会重新登记 GC root 或下载软件。恢复后核对
-`box_guix_profile` 和实际命令，必要时在联网盒子中重新安装。
+`restore` 把目录放回原路径后，会为仍在 store 中的各代 profile 重新登记 GC root。
+已被回收的代次和登记失败的代次会分别列出警告。盒子仍会恢复，不会自动下载软件。
+恢复后核对 `box_guix_profile` 和实际命令，必要时在联网盒子中重新安装。
 
 ### 无桌面登录时启动
 
@@ -697,8 +705,9 @@ autostart = ["system-dev", "web"]
   能覆盖宿主提供的同名工具。默认把 `/lib`、`/lib64`、`/usr/lib`、`/usr/lib64` 链到
   启动时的 guest profile。管理程序用其中的 `ldconfig` 生成本盒缓存，不设置
   `LD_LIBRARY_PATH`。需要停用时用 `--no-fhs` 重建。
-- **宿主 Guix 服务。** 联网时若 `/var/guix/daemon-socket/socket` 是 Unix socket，
-  默认只读挂载其所在目录。只读限制目录改动，盒内进程仍可连接并请求下载或构建。
+- **宿主 Guix 服务。** 联网时，只有 `/var/guix/daemon-socket` 是真实目录、路径各级都没有
+  符号链接，且其中的 `socket` 本身是 Unix socket，才会默认只读挂载该目录。
+  只读限制目录改动，盒内进程仍可连接并请求下载或构建。
   宿主发起的下载绕过盒内出站 `nftables` 规则，构建和下载占用宿主资源，可能耗尽
   共享的 `/gnu/store` 磁盘。盒内仍只读挂载 store。需要限制这项访问时，停盒后用
   `--no-guix-daemon` 或 `--no-network` 启动。共享路径也不能覆盖 daemon 目录。

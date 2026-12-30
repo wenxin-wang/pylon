@@ -17,7 +17,7 @@ import unittest
 from unittest import mock
 
 from pylon import box
-from pylon.box import config, paseo, trash
+from pylon.box import config, gc_roots, paseo, trash
 from pylon.policy import skills
 from .test_box import (
     _assert_waits_for_policy_update, _make_fake_guest_profile, _make_fake_podman, _make_git_repo, _run_git,
@@ -31,12 +31,14 @@ def _script(path, body):
 
 
 class TrashTest(unittest.TestCase):
+    state_root = "state"
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory(prefix="pylon-trash-")
         self.addCleanup(temp.cleanup)
         self.tmp = Path(temp.name)
         self.layout = config.Layout(
-            state_root=self.tmp / "state",
+            state_root=self.tmp / self.state_root,
             runtime_root=self.tmp / "runtime",
             host_config=self.tmp / "host.toml",
             sources_root=self.tmp / "sources",
@@ -61,7 +63,7 @@ class TrashTest(unittest.TestCase):
             claude_auth_mode="login", opencode_auth_mode="login", antigravity_auth_mode="login",
         )
 
-    def cli(self, *args, tty=False, answer=""):
+    def cli(self, *args, tty=False, answer="", stderr=None):
         entry = Path(__file__).resolve().parents[4] / "bin/pylon"
         stdin = io.StringIO(answer)
         stdin.isatty = lambda: tty
@@ -70,13 +72,15 @@ class TrashTest(unittest.TestCase):
             mock.patch.object(config.Layout, "default", return_value=self.layout),
             mock.patch.object(sys, "argv", [str(entry), "box", *args]),
             mock.patch.object(sys, "stdin", stdin),
-            redirect_stdout(output), redirect_stderr(output),
+            redirect_stdout(output), redirect_stderr(output if stderr is None else stderr),
         ):
             code = runpy.run_path(str(entry))["main"]()
         return code, output.getvalue()
 
 
 class InspectionTest(TrashTest):
+    state_root = "alice/.local/state/pylon"
+
     def setUp(self):
         super().setUp()
         self.sock = self.layout.box_run_dir("dev") / config.PASEO_SOCKET_NAME
@@ -148,7 +152,18 @@ class InspectionTest(TrashTest):
         self.assertTrue(report["clean"], report)
         self.assertIn("no fetch", report["coverage"])
         self.assertIn(".local/state/agents", report["coverage"])
-        self.assertIn(".local/state/pylon", report["coverage"])
+        self.assertIn(".local/state/pylon/boxes/dev/guix-profiles", report["coverage"])
+
+    def test_scan_skips_only_the_box_profile_mount_under_pylon_state(self):
+        state = self.home / ".local/state/pylon"
+        adjacent = state / "other-repo"
+        for repo in (adjacent, state / "boxes/dev/guix-profiles/ignored"):
+            _make_git_repo(repo)
+            (repo / "untracked").touch()
+        report = self.inspect()
+        self.assertTrue(report["complete"], report)
+        self.assertEqual({row["path"] for row in report["repo_findings"]}, {str(adjacent)})
+        self.assertIn("untracked", [row["kind"] for row in report["repo_findings"]])
 
     def test_linked_worktrees_and_common_repo_findings(self):
         repo = self.home / "main"
@@ -492,6 +507,7 @@ class LifecycleTest(TrashTest):
 
         restored = box.restore_box(self.layout, key, start=True, network=False, paseo=False,
                                    nested_podman=False, gpu=False, github_credentials=False)
+        self.assertEqual(restored["guix_profile_roots"], {"reregistered": [], "missing": [], "warnings": []})
         started = restored["start_result"]
         self.assertTrue(started["fhs"])
         self.assertFalse(started["guix_daemon"])
@@ -505,6 +521,129 @@ class LifecycleTest(TrashTest):
         self.assertIn(f"box_guix_profile: {profile} -> {self.guest}", output)
         generation.unlink()
         self.assertIsNone(box.box_status(self.layout, "dev")["box_guix_profile_target"])
+
+    def test_restore_reregisters_direct_store_links_at_their_permanent_paths(self):
+        profiles = self.layout.box_guix_profiles_dir("dev")
+        store = self.tmp / "store"
+        target = store / "profile"
+        target.mkdir(parents=True)
+        for name in ("user-2-link", "user-1-link"):
+            (profiles / name).symlink_to(target)
+        (profiles / "user").symlink_to("user-2-link")
+        (profiles / "other").symlink_to(self.guest)
+        (profiles / "nested").mkdir()
+        (profiles / "nested/ignored").symlink_to(target)
+        key = self.delete()["trash_id"]
+        log = self.tmp / "registrations"
+        guix = _script(self.tmp / "guix", f"""
+            import sys
+            from pathlib import Path
+            assert sys.argv[1:4] == ["repl", "--", {str(gc_roots.REGISTER_ROOT)!r}]
+            target, link = map(Path, sys.argv[4:])
+            assert target == Path({str(target)!r})
+            assert link.parent == Path({str(profiles)!r})
+            assert (link.parent / "user").readlink() == Path("user-2-link")
+            link.symlink_to(target)
+            with open({str(log)!r}, "a") as out:
+                print(link.name, file=out)
+        """)
+        with mock.patch.object(gc_roots, "STORE_PREFIX", f"{store}/"):
+            restored = box.restore_box(self.layout, key, guix_bin=guix)
+        self.assertEqual(restored["guix_profile_roots"], {
+            "reregistered": ["user-1-link", "user-2-link"], "missing": [], "warnings": [],
+        })
+        self.assertEqual(log.read_text().splitlines(), [
+            f".user-1-link.{os.getpid()}", "user-1-link", f".user-2-link.{os.getpid()}", "user-2-link",
+        ])
+        self.assertEqual((profiles / "user").readlink(), Path("user-2-link"))
+        self.assertEqual((profiles / "user").resolve(strict=True), target)
+        self.assertEqual(list(profiles.glob(".*")), [])
+
+    def test_restore_reports_collected_generations_and_warns_on_stderr(self):
+        profiles = self.layout.box_guix_profiles_dir("dev")
+        for name in ("user-2-link", "user-1-link"):
+            (profiles / name).symlink_to("/gnu/store/missing-pylon-test-generation")
+        (profiles / "user").symlink_to("user-2-link")
+        self.delete()
+        restored = box.restore_box(self.layout, "dev")
+        self.assertEqual(restored["guix_profile_roots"], {
+            "reregistered": [], "missing": ["user-1-link", "user-2-link"], "warnings": [],
+        })
+        self.delete()
+        stderr = io.StringIO()
+        code, output = self.cli("restore", "dev", stderr=stderr)
+        self.assertEqual(code, 0, output)
+        self.assertIn("collected while in trash: user-1-link, user-2-link", stderr.getvalue())
+        self.assertEqual((profiles / "user").readlink(), Path("user-2-link"))
+
+    def test_failed_gc_registration_preserves_restored_box_alias_and_generation(self):
+        profile = self.layout.box_guix_profile("dev")
+        generation = profile.with_name("user-1-link")
+        target = self.tmp / "store/profile"
+        target.mkdir(parents=True)
+        generation.symlink_to(target)
+        profile.with_name("user-2-link").symlink_to(target)
+        profile.symlink_to(generation.name)
+        (self.home / "keep").write_text("local work")
+        guix = _script(self.tmp / "guix", """
+            from pathlib import Path
+            import sys
+            target, link = map(Path, sys.argv[-2:])
+            if link.name == "user-1-link":
+                sys.exit("registration failed")
+            link.symlink_to(target)
+        """)
+        with mock.patch.object(gc_roots, "STORE_PREFIX", f"{target.parent}/"):
+            self.delete()
+            report = box.restore_box(self.layout, "dev", guix_bin=guix)["guix_profile_roots"]
+            self.assertEqual(report["reregistered"], ["user-2-link"])
+            self.assertEqual(report["missing"], [])
+            self.assertEqual(len(report["warnings"]), 1)
+            self.assertRegex(report["warnings"][0], "^user-1-link: .*registration failed")
+            self.assertEqual(box.list_trashed_boxes(self.layout), [])
+            self.delete()
+            stderr = io.StringIO()
+            with mock.patch.object(gc_roots, "SYSTEM_GUIX", guix):
+                code, output = self.cli("restore", "dev", stderr=stderr)
+            self.assertEqual(code, 0, output)
+            self.assertIn("could not re-register Guix profile GC root user-1-link:", stderr.getvalue())
+        self.assertEqual((self.home / "keep").read_text(), "local work")
+        self.assertEqual(profile.readlink(), Path("user-1-link"))
+        self.assertEqual(generation.readlink(), target)
+        self.assertEqual(list(profile.parent.glob(".*")), [])
+
+    def test_restore_holds_box_lock_and_does_not_clobber_a_staging_path(self):
+        profiles = self.layout.box_guix_profiles_dir("dev")
+        target = self.tmp / "store/profile"
+        target.mkdir(parents=True)
+        (profiles / "user").symlink_to(target)
+        staging = profiles / f".user.{os.getpid()}"
+        staging.write_text("existing data")
+        self.delete()
+        register = gc_roots.register_runtime_gc_root
+
+        def check_lock(*args, **kwargs):
+            with self.assertRaisesRegex(box.BoxError, "busy"), config.box_lock(self.layout, "dev"):
+                self.fail("restore released the box lock before registration")
+            return register(*args, **kwargs)
+
+        with mock.patch.object(gc_roots, "STORE_PREFIX", f"{target.parent}/"), \
+             mock.patch.object(gc_roots, "register_runtime_gc_root", side_effect=check_lock):
+            report = box.restore_box(self.layout, "dev", guix_bin=self.tmp / "absent")["guix_profile_roots"]
+        self.assertIn("staging path already exists", report["warnings"][0])
+        self.assertEqual(staging.read_text(), "existing data")
+        self.assertEqual((profiles / "user").readlink(), target)
+
+    def test_reregister_skips_missing_file_and_symlink_profile_directories(self):
+        directory = self.tmp / "outside"
+        directory.mkdir()
+        (directory / "user").symlink_to("/gnu/store/missing-pylon-test-generation")
+        alias = self.tmp / "alias"
+        alias.symlink_to(directory)
+        for path in (self.tmp / "absent", self.podman, alias):
+            with self.subTest(path=path):
+                self.assertEqual(gc_roots.reregister_profile_gc_roots(path),
+                                 {"reregistered": [], "missing": [], "warnings": []})
 
     def test_unregister_failure_leaves_stopped_box_for_retry(self):
         self.state.write_text(json.dumps({"pylon-box-dev": "running"}))
@@ -648,6 +787,8 @@ class LifecycleTest(TrashTest):
         self.assertEqual((self.layout.policy_snapshot_dir / "current/preferences.md").read_text(), "new policy")
 
     def test_policy_failure_keeps_entry_but_start_failure_leaves_box_restored(self):
+        generation = self.layout.box_guix_profiles_dir("dev") / "user-1-link"
+        generation.symlink_to("/gnu/store/missing-pylon-test-generation")
         key = self.delete()["trash_id"]
         with mock.patch.object(trash.box_snapshot, "sync_agent_policy_snapshot",
                                side_effect=box.BoxError("policy error")), \
@@ -655,8 +796,9 @@ class LifecycleTest(TrashTest):
             box.restore_box(self.layout, key)
         self.assertTrue(self.layout.trash_meta(key).exists())
         self.assertFalse(self.home.exists())
-        with self.assertRaisesRegex(box.BoxError, "restored box 'dev', but start failed"):
+        with self.assertRaisesRegex(box.BoxError, "restored box 'dev', but start failed") as failed:
             box.restore_box(self.layout, key, start=True, box_profile=self.tmp / "missing")
+        self.assertIn("collected while in trash: user-1-link", str(failed.exception))
         self.assertTrue(self.home.exists())
         self.assertFalse(self.layout.trash_meta(key).exists())
 

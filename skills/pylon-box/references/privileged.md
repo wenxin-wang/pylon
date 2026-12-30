@@ -48,7 +48,7 @@ or fail on closed output pipes).
 
 When the human explicitly confirms restarting or rebuilding `privileged` from
 inside the box, first check which launch restrictions must be preserved (such
-as `--no-network`, `--no-github-credentials`, `--no-paseo`,
+as `--no-network`, `--no-guix-daemon`, `--no-fhs`, `--no-github-credentials`, `--no-paseo`,
 `--no-nested-podman`, or `--no-gpu`), because `pylon box start` and
 `pylon box rebuild` do not carry over previous launch flags. Run the command
 chain in a detached `tmux` session on the host (`tmux new-session -d`), using

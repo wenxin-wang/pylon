@@ -47,6 +47,10 @@ required file in a temporary directory with `filter="data"`.
 By default the FHS links `/lib` and `/lib64` and the cache `/etc/ld.so.cache`
 provide the loader and common libraries. Check a trusted binary with
 `/lib64/ld-linux-x86-64.so.2 --list ./tool`. Leave `LD_LIBRARY_PATH` unset.
+The cache does not index `$PYLON_BOX_GUIX_PROFILE/lib`. If a binary needs
+extra libraries, install the tool itself as a Guix package so its own
+`RUNPATH` points to its dependencies.
+
 With `--no-fhs`, an older guest, or missing libraries, use a static binary,
 `uv tool install --python /usr/bin/python3 TOOL`, or the per-box Guix profile.
 If nested Podman is available, another option is an executable shell wrapper

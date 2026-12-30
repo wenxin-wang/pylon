@@ -17,6 +17,7 @@ from pylon.box import BoxError, Layout, paseo_host, publish as box_publish  # no
 from pylon.box.config import (  # noqa: E402
     TRASH_RETENTION_DAYS, host_config_path, read_host_config, resolve_policy_sources,
 )
+from pylon.box.gc_roots import profile_root_warnings  # noqa: E402
 from pylon.box.snapshot import summarize_local_overrides  # noqa: E402
 from pylon.credentials import client  # noqa: E402
 from pylon.credentials.app import AppIssuer, AppSigner  # noqa: E402
@@ -364,6 +365,8 @@ def box_command(args):
             )
             name = restored["name"]
             print(f"restored box {name} from {restored['trash_id']} (profile={restored['box_profile']})")
+            for warning in profile_root_warnings(restored["guix_profile_roots"]):
+                print(f"warning: {warning}", file=sys.stderr)
             if restored["started"]:
                 print(f"started box {name} (network={restored['start_result']['network']})")
                 print_start_overrides(restored["start_result"])
