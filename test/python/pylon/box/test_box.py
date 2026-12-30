@@ -950,6 +950,33 @@ class BoxManagerTest(unittest.TestCase):
             self.assertEqual(init.call_count, 2)
             self.assertEqual(init.call_args.kwargs["opencode_bin"], profiles / "box-harnesses/bin/opencode")
 
+    def test_start_installs_opencode_wrapper_only_for_box_profiles(self):
+        hot = self.layout.hot_profile("box-harnesses")
+        host_bin = self.tmp / "host-bin"
+        host_bin.mkdir()
+        shutil.copy(self.guest_profile / "bin/sh", host_bin / "opencode")
+        for name, profile in (("absent", None), ("hot", hot), ("guest", self.guest_profile)):
+            with self.subTest(name=name), mock.patch.dict(os.environ, {"PATH": f"{host_bin}:{os.environ['PATH']}"}):
+                if profile:
+                    (profile / "bin").mkdir(parents=True, exist_ok=True)
+                    shutil.copy(self.guest_profile / "bin/sh", profile / "bin/opencode")
+                box.create_box(self.layout, name, codex_auth_mode="login", host_home=self.owner_home)
+                self._minimal_start(name)
+                wrappers = self.layout.box_runtime(name) / "rootfs/etc/pylon/wrappers"
+                path = [str(self.owner_home / ".local/bin")]
+                if profile:
+                    source = Path(box_rootfs.__file__).with_name("opencode_wrapper.py")
+                    self.assertEqual((wrappers / "opencode").read_bytes(), source.read_bytes())
+                    path.append("/etc/pylon/wrappers")
+                    (profile / "bin/opencode").unlink()
+                else:
+                    self.assertFalse(wrappers.exists())
+                path.extend(["/run/box-profiles/box-harnesses/bin", "/run/box-profiles/lark-cli/bin",
+                             str(self.guest_profile / "bin")])
+                calls = [json.loads(line) for line in self.podman_log.read_text().splitlines()]
+                run = next(call for call in reversed(calls) if "run" in call)
+                self.assertIn("PATH=" + ":".join(path), run)
+
     def test_sync_auth_skips_unmounted_hot_profile_on_running_legacy_box(self):
         selected = self.tmp / "selected"
         selected.symlink_to(self.guest_profile)
@@ -2761,6 +2788,7 @@ class BoxManagerTest(unittest.TestCase):
                     podman_bin=self.fake_podman,
                     nested_podman=True,
                     init_script=init_script,
+                    opencode_wrapper=True,
                     extra_mount_dirs=["/sys/devices/pci0000:00/0000:63:00.0"],
                     chown_root_files=True,
                 )
@@ -2784,12 +2812,15 @@ class BoxManagerTest(unittest.TestCase):
                 "etc/subuid": 0o644,
                 "etc/subgid": 0o644,
                 "etc/pylon-box-init.py": 0o755,
+                "etc/pylon/wrappers/opencode": 0o755,
             },
         )
         for rel in (
             ".",
             "etc",
             "etc/containers",
+            "etc/pylon",
+            "etc/pylon/wrappers",
             "etc/ssl",
             "etc/ssl/certs",
             "bin",
@@ -3012,6 +3043,7 @@ class BoxManagerTest(unittest.TestCase):
 
     def test_nested_podman_paseo_and_gpu_start(self):
         box.create_box(self.layout, "full-box", codex_auth_mode="login", host_home=self.owner_home)
+        shutil.copy(self.guest_profile / "bin/sh", self.guest_profile / "bin/opencode")
         fake_gpu_dev = Path("/dev/dri/renderD128")
         fake_pci_dir = Path("/sys/devices/pci0000:00/0000:63:00.0")
 
@@ -3061,7 +3093,7 @@ class BoxManagerTest(unittest.TestCase):
         self.assertIn("--group-add=keep-groups", run_call)
         self.assertIn("--security-opt=unmask=/proc/*", run_call)
         self.assertIn(f"--tmpfs={config.BOX_HELPERS_MOUNT}:rw,suid,exec,mode=755", run_call)
-        self.assertIn(f"PATH={self.owner_home}/.local/bin:{config.BOX_HELPERS_MOUNT}:"
+        self.assertIn(f"PATH={self.owner_home}/.local/bin:{config.BOX_HELPERS_MOUNT}:/etc/pylon/wrappers:"
                       f"/run/box-profiles/box-harnesses/bin:/run/box-profiles/lark-cli/bin:{self.guest_profile}/bin",
                       run_call)
         self.assertIn("--tmpfs=/var/tmp:rw,mode=1777", run_call)

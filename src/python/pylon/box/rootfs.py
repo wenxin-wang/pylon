@@ -11,6 +11,7 @@ import subprocess
 from pylon.box.config import (
     BOX_HELPERS_MOUNT,
     BOX_RUN_MOUNT,
+    BOX_WRAPPERS_MOUNT,
     BoxError,
     CREDENTIALS_MOUNT,
     NESTED_SUBID_COUNT,
@@ -246,6 +247,7 @@ def build_rootfs(
     init_script=None,
     extra_mount_dirs=(),
     chown_root_files=False,
+    opencode_wrapper=False,
 ):
     remove_tree(rootfs, layout, podman_bin=podman_bin, host_profile=host_profile)
     rootfs.mkdir(mode=0o755, parents=True)
@@ -365,6 +367,14 @@ def build_rootfs(
         init_path = rootfs / "etc/pylon-box-init.py"
         _write_rootfs_file(init_path, init_script, mode=0o755)
         root_owned.append(init_path)
+
+    if opencode_wrapper:
+        wrappers = BOX_WRAPPERS_MOUNT.relative_to("/")
+        _mkdir_rootfs_dir(rootfs, wrappers)
+        wrapper = rootfs / wrappers / "opencode"
+        shutil.copyfile(Path(__file__).resolve().with_name("opencode_wrapper.py"), wrapper)
+        wrapper.chmod(0o755)
+        root_owned.append(wrapper)
 
     if ca_bundle is not None:
         ca_path = rootfs / "etc/ssl/certs/ca-certificates.crt"
