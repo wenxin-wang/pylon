@@ -1,6 +1,6 @@
 ---
 name: scheduled-handoff
-description: Hand off long waits (>= 20-30 min) or multi-hour polling from a long Paseo session to a fresh scheduled session via Paseo MCP create_schedule instead of waking the old session with heartbeats, timers, or sleep loops. Covers trigger boundaries, handoff state placement, create_schedule parameters, Paseo worktree archive safety, timezone/UTC pitfalls, and multi-round polling defaults.
+description: Hand off long waits (>= 10 min) or multi-hour polling from a long Paseo session to a fresh scheduled session via Paseo MCP create_schedule instead of waking the old session with heartbeats, timers, or sleep loops. Covers trigger boundaries, handoff state placement, create_schedule parameters, Paseo worktree archive safety, timezone/UTC pitfalls, and multi-round polling defaults.
 ---
 
 # Scheduled Handoff
@@ -12,10 +12,10 @@ its prompt cache has expired.
 ## When to use
 
 - **Hand off to a fresh scheduled session** (`create_schedule`): waits of
-  roughly **20–30 minutes or longer** (when prompt caches have likely expired)
-  or multi-hour polling (for example, waiting on long builds, CI, training,
-  batch runs, or timed follow-ups).
-- **Stay in the current session**: short waits (under ~20 minutes) where live
+  roughly **10 minutes or longer** (when prompt caches have likely expired or
+  continuing a long session becomes costly) or multi-hour polling (for example,
+  waiting on long builds, CI, training, batch runs, or timed follow-ups).
+- **Stay in the current session**: short waits (under ~10 minutes) where live
   context and a warm prompt cache still help; use normal async notifications,
   harness timers, or `create_heartbeat` as appropriate.
 - Never use shell `sleep` loops as a timer.
