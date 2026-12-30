@@ -34,6 +34,7 @@ PUBLISH_MOUNT = Path("/run/box-publish")
 PUBLISH_SOCKET_NAME = "publish.sock"
 BOX_RUN_MOUNT = Path("/run/box")
 BOX_HELPERS_MOUNT = Path("/run/box-helpers")
+BOX_WRAPPERS_MOUNT = Path("/etc/pylon/wrappers")
 DEFAULT_PUBLISH_PORT_RANGE = (40000, 49999)
 RFC1918_IPV4_NETWORKS = (
     ipaddress.IPv4Network("10.0.0.0/8"),

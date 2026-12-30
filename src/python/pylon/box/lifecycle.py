@@ -34,6 +34,7 @@ from pylon.box.config import (
     BOX_HELPERS_MOUNT,
     BOX_RUN_MOUNT,
     BOX_SHM_SIZE,
+    BOX_WRAPPERS_MOUNT,
     BoxError,
     CODEX_AUTH_MOUNT,
     CREDENTIALS_MOUNT,
@@ -575,10 +576,10 @@ def _sync_models(layout, name, host_home, *, force=False):
         raise BoxError(f"agent-collaboration models.toml sync failed: {error}") from None
 
 
-def _opencode_bin(guest_profile, host_profile, *, hot_profiles=()):
+def _opencode_bin(guest_profile, host_profile, *, hot_profiles=(), allow_path=True):
     try:
         hot = [path for _, path in hot_profiles]
-        return resolve_tool("opencode", *hot, guest_profile, host_profile, allow_path=True)
+        return resolve_tool("opencode", *hot, guest_profile, host_profile, allow_path=allow_path)
     except BoxError:
         return None
 
@@ -1020,6 +1021,9 @@ def _start_box_locked(
 
     # Use the same generation for executables, PATH and bundled skills.
     guest_profile = guest_profile.resolve(strict=True)
+    install_opencode_wrapper = _opencode_bin(
+        guest_profile, None, hot_profiles=layout.hot_profiles(), allow_path=False,
+    ) is not None
     python_bin = resolve_tool("python3", guest_profile)
     paseo_guest_bin = resolve_tool("paseo", guest_profile) if paseo else None
     sleep_bin = None if paseo else resolve_tool("sleep", guest_profile)
@@ -1121,6 +1125,7 @@ def _start_box_locked(
         init_script=init_script,
         extra_mount_dirs=[*[dst for _, dst, _ in gpu_sysfs_mounts], *extra_mount_dirs],
         chown_root_files=nested_podman,
+        opencode_wrapper=install_opencode_wrapper,
     )
 
     cred_dir = None
@@ -1181,6 +1186,8 @@ def _start_box_locked(
         path_entries = [str(layout.owner_home / ".local/bin")]
         if nested_podman:
             path_entries.append(str(BOX_HELPERS_MOUNT))
+        if install_opencode_wrapper:
+            path_entries.append(str(BOX_WRAPPERS_MOUNT))
         path_entries.extend(str(PROFILES_MOUNT / profile / "bin") for profile in HOT_PROFILES)
         path_entries.append(str(guest_profile / "bin"))
 
