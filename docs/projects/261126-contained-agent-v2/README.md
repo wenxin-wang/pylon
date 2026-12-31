@@ -170,6 +170,11 @@ v2 的设计 11/15 到 11/17 在 uraj 里讨论过，做了原型和实测（见
 
 ## 决定
 
+- 12/31：普通盒子的[跨盒转交](../../boxes/approvals-guide.md)改由宿主 `paseo-host-v2` 插件
+  （`pylon-approvals`）与宿主 `pylon approvals serve` 处理，人可直接在桌面或手机 Paseo
+  点击批准/拒绝，由宿主在目标盒创建可见主 agent（沿用目标盒或 `[approvals]` 默认 provider，
+  不允许发起盒指定越权模式）；Arbiter 通行密钥通道专供宿主与远端 `sudo` 提权，插件预留外部链接入口。
+  盒子生命周期仍沿用宿主终端确认。
 - 12/19：出网放行统一写入[盒子策略](box-policy-design.md)，共享目录由人批准策略时[把关](privileged-box-design.md#防止普通盒子给特权会话写指令)。
 - 12/18：用[特权盒子](privileged-box-design.md)登录宿主，接受与人共用账号的风险。
 - 12/18：每盒单独保存[session 笔记](privileged-box-design.md#防止普通盒子给特权会话写指令)。

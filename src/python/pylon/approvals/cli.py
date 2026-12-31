@@ -1,0 +1,223 @@
+"""CLI entry points for host approval service and box handoff requests."""
+
+import asyncio
+import json
+import os
+from pathlib import Path
+import sys
+
+from pylon.approvals import client, host
+from pylon.approvals.protocol import (
+    ApprovalError,
+    DECISION_SOCKET_NAME,
+    DEFAULT_REQUEST_SOCKET,
+    MAX_PROMPT_CHARS,
+    format_beijing,
+)
+from pylon.box.config import BoxError, Layout
+
+
+def configure(commands):
+    parser = commands.add_parser("approvals", help="cross-box handoff approval service and client")
+    parser.set_defaults(run=run)
+    actions = parser.add_subparsers(dest="action", required=True)
+
+    serve = actions.add_parser("serve", help="run the foreground host approval service")
+    serve.add_argument("--box", action="append", help="serve only named box(es) (repeatable)")
+    serve.add_argument("--host-label", help="override the host display label shown on approval cards")
+    serve.add_argument("--ttl", type=int, help="override request expiry in seconds")
+
+    host_list = actions.add_parser("list", help="list approval requests on the host decision socket")
+    host_list.add_argument("--socket", type=Path, help="explicit decision.sock path")
+    host_list.add_argument("--status", default="all", help="filter by status or 'all'")
+    host_list.add_argument("--limit", type=int, default=50)
+    host_list.add_argument("--json", action="store_true")
+
+    host_show = actions.add_parser("show", help="show full details and prompt for one request on the host")
+    host_show.add_argument("request_id")
+    host_show.add_argument("--socket", type=Path, help="explicit decision.sock path")
+    host_show.add_argument("--json", action="store_true")
+
+    for name in ("approve", "reject"):
+        dec = actions.add_parser(name, help=f"{name} a pending request via the host decision socket")
+        dec.add_argument("request_id")
+        dec.add_argument("--note", help="optional decision note")
+        dec.add_argument("--socket", type=Path, help="explicit decision.sock path")
+        dec.add_argument("--json", action="store_true")
+
+    req = actions.add_parser("request", help="submit a cross-box handoff request from inside a box")
+    req.add_argument("--to", dest="target_box", required=True, help="target box name")
+    req.add_argument("--title", required=True, help="short single-line title")
+    req.add_argument("--summary", help="optional short summary shown on approval card")
+    req.add_argument("--cwd", help="working directory in target box (defaults to target home)")
+    req.add_argument("--prompt", help="handoff brief text (or pass --prompt-file / stdin)")
+    req.add_argument("--prompt-file", type=Path, help="read handoff brief from UTF-8 file")
+    req.add_argument("--wait", action="store_true", help="wait for approval decision")
+    req.add_argument("--timeout", type=float, default=1800.0, help="seconds to wait with --wait")
+    req.add_argument("--socket", type=Path, default=DEFAULT_REQUEST_SOCKET)
+    req.add_argument("--json", action="store_true")
+
+    status = actions.add_parser("status", help="inspect one request submitted by this box")
+    status.add_argument("request_id")
+    status.add_argument("--socket", type=Path, default=DEFAULT_REQUEST_SOCKET)
+    status.add_argument("--json", action="store_true")
+
+    box_ls = actions.add_parser("ls", help="list requests submitted by this box")
+    box_ls.add_argument("--status", default="all")
+    box_ls.add_argument("--limit", type=int, default=20)
+    box_ls.add_argument("--socket", type=Path, default=DEFAULT_REQUEST_SOCKET)
+    box_ls.add_argument("--json", action="store_true")
+
+
+def _read_prompt(args):
+    sources = sum((args.prompt is not None, args.prompt_file is not None))
+    if sources > 1:
+        raise ApprovalError("specify at most one of --prompt or --prompt-file", code="invalid_request")
+    if args.prompt is not None:
+        return args.prompt
+    if args.prompt_file is not None:
+        try:
+            raw = args.prompt_file.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as error:
+            raise ApprovalError(f"cannot read prompt file: {error}", code="invalid_request") from None
+        if len(raw) > MAX_PROMPT_CHARS + 1024:
+            raise ApprovalError(f"prompt exceeds {MAX_PROMPT_CHARS} characters", code="invalid_request")
+        return raw
+    if not sys.stdin.isatty():
+        raw = sys.stdin.read(MAX_PROMPT_CHARS + 2)
+        if len(raw) > MAX_PROMPT_CHARS:
+            raise ApprovalError(f"prompt exceeds {MAX_PROMPT_CHARS} characters", code="invalid_request")
+        return raw
+    raise ApprovalError("provide handoff brief via --prompt, --prompt-file, or stdin", code="invalid_request")
+
+
+def _print_record(record, *, show_full=False):
+    route = (
+        f"{record['source_box']} -> {record['target_box']}"
+        if record.get("target_box") else record["source_box"]
+    )
+    print(f"{record['id']}\t{record['status']}\t{route}\t{record['title']}")
+    print(f"  host: {record['host_label']}")
+    if record.get("cwd"):
+        print(f"  cwd: {record['cwd']}")
+    print(f"  expires: {format_beijing(record['expires_at'])}")
+    if record.get("result_workspace_id") or record.get("result_agent_id"):
+        print(
+            f"  created: workspace={record.get('result_workspace_id')} "
+            f"agent={record.get('result_agent_id')}"
+        )
+    if record.get("error"):
+        print(f"  error: {record['error']}")
+    if show_full:
+        print(f"  summary (untrusted): {record.get('summary') or ''}")
+        if record.get("external_url"):
+            print(f"  external_url: {record['external_url']}")
+        if record.get("prompt"):
+            print("  --- untrusted prompt ---")
+            print(record["prompt"])
+
+
+def _decision_socket(args):
+    if getattr(args, "socket", None) is not None:
+        return args.socket
+    return Layout.default().approvals_host_dir / DECISION_SOCKET_NAME
+
+
+def run(args):
+    os.umask(0o077)
+    try:
+        if args.action == "serve":
+            layout = Layout.default()
+            asyncio.run(host.serve(
+                layout,
+                boxes=args.box,
+                host_label=args.host_label,
+                ttl_seconds=args.ttl,
+            ))
+            return 0
+        if args.action == "list":
+            res = client.list_host_requests(
+                _decision_socket(args),
+                status=args.status,
+                limit=args.limit,
+            )
+            if args.json:
+                print(json.dumps(res, indent=2, ensure_ascii=False))
+                return 0
+            items = res["requests"]
+            if not items:
+                print("no approval requests")
+                return 0
+            for item in items:
+                _print_record(item)
+            return 0
+        if args.action == "show":
+            res = client.get_host_request(_decision_socket(args), args.request_id)
+            if args.json:
+                print(json.dumps(res, indent=2, ensure_ascii=False))
+            else:
+                _print_record(res["request"], show_full=True)
+            return 0
+        if args.action in ("approve", "reject"):
+            res = client.decide_host_request(
+                _decision_socket(args),
+                args.request_id,
+                args.action,
+                note=args.note,
+            )
+            if args.json:
+                print(json.dumps(res, indent=2, ensure_ascii=False))
+            else:
+                _print_record(res["request"])
+            return 1 if res["request"]["status"] in ("failed", "uncertain") else 0
+        if args.action == "request":
+            prompt = _read_prompt(args)
+            record = client.submit_handoff(
+                args.target_box,
+                title=args.title,
+                prompt=prompt,
+                summary=args.summary,
+                cwd=args.cwd,
+                sock_path=args.socket,
+            )
+            if args.wait:
+                record = client.wait_box_request(
+                    record["id"],
+                    sock_path=args.socket,
+                    wait_timeout=args.timeout,
+                )
+            if args.json:
+                print(json.dumps(record, indent=2, ensure_ascii=False))
+            else:
+                _print_record(record)
+            if args.wait and record["status"] != "approved":
+                return 1
+            return 0
+        if args.action == "status":
+            record = client.get_box_request(args.request_id, sock_path=args.socket)
+            if args.json:
+                print(json.dumps(record, indent=2, ensure_ascii=False))
+            else:
+                _print_record(record)
+            return 0
+        if args.action == "ls":
+            items = client.list_box_requests(
+                status=args.status,
+                limit=args.limit,
+                sock_path=args.socket,
+            )
+            if args.json:
+                print(json.dumps(items, indent=2, ensure_ascii=False))
+                return 0
+            if not items:
+                print("no approval requests")
+                return 0
+            for item in items:
+                _print_record(item)
+            return 0
+    except KeyboardInterrupt:
+        return 130
+    except (ApprovalError, BoxError, OSError, ValueError) as error:
+        print(f"approvals {args.action} failed: {error}", file=sys.stderr)
+        return 1
+    return 0

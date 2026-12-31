@@ -856,7 +856,7 @@ hooks，发布进程就可能执行盒子写入的命令。接收进程与持有
 | 请求 | 批准依据 | 执行方 |
 |---|---|---|
 | 增减盒子的挂载、网络、设备、凭据等授权 | 人批准的盒子策略 PR，经生效前检查 | 用户级 `box-manager` 应用生效的盒子策略 |
-| [跨盒转交](privileged-box-design.md#怎样把任务交给另一个盒子) | 人在盒外确认，手机审批接入前用宿主终端 | 宿主在目标盒创建一个主 agent |
+| [跨盒转交](privileged-box-design.md#怎样把任务交给另一个盒子) | 人在盒外确认（宿主 `paseo-host-v2` 插件 `pylon-approvals` 或宿主终端） | 宿主审批服务在目标盒创建一个可见主 agent |
 | [建删、恢复盒子和从宿主本地导入仓库](#建盒子和删盒子) | 沿用宿主终端确认，不接入 Arbiter | 人或特权盒子在宿主运行盒子管理命令，删除其他盒子限人在宿主操作 |
 | 在宿主或远端使用 sudo | 目标机器允许的 sudo 范围和有效的操作授权 | 目标机器的 sudo，agent 经 SSH 进入，人也可从本机终端进入 |
 
@@ -900,16 +900,19 @@ SSH 登录本身不授予 root，sudo 继续检查目标机器的规则和操作
 
 ### 共用审批与重复执行
 
-跨盒转交和 sudo 计划共用 [Arbiter 的展示、签名和回传机制](arbiter-handoff.md)。
-pylon 核实来源，生成包含请求标识和有效期的完整请求，验签后按原请求处理。
-页面无需知道请求的用途。
+跨盒转交与 `sudo` 按信任边界分开承接（12/31 定）：
 
-- 转交请求展示并签入经核实的宿主标识、来源盒子、目标盒子和交接任务。
-  两台宿主上有同名盒子时，人能分清在哪台宿主执行。批准一次只创建一个主 agent，
-  重复收到同一批准不再创建。改宿主配置或使用 sudo 仍需相应批准。
-- sudo 请求写明目标机器、登录身份、授权范围和期限。人的通用 sudo 授权不自动成为盒子的授权。
+- **跨盒转交**走宿主 `paseo-host-v2` 插件（`pylon-approvals`）与宿主 `pylon approvals serve`
+  （见[跨盒转交审批指南](../../boxes/approvals-guide.md)）。普通盒子没有路径连接宿主
+  `paseo-host-v2`，也不能冒充其他盒子的请求 socket；插件只读写专用 `decision.sock`，
+  由宿主审批服务核实来源、去重并执行目标盒创建，批准一次只创建一个主 agent。改宿主配置或使用
+  `sudo` 仍需相应批准。
+- **宿主与远端 `sudo`** 保留给 [Arbiter 的展示、签名和回传机制](arbiter-handoff.md)
+  （因 `privileged` 盒与宿主 `paseo-host-v2` 同账号，提权到 root 必须由 root 侧独立验签
+  手机通行密钥；宿主 Paseo 插件仅预留外部链接入口，可在提醒卡片里一键打开 Arbiter 签名页）。
+  sudo 请求写明目标机器、登录身份、授权范围和期限。人的通用 sudo 授权不自动成为盒子的授权。
 
-请求放在静态页 URL 的 fragment 中。页面展示请求，人用通行密钥签署批准或拒绝，
+Arbiter 请求放在静态页 URL 的 fragment 中。页面展示请求，人用通行密钥签署批准或拒绝，
 由 Arbiter 专用 Firefox 扩展经 ntfy.sh 回传。pylon 用请求原文和[决定类型](arbiter-handoff.md#手机怎样发回决定)
 重新计算 WebAuthn challenge，按 [W3C 步骤][webauthn-verification]检查 credential、
 challenge、origin、RP ID 和用户在场、用户验证条件。每次请求只采纳有效期内第一份验签

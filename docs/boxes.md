@@ -45,6 +45,12 @@
 默认关闭。人按盒子授权后，盒内会话可主动发文字通知，绑定者可以引用通知或回答接着聊。
 [设计与验证](projects/261216-agent-connect/weixin-design.md)说明定时任务的恢复限制。
 
+[跨盒转交审批](boxes/approvals-guide.md)由 `pylon approvals` 与宿主 Paseo 插件
+`pylon-approvals` 提供。盒子启动时会只读挂载本盒专用的 `/run/box-approvals`，
+经 `pylon approvals request` 向宿主提交转交请求；人在宿主 `paseo-host-v2` 的
+**Approvals** 页面或宿主终端确认后，宿主才在目标盒子的 Paseo 中创建可见主 agent。
+宿主与远端的 `sudo` 提权仍由 Arbiter 通行密钥独立验签，不在 Paseo 内直接批准。
+
 [未完成定时任务自动取消归档](boxes/schedule-guard-guide.md)由 `pylon schedule-guard` 提供。
 启用 Paseo 且盒内 `box-guest` profile 的 `pylon` 支持 `schedule-guard` 时，盒子启动会一并拉起
 盒内常驻进程 `pylon schedule-guard serve`；旧版 profile 缺少该子命令时记录告警并降级跳过，
@@ -568,6 +574,9 @@ Codex 认证记为 `absent` 后继续同步模型配置。如果复制认证后�
 每次连接以目标普通用户运行一次 `pylon box ssh-session`。
 需要微信收发的宿主单独注册 [`pylon-agent-connect`](boxes/agent-connect-guide.md#接入-system-shepherd)。
 它以同一普通用户运行 `pylon agent-connect serve`，不依赖宿主 Paseo 或桌面登录。
+需要跨盒转交审批的宿主单独注册 [`pylon-approvals`](boxes/approvals-guide.md#2-启动宿主审批服务)，
+以同一普通用户运行 `pylon approvals serve`，向各盒提供专用请求 socket 并向 `paseo-host-v2`
+提供单一回执 socket。
 安装 profile 不会启动服务。Guix Home 的用户
 Shepherd 只管跟桌面会话一起起停的服务。首次从 Secret Service 导出 Google Antigravity CLI
 认证仍须在已解锁的桌面会话里建盒或同步。以后开机沿用盒内家目录中权限为 `0600` 的文件。
@@ -621,6 +630,8 @@ autostart = ["system-dev", "web"]
 | `boxes/<name>/` | 盒子的 `rootfs`、`runroot`、凭据与发布代理的 socket、PID 文件和日志，宿主 Paseo 不挂载 |
 | `paseo/<name>/` | 挂到本盒 `/run/box`，用于 `paseo.sock` 和 `.network-ready`。宿主 Paseo 只读挂载整个 `paseo/` |
 | `agent-connect/<name>/` | 微信收发用的 `connect.sock`，只读挂到获准盒子的 `/run/agent-connect` |
+| `approvals/host/` | 跨盒审批回执用的 `decision.sock`，只读挂到宿主 Paseo 的 `bwrap` 容器 |
+| `approvals/boxes/<name>/` | 本盒专用的审批请求 `request.sock`，只读挂到该盒子的 `/run/box-approvals`，宿主 Paseo 不挂载 |
 | `xdg-runtime/` | 宿主侧 Podman、pasta 和 Paseo CLI 调用共用的独立 `XDG_RUNTIME_DIR` |
 | `paseo-host-etc/` | 宿主 Paseo 容器的最小账号和名称解析配置 |
 | `gcroots/` | `box-<name>-guest` 和所用的 `box-<name>-host`，另有宿主 daemon 的 `paseo-host` |
@@ -693,10 +704,22 @@ autostart = ["system-dev", "web"]
   和 [OpenCode 插件](skills.md#盒内-opencode-插件)，可自动读取工作目录和本盒待办。
   [Antigravity CLI 的笔记 hook](skills.md#盒内-antigravity-cli) 还会在本机检查本次会话末尾，
   避免重复注入。待办和索引会进入模型上下文。Codex 项目 hook 仍需另行信任。升级、停用和恢复见上述说明。
+- **跨盒转交审批。** 宿主 `pylon approvals serve` 以宿主普通用户运行，把待审队列与记录
+  保存在 `$XDG_STATE_HOME/pylon/approvals/approvals.sqlite3`（权限 `0600`）。每盒只拿到
+  本盒专用的 `/run/box-approvals/request.sock`，不能冒用他盒身份、读取他盒请求或直接调用
+  决定接口；`paseo-host-v2` 只额外只读挂载 `approvals/host/`（仅含 `decision.sock`）和插件目录，
+  不直接接触 `podman`、策略仓库或 `approvals/boxes/`。插件的 `approvals.list`、`approvals.get`
+  和 `approvals.decide` RPC 均声明 `daemon.manage` 权限，但宿主 `paseo-host-v2` 容器内可开终端，
+  同 UID 终端能直接访问容器内的 `decision.sock` 与各盒 `paseo.sock`；上线前必须为
+  `paseo-host-v2` 启用 `paseo access` 并仅向 owner 设备开放，禁止向非 owner 签发 collaborator
+  或终端权限。批准跨盒转交只在目标盒创建新的可见主 agent（由宿主决定默认 provider/模型，不采信
+  发起盒的越权模式参数），不自动授权修改宿主配置或执行 `sudo`；普通盒子无法访问宿主
+  `paseo-host-v2`，但已获得宿主普通账号的 `privileged` 盒子同用户进程仍能触及宿主 Paseo 与
+  审批服务，因此 `sudo` 提权不得经此通道直接批准。停止 `pylon-approvals` 服务可立即关闭提交与审批入口。
 - **权限与主机。** 管理服务以宿主普通用户运行，操作该用户的盒子容器、获准挂载、
   网络、设备和每盒凭据 socket。宿主 Paseo 的 `bwrap` 容器保留宿主网络供回环监听与 relay
-  使用，能访问宿主回环服务。它有独立的临时 HOME，只读访问 store、证书、名称解析文件
-  和盒子 Paseo socket 目录，可写自己的持久数据目录。配对的 app 仍可在该容器里开终端。
+  使用，能访问宿主回环服务。它有独立的临时 HOME，只读访问 store、证书、名称解析文件、
+  盒子 Paseo socket 目录和宿主审批回执目录，可写自己的持久数据目录。配对的 app 仍可在该容器里开终端。
   系统部署、服务重启及新增目标机权限须另有人的明确授权。
 - **热更新 profile。** 每盒只读挂载宿主整个 `$XDG_STATE_HOME/pylon/profiles`
   （默认 `~/.local/state/pylon/profiles`）到 `/run/box-profiles`。即使没有加入 `PATH`，

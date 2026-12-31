@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src/python"))
 
 from pylon import box, github, process as pylon_process, schedule_guard, update as host_update  # noqa: E402
 from pylon.agent_connect import cli as agent_connect  # noqa: E402
+from pylon.approvals import cli as approvals_cli  # noqa: E402
 from pylon.box import BoxError, Layout, paseo_host, publish as box_publish  # noqa: E402
 from pylon.box.config import (  # noqa: E402
     TRASH_RETENTION_DAYS, host_config_path, read_host_config, resolve_policy_sources,
@@ -546,6 +547,7 @@ def main():
     commands = parser.add_subparsers(dest="group", required=True)
 
     agent_connect.configure(commands)
+    approvals_cli.configure(commands)
     schedule_guard.configure(commands)
     skill = commands.add_parser("skills", help="manage global skills, hooks and preferences")
     skill.add_argument("command", choices=["update", "status", "remove"],

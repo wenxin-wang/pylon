@@ -92,10 +92,12 @@
      按[初版验收提议](privileged-box-design.md#初版怎样验收提议)核对结果。后续另做 [sudo 审批试点](privileged-box-design.md#试点还要决定什么)。
    - [Arbiter 通用审批](arbiter-handoff.md)已用本地样例核对请求展示、批准与拒绝的签名和回传，
      [Arbiter #6](https://github.com/wenxin-wang/arbiter/pull/6) 已合入 `main` 并发布审批页。
-     待签发扩展 0.3.1 后，在安卓 Firefox 上用公共 ntfy.sh 验证两种签名。跨盒转交和 sudo 由 pylon 分别接入。
-   - **待补各盒共用的提示词。** 说明特权盒子能做什么、哪些任务需要[跨盒转交](privileged-box-design.md#怎样把任务交给另一个盒子)。
-     按任务所需权限判断。已单独获准开发策略仓库的普通盒子可提 PR 交人审批，只有提 issue
-     权限的盒子仍走授权申请。需要登录宿主运行管理命令时，普通盒子申请转交。
+     待签发扩展 0.3.1 后，在安卓 Firefox 上用公共 ntfy.sh 验证两种签名；Arbiter 后续专供 `sudo` 接入。
+   - **已实现跨盒转交审批服务与宿主 Paseo 插件（`pylon approvals` + `pylon-approvals` 插件）**：
+     提供每盒独立请求 socket、宿主 SQLite 队列与防重放、`paseo-host-v2` 最小回执挂载、
+     目标盒 `workspace.create.request` 可见主 agent 创建及 System Shepherd 服务定义
+     （见[跨盒转交审批指南](../../boxes/approvals-guide.md)）；待宿主部署并验收真机桌面/手机
+     `paseo-host-v2` 插件审批与 `paseo access` 收紧。
    - **待补特权盒子的接单指引。** 例如让特权盒子收到转交任务时加载专用 skill，核对任务来源、目标和人已批准的范围。
      验收时确认它能区分批准转交和批准修改宿主配置，缺少后者时先说明方案，等人批准再改。
 6. 逐项盘点宿主服务的日志，集中存放后[验证 system-dev 只能读取日志](shared-mounts-design.md#怎样验证提议)。
