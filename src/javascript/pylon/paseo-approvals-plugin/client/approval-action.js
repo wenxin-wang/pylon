@@ -22,6 +22,21 @@ export function formatPendingBadge(result) {
   return String(count);
 }
 
+export function isHostOnline(hosts, hostId) {
+  if (!Array.isArray(hosts) || !hostId) {
+    return true;
+  }
+  const entry = hosts.find((item) => item?.serverId === hostId);
+  return entry?.status === "online";
+}
+
+export function deriveSidebarPendingBadge({ hostOnline, isError, data }) {
+  if (hostOnline === false || isError === true) {
+    return null;
+  }
+  return formatPendingBadge(data);
+}
+
 export function badgeRefetchIntervalMs(subscriptionStatus) {
   return subscriptionStatus === "live" ? 30_000 : 10_000;
 }

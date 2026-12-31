@@ -16,8 +16,10 @@ import {
   approvalsQueryKey,
   badgeRefetchIntervalMs,
   deriveHandoffPrimaryAction,
+  deriveSidebarPendingBadge,
   formatPendingBadge,
   formatTargetDestination,
+  isHostOnline,
 } from "../../../src/javascript/pylon/paseo-approvals-plugin/client/approval-action.js";
 
 test("buildDecideSocketPayload forwards ack_project only when explicitly true", () => {
@@ -196,6 +198,35 @@ test("formatPendingBadge formats counts, caps at 99+, handles truncation and dis
   assert.deepEqual(approvalsQueryKey("", "list"), ["pylon-approvals", "default", "list"]);
   assert.equal(badgeRefetchIntervalMs("live"), 30_000);
   assert.equal(badgeRefetchIntervalMs("error"), 10_000);
+  assert.equal(badgeRefetchIntervalMs("offline"), 10_000);
+});
+
+test("isHostOnline and deriveSidebarPendingBadge hide stale badge on disconnect or query error", () => {
+  const hostsOnline = [{ serverId: "srv_1", label: "host", status: "online" }];
+  const hostsOffline = [{ serverId: "srv_1", label: "host", status: "offline" }];
+  const hostsReconnecting = [{ serverId: "srv_1", label: "host", status: "connecting" }];
+  const staleData = {
+    connected: true,
+    requests: [{ status: "pending" }, { status: "pending" }],
+  };
+
+  assert.equal(isHostOnline(hostsOnline, "srv_1"), true);
+  assert.equal(isHostOnline(hostsOffline, "srv_1"), false);
+  assert.equal(isHostOnline(hostsReconnecting, "srv_1"), false);
+  assert.equal(isHostOnline(hostsOnline, "srv_other"), false);
+
+  assert.equal(
+    deriveSidebarPendingBadge({ hostOnline: true, isError: false, data: staleData }),
+    "2",
+  );
+  assert.equal(
+    deriveSidebarPendingBadge({ hostOnline: false, isError: false, data: staleData }),
+    null,
+  );
+  assert.equal(
+    deriveSidebarPendingBadge({ hostOnline: true, isError: true, data: staleData }),
+    null,
+  );
 });
 
 test("mapHostSocketEventToChange maps host approval events cleanly", () => {
