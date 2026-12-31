@@ -17,7 +17,7 @@ Notes on model and harness behavior for tuning `~/.config/agent-collaboration/mo
 - **Strengths**: Strongest current choice for design, research, synthesis, and decision-making as main agent.
 - **Constraints**: Subject to tighter budget limits.
 - **Harness notes**:
-  - `antigravity`: Official harness with lazy-loading MCP tools (~185 tokens upfront for 44 Paseo tools); unavailable on some work hosts; `plan` mode is soft-read-only; defaults to `full-access` for sandboxed/in-box `exec`/`spawn` runs because `accept-edits` prompts on commands/tools and Paseo rejects switching to or from `full-access` while a turn is active; known Paseo question-reply friction.
+  - `antigravity`: Official harness with lazy-loading MCP tools (~185 tokens upfront for 44 Paseo tools); unavailable on some work hosts; `plan` mode is soft-read-only; `delegate.py` sets `write_mode = "full-access"` unconditionally for `exec`/`spawn` because `accept-edits` prompts on commands/tools and Paseo rejects switching to or from `full-access` while a turn is active (override via `models.toml` or `--mode` on unsandboxed host daemons); known Paseo question-reply friction.
   - `opencode`: Works consistently across home, work, and boxes; `plan` mode restricts normal code edits but still allows plan-file edits and permissioned shell commands (verified via `opencode debug agent plan --pure` on `1.17.14`), so treat it as soft-read-only and keep snapshot verification; loads full MCP schemas (~7k tokens for 44 tools unless trimmed via `paseoTools`). Head-to-head feel vs. `antigravity` is still pending.
 
 ### `gpt-6.3-astra` (`codex`, default `effort = xhigh`)
