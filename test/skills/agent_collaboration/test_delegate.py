@@ -1421,8 +1421,9 @@ class SpawnTest(unittest.TestCase):
         self.assertNotEqual(defaults["spawn"], defaults["exec"])
         out = self.cli(self.resolve)
         self.assertFalse(out["fanout"])
-        self.assertEqual(out["target"]["mode"], "accept-edits")
+        self.assertEqual(out["target"]["mode"], "full-access")
         agent = out["mcp_create_agent"]
+        self.assertEqual(agent["settings"]["modeId"], "full-access")
         self.assertEqual(agent["title"], "session: gemini-4-neon")
         self.assertIs(agent["background"], False)
         self.assertIs(agent["notifyOnFinish"], False)

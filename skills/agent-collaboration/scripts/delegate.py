@@ -82,7 +82,7 @@ DEFAULT_HARNESSES: dict[str, dict[str, str]] = {
     },
     "antigravity": {
         "read_mode": "plan",
-        "write_mode": "accept-edits",
+        "write_mode": "full-access",
         "read_guarantee": "soft",
     },
     "claude": {
