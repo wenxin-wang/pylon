@@ -29,6 +29,7 @@ MAX_PROMPT_CHARS = 32768
 MAX_PROMPT_BYTES = 32 * 1024
 MAX_NOTE_CHARS = 500
 MAX_CWD_CHARS = 1024
+MAX_PROJECT_CHARS = 120
 MAX_WORKSPACE_TITLE_UTF16 = 60
 MAX_RESULT_ID_CHARS = 128
 
@@ -132,6 +133,12 @@ def validate_cwd(value, owner_home):
     return str(path)
 
 
+def validate_project(value):
+    if value is None or value == "":
+        return None
+    return _check_single_line(value, "project", MAX_PROJECT_CHARS)
+
+
 def validate_external_url(value):
     raw = _check_single_line(value, "external_url", 4096)
     parsed = urlsplit(raw)
@@ -146,7 +153,7 @@ def validate_external_url(value):
 def validate_handoff_payload(payload, *, source_box, owner_home):
     if not isinstance(payload, dict):
         raise ApprovalError("request payload must be a JSON object", code="invalid_request")
-    allowed = {"target_box", "title", "summary", "prompt", "cwd"}
+    allowed = {"target_box", "title", "summary", "prompt", "cwd", "project"}
     unknown = set(payload) - allowed
     if unknown:
         raise ApprovalError(
@@ -171,7 +178,17 @@ def validate_handoff_payload(payload, *, source_box, owner_home):
             f"prompt exceeds {MAX_PROMPT_BYTES} UTF-8 bytes",
             code="invalid_request",
         )
-    cwd = validate_cwd(payload.get("cwd"), owner_home)
+    raw_cwd = payload.get("cwd")
+    raw_project = payload.get("project")
+    has_cwd = raw_cwd is not None and raw_cwd != ""
+    has_project = raw_project is not None and raw_project != ""
+    if has_cwd and has_project:
+        raise ApprovalError(
+            "specify at most one of cwd or project",
+            code="invalid_request",
+        )
+    project = validate_project(raw_project)
+    cwd = validate_cwd(raw_cwd, owner_home)
     if not summary:
         first_line = prompt.splitlines()[0].strip()
         summary = first_line[:MAX_SUMMARY_CHARS]
@@ -179,8 +196,9 @@ def validate_handoff_payload(payload, *, source_box, owner_home):
         "target_box": target_box,
         "title": title,
         "summary": summary,
-        "prompt": prompt,
         "cwd": cwd,
+        "project": project,
+        "prompt": prompt,
     }
 
 
@@ -242,8 +260,25 @@ def workspace_title_for_handoff(source_box, title):
     return truncate_utf16(f"[{source_box}] {title}", MAX_WORKSPACE_TITLE_UTF16)
 
 
-def format_handoff_prompt(record, *, approved_at):
+def format_handoff_prompt(
+    record,
+    *,
+    approved_at,
+    effective_cwd=None,
+    effective_project=None,
+    project_fallback_reason=None,
+):
     """Build the target-box initial prompt with verified host metadata separated from untrusted brief."""
+    resolved_cwd = effective_cwd or record["cwd"]
+    project_line = ""
+    if effective_project:
+        project_line = f"- Matched Target Project (host-resolved): {effective_project}\n"
+    elif record.get("project"):
+        reason = project_fallback_reason or "could not resolve a unique matching project in target box"
+        project_line = (
+            f"- Requested Project Hint (from source box, untrusted): {record['project']} "
+            f"({reason}; fell back to {resolved_cwd})\n"
+        )
     privileged_note = ""
     if record["target_box"] == "privileged":
         privileged_note = (
@@ -258,7 +293,8 @@ def format_handoff_prompt(record, *, approved_at):
         f"- Request ID: {record['id']}\n"
         f"- Verified Source Box: {record['source_box']}\n"
         f"- Verified Target Box: {record['target_box']}\n"
-        f"- Working Directory: {record['cwd']}\n"
+        f"{project_line}"
+        f"- Working Directory: {resolved_cwd}\n"
         f"- Approved At: {format_beijing(approved_at)}\n"
         "\n"
         "### Security Boundary\n"

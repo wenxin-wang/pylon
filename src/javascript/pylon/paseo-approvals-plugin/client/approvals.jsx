@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { decideApprovalRpc, getApprovalRpc, listApprovalsRpc } from "../shared/approvals.js";
+import { deriveHandoffPrimaryAction, formatTargetDestination } from "./approval-action.js";
 import { openExternalHttps } from "./web.js";
 
 function formatBeijingTime(iso) {
@@ -185,6 +186,22 @@ export function ApprovalsScreen({ theme, layout }) {
         fontSize: 13,
         color: theme.colors.foreground,
       },
+      expandBtn: {
+        paddingVertical: 10,
+        paddingHorizontal: 12,
+        minHeight: 42,
+        borderRadius: 6,
+        borderWidth: 1,
+        borderColor: theme.colors.border ?? "#666",
+        backgroundColor: theme.colors.surface0,
+        justifyContent: "center",
+        alignItems: "center",
+      },
+      expandBtnText: {
+        fontSize: 13,
+        fontWeight: "600",
+        color: theme.colors.foreground,
+      },
       row: {
         flexDirection: "row",
         flexWrap: "wrap",
@@ -192,10 +209,13 @@ export function ApprovalsScreen({ theme, layout }) {
         marginTop: 4,
       },
       primaryBtn: {
-        paddingVertical: 8,
-        paddingHorizontal: 12,
+        paddingVertical: 10,
+        paddingHorizontal: 14,
+        minHeight: 40,
         borderRadius: 6,
         backgroundColor: theme.colors.accent,
+        justifyContent: "center",
+        alignItems: "center",
       },
       primaryBtnDisabled: {
         opacity: 0.5,
@@ -205,11 +225,14 @@ export function ApprovalsScreen({ theme, layout }) {
         fontWeight: "600",
       },
       secondaryBtn: {
-        paddingVertical: 8,
-        paddingHorizontal: 12,
+        paddingVertical: 10,
+        paddingHorizontal: 14,
+        minHeight: 40,
         borderRadius: 6,
         borderWidth: 1,
         borderColor: theme.colors.border ?? "#666",
+        justifyContent: "center",
+        alignItems: "center",
       },
       secondaryBtnText: {
         color: theme.colors.foreground,
@@ -237,7 +260,13 @@ export function ApprovalsScreen({ theme, layout }) {
     const fullPrompt = item.prompt ?? loadedPrompts[item.id];
     const hasPrompt = Boolean(item.has_prompt ?? item.prompt);
     const promptReviewed = !hasPrompt || loadedPrompts[item.id] !== undefined || item.prompt != null;
-    const approveDisabled = busy || (item.kind === "handoff" && !promptReviewed);
+    const primaryAction = deriveHandoffPrimaryAction({
+      hasPrompt,
+      promptReviewed,
+      loadingPrompt,
+      busy,
+    });
+    const destinationLabel = formatTargetDestination(item);
     const route =
       item.kind === "handoff"
         ? `${item.source_box} → ${item.target_box || "?"}`
@@ -250,7 +279,7 @@ export function ApprovalsScreen({ theme, layout }) {
         <View style={styles.metaBox}>
           <Text style={styles.muted}>宿主（已核实）：{item.host_label}</Text>
           <Text style={styles.muted}>方向（已核实）：{route}</Text>
-          {item.cwd ? <Text style={styles.muted}>目标目录：{item.cwd}</Text> : null}
+          {destinationLabel ? <Text style={styles.muted}>{destinationLabel}</Text> : null}
           <Text style={styles.muted}>
             状态：{STATUS_LABELS[item.status] || item.status} · 请求 ID：{item.id}
           </Text>
@@ -282,9 +311,10 @@ export function ApprovalsScreen({ theme, layout }) {
               <Pressable
                 accessibilityRole="button"
                 disabled={loadingPrompt}
+                style={[styles.expandBtn, loadingPrompt ? styles.primaryBtnDisabled : null]}
                 onPress={() => void togglePrompt(item)}
               >
-                <Text style={styles.muted}>
+                <Text style={styles.expandBtnText}>
                   {loadingPrompt
                     ? "正在读取完整交接内容..."
                     : isExpanded
@@ -300,44 +330,52 @@ export function ApprovalsScreen({ theme, layout }) {
         </View>
 
         {isPending ? (
-          <>
-            {item.kind === "handoff" && !promptReviewed ? (
-              <Text style={styles.muted}>请先点击“展开查看完整交接内容”核对全文，再启用批准按钮。</Text>
-            ) : null}
-            <View style={styles.row}>
-              {item.kind === "handoff" ? (
-                <Pressable
-                  accessibilityRole="button"
-                  disabled={approveDisabled}
-                  style={[styles.primaryBtn, approveDisabled ? styles.primaryBtnDisabled : null]}
-                  onPress={() => decide.mutate({ requestId: item.id, decision: "approve" })}
-                >
-                  <Text style={styles.primaryBtnText}>{busy ? "处理中..." : "批准并创建会话"}</Text>
-                </Pressable>
-              ) : item.external_url ? (
-                <Pressable
-                  accessibilityRole="link"
-                  style={styles.primaryBtn}
-                  onPress={() => {
-                    void openExternalHttps(item.external_url).catch((err) => {
-                      setNotice(`打开外部链接失败：${err instanceof Error ? err.message : String(err)}`);
-                    });
-                  }}
-                >
-                  <Text style={styles.primaryBtnText}>打开 Arbiter（Passkey 签名）</Text>
-                </Pressable>
-              ) : null}
-
+          <View style={styles.row}>
+            {item.kind === "handoff" ? (
               <Pressable
                 accessibilityRole="button"
-                disabled={busy}
-                style={[styles.secondaryBtn, busy ? styles.primaryBtnDisabled : null]}
-                onPress={() => decide.mutate({ requestId: item.id, decision: "reject" })}
+                disabled={primaryAction.disabled}
+                style={[
+                  styles.primaryBtn,
+                  primaryAction.disabled ? styles.primaryBtnDisabled : null,
+                ]}
+                onPress={() => {
+                  if (primaryAction.action === "expand") {
+                    void togglePrompt(item);
+                  } else if (primaryAction.action === "approve") {
+                    decide.mutate({
+                      requestId: item.id,
+                      decision: "approve",
+                      ackProject: true,
+                    });
+                  }
+                }}
               >
-                <Text style={styles.secondaryBtnText}>拒绝</Text>
+                <Text style={styles.primaryBtnText}>{primaryAction.label}</Text>
               </Pressable>
-            </View>
-          </>
+            ) : item.external_url ? (
+              <Pressable
+                accessibilityRole="link"
+                style={styles.primaryBtn}
+                onPress={() => {
+                  void openExternalHttps(item.external_url).catch((err) => {
+                    setNotice(`打开外部链接失败：${err instanceof Error ? err.message : String(err)}`);
+                  });
+                }}
+              >
+                <Text style={styles.primaryBtnText}>打开 Arbiter（Passkey 签名）</Text>
+              </Pressable>
+            ) : null}
+
+            <Pressable
+              accessibilityRole="button"
+              disabled={busy}
+              style={[styles.secondaryBtn, busy ? styles.primaryBtnDisabled : null]}
+              onPress={() => decide.mutate({ requestId: item.id, decision: "reject" })}
+            >
+              <Text style={styles.secondaryBtnText}>拒绝</Text>
+            </Pressable>
+          </View>
         ) : null}
       </View>
     );

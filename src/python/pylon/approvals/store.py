@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS requests (
     title TEXT NOT NULL,
     summary TEXT NOT NULL,
     cwd TEXT,
+    project TEXT,
     prompt TEXT,
     external_url TEXT,
     created_at TEXT NOT NULL,
@@ -57,6 +58,7 @@ COLUMNS = (
     "title",
     "summary",
     "cwd",
+    "project",
     "prompt",
     "external_url",
     "created_at",
@@ -113,8 +115,16 @@ class ApprovalStore:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=FULL")
         conn.executescript(SCHEMA)
+        self._migrate_schema(conn)
         self._conn = conn
         self._recover_interrupted()
+
+    def _migrate_schema(self, conn):
+        existing = {
+            row["name"] for row in conn.execute("PRAGMA table_info(requests)").fetchall()
+        }
+        if "project" not in existing:
+            conn.execute("ALTER TABLE requests ADD COLUMN project TEXT")
 
     def close(self):
         if self._conn is not None:
@@ -199,6 +209,7 @@ class ApprovalStore:
         summary,
         cwd,
         prompt,
+        project=None,
         ttl_seconds=DEFAULT_TTL_SECONDS,
         now=None,
     ):
@@ -222,13 +233,13 @@ class ApprovalStore:
                 """
                 INSERT INTO requests (
                     id, kind, status, host_label, source_box, target_box,
-                    title, summary, cwd, prompt, external_url,
+                    title, summary, cwd, project, prompt, external_url,
                     created_at, expires_at
-                ) VALUES (?, 'handoff', 'pending', ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
+                ) VALUES (?, 'handoff', 'pending', ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
                 """,
                 (
                     req_id, host_label, source_box, target_box,
-                    title, summary, cwd, prompt, created_at, expires_at,
+                    title, summary, cwd, project, prompt, created_at, expires_at,
                 ),
             )
             row = conn.execute("SELECT * FROM requests WHERE id = ?", (req_id,)).fetchone()
@@ -256,9 +267,9 @@ class ApprovalStore:
                 """
                 INSERT INTO requests (
                     id, kind, status, host_label, source_box, target_box,
-                    title, summary, cwd, prompt, external_url,
+                    title, summary, cwd, project, prompt, external_url,
                     created_at, expires_at
-                ) VALUES (?, 'external_link', 'pending', ?, ?, NULL, ?, ?, NULL, NULL, ?, ?, ?)
+                ) VALUES (?, 'external_link', 'pending', ?, ?, NULL, ?, ?, NULL, NULL, NULL, ?, ?, ?)
                 """,
                 (req_id, host_label, source_box, title, summary, external_url, created_at, expires_at),
             )

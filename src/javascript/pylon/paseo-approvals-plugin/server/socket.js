@@ -40,6 +40,16 @@ export class LineFrameDecoder {
   }
 }
 
+export function buildDecideSocketPayload({ requestId, decision, note, ackProject }) {
+  return {
+    op: "decide",
+    request_id: requestId,
+    decision,
+    ...(ackProject === true ? { ack_project: true } : {}),
+    ...(note ? { note } : {}),
+  };
+}
+
 export function callDecisionSocket(sockPath, payload, timeoutMs = RPC_TIMEOUT_MS) {
   return new Promise((resolve, reject) => {
     if (!sockPath) {

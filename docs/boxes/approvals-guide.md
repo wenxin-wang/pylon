@@ -20,6 +20,9 @@
   插件只负责列表展示、推送通知和把批准/拒绝写回 `decision.sock`，不调用 Podman，也不直接操作目标盒。
 - **目标盒执行**：人点批准后，由宿主审批服务通过 `/run/pylon/<uid>/paseo/<target>/paseo.sock`
   以幂等键 `pylon-handoff-<id>` 调用 `workspace.create.request`，在目标盒创建新的可见工作区和主 agent。
+  若请求带目标项目名（省略 `--cwd` 时 CLI 自动按当前 Git 仓库或 worktree 推导，或显式传 `--project`），
+  宿主先通过目标盒 `project.list.request` 匹配目标盒中唯一对应的同名活跃项目并挂入该项目的 `projectId` 与目录；
+  目标盒无匹配、存在多个同名项目或项目列表查询失败时，自动回退到目标盒默认家目录（`~`）。
   发起盒不能指定目标盒的 `provider`、`model`、`modeId` 或 `bypassPermissions`。
 
 ## 宿主接入步骤
@@ -83,11 +86,14 @@ paseo plugin install <approvals_plugin_dir> --home ~/.local/state/pylon/paseo-ho
 先运行 `pylon paseo-host check --json` 获取新的 `approvals_plugin_dir`，在重启宿主 Paseo 前
 执行 `paseo plugin remove pylon-approvals --home ~/.local/state/pylon/paseo-host` 并重新
 `paseo plugin install <new_approvals_plugin_dir> --home ~/.local/state/pylon/paseo-host`；回滚时切回旧 generation 的路径即可。
-在 `guix gc` 回收旧 generation 前务必先切到新路径。
+在 `guix gc` 回收旧 generation 前务必先切到新路径。涉及审批协议新增字段（如目标项目匹配）的升级时，
+请先同步更新宿主 `pylon-approvals` 插件和 `pylon-approvals` 服务，再更新盒内 `box-guest` CLI
+（旧插件不能直接批准带 `project` 的新请求，宿主服务会返回升级提示；过渡期盒内可显式传 `--cwd` 兼容旧服务）。
 
 已知限制：Paseo 0.23.0 在 3 分钟内有任意客户端活跃时会抑制手机推送，离桌或推送未到达时
 可直接在桌面或手机侧边栏打开 **Approvals** 查看。审批界面默认只按摘要加载列表，批准前须
-先点击“展开查看完整交接内容”核对全文。
+先核对全文：既可点击摘要下方的大号「展开查看完整交接内容」按钮，也可直接点一次主按钮
+「审批（先展开全文）」展开全文，阅读后主按钮切换为「确认批准并创建会话」，再次点击才真正批准。
 
 ## 盒内提交与宿主终端兜底
 
@@ -99,6 +105,9 @@ pylon approvals request --to privileged --title "核对宿主服务日志" <<'EO
 EOF
 ```
 
+- 省略 `--cwd` 和 `--project` 时，CLI 会自动从当前目录的 Git 仓库（含 worktree）推导项目名，
+  批准后优先落入目标盒 Paseo 的同名活跃项目；目标盒无同名项目时回退到默认家目录（`~`）。
+  需要显式指定项目名时传 `--project <name>`，需要固定目录或跳过项目匹配时传 `--cwd <path>`（两者互斥）。
 - 加 `--wait` 可等待结果直至批准、拒绝、过期或失败；不加则立即返回请求 ID。
 - `pylon approvals status <id>` 和 `pylon approvals ls` 只返回当前盒子自己提交的请求。
 - 宿主 Paseo 离线或排障时，可在宿主终端先核对全文再决定：

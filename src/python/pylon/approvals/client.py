@@ -61,6 +61,7 @@ def submit_handoff(
     prompt,
     summary=None,
     cwd=None,
+    project=None,
     sock_path=DEFAULT_REQUEST_SOCKET,
     timeout=CLIENT_TIMEOUT,
 ):
@@ -73,6 +74,8 @@ def submit_handoff(
         payload["summary"] = summary
     if cwd is not None:
         payload["cwd"] = cwd
+    if project is not None:
+        payload["project"] = project
     reply = _rpc(sock_path, {"op": "handoff.create", "payload": payload}, timeout=timeout)
     return reply["request"]
 
@@ -122,8 +125,10 @@ def get_host_request(decision_sock, request_id, *, timeout=CLIENT_TIMEOUT):
     return _rpc(decision_sock, {"op": "get", "request_id": request_id}, timeout=timeout)
 
 
-def decide_host_request(decision_sock, request_id, decision, *, note=None, timeout=25.0):
+def decide_host_request(decision_sock, request_id, decision, *, note=None, ack_project=True, timeout=25.0):
     req = {"op": "decide", "request_id": request_id, "decision": decision}
+    if ack_project:
+        req["ack_project"] = True
     if note is not None:
         req["note"] = note
     return _rpc(decision_sock, req, timeout=timeout)

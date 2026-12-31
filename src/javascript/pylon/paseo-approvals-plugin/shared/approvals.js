@@ -11,6 +11,7 @@ export const ApprovalRequestSchema = z.object({
   title: z.string(),
   summary: z.string(),
   cwd: z.string().nullable(),
+  project: z.string().nullable().optional(),
   prompt: z.string().nullable(),
   has_prompt: z.boolean().optional(),
   external_url: z.string().nullable(),
@@ -59,6 +60,7 @@ export const decideApprovalRpc = defineRpc({
     requestId: z.string().min(1),
     decision: z.enum(["approve", "reject"]),
     note: z.string().max(500).optional(),
+    ackProject: z.boolean().optional(),
   }),
   output: z.object({
     hostLabel: z.string(),
