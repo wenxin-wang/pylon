@@ -50,6 +50,101 @@ export function buildDecideSocketPayload({ requestId, decision, note, ackProject
   };
 }
 
+export function mapHostSocketEventToChange(msg) {
+  if (!msg || typeof msg !== "object") return null;
+  if (msg.event === "request.created" || msg.event === "request.updated") {
+    return { type: "changed" };
+  }
+  if (msg.event === "ready") {
+    return { type: "reconnected" };
+  }
+  return null;
+}
+
+export function createApprovalChangeHub({ maxSubscribers = 64 } = {}) {
+  const subscribers = new Set();
+
+  function subscribe(push, signal) {
+    if (signal?.aborted) {
+      return () => {};
+    }
+    if (subscribers.size >= maxSubscribers) {
+      throw new Error("Too many approval change subscribers");
+    }
+
+    let closed = false;
+    let inFlight = false;
+    let pending = null;
+
+    const drain = async (firstEvent) => {
+      inFlight = true;
+      let current = firstEvent;
+      try {
+        while (current && !closed && !signal?.aborted) {
+          try {
+            await push(current);
+          } catch {
+            pending = null;
+            break;
+          }
+          current = pending;
+          pending = null;
+        }
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    const entry = {
+      enqueue(event) {
+        if (closed || signal?.aborted) return;
+        if (inFlight) {
+          if (!pending || event.type === "changed") {
+            pending = event;
+          }
+          return;
+        }
+        void drain(event);
+      },
+      close() {
+        if (closed) return;
+        closed = true;
+        pending = null;
+        subscribers.delete(entry);
+        signal?.removeEventListener?.("abort", unsubscribe);
+      },
+    };
+
+    const unsubscribe = () => {
+      entry.close();
+    };
+
+    subscribers.add(entry);
+    signal?.addEventListener?.("abort", unsubscribe, { once: true });
+    return unsubscribe;
+  }
+
+  function publish(event) {
+    if (!event) return;
+    for (const entry of Array.from(subscribers)) {
+      entry.enqueue(event);
+    }
+  }
+
+  function clear() {
+    for (const entry of Array.from(subscribers)) {
+      entry.close();
+    }
+  }
+
+  return {
+    subscribe,
+    publish,
+    clear,
+    size: () => subscribers.size,
+  };
+}
+
 export function callDecisionSocket(sockPath, payload, timeoutMs = RPC_TIMEOUT_MS) {
   return new Promise((resolve, reject) => {
     if (!sockPath) {

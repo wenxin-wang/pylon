@@ -8,10 +8,15 @@ import test from "node:test";
 import {
   buildDecideSocketPayload,
   callDecisionSocket,
+  createApprovalChangeHub,
   LineFrameDecoder,
+  mapHostSocketEventToChange,
 } from "../../../src/javascript/pylon/paseo-approvals-plugin/server/socket.js";
 import {
+  approvalsQueryKey,
+  badgeRefetchIntervalMs,
   deriveHandoffPrimaryAction,
+  formatPendingBadge,
   formatTargetDestination,
 } from "../../../src/javascript/pylon/paseo-approvals-plugin/client/approval-action.js";
 
@@ -142,4 +147,113 @@ test("callDecisionSocket handles split UTF-8 chunks across Unix socket writes", 
     await new Promise((resolve) => server.close(resolve));
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("formatPendingBadge formats counts, caps at 99+, handles truncation and disconnect", () => {
+  assert.equal(formatPendingBadge(undefined), null);
+  assert.equal(formatPendingBadge({ connected: false, requests: [{ status: "pending" }] }), null);
+  assert.equal(formatPendingBadge({ connected: true, requests: [] }), null);
+  assert.equal(
+    formatPendingBadge({
+      connected: true,
+      requests: [{ status: "approved" }, { status: "expired" }],
+    }),
+    null,
+  );
+  assert.equal(
+    formatPendingBadge({
+      connected: true,
+      requests: [{ status: "pending" }, { status: "approved" }, { status: "pending" }],
+    }),
+    "2",
+  );
+  assert.equal(
+    formatPendingBadge({
+      connected: true,
+      truncated: true,
+      requests: [{ status: "pending" }, { status: "pending" }],
+    }),
+    "2+",
+  );
+  assert.equal(
+    formatPendingBadge({
+      connected: true,
+      truncated: false,
+      requests: Array.from({ length: 99 }, () => ({ status: "pending" })),
+    }),
+    "99",
+  );
+  assert.equal(
+    formatPendingBadge({
+      connected: true,
+      truncated: false,
+      requests: Array.from({ length: 100 }, () => ({ status: "pending" })),
+    }),
+    "99+",
+  );
+  assert.deepEqual(approvalsQueryKey("srv_1"), ["pylon-approvals", "srv_1"]);
+  assert.deepEqual(approvalsQueryKey("srv_1", "pending"), ["pylon-approvals", "srv_1", "pending"]);
+  assert.deepEqual(approvalsQueryKey("", "list"), ["pylon-approvals", "default", "list"]);
+  assert.equal(badgeRefetchIntervalMs("live"), 30_000);
+  assert.equal(badgeRefetchIntervalMs("error"), 10_000);
+});
+
+test("mapHostSocketEventToChange maps host approval events cleanly", () => {
+  assert.deepEqual(mapHostSocketEventToChange({ event: "request.created" }), { type: "changed" });
+  assert.deepEqual(mapHostSocketEventToChange({ event: "request.updated" }), { type: "changed" });
+  assert.deepEqual(mapHostSocketEventToChange({ event: "ready" }), { type: "reconnected" });
+  assert.equal(mapHostSocketEventToChange({ event: "unknown" }), null);
+  assert.equal(mapHostSocketEventToChange(null), null);
+});
+
+test("createApprovalChangeHub fans out, coalesces slow pushes, isolates failures, and cleans up", async () => {
+  const hub = createApprovalChangeHub({ maxSubscribers: 2 });
+  const receivedA = [];
+  let releaseFirstPush;
+  const firstPushHeld = new Promise((resolve) => {
+    releaseFirstPush = resolve;
+  });
+
+  const controllerA = new AbortController();
+  const unsubA = hub.subscribe(async (event) => {
+    receivedA.push(event);
+    if (receivedA.length === 1) {
+      await firstPushHeld;
+    }
+  }, controllerA.signal);
+
+  const receivedB = [];
+  const unsubB = hub.subscribe(async (event) => {
+    receivedB.push(event);
+    throw new Error("transient client disconnect");
+  });
+
+  assert.equal(hub.size(), 2);
+  assert.throws(() => hub.subscribe(async () => {}), /Too many approval change subscribers/);
+
+  // Publish a burst while subscriber A's first push is still in flight.
+  hub.publish({ type: "changed" });
+  hub.publish({ type: "reconnected" });
+  hub.publish({ type: "changed" });
+  hub.publish({ type: "reconnected" });
+
+  releaseFirstPush();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  // First event plus one coalesced follow-up preferring "changed" over "reconnected".
+  assert.deepEqual(receivedA, [{ type: "changed" }, { type: "changed" }]);
+  assert.deepEqual(receivedB, [{ type: "changed" }]);
+
+  // Abort cleans up subscriber A and unsubB cleans up subscriber B.
+  controllerA.abort();
+  assert.equal(hub.size(), 1);
+  unsubA();
+  unsubB();
+  assert.equal(hub.size(), 0);
+
+  // Already-aborted signal is ignored without registering.
+  const aborted = new AbortController();
+  aborted.abort();
+  hub.subscribe(async () => {}, aborted.signal);
+  assert.equal(hub.size(), 0);
 });

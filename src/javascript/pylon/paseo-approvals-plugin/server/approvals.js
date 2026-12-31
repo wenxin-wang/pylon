@@ -1,6 +1,18 @@
 import net from "node:net";
-import { decideApprovalRpc, getApprovalRpc, listApprovalsRpc } from "../shared/approvals.js";
-import { buildDecideSocketPayload, callDecisionSocket, LineFrameDecoder, MAX_FRAME_BYTES } from "./socket.js";
+import {
+  approvalChangesSub,
+  decideApprovalRpc,
+  getApprovalRpc,
+  listApprovalsRpc,
+} from "../shared/approvals.js";
+import {
+  buildDecideSocketPayload,
+  callDecisionSocket,
+  createApprovalChangeHub,
+  LineFrameDecoder,
+  mapHostSocketEventToChange,
+  MAX_FRAME_BYTES,
+} from "./socket.js";
 
 const INITIAL_RECONNECT_MS = 1_000;
 const MAX_RECONNECT_MS = 30_000;
@@ -25,6 +37,7 @@ function notificationCopy(req) {
 
 export default function contribute(server) {
   const sockPath = socketPathFromEnv();
+  const changeHub = createApprovalChangeHub();
   let stopped = false;
   let reconnectDelay = INITIAL_RECONNECT_MS;
   let reconnectTimer = null;
@@ -81,6 +94,10 @@ export default function contribute(server) {
             .catch((err) => {
               console.error("[pylon-approvals] notification send failed:", err);
             });
+        }
+        const change = mapHostSocketEventToChange(msg);
+        if (change) {
+          changeHub.publish(change);
         }
       }
     });
@@ -145,11 +162,14 @@ export default function contribute(server) {
     };
   });
 
+  server.handle(approvalChangesSub, (_input, { push, signal }) => changeHub.subscribe(push, signal));
+
   server.handle(decideApprovalRpc, async ({ requestId, decision, note, ackProject }) => {
     const reply = await callDecisionSocket(
       sockPath,
       buildDecideSocketPayload({ requestId, decision, note, ackProject }),
     );
+    changeHub.publish({ type: "changed" });
     return {
       hostLabel: reply.host_label || server.host.label || server.host.id,
       request: reply.request,
@@ -158,6 +178,7 @@ export default function contribute(server) {
 
   return () => {
     stopped = true;
+    changeHub.clear();
     if (reconnectTimer) {
       clearTimeout(reconnectTimer);
       reconnectTimer = null;

@@ -1,4 +1,4 @@
-import { defineRpc } from "@getpaseo/plugin";
+import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
 
 export const ApprovalRequestSchema = z.object({
@@ -65,5 +65,14 @@ export const decideApprovalRpc = defineRpc({
   output: z.object({
     hostLabel: z.string(),
     request: ApprovalRequestSchema,
+  }),
+});
+
+export const approvalChangesSub = defineSubscription({
+  name: "approvals.changes",
+  permissions: ["daemon.manage"],
+  input: z.object({}),
+  event: z.object({
+    type: z.enum(["changed", "reconnected"]),
   }),
 });

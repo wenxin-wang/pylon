@@ -1,10 +1,21 @@
-import { useRpc } from "@getpaseo/plugin/client";
+import { useRpc, useSubscription } from "@getpaseo/plugin/client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
-import { decideApprovalRpc, getApprovalRpc, listApprovalsRpc } from "../shared/approvals.js";
-import { deriveHandoffPrimaryAction, formatTargetDestination } from "./approval-action.js";
+import {
+  approvalChangesSub,
+  decideApprovalRpc,
+  getApprovalRpc,
+  listApprovalsRpc,
+} from "../shared/approvals.js";
+import {
+  approvalsQueryKey,
+  deriveHandoffPrimaryAction,
+  formatTargetDestination,
+} from "./approval-action.js";
 import { openExternalHttps } from "./web.js";
+
+const EMPTY_SUB_INPUT = {};
 
 function formatBeijingTime(iso) {
   if (!iso) return "";
@@ -28,7 +39,8 @@ const STATUS_LABELS = {
   uncertain: "结果未确认（请先核对目标盒）",
 };
 
-export function ApprovalsScreen({ theme, layout }) {
+export function ApprovalsScreen({ host, theme, layout }) {
+  const hostId = host?.id ?? "default";
   const queryClient = useQueryClient();
   const listApprovals = useRpc(listApprovalsRpc);
   const getApproval = useRpc(getApprovalRpc);
@@ -39,10 +51,20 @@ export function ApprovalsScreen({ theme, layout }) {
   const [loadingId, setLoadingId] = useState(null);
   const [pendingId, setPendingId] = useState(null);
 
+  const sub = useSubscription(approvalChangesSub, EMPTY_SUB_INPUT, () => {
+    void queryClient.invalidateQueries({ queryKey: approvalsQueryKey(hostId) });
+  });
+
+  useEffect(() => {
+    if (sub.status === "live") {
+      void queryClient.invalidateQueries({ queryKey: approvalsQueryKey(hostId) });
+    }
+  }, [hostId, queryClient, sub.status]);
+
   const query = useQuery({
-    queryKey: ["pylon-approvals", "list"],
+    queryKey: approvalsQueryKey(hostId, "list"),
     queryFn: () => listApprovals({ status: "all", limit: 50 }),
-    refetchInterval: 5000,
+    refetchInterval: sub.status === "live" ? 30_000 : 5_000,
   });
 
   const decide = useMutation({
@@ -66,13 +88,13 @@ export function ApprovalsScreen({ theme, layout }) {
       } else {
         setNotice(`已更新 ${req.id}：${req.status}`);
       }
-      void queryClient.invalidateQueries({ queryKey: ["pylon-approvals", "list"] });
+      void queryClient.invalidateQueries({ queryKey: approvalsQueryKey(hostId) });
     },
     onError: (err) => {
       setNotice(
         `操作未确认完成：${err instanceof Error ? err.message : String(err)}。请先刷新核对当前状态与目标盒会话，避免重复提交。`,
       );
-      void queryClient.invalidateQueries({ queryKey: ["pylon-approvals", "list"] });
+      void queryClient.invalidateQueries({ queryKey: approvalsQueryKey(hostId) });
     },
     onSettled: () => {
       setPendingId(null);
@@ -394,7 +416,9 @@ export function ApprovalsScreen({ theme, layout }) {
         <Pressable
           accessibilityRole="button"
           style={styles.secondaryBtn}
-          onPress={() => void query.refetch()}
+          onPress={() => {
+            void queryClient.invalidateQueries({ queryKey: approvalsQueryKey(hostId) });
+          }}
         >
           <Text style={styles.secondaryBtnText}>{query.isFetching ? "刷新中..." : "刷新"}</Text>
         </Pressable>
