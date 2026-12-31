@@ -30,8 +30,8 @@ export function isHostOnline(hosts, hostId) {
   return entry?.status === "online";
 }
 
-export function deriveSidebarPendingBadge({ hostOnline, isError, data }) {
-  if (hostOnline === false || isError === true) {
+export function deriveSidebarPendingBadge({ hostOnline, isError, isFetchedAfterMount, data }) {
+  if (hostOnline === false || isError === true || isFetchedAfterMount === false) {
     return null;
   }
   return formatPendingBadge(data);

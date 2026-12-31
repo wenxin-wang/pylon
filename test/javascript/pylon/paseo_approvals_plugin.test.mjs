@@ -216,15 +216,39 @@ test("isHostOnline and deriveSidebarPendingBadge hide stale badge on disconnect 
   assert.equal(isHostOnline(hostsOnline, "srv_other"), false);
 
   assert.equal(
-    deriveSidebarPendingBadge({ hostOnline: true, isError: false, data: staleData }),
+    deriveSidebarPendingBadge({
+      hostOnline: true,
+      isError: false,
+      isFetchedAfterMount: true,
+      data: staleData,
+    }),
     "2",
   );
   assert.equal(
-    deriveSidebarPendingBadge({ hostOnline: false, isError: false, data: staleData }),
+    deriveSidebarPendingBadge({
+      hostOnline: true,
+      isError: false,
+      isFetchedAfterMount: false,
+      data: staleData,
+    }),
     null,
   );
   assert.equal(
-    deriveSidebarPendingBadge({ hostOnline: true, isError: true, data: staleData }),
+    deriveSidebarPendingBadge({
+      hostOnline: false,
+      isError: false,
+      isFetchedAfterMount: true,
+      data: staleData,
+    }),
+    null,
+  );
+  assert.equal(
+    deriveSidebarPendingBadge({
+      hostOnline: true,
+      isError: true,
+      isFetchedAfterMount: true,
+      data: staleData,
+    }),
     null,
   );
 });

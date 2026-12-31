@@ -42,6 +42,7 @@ function ApprovalsItem({ host, theme, currentScreen, openScreen }) {
   const badgeText = deriveSidebarPendingBadge({
     hostOnline,
     isError: pendingQuery.isError,
+    isFetchedAfterMount: pendingQuery.isFetchedAfterMount,
     data: pendingQuery.data,
   });
   const hasPending = badgeText !== null;
