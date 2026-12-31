@@ -5,12 +5,24 @@ import json
 import os
 from pathlib import Path
 
+from pylon.approvals.protocol import DECISION_SOCKET_NAME
 from pylon.box.config import BoxError, ensure_private_dir, expand_owner_path, resolve_tool
 from pylon.box.gc_roots import register_runtime_gc_root
 
 CA_BUNDLE = "/etc/ssl/certs/ca-certificates.crt"
 HOSTS = Path("/etc/hosts")
 RESOLV = Path("/etc/resolv.conf")
+APPROVALS_PLUGIN_RELPATH = Path("share/pylon/src/javascript/pylon/paseo-approvals-plugin")
+
+
+def _resolve_approvals_plugin_dir(resolved_profile):
+    packaged = resolved_profile / APPROVALS_PLUGIN_RELPATH
+    if packaged.is_dir() and (packaged / "paseo-plugin.json").is_file():
+        return packaged.resolve(strict=True)
+    repo_candidate = Path(__file__).resolve().parents[4] / "src/javascript/pylon/paseo-approvals-plugin"
+    if repo_candidate.is_dir() and (repo_candidate / "paseo-plugin.json").is_file():
+        return repo_candidate.resolve(strict=True)
+    return None
 
 
 def _etc_mounts(layout, shell):
@@ -54,6 +66,7 @@ def check(layout, *, host_profile=None, paseo_home=None, listen=None):
     home = home.resolve(strict=True)
     protected = (
         layout.boxes_dir.resolve(), layout.podman_root.resolve(), layout.policy_snapshot_dir.resolve(),
+        layout.approvals_state_dir.resolve(),
         Path(os.path.abspath(profile)), Path(os.path.abspath(layout.host_profile)),
         Path(os.path.abspath(layout.guest_profile)),
         resolved, layout.guest_profile.resolve() if layout.guest_profile.exists() else layout.guest_profile,
@@ -71,6 +84,10 @@ def check(layout, *, host_profile=None, paseo_home=None, listen=None):
         raise BoxError(f"invalid Paseo config {config}") from None
 
     sockets = ensure_private_dir(layout.paseo_sockets_dir, layout.uid)
+    ensure_private_dir(layout.approvals_dir, layout.uid)
+    approvals_host = ensure_private_dir(layout.approvals_host_dir, layout.uid)
+    approvals_socket = approvals_host / DECISION_SOCKET_NAME
+    approvals_plugin = _resolve_approvals_plugin_dir(resolved)
     env = {
         "HOME": str(layout.owner_home),
         "USER": layout.owner_name,
@@ -80,6 +97,7 @@ def check(layout, *, host_profile=None, paseo_home=None, listen=None):
         "LANG": "C.UTF-8",
         "TMPDIR": "/tmp",
         "PASEO_HOME": str(home),
+        "PYLON_APPROVALS_SOCKET": str(approvals_socket),
         "SSL_CERT_DIR": str(resolved / "etc/ssl/certs"),
         "SSL_CERT_FILE": CA_BUNDLE,
         "GIT_SSL_CAINFO": CA_BUNDLE,
@@ -92,6 +110,12 @@ def check(layout, *, host_profile=None, paseo_home=None, listen=None):
         [] if str(resolved).startswith("/gnu/store/")
         else ["--ro-bind", str(resolved), str(resolved)]
     )
+    plugin_mounts = []
+    if approvals_plugin is not None:
+        in_store = str(approvals_plugin).startswith("/gnu/store/")
+        in_profile = approvals_plugin.is_relative_to(resolved)
+        if not in_store and not in_profile:
+            plugin_mounts = ["--ro-bind", str(approvals_plugin), str(approvals_plugin)]
     argv = [
         programs["bwrap"], "--unshare-user", "--uid", str(layout.uid), "--gid", str(layout.gid),
         "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--die-with-parent", "--clearenv",
@@ -99,12 +123,14 @@ def check(layout, *, host_profile=None, paseo_home=None, listen=None):
         "--dir", str(layout.owner_home),
         "--ro-bind", "/gnu/store", "/gnu/store",
         *profile_mounts,
+        *plugin_mounts,
         "--symlink", programs["bash"], "/bin/sh",
         "--symlink", programs["env"], "/usr/bin/env",
         "--ro-bind", str(bundle), CA_BUNDLE,
         *_etc_mounts(layout, programs["bash"]),
         "--bind", str(home), str(home),
         "--ro-bind", str(sockets), str(sockets),
+        "--ro-bind", str(approvals_host), str(approvals_host),
         "--chdir", str(layout.owner_home),
     ]
     for key, value in env.items():
@@ -115,6 +141,9 @@ def check(layout, *, host_profile=None, paseo_home=None, listen=None):
         "resolved_host_profile": str(resolved),
         "paseo_home": str(home),
         "paseo_sockets_dir": str(sockets),
+        "approvals_host_dir": str(approvals_host),
+        "approvals_socket": str(approvals_socket),
+        "approvals_plugin_dir": str(approvals_plugin) if approvals_plugin is not None else None,
         "programs": programs,
         "argv": argv,
     }

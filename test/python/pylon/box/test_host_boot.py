@@ -192,20 +192,26 @@ class HostBootTest(unittest.TestCase):
         mounts = [(flag, *argv[i+1:i+3]) for i, flag in enumerate(argv) if flag in ("--bind", "--ro-bind")]
         self.assertEqual([m for m in mounts if m[0] == "--bind"], [("--bind", str(home), str(home))])
         sockets = layout.paseo_sockets_dir
+        approvals_host = layout.approvals_host_dir
         self.assertIn(("--ro-bind", str(profile), str(profile)), mounts)
         self.assertIn(("--ro-bind", str(sockets), str(sockets)), mounts)
+        self.assertIn(("--ro-bind", str(approvals_host), str(approvals_host)), mounts)
         self.assertIn(("--ro-bind", "/gnu/store", "/gnu/store"), mounts)
         for _, source, _ in mounts:
             self.assertNotEqual(Path(source), layout.owner_home)
             self.assertFalse(layout.runtime_root.is_relative_to(source))
             self.assertFalse(Path(source).is_relative_to(layout.runtime_root))
-        for path in (sockets, layout.paseo_host_etc_dir):
+            self.assertFalse(Path(source).is_relative_to(layout.approvals_boxes_dir))
+        for path in (sockets, approvals_host, layout.paseo_host_etc_dir):
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o700)
         env = {argv[i+1]: argv[i+2] for i, flag in enumerate(argv) if flag == "--setenv"}
         self.assertEqual(env["PATH"], str(profile / "bin"))
         self.assertEqual(env["SSL_CERT_DIR"], str(profile / "etc/ssl/certs"))
         self.assertEqual(env["PASEO_LISTEN"], "127.0.0.1:6768")
+        self.assertEqual(env["PYLON_APPROVALS_SOCKET"], str(approvals_host / "decision.sock"))
         self.assertEqual(env["HOME"], str(layout.owner_home))
+        self.assertTrue(plan["approvals_plugin_dir"])
+        self.assertTrue((Path(plan["approvals_plugin_dir"]) / "paseo-plugin.json").is_file())
         for name in ("SSL_CERT_FILE", "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS"):
             self.assertEqual(env[name], paseo_host.CA_BUNDLE)
 
@@ -565,3 +571,35 @@ class HostBootTest(unittest.TestCase):
         explicit = self.cli("box", "autostart", "live", "live")
         self.assertEqual(explicit.returncode, 0, explicit.stderr)
         self.assertEqual(explicit.stdout.strip(), "live: already_running")
+
+    def test_host_config_approvals_section(self):
+        cfg_path = self.layout.host_config
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
+        cfg_path.write_text(
+            '[approvals]\n'
+            'host_label = "lappie"\n'
+            'ttl_seconds = 900\n'
+            'max_pending_per_box = 5\n'
+            'provider = "claude"\n'
+            '[approvals.boxes.privileged]\n'
+            'provider = "codex"\n'
+            'model = "gpt-6.3-astra"\n',
+            encoding="utf-8",
+        )
+        parsed = config.read_host_config(cfg_path, self.layout.owner_home)
+        self.assertIsNotNone(parsed.approvals)
+        self.assertEqual(parsed.approvals.host_label, "lappie")
+        self.assertEqual(parsed.approvals.ttl_seconds, 900)
+        self.assertEqual(parsed.approvals.max_pending_per_box, 5)
+        self.assertEqual(parsed.approvals.provider, "claude")
+        boxes = dict(parsed.approvals.boxes)
+        self.assertEqual(boxes["privileged"].provider, "codex")
+        self.assertEqual(boxes["privileged"].model, "gpt-6.3-astra")
+
+        cfg_path.write_text('[approvals]\nttl_seconds = 10\n', encoding="utf-8")
+        with self.assertRaisesRegex(box.BoxError, "ttl_seconds"):
+            config.read_host_config(cfg_path, self.layout.owner_home)
+
+        cfg_path.write_text('[approvals]\nunknown = true\n', encoding="utf-8")
+        with self.assertRaisesRegex(box.BoxError, "unknown keys"):
+            config.read_host_config(cfg_path, self.layout.owner_home)

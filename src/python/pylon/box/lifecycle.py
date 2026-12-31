@@ -31,6 +31,7 @@ from pylon.box import (
 )
 from pylon.box.config import (
     AGENT_CONNECT_MOUNT,
+    APPROVALS_MOUNT,
     BOX_HELPERS_MOUNT,
     BOX_RUN_MOUNT,
     BOX_SHM_SIZE,
@@ -1147,6 +1148,12 @@ def _start_box_locked(
             if stat.S_IMODE(directory.lstat().st_mode) != 0o700:
                 raise BoxError(f"unsafe runtime directory {directory}: expected mode 0700")
         extra_mount_dirs.append(AGENT_CONNECT_MOUNT)
+    approvals_box_dir = layout.approvals_boxes_dir / name
+    for directory in (layout.approvals_dir, layout.approvals_boxes_dir, approvals_box_dir):
+        ensure_private_dir(directory, layout.uid, strict_existing_mode=True)
+        if stat.S_IMODE(directory.lstat().st_mode) != 0o700:
+            raise BoxError(f"unsafe runtime directory {directory}: expected mode 0700")
+    extra_mount_dirs.append(APPROVALS_MOUNT)
     rootfs = runtime / "rootfs"
 
     if policy.host_ssh:
@@ -1235,6 +1242,7 @@ def _start_box_locked(
             mounts.append((codex_auth_dir.resolve(), str(CODEX_AUTH_MOUNT), False))
         if connect_dir is not None:
             mounts.append((connect_dir.resolve(), str(AGENT_CONNECT_MOUNT), True))
+        mounts.append((approvals_box_dir.resolve(), str(APPROVALS_MOUNT), True))
         if publish_dir is not None:
             mounts.append((publish_dir.resolve(), str(PUBLISH_MOUNT), True))
         if ca_bundle is not None:

@@ -34,6 +34,11 @@
               #:recursive? #t
               #:select? python-source?))
 
+(define pylon-approvals-plugin-source
+  (local-file (string-append %pylon-root "/src/javascript/pylon/paseo-approvals-plugin")
+              "pylon-approvals-plugin"
+              #:recursive? #t))
+
 ;; Keep bin/pylon and src/python/pylon in their relative layout under share/pylon
 ;; so `python3 -I` resolves the package cleanly without relying on PYTHONPATH.
 (define-public pylon
@@ -51,7 +56,8 @@
           (let ((bin (string-append #$output "/bin"))
                 (app-bin (string-append #$output "/share/pylon/bin"))
                 (app-guix (string-append #$output "/share/pylon/src/guix/pylon"))
-                (app-python (string-append #$output "/share/pylon/src/python/pylon")))
+                (app-python (string-append #$output "/share/pylon/src/python/pylon"))
+                (app-plugin (string-append #$output "/share/pylon/src/javascript/pylon/paseo-approvals-plugin")))
             (mkdir-p bin)
             (mkdir-p app-bin)
             (mkdir-p app-guix)
@@ -60,6 +66,8 @@
             (copy-file #$pylon-bin-source (string-append app-bin "/pylon"))
             (chmod (string-append app-bin "/pylon") #o555)
             (copy-recursively #$pylon-python-source app-python)
+            (mkdir-p (dirname app-plugin))
+            (copy-recursively #$pylon-approvals-plugin-source app-plugin)
             (call-with-output-file (string-append bin "/pylon")
               (lambda (port)
                 ;; Keep the update tools out of unrelated commands' PATH.

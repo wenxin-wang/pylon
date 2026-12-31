@@ -1,0 +1,102 @@
+# 跨盒转交审批
+
+领域：[boxes](../boxes.md)。
+
+本指南说明怎样在宿主启用跨盒转交审批服务和宿主 Paseo 插件，让普通盒子提交转交请求、
+人在桌面或手机 Paseo 里查看并批准，再由宿主在目标盒子的 Paseo 中创建可见主 agent。
+
+宿主和远端的 `sudo` 提权仍使用 Arbiter（通行密钥在 root 侧独立验签），不经 Paseo
+直接批准。插件保留外部链接入口，后续可展示 `sudo` 提醒并一键打开 Arbiter 签名页。
+
+## 分工与隔离边界
+
+- **宿主审批服务（`pylon approvals serve`）**：以宿主普通用户运行，把待审队列与历史
+  记录保存在 `$XDG_STATE_HOME/pylon/approvals/approvals.sqlite3`（权限 `0600`）。
+  每个盒子只拿到自己的专用请求目录 `/run/pylon/<uid>/approvals/boxes/<box>/`（只读挂载到
+  盒内 `/run/box-approvals`），服务端按接入 socket 确定真实来源盒名，不采信请求体自报的名称。
+- **宿主 Paseo 插件（`pylon-approvals`）**：运行在 `paseo-host-v2` 的 `bwrap` 沙箱内。
+  `pylon paseo-host` 只额外只读挂载 `/run/pylon/<uid>/approvals/host/`（仅含 `decision.sock`，
+  不挂载 `approvals/boxes/`），并通过环境变量 `PYLON_APPROVALS_SOCKET` 告知插件。
+  插件只负责列表展示、推送通知和把批准/拒绝写回 `decision.sock`，不调用 Podman，也不直接操作目标盒。
+- **目标盒执行**：人点批准后，由宿主审批服务通过 `/run/pylon/<uid>/paseo/<target>/paseo.sock`
+  以幂等键 `pylon-handoff-<id>` 调用 `workspace.create.request`，在目标盒创建新的可见工作区和主 agent。
+  发起盒不能指定目标盒的 `provider`、`model`、`modeId` 或 `bypassPermissions`。
+
+## 宿主接入步骤
+
+### 1. 可选：在 `~/.config/pylon/host.toml` 调整默认项
+
+省略 `[approvals]` 时，宿主标识默认取主机名（加 `[paseo].label_suffix` 如有），
+请求有效期默认 1800 秒（30 分钟），单盒最多 10 条待审，目标盒自动选用第一个可用的 provider
+并沿用目标盒默认模型和模式。需要固定宿主名或目标盒默认模型时可显式配置：
+
+```toml
+[approvals]
+host_label = "lappie"
+ttl_seconds = 1800
+max_pending_per_box = 10
+
+[approvals.boxes.privileged]
+provider = "codex"
+model = "gpt-6.3-astra"
+```
+
+### 2. 启动宿主审批服务
+
+前台测试可直接运行：
+
+```sh
+pylon approvals serve
+```
+
+在 Guix 宿主上，将 `src/guix/pylon/services/approvals.scm` 导出的
+`pylon-approvals-shepherd-service` 加入 System Shepherd 服务列表。默认自动发现
+`$XDG_STATE_HOME/pylon/boxes/` 中的所有盒子并每 5 秒同步新增或删除的盒子；需要限定盒子时
+可传 `#:boxes '("dev" "privileged")`。
+
+### 3. 在宿主 `paseo-host-v2` 启用插件并收紧访问控制
+
+先用 `pylon paseo-host check --json` 查看本次宿主 profile 对应的 `approvals_plugin_dir` 和
+`approvals_socket`。确认 `paseo-host-v2` 的 `config.json` 已开启 `"pluginsEnabled": true`，
+再把插件安装到宿主 Paseo（不要装在盒内 Paseo）：
+
+```sh
+paseo plugin install <approvals_plugin_dir> --home ~/.local/state/pylon/paseo-host
+```
+
+安装完成后，在桌面和手机 Paseo 首次打开时确认信任客户端代码，侧边栏顶部即出现 **Approvals**。
+因为跨盒转交审批依赖宿主 Paseo 会话鉴权而不是单次通行密钥签名，建议同时在宿主
+`paseo-host-v2` 上启用 `paseo access`（插件的 `approvals.list` 和 `approvals.decide` RPC
+均要求 `daemon.manage` 权限），避免未授权设备或低权限凭证访问审批入口。
+
+已知限制：Paseo 0.23.0 在 3 分钟内有任意客户端活跃时会抑制手机推送，离桌或推送未到达时
+可直接在桌面或手机侧边栏打开 **Approvals** 查看。
+
+## 盒内提交与宿主终端兜底
+
+在盒内提交跨盒转交请求（正文中不要包含秘密；长正文建议用 `--prompt-file` 或标准输入）：
+
+```sh
+pylon approvals request --to privileged --title "核对宿主服务日志" <<'EOF'
+来源进度与需要宿主登录执行的步骤说明……
+EOF
+```
+
+- 加 `--wait` 可等待结果直至批准、拒绝、过期或失败；不加则立即返回请求 ID。
+- `pylon approvals status <id>` 和 `pylon approvals ls` 只返回当前盒子自己提交的请求。
+- 宿主 Paseo 离线或排障时，可在宿主终端直接处理：
+
+```sh
+pylon approvals list
+pylon approvals approve <id>
+pylon approvals reject <id> --note "改在原盒处理"
+```
+
+## 故障与恢复
+
+- **重复批准**：SQLite 事务保证每条待审请求最多进入一次 `executing`；重复点击批准或
+  过期后批准都会被拒绝，不会在目标盒重复创建主 agent。
+- **执行中断**：若宿主审批服务在创建目标会话中途崩溃，重启后会将遗留的 `executing`
+  记录标记为 `failed`，不会自动重放；请先在目标盒 Paseo 核对会话是否已创建。
+- **停用审批**：停止 `pylon-approvals` 服务即关闭所有盒内请求入口和宿主回执入口；
+  盒内已挂入的 `/run/box-approvals` 目录不包含状态数据。

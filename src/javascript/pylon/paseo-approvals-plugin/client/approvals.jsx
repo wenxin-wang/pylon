@@ -1,0 +1,337 @@
+import { useRpc } from "@getpaseo/plugin/client";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMemo, useState } from "react";
+import { Pressable, ScrollView, Text, View } from "react-native";
+import { decideApprovalRpc, listApprovalsRpc } from "../shared/approvals.js";
+import { openExternalHttps } from "./web.js";
+
+function formatBeijingTime(iso) {
+  if (!iso) return "";
+  const ms = Date.parse(iso);
+  if (Number.isNaN(ms)) return iso;
+  const shifted = new Date(ms + 8 * 3600 * 1000);
+  const pad = (n) => String(n).padStart(2, "0");
+  return (
+    `${shifted.getUTCFullYear()}-${pad(shifted.getUTCMonth() + 1)}-${pad(shifted.getUTCDate())} ` +
+    `${pad(shifted.getUTCHours())}:${pad(shifted.getUTCMinutes())}:${pad(shifted.getUTCSeconds())} UTC+8`
+  );
+}
+
+const STATUS_LABELS = {
+  pending: "待审批",
+  executing: "执行中",
+  approved: "已批准",
+  rejected: "已拒绝",
+  expired: "已过期",
+  failed: "执行失败",
+};
+
+export function ApprovalsScreen({ theme, layout }) {
+  const queryClient = useQueryClient();
+  const listApprovals = useRpc(listApprovalsRpc);
+  const decideApproval = useRpc(decideApprovalRpc);
+  const [notice, setNotice] = useState(null);
+  const [expanded, setExpanded] = useState({});
+  const [pendingId, setPendingId] = useState(null);
+
+  const query = useQuery({
+    queryKey: ["pylon-approvals", "list"],
+    queryFn: () => listApprovals({ status: "all", limit: 50 }),
+    refetchInterval: 5000,
+  });
+
+  const decide = useMutation({
+    mutationFn: async (vars) => {
+      setPendingId(vars.requestId);
+      return await decideApproval(vars);
+    },
+    onSuccess: (res) => {
+      const req = res.request;
+      if (req.status === "approved") {
+        setNotice(`已批准 ${req.id}：已在 ${req.target_box} 创建工作区 ${req.result_workspace_id || ""}`);
+      } else if (req.status === "rejected") {
+        setNotice(`已拒绝 ${req.id}`);
+      } else if (req.status === "failed") {
+        setNotice(`批准已记录，但创建目标会话失败（${req.id}）：${req.error || "未知错误"}`);
+      } else {
+        setNotice(`已更新 ${req.id}：${req.status}`);
+      }
+      void queryClient.invalidateQueries({ queryKey: ["pylon-approvals", "list"] });
+    },
+    onError: (err) => {
+      setNotice(`操作失败：${err instanceof Error ? err.message : String(err)}`);
+    },
+    onSettled: () => {
+      setPendingId(null);
+    },
+  });
+
+  const styles = useMemo(
+    () => ({
+      screen: {
+        flex: 1,
+        backgroundColor: theme.colors.surface0,
+      },
+      content: {
+        padding: layout.compact ? 14 : 24,
+        gap: 12,
+      },
+      headerRow: {
+        flexDirection: "row",
+        justifyContent: "space-between",
+        alignItems: "center",
+        flexWrap: "wrap",
+        gap: 8,
+      },
+      heading: {
+        fontSize: 18,
+        fontWeight: "600",
+        color: theme.colors.foreground,
+      },
+      sectionTitle: {
+        fontSize: 14,
+        fontWeight: "600",
+        color: theme.colors.foreground,
+        marginTop: 6,
+      },
+      muted: {
+        fontSize: 13,
+        color: theme.colors.foregroundSecondary ?? theme.colors.foreground,
+      },
+      card: {
+        padding: 14,
+        borderRadius: 10,
+        backgroundColor: theme.colors.surface1 ?? theme.colors.surface0,
+        borderWidth: 1,
+        borderColor: theme.colors.border ?? "#444",
+        gap: 8,
+      },
+      cardTitle: {
+        fontSize: 15,
+        fontWeight: "600",
+        color: theme.colors.foreground,
+      },
+      metaBox: {
+        padding: 10,
+        borderRadius: 6,
+        backgroundColor: theme.colors.surface0,
+        borderWidth: 1,
+        borderColor: theme.colors.border ?? "#444",
+        gap: 3,
+      },
+      warningBox: {
+        padding: 10,
+        borderRadius: 6,
+        borderWidth: 1,
+        borderColor: "#d97706",
+        backgroundColor: "rgba(217, 119, 6, 0.12)",
+      },
+      warningText: {
+        fontSize: 13,
+        color: theme.colors.foreground,
+      },
+      untrustedBox: {
+        padding: 10,
+        borderRadius: 6,
+        borderWidth: 1,
+        borderColor: theme.colors.border ?? "#555",
+        gap: 6,
+      },
+      untrustedHeader: {
+        fontSize: 12,
+        fontWeight: "600",
+        color: theme.colors.foregroundSecondary ?? theme.colors.foreground,
+      },
+      promptText: {
+        fontSize: 13,
+        color: theme.colors.foreground,
+      },
+      row: {
+        flexDirection: "row",
+        flexWrap: "wrap",
+        gap: 8,
+        marginTop: 4,
+      },
+      primaryBtn: {
+        paddingVertical: 8,
+        paddingHorizontal: 12,
+        borderRadius: 6,
+        backgroundColor: theme.colors.accent,
+      },
+      primaryBtnDisabled: {
+        opacity: 0.5,
+      },
+      primaryBtnText: {
+        color: theme.colors.accentForeground,
+        fontWeight: "600",
+      },
+      secondaryBtn: {
+        paddingVertical: 8,
+        paddingHorizontal: 12,
+        borderRadius: 6,
+        borderWidth: 1,
+        borderColor: theme.colors.border ?? "#666",
+      },
+      secondaryBtnText: {
+        color: theme.colors.foreground,
+      },
+      notice: {
+        padding: 10,
+        borderRadius: 8,
+        borderWidth: 1,
+        borderColor: theme.colors.border ?? "#666",
+      },
+    }),
+    [theme, layout.compact],
+  );
+
+  const requests = query.data?.requests ?? [];
+  const pendingItems = requests.filter((r) => r.status === "pending" || r.status === "executing");
+  const historyItems = requests.filter((r) => r.status !== "pending" && r.status !== "executing");
+
+  const toggleExpanded = (id) => {
+    setExpanded((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const renderCard = (item) => {
+    const busy = pendingId === item.id;
+    const isPending = item.status === "pending";
+    const isPrivilegedTarget = item.kind === "handoff" && item.target_box === "privileged";
+    const isExpanded = Boolean(expanded[item.id]);
+    const route =
+      item.kind === "handoff"
+        ? `${item.source_box} → ${item.target_box || "?"}`
+        : `${item.source_box}（外部签名）`;
+
+    return (
+      <View key={item.id} style={styles.card}>
+        <Text style={styles.cardTitle}>{item.title}</Text>
+
+        <View style={styles.metaBox}>
+          <Text style={styles.muted}>宿主（已核实）：{item.host_label}</Text>
+          <Text style={styles.muted}>方向（已核实）：{route}</Text>
+          {item.cwd ? <Text style={styles.muted}>目标目录：{item.cwd}</Text> : null}
+          <Text style={styles.muted}>
+            状态：{STATUS_LABELS[item.status] || item.status} · 请求 ID：{item.id}
+          </Text>
+          <Text style={styles.muted}>到期：{formatBeijingTime(item.expires_at)}</Text>
+          {item.decided_at ? (
+            <Text style={styles.muted}>处理时间：{formatBeijingTime(item.decided_at)}</Text>
+          ) : null}
+          {item.result_workspace_id || item.result_agent_id ? (
+            <Text style={styles.muted}>
+              已创建会话：workspace={item.result_workspace_id || "-"} / agent={item.result_agent_id || "-"}
+            </Text>
+          ) : null}
+          {item.error ? <Text style={styles.muted}>错误：{item.error}</Text> : null}
+        </View>
+
+        {isPrivilegedTarget ? (
+          <View style={styles.warningBox}>
+            <Text style={styles.warningText}>
+              目标为特权盒子（privileged）：批准仅在特权盒中创建可见主会话，不授权直接改宿主配置或运行 sudo。
+            </Text>
+          </View>
+        ) : null}
+
+        <View style={styles.untrustedBox}>
+          <Text style={styles.untrustedHeader}>发起盒自述（未经宿主核实）</Text>
+          <Text style={styles.promptText}>{item.summary}</Text>
+          {item.prompt ? (
+            <>
+              <Pressable accessibilityRole="button" onPress={() => toggleExpanded(item.id)}>
+                <Text style={styles.muted}>{isExpanded ? "收起完整交接内容 ▲" : "展开完整交接内容 ▼"}</Text>
+              </Pressable>
+              {isExpanded ? <Text style={styles.promptText}>{item.prompt}</Text> : null}
+            </>
+          ) : null}
+        </View>
+
+        {isPending ? (
+          <View style={styles.row}>
+            {item.kind === "handoff" ? (
+              <Pressable
+                accessibilityRole="button"
+                disabled={busy}
+                style={[styles.primaryBtn, busy ? styles.primaryBtnDisabled : null]}
+                onPress={() => decide.mutate({ requestId: item.id, decision: "approve" })}
+              >
+                <Text style={styles.primaryBtnText}>{busy ? "处理中..." : "批准并创建会话"}</Text>
+              </Pressable>
+            ) : item.external_url ? (
+              <Pressable
+                accessibilityRole="link"
+                style={styles.primaryBtn}
+                onPress={() => {
+                  void openExternalHttps(item.external_url).catch((err) => {
+                    setNotice(`打开外部链接失败：${err instanceof Error ? err.message : String(err)}`);
+                  });
+                }}
+              >
+                <Text style={styles.primaryBtnText}>打开 Arbiter（Passkey 签名）</Text>
+              </Pressable>
+            ) : null}
+
+            <Pressable
+              accessibilityRole="button"
+              disabled={busy}
+              style={[styles.secondaryBtn, busy ? styles.primaryBtnDisabled : null]}
+              onPress={() => decide.mutate({ requestId: item.id, decision: "reject" })}
+            >
+              <Text style={styles.secondaryBtnText}>拒绝</Text>
+            </Pressable>
+          </View>
+        ) : null}
+      </View>
+    );
+  };
+
+  return (
+    <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
+      <View style={styles.headerRow}>
+        <View>
+          <Text style={styles.heading}>Pylon 审批（Approvals）</Text>
+          <Text style={styles.muted}>
+            宿主：{query.data ? query.data.hostLabel : "加载中..."} ·{" "}
+            {query.data?.connected ? "审批服务已连接" : "未连接审批服务"}
+          </Text>
+        </View>
+        <Pressable
+          accessibilityRole="button"
+          style={styles.secondaryBtn}
+          onPress={() => void query.refetch()}
+        >
+          <Text style={styles.secondaryBtnText}>{query.isFetching ? "刷新中..." : "刷新"}</Text>
+        </Pressable>
+      </View>
+
+      {notice ? (
+        <View style={styles.notice}>
+          <Text style={styles.muted}>{notice}</Text>
+        </View>
+      ) : null}
+
+      {query.data?.error ? (
+        <View style={styles.warningBox}>
+          <Text style={styles.warningText}>审批服务不可用：{query.data.error}</Text>
+        </View>
+      ) : null}
+
+      {query.error ? <Text style={styles.muted}>读取失败：{String(query.error)}</Text> : null}
+
+      <Text style={styles.sectionTitle}>待审批（{pendingItems.length}）</Text>
+      {pendingItems.length === 0 ? (
+        <Text style={styles.muted}>当前没有待审批请求。</Text>
+      ) : (
+        pendingItems.map(renderCard)
+      )}
+
+      {historyItems.length > 0 ? (
+        <>
+          <Text style={styles.sectionTitle}>最近记录（{historyItems.length}）</Text>
+          {historyItems.map(renderCard)}
+        </>
+      ) : null}
+    </ScrollView>
+  );
+}

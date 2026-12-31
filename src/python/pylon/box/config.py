@@ -32,6 +32,7 @@ GUIX_DAEMON_SOCKET = GUIX_DAEMON_SOCKET_DIR / "socket"
 CREDENTIALS_MOUNT = Path("/run/box-credentials")
 CODEX_AUTH_MOUNT = Path("/run/box-codex-auth")
 AGENT_CONNECT_MOUNT = Path("/run/agent-connect")
+APPROVALS_MOUNT = Path("/run/box-approvals")
 PUBLISH_MOUNT = Path("/run/box-publish")
 PUBLISH_SOCKET_NAME = "publish.sock"
 BOX_RUN_MOUNT = Path("/run/box")
@@ -124,6 +125,26 @@ class HostPolicy:
 
 
 @dataclass(frozen=True)
+class HostApprovalBoxDefaults:
+    provider: str | None = None
+    model: str | None = None
+    mode: str | None = None
+    thinking: str | None = None
+
+
+@dataclass(frozen=True)
+class HostApprovals:
+    host_label: str | None = None
+    ttl_seconds: int = 1800
+    max_pending_per_box: int = 10
+    provider: str | None = None
+    model: str | None = None
+    mode: str | None = None
+    thinking: str | None = None
+    boxes: tuple[tuple[str, HostApprovalBoxDefaults], ...] = ()
+
+
+@dataclass(frozen=True)
 class HostConfig:
     github_app: HostGitHubApp | None = None
     paseo: HostPaseo | None = None
@@ -131,6 +152,7 @@ class HostConfig:
     boxes: HostBoxes | None = None
     reflection: HostReflection | None = None
     policy: HostPolicy | None = None
+    approvals: HostApprovals | None = None
 
 
 def _check_private_dir(path, uid):
@@ -238,6 +260,18 @@ class Layout:
         return self._runtime_dir("agent-connect")
 
     @property
+    def approvals_dir(self):
+        return self._runtime_dir("approvals")
+
+    @property
+    def approvals_host_dir(self):
+        return self.approvals_dir / "host"
+
+    @property
+    def approvals_boxes_dir(self):
+        return self.approvals_dir / "boxes"
+
+    @property
     def podman_xdg_runtime_dir(self):
         return self._runtime_dir("xdg-runtime")
 
@@ -252,6 +286,10 @@ class Layout:
     @property
     def paseo_host_dir(self):
         return self.state_root / "paseo-host"
+
+    @property
+    def approvals_state_dir(self):
+        return self.state_root / "approvals"
 
     @property
     def profiles_dir(self):
@@ -601,6 +639,74 @@ def _read_policy(raw):
     return HostPolicy(tuple(sources))
 
 
+def _read_approval_agent_defaults(raw, section):
+    def optional_field(key, *, forbid_whitespace=False, forbid_slash=False):
+        if key not in raw:
+            return None
+        value = raw[key]
+        if not isinstance(value, str) or not value or not value.isprintable() or value != value.strip():
+            raise BoxError(f"{section}.{key} must be a non-empty printable string without surrounding whitespace")
+        if value.startswith("-"):
+            raise BoxError(f"{section}.{key} must not start with '-'")
+        if forbid_whitespace and any(ch.isspace() for ch in value):
+            raise BoxError(f"{section}.{key} must not contain whitespace")
+        if forbid_slash and "/" in value:
+            raise BoxError(f"{section}.{key} must not contain '/'")
+        return value
+
+    return HostApprovalBoxDefaults(
+        provider=optional_field("provider", forbid_whitespace=True, forbid_slash=True),
+        model=optional_field("model", forbid_whitespace=True),
+        mode=optional_field("mode"),
+        thinking=optional_field("thinking", forbid_whitespace=True),
+    )
+
+
+def _read_approvals(raw, path):
+    if not isinstance(raw, dict):
+        raise BoxError(f"[approvals] in {path} must be a table")
+    unknown = set(raw) - {
+        "host_label", "ttl_seconds", "max_pending_per_box",
+        "provider", "model", "mode", "thinking", "boxes",
+    }
+    if unknown:
+        raise BoxError(f"unknown keys in [approvals]: {', '.join(sorted(unknown))}")
+    host_label = raw.get("host_label")
+    if host_label is not None:
+        if (not isinstance(host_label, str) or not host_label.strip()
+                or not host_label.isprintable() or host_label != host_label.strip()):
+            raise BoxError("[approvals].host_label must be a non-empty printable string without surrounding whitespace")
+    ttl_seconds = raw.get("ttl_seconds", 1800)
+    if type(ttl_seconds) is not int or not (60 <= ttl_seconds <= 86400):
+        raise BoxError("[approvals].ttl_seconds must be an integer between 60 and 86400")
+    max_pending = raw.get("max_pending_per_box", 10)
+    if type(max_pending) is not int or not (1 <= max_pending <= 100):
+        raise BoxError("[approvals].max_pending_per_box must be an integer between 1 and 100")
+    defaults = _read_approval_agent_defaults(raw, "[approvals]")
+    raw_boxes = raw.get("boxes", {})
+    if not isinstance(raw_boxes, dict):
+        raise BoxError("[approvals.boxes] must be a table")
+    box_entries = []
+    for name, cfg in raw_boxes.items():
+        validate_box_name(name)
+        if not isinstance(cfg, dict):
+            raise BoxError(f"[approvals.boxes.{name}] must be a table")
+        unknown_box = set(cfg) - {"provider", "model", "mode", "thinking"}
+        if unknown_box:
+            raise BoxError(f"unknown keys in [approvals.boxes.{name}]: {', '.join(sorted(unknown_box))}")
+        box_entries.append((name, _read_approval_agent_defaults(cfg, f"[approvals.boxes.{name}]")))
+    return HostApprovals(
+        host_label=host_label,
+        ttl_seconds=ttl_seconds,
+        max_pending_per_box=max_pending,
+        provider=defaults.provider,
+        model=defaults.model,
+        mode=defaults.mode,
+        thinking=defaults.thinking,
+        boxes=tuple(box_entries),
+    )
+
+
 def resolve_policy_sources(host_cfg):
     if host_cfg is not None and host_cfg.policy is not None:
         return dict(host_cfg.policy.sources)
@@ -615,7 +721,7 @@ def read_host_config(path, owner_home):
         data = tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, tomllib.TOMLDecodeError) as error:
         raise BoxError(f"invalid host config {path}: {error}") from None
-    unknown_top = set(data) - {"github_app", "paseo", "network", "boxes", "reflection", "policy"}
+    unknown_top = set(data) - {"github_app", "paseo", "network", "boxes", "reflection", "policy", "approvals"}
     if unknown_top:
         raise BoxError(f"unknown keys in {path}: {', '.join(sorted(unknown_top))}")
 
@@ -723,8 +829,9 @@ def read_host_config(path, owner_home):
 
     policy = _read_policy(data["policy"]) if "policy" in data else None
     reflection = _read_reflection(data["reflection"], path, owner_home) if "reflection" in data else None
+    approvals = _read_approvals(data["approvals"], path) if "approvals" in data else None
     return HostConfig(github_app=github_app, paseo=paseo_cfg, network=network_cfg, boxes=boxes,
-                      reflection=reflection, policy=policy)
+                      reflection=reflection, policy=policy, approvals=approvals)
 
 
 def atomic_write_json(path, data):
