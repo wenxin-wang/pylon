@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import sqlite3
 import struct
 import subprocess
 import sys
@@ -59,6 +60,28 @@ def _ws_server_recv_text(conn, buf):
     if mask:
         payload = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
     return b1 & 0x0F, json.loads(payload.decode("utf-8"))
+
+
+def _ws_server_accept(conn):
+    buf = bytearray()
+    while b"\r\n\r\n" not in buf:
+        buf.extend(conn.recv(4096))
+    head, _, rest = buf.partition(b"\r\n\r\n")
+    buf = bytearray(rest)
+    key = ""
+    for line in head.decode().splitlines():
+        if line.lower().startswith("sec-websocket-key:"):
+            key = line.split(":", 1)[1].strip()
+    accept = base64.b64encode(
+        hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()
+    ).decode()
+    conn.sendall((
+        "HTTP/1.1 101 Switching Protocols\r\n"
+        "Upgrade: websocket\r\n"
+        "Connection: Upgrade\r\n"
+        f"Sec-WebSocket-Accept: {accept}\r\n\r\n"
+    ).encode())
+    return buf
 
 
 class ProtocolTest(unittest.TestCase):
@@ -115,6 +138,15 @@ class ProtocolTest(unittest.TestCase):
             )
         self.assertEqual(ctx.exception.code, "invalid_request")
 
+        # 4-byte UTF-8 emojis under MAX_PROMPT_CHARS still rejected when > MAX_PROMPT_BYTES.
+        with self.assertRaises(protocol.ApprovalError) as ctx:
+            protocol.validate_handoff_payload(
+                {"target_box": "privileged", "title": "Emoji flood", "prompt": "😀" * 9000},
+                source_box="dev",
+                owner_home=home,
+            )
+        self.assertEqual(ctx.exception.code, "invalid_request")
+
     def test_validate_external_url_https_only(self):
         self.assertEqual(
             protocol.validate_external_url("https://arbiter.example.com/#r=abc"),
@@ -150,7 +182,7 @@ class StoreTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.state_dir = Path(temp.name) / "approvals"
 
-    def test_state_transitions_expiry_and_single_winner(self):
+    def test_state_transitions_expiry_persists_and_single_winner(self):
         t0 = datetime(2026, 12, 31, 4, 0, 0, tzinfo=timezone.utc)
         with store.ApprovalStore(self.state_dir, max_pending_per_box=2) as st:
             r1 = st.create_handoff(
@@ -206,11 +238,15 @@ class StoreTest(unittest.TestCase):
             self.assertEqual(approved["result_workspace_id"], "wks_1")
             self.assertEqual(approved["result_agent_id"], "agt_1")
 
-            # r2 expires after ttl; approving expired fails and marks expired.
+            # r2 expires after ttl; approving expired commits 'expired' directly in SQLite.
             with self.assertRaises(protocol.ApprovalError) as ctx:
                 st.begin_approve(r2["id"], now=t0 + timedelta(seconds=601))
             self.assertEqual(ctx.exception.code, "request_expired")
-            self.assertEqual(st.get(r2["id"], now=t0 + timedelta(seconds=601))["status"], "expired")
+            with sqlite3.connect(str(self.state_dir / "approvals.sqlite3")) as raw_db:
+                raw_status = raw_db.execute(
+                    "SELECT status FROM requests WHERE id = ?", (r2["id"],)
+                ).fetchone()[0]
+            self.assertEqual(raw_status, "expired")
 
             # External link cannot be approved inside Paseo, only rejected.
             ext = st.create_external_link(
@@ -259,15 +295,19 @@ class StoreTest(unittest.TestCase):
 
 
 class ExecutorTest(unittest.TestCase):
-    def test_execute_handoff_selects_provider_and_creates_visible_workspace(self):
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        base = Path(temp.name)
+    def _layout_in(self, base):
         env = {
             "PYLON_RUNTIME_DIR": str(base / "run"),
             "XDG_STATE_HOME": str(base / "state"),
             "XDG_CONFIG_HOME": str(base / "config"),
         }
+        return env
+
+    def test_execute_handoff_waits_for_ready_provider_and_creates_visible_workspace(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        base = Path(temp.name)
+        env = self._layout_in(base)
         with mock.patch.dict(os.environ, env):
             layout = config.Layout.default()
             sock_dir = layout.box_run_dir("privileged")
@@ -282,25 +322,7 @@ class ExecutorTest(unittest.TestCase):
                     srv.listen(2)
                     conn, _ = srv.accept()
                     with conn:
-                        buf = bytearray()
-                        while b"\r\n\r\n" not in buf:
-                            buf.extend(conn.recv(4096))
-                        head, _, rest = buf.partition(b"\r\n\r\n")
-                        buf = bytearray(rest)
-                        key = ""
-                        for line in head.decode().splitlines():
-                            if line.lower().startswith("sec-websocket-key:"):
-                                key = line.split(":", 1)[1].strip()
-                        accept = base64.b64encode(
-                            hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()
-                        ).decode()
-                        conn.sendall((
-                            "HTTP/1.1 101 Switching Protocols\r\n"
-                            "Upgrade: websocket\r\n"
-                            "Connection: Upgrade\r\n"
-                            f"Sec-WebSocket-Accept: {accept}\r\n\r\n"
-                        ).encode())
-
+                        buf = _ws_server_accept(conn)
                         _, hello = _ws_server_recv_text(conn, buf)
                         captured.append(hello)
                         _ws_server_send_text(conn, {
@@ -308,18 +330,36 @@ class ExecutorTest(unittest.TestCase):
                             "message": {"type": "status", "payload": {"status": "server_info", "serverId": "srv_target"}},
                         })
 
-                        _, snap_req = _ws_server_recv_text(conn, buf)
-                        captured.append(snap_req)
+                        # First snapshot: still loading (also include non-protocol 'available' to ensure ignored).
+                        _, snap1 = _ws_server_recv_text(conn, buf)
+                        captured.append(snap1)
                         _ws_server_send_text(conn, {
                             "type": "session",
                             "message": {
                                 "type": "get_providers_snapshot_response",
                                 "payload": {
-                                    "requestId": snap_req["message"]["requestId"],
+                                    "requestId": snap1["message"]["requestId"],
+                                    "entries": [
+                                        {"provider": "claude", "status": "available", "enabled": True},
+                                        {"provider": "codex", "status": "loading", "enabled": True},
+                                    ],
+                                },
+                            },
+                        })
+
+                        # Second snapshot: real Paseo 0.23.0 status == 'ready'.
+                        _, snap2 = _ws_server_recv_text(conn, buf)
+                        captured.append(snap2)
+                        _ws_server_send_text(conn, {
+                            "type": "session",
+                            "message": {
+                                "type": "get_providers_snapshot_response",
+                                "payload": {
+                                    "requestId": snap2["message"]["requestId"],
                                     "entries": [
                                         {"provider": "pi", "status": "unavailable", "enabled": True},
-                                        {"provider": "opencode", "status": "available", "enabled": True},
-                                        {"provider": "codex", "status": "available", "enabled": True},
+                                        {"provider": "opencode", "status": "ready", "enabled": True},
+                                        {"provider": "codex", "status": "ready", "enabled": True},
                                     ],
                                 },
                             },
@@ -366,13 +406,101 @@ class ExecutorTest(unittest.TestCase):
                 "agent_id": "agt_0123456789abcdef",
                 "provider": "codex",
             })
-            create_msg = captured[2]["message"]
+            create_msg = captured[3]["message"]
             self.assertEqual(create_msg["type"], "workspace.create.request")
             self.assertFalse(create_msg["background"])
             self.assertEqual(create_msg["idempotencyKey"], "pylon-handoff-apr_abcdef0123456789")
             self.assertEqual(create_msg["agent"]["config"]["provider"], "codex")
             self.assertNotIn("modeId", create_msg["agent"]["config"])
             self.assertEqual(create_msg["agent"]["labels"]["pylon.handoff-source"], "dev")
+
+    def test_execute_handoff_preserves_partial_ids_and_rejects_symlink_socket(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        base = Path(temp.name)
+        env = self._layout_in(base)
+        with mock.patch.dict(os.environ, env):
+            layout = config.Layout.default()
+            sock_dir = layout.box_run_dir("privileged")
+            sock_dir.mkdir(mode=0o700, parents=True)
+            sock_path = sock_dir / config.PASEO_SOCKET_NAME
+
+            # 1. Symlink socket must be refused (O_NOFOLLOW).
+            decoy = base / "decoy.sock"
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as srv:
+                srv.bind(str(decoy))
+                srv.listen(1)
+                sock_path.symlink_to(decoy)
+                record = {
+                    "id": "apr_sym0000000000001",
+                    "host_label": "lappie",
+                    "source_box": "dev",
+                    "target_box": "privileged",
+                    "title": "Symlink test",
+                    "summary": "Symlink",
+                    "cwd": "/home/alice",
+                    "prompt": "hi",
+                    "decided_at": "2026-12-31T04:00:00Z",
+                }
+                with self.assertRaises(protocol.ApprovalError) as ctx:
+                    executor.execute_handoff(layout, record)
+                self.assertEqual(ctx.exception.code, "target_unavailable")
+            sock_path.unlink()
+
+            # 2. Partial creation failure preserves workspace_id + agent_id + outcomeUnknown.
+            def fake_partial():
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as srv:
+                    srv.bind(str(sock_path))
+                    srv.listen(2)
+                    conn, _ = srv.accept()
+                    with conn:
+                        buf = _ws_server_accept(conn)
+                        _ws_server_recv_text(conn, buf)  # hello
+                        _ws_server_send_text(conn, {
+                            "type": "session",
+                            "message": {"type": "status", "payload": {"status": "server_info", "serverId": "srv_target"}},
+                        })
+                        _, snap = _ws_server_recv_text(conn, buf)
+                        _ws_server_send_text(conn, {
+                            "type": "session",
+                            "message": {
+                                "type": "get_providers_snapshot_response",
+                                "payload": {
+                                    "requestId": snap["message"]["requestId"],
+                                    "entries": [{"provider": "codex", "status": "ready", "enabled": True}],
+                                },
+                            },
+                        })
+                        _, create = _ws_server_recv_text(conn, buf)
+                        _ws_server_send_text(conn, {
+                            "type": "session",
+                            "message": {
+                                "type": "workspace.create.response",
+                                "payload": {
+                                    "requestId": create["message"]["requestId"],
+                                    "workspace": {"id": "wks_partial_1"},
+                                    "agent": {"id": "agt_partial_1"},
+                                    "creation": {"outcomeUnknown": True},
+                                    "setupTerminalId": None,
+                                    "error": "initial prompt dispatch failed",
+                                },
+                            },
+                        })
+
+            thread = threading.Thread(target=fake_partial, daemon=True)
+            thread.start()
+            for _ in range(50):
+                if sock_path.exists():
+                    break
+                threading.Event().wait(0.02)
+
+            with self.assertRaises(executor.HandoffExecutionError) as ctx:
+                executor.execute_handoff(layout, record)
+            thread.join(timeout=5)
+            self.assertEqual(ctx.exception.workspace_id, "wks_partial_1")
+            self.assertEqual(ctx.exception.agent_id, "agt_partial_1")
+            self.assertTrue(ctx.exception.outcome_unknown)
+            self.assertIn("check target box Paseo before retrying", str(ctx.exception))
 
 
 class ServiceIntegrationTest(unittest.TestCase):
@@ -387,7 +515,8 @@ class ServiceIntegrationTest(unittest.TestCase):
         }
         self.enterContext(mock.patch.dict(os.environ, self.env))
         self.layout = config.Layout.default()
-        for box_name in ("dev", "privileged"):
+        self.long_box = "a" * 63
+        for box_name in ("dev", "privileged", self.long_box):
             bdir = self.layout.box_dir(box_name)
             bdir.mkdir(mode=0o700, parents=True)
             (bdir / "box.json").write_text(
@@ -395,15 +524,14 @@ class ServiceIntegrationTest(unittest.TestCase):
                 encoding="utf-8",
             )
 
-    def test_end_to_end_socket_isolation_subscribe_and_cli(self):
-        executed = []
-
-        def fake_executor(layout, record, *, approvals_cfg=None):
-            executed.append(record["id"])
-            return {"workspace_id": "wks_handoff_1", "agent_id": "agt_handoff_1", "provider": "codex"}
-
+    def _run_service(self, *, executor_fn, max_pending=10):
         loop = asyncio.new_event_loop()
-        service = host.ApprovalService(self.layout, host_label="test-host", executor=fake_executor)
+        service = host.ApprovalService(
+            self.layout,
+            host_label="test-host",
+            max_pending_per_box=max_pending,
+            executor=executor_fn,
+        )
         ready = threading.Event()
         errors = []
 
@@ -425,92 +553,141 @@ class ServiceIntegrationTest(unittest.TestCase):
         self.assertTrue(ready.wait(timeout=5))
         self.assertEqual(errors, [])
 
-        try:
-            dev_sock = self.layout.approvals_boxes_dir / "dev" / protocol.REQUEST_SOCKET_NAME
-            priv_sock = self.layout.approvals_boxes_dir / "privileged" / protocol.REQUEST_SOCKET_NAME
-            dec_sock = self.layout.approvals_host_dir / protocol.DECISION_SOCKET_NAME
-
-            # Subscribe on decision.sock to verify real-time events.
-            sub_conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            sub_conn.settimeout(5)
-            sub_conn.connect(str(dec_sock))
-            sub_conn.sendall(protocol.encode_message({"op": "subscribe"}))
-            sub_file = sub_conn.makefile("rb")
-            ready_evt = protocol.decode_message(sub_file.readline())
-            self.assertEqual(ready_evt["event"], "ready")
-            self.assertEqual(ready_evt["host_label"], "test-host")
-
-            # Box 'dev' submits a handoff via CLI (stdin prompt).
-            submit = subprocess.run(
-                [
-                    sys.executable, str(CLI), "approvals", "request",
-                    "--socket", str(dev_sock),
-                    "--to", "privileged",
-                    "--title", "Update host config",
-                    "--json",
-                ],
-                input="Please inspect host shepherd config.",
-                capture_output=True, text=True, env={**os.environ, **self.env},
-            )
-            self.assertEqual(submit.returncode, 0, submit.stderr)
-            created = json.loads(submit.stdout)
-            self.assertEqual(created["source_box"], "dev")
-            self.assertEqual(created["target_box"], "privileged")
-            self.assertEqual(created["status"], "pending")
-
-            created_evt = protocol.decode_message(sub_file.readline())
-            self.assertEqual(created_evt["event"], "request.created")
-            self.assertEqual(created_evt["request"]["id"], created["id"])
-
-            # Box 'privileged' cannot see 'dev''s request, and box sockets reject 'decide'.
-            with self.assertRaises(protocol.ApprovalError) as ctx:
-                client.get_box_request(created["id"], sock_path=priv_sock)
-            self.assertEqual(ctx.exception.code, "not_found")
-            with self.assertRaises(protocol.ApprovalError) as ctx:
-                client._rpc(dev_sock, {"op": "decide", "request_id": created["id"], "decision": "approve"})
-            self.assertEqual(ctx.exception.code, "unsupported_op")
-
-            # Approve via host CLI -> executor runs once.
-            approve = subprocess.run(
-                [
-                    sys.executable, str(CLI), "approvals", "approve",
-                    created["id"], "--socket", str(dec_sock), "--json",
-                ],
-                capture_output=True, text=True, env={**os.environ, **self.env},
-            )
-            self.assertEqual(approve.returncode, 0, approve.stderr)
-            approved_res = json.loads(approve.stdout)["request"]
-            self.assertEqual(approved_res["status"], "approved")
-            self.assertEqual(approved_res["result_workspace_id"], "wks_handoff_1")
-            self.assertEqual(executed, [created["id"]])
-
-            # Re-approving must fail and never re-run executor.
-            again = subprocess.run(
-                [
-                    sys.executable, str(CLI), "approvals", "approve",
-                    created["id"], "--socket", str(dec_sock), "--json",
-                ],
-                capture_output=True, text=True, env={**os.environ, **self.env},
-            )
-            self.assertNotEqual(again.returncode, 0)
-            self.assertEqual(executed, [created["id"]])
-
-            # Box 'dev' can inspect final status via CLI.
-            status = subprocess.run(
-                [
-                    sys.executable, str(CLI), "approvals", "status",
-                    created["id"], "--socket", str(dev_sock), "--json",
-                ],
-                capture_output=True, text=True, env={**os.environ, **self.env},
-            )
-            self.assertEqual(status.returncode, 0, status.stderr)
-            self.assertEqual(json.loads(status.stdout)["status"], "approved")
-
-            sub_file.close()
-            sub_conn.close()
-        finally:
+        def stop():
             loop.call_soon_threadsafe(loop.stop)
             thread.join(timeout=5)
+
+        self.addCleanup(stop)
+        return service
+
+    def test_end_to_end_socket_isolation_subscribe_show_and_long_box(self):
+        executed = []
+
+        def fake_executor(layout, record, *, approvals_cfg=None):
+            executed.append(record["id"])
+            if record["title"] == "Trigger partial failure":
+                raise executor.HandoffExecutionError(
+                    "check target box Paseo before retrying: prompt dispatch failed",
+                    workspace_id="wks_partial_keep",
+                    agent_id="agt_partial_keep",
+                    outcome_unknown=True,
+                )
+            return {"workspace_id": "wks_handoff_1", "agent_id": "agt_handoff_1", "provider": "codex"}
+
+        self._run_service(executor_fn=fake_executor, max_pending=60)
+
+        dev_sock = self.layout.approvals_boxes_dir / "dev" / protocol.REQUEST_SOCKET_NAME
+        priv_sock = self.layout.approvals_boxes_dir / "privileged" / protocol.REQUEST_SOCKET_NAME
+        long_sock = self.layout.approvals_boxes_dir / self.long_box / protocol.REQUEST_SOCKET_NAME
+        dec_sock = self.layout.approvals_host_dir / protocol.DECISION_SOCKET_NAME
+
+        # 63-char box name socket bound successfully despite long runtime path.
+        self.assertTrue(long_sock.exists())
+
+        # Subscribe on decision.sock to verify real-time summary events.
+        sub_conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sub_conn.settimeout(5)
+        sub_conn.connect(str(dec_sock))
+        sub_conn.sendall(protocol.encode_message({"op": "subscribe"}))
+        sub_file = sub_conn.makefile("rb")
+        self.addCleanup(sub_conn.close)
+        self.addCleanup(sub_file.close)
+
+        ready_evt = protocol.decode_message(sub_file.readline())
+        self.assertEqual(ready_evt["event"], "ready")
+        self.assertEqual(ready_evt["host_label"], "test-host")
+
+        # Box 'dev' submits a handoff via CLI (stdin prompt).
+        submit = subprocess.run(
+            [
+                sys.executable, str(CLI), "approvals", "request",
+                "--socket", str(dev_sock),
+                "--to", "privileged",
+                "--title", "Update host config",
+                "--json",
+            ],
+            input="请检查宿主 Shepherd 配置并提出变更方案。",
+            capture_output=True, text=True, env={**os.environ, **self.env},
+        )
+        self.assertEqual(submit.returncode, 0, submit.stderr)
+        created = json.loads(submit.stdout)
+        self.assertEqual(created["source_box"], "dev")
+        self.assertEqual(created["target_box"], "privileged")
+        self.assertEqual(created["status"], "pending")
+
+        created_evt = protocol.decode_message(sub_file.readline())
+        self.assertEqual(created_evt["event"], "request.created")
+        self.assertEqual(created_evt["request"]["id"], created["id"])
+        self.assertIsNone(created_evt["request"]["prompt"])
+        self.assertTrue(created_evt["request"]["has_prompt"])
+
+        # Host CLI 'show' fetches full prompt while 'list' returns summaries.
+        shown = subprocess.run(
+            [sys.executable, str(CLI), "approvals", "show", created["id"], "--socket", str(dec_sock)],
+            capture_output=True, text=True, env={**os.environ, **self.env},
+        )
+        self.assertEqual(shown.returncode, 0, shown.stderr)
+        self.assertIn("请检查宿主 Shepherd 配置并提出变更方案。", shown.stdout)
+
+        # Box 'privileged' cannot see 'dev''s request, and box sockets reject 'decide'.
+        with self.assertRaises(protocol.ApprovalError) as ctx:
+            client.get_box_request(created["id"], sock_path=priv_sock)
+        self.assertEqual(ctx.exception.code, "not_found")
+        with self.assertRaises(protocol.ApprovalError) as ctx:
+            client._rpc(dev_sock, {"op": "decide", "request_id": created["id"], "decision": "approve"})
+        self.assertEqual(ctx.exception.code, "unsupported_op")
+
+        # Approve via host CLI -> executor runs once.
+        approve = subprocess.run(
+            [
+                sys.executable, str(CLI), "approvals", "approve",
+                created["id"], "--socket", str(dec_sock), "--json",
+            ],
+            capture_output=True, text=True, env={**os.environ, **self.env},
+        )
+        self.assertEqual(approve.returncode, 0, approve.stderr)
+        approved_res = json.loads(approve.stdout)["request"]
+        self.assertEqual(approved_res["status"], "approved")
+        self.assertEqual(approved_res["result_workspace_id"], "wks_handoff_1")
+        self.assertEqual(executed, [created["id"]])
+
+        # Re-approving must fail and never re-run executor.
+        again = subprocess.run(
+            [
+                sys.executable, str(CLI), "approvals", "approve",
+                created["id"], "--socket", str(dec_sock), "--json",
+            ],
+            capture_output=True, text=True, env={**os.environ, **self.env},
+        )
+        self.assertNotEqual(again.returncode, 0)
+        self.assertEqual(executed, [created["id"]])
+
+        # Partial failure preserves created workspace/agent IDs on failed record.
+        partial_req = client.submit_handoff(
+            "privileged",
+            title="Trigger partial failure",
+            prompt="Partial test",
+            sock_path=dev_sock,
+        )
+        partial_dec = client.decide_host_request(dec_sock, partial_req["id"], "approve")["request"]
+        self.assertEqual(partial_dec["status"], "failed")
+        self.assertEqual(partial_dec["result_workspace_id"], "wks_partial_keep")
+        self.assertEqual(partial_dec["result_agent_id"], "agt_partial_keep")
+
+        # 50 Chinese long-prompt requests still list cleanly without exceeding frame limit.
+        chinese_prompt = "核对宿主配置与实际记录是否一致。" * 120
+        for i in range(48):
+            client.submit_handoff(
+                "privileged",
+                title=f"批量中文交接 {i}",
+                prompt=chinese_prompt,
+                sock_path=dev_sock,
+            )
+        listed = client.list_host_requests(dec_sock, status="all", limit=50)
+        self.assertEqual(len(listed["requests"]), 50)
+        self.assertTrue(all(item["prompt"] is None and item["has_prompt"] for item in listed["requests"]))
+        fetched = client.get_host_request(dec_sock, listed["requests"][0]["id"])["request"]
+        self.assertEqual(fetched["prompt"], chinese_prompt)
 
 
 if __name__ == "__main__":

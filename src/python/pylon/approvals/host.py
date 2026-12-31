@@ -3,12 +3,11 @@
 import asyncio
 from contextlib import suppress
 import os
-from pathlib import Path
 import signal
 import socket
 import sys
 
-from pylon.approvals.executor import execute_handoff
+from pylon.approvals.executor import HandoffExecutionError, execute_handoff
 from pylon.approvals.protocol import (
     ApprovalError,
     DECISION_SOCKET_NAME,
@@ -18,15 +17,21 @@ from pylon.approvals.protocol import (
     REQUEST_SOCKET_NAME,
     decode_message,
     encode_message,
+    summarize_request,
     validate_box_identifier,
     validate_decision,
     validate_handoff_payload,
+    validate_ttl_seconds,
 )
 from pylon.approvals.store import ApprovalStore
 from pylon.box.config import BoxError, ensure_private_dir, read_host_config
 from pylon.policy.box_policy import valid_box_name
 
 RECONCILE_INTERVAL = 5.0
+BOX_READ_TIMEOUT = 5.0
+DECISION_READ_TIMEOUT = 15.0
+MAX_CONNS_PER_BOX = 8
+MAX_TOTAL_BOX_CONNS = 64
 MAX_SUBSCRIBERS = 32
 MAX_SUBSCRIBER_QUEUE = 128
 
@@ -49,9 +54,28 @@ def _prepare_socket_path(sock_path, uid):
         sock_path.unlink()
 
 
-async def _read_line(reader):
+def _bind_unix_socket(sock_path, uid):
+    """Bind via /proc/self/fd so 63-char box names never exceed Linux's 107-byte AF_UNIX path limit."""
+    _prepare_socket_path(sock_path, uid)
+    dir_fd = os.open(sock_path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
-        line = await asyncio.wait_for(reader.readline(), timeout=30.0)
+        short_path = f"/proc/self/fd/{dir_fd}/{sock_path.name}"
+        listener.bind(short_path)
+        listener.listen(64)
+        os.chmod(short_path, 0o600)
+        listener.setblocking(False)
+        return listener
+    except BaseException:
+        listener.close()
+        raise
+    finally:
+        os.close(dir_fd)
+
+
+async def _read_line(reader, *, timeout):
+    try:
+        line = await asyncio.wait_for(reader.readline(), timeout=timeout)
     except asyncio.TimeoutError:
         raise ApprovalError("client timed out", code="timeout") from None
     except ValueError:
@@ -61,6 +85,22 @@ async def _read_line(reader):
     if not line.endswith(b"\n") and len(line) >= MAX_FRAME_BYTES:
         raise ApprovalError("message exceeds maximum frame size", code="frame_too_large")
     return decode_message(line)
+
+
+def _encode_bounded_list_reply(base_fields, records):
+    """Encode a summary list reply guaranteed to stay within MAX_FRAME_BYTES."""
+    summaries = [summarize_request(rec) for rec in records]
+    kept = []
+    truncated = False
+    for item in summaries:
+        candidate = {**base_fields, "requests": [*kept, item], "truncated": False}
+        try:
+            encode_message(candidate)
+        except ApprovalError:
+            truncated = True
+            break
+        kept.append(item)
+    return encode_message({**base_fields, "requests": kept, "truncated": truncated})
 
 
 class ApprovalService:
@@ -82,7 +122,7 @@ class ApprovalService:
         self.approvals_cfg = approvals_cfg
         self.host_label = resolve_host_label(self.host_cfg, explicit=host_label)
         self.ttl_seconds = (
-            ttl_seconds if ttl_seconds is not None
+            validate_ttl_seconds(ttl_seconds) if ttl_seconds is not None
             else (approvals_cfg.ttl_seconds if approvals_cfg is not None else DEFAULT_TTL_SECONDS)
         )
         self.max_pending_per_box = (
@@ -107,6 +147,8 @@ class ApprovalService:
         self._box_servers = {}
         self._subscribers = set()
         self._reconcile_task = None
+        self._active_box_conns = {}
+        self._total_box_conns = 0
 
     def _discover_boxes(self):
         if self.pinned_boxes is not None:
@@ -128,7 +170,7 @@ class ApprovalService:
         return self.layout.box_meta(target_box).is_file()
 
     def _broadcast(self, event_name, record):
-        payload = {"event": event_name, "request": record}
+        payload = {"event": event_name, "request": summarize_request(record)}
         for queue in list(self._subscribers):
             if queue.full():
                 with suppress(asyncio.QueueEmpty):
@@ -144,13 +186,16 @@ class ApprovalService:
 
         self.store.open()
         try:
-            _prepare_socket_path(self._decision_socket, self.layout.uid)
-            self._decision_server = await asyncio.start_unix_server(
-                self._handle_decision_client,
-                path=str(self._decision_socket),
-                limit=MAX_FRAME_BYTES,
-            )
-            os.chmod(self._decision_socket, 0o600)
+            decision_listener = _bind_unix_socket(self._decision_socket, self.layout.uid)
+            try:
+                self._decision_server = await asyncio.start_unix_server(
+                    self._handle_decision_client,
+                    sock=decision_listener,
+                    limit=MAX_FRAME_BYTES,
+                )
+            except BaseException:
+                decision_listener.close()
+                raise
             await self.reconcile_boxes()
             self._reconcile_task = asyncio.create_task(self._reconcile_loop())
         except BaseException:
@@ -181,17 +226,20 @@ class ApprovalService:
     async def _start_box_listener(self, name):
         box_dir = ensure_private_dir(self.layout.approvals_boxes_dir / name, self.layout.uid)
         sock_path = box_dir / REQUEST_SOCKET_NAME
-        _prepare_socket_path(sock_path, self.layout.uid)
+        listener = _bind_unix_socket(sock_path, self.layout.uid)
 
         async def handle(reader, writer, *, bound_box=name):
             await self._handle_box_client(bound_box, reader, writer)
 
-        server = await asyncio.start_unix_server(
-            handle,
-            path=str(sock_path),
-            limit=MAX_FRAME_BYTES,
-        )
-        os.chmod(sock_path, 0o600)
+        try:
+            server = await asyncio.start_unix_server(
+                handle,
+                sock=listener,
+                limit=MAX_FRAME_BYTES,
+            )
+        except BaseException:
+            listener.close()
+            raise
         self._box_servers[name] = (server, sock_path)
 
     async def _stop_box_listener(self, name):
@@ -225,9 +273,34 @@ class ApprovalService:
             except Exception as error:
                 print(f"approvals: background reconcile error: {error}", file=sys.stderr, flush=True)
 
-    async def _handle_box_client(self, source_box, reader, writer):
+    async def _write_and_close(self, writer, raw_bytes):
         try:
-            req = await _read_line(reader)
+            writer.write(raw_bytes)
+            await writer.drain()
+        except OSError:
+            pass
+        finally:
+            writer.close()
+            with suppress(OSError):
+                await writer.wait_closed()
+
+    async def _handle_box_client(self, source_box, reader, writer):
+        per_box = self._active_box_conns.get(source_box, 0)
+        if per_box >= MAX_CONNS_PER_BOX or self._total_box_conns >= MAX_TOTAL_BOX_CONNS:
+            await self._write_and_close(
+                writer,
+                encode_message({
+                    "ok": False,
+                    "code": "too_many_connections",
+                    "error": "too many concurrent approval connections",
+                }),
+            )
+            return
+        self._active_box_conns[source_box] = per_box + 1
+        self._total_box_conns += 1
+        raw_reply = None
+        try:
+            req = await _read_line(reader, timeout=BOX_READ_TIMEOUT)
             if req is None:
                 return
             op = req.get("op")
@@ -253,34 +326,39 @@ class ApprovalService:
                     ttl_seconds=self.ttl_seconds,
                 )
                 self._broadcast("request.created", record)
-                reply = {"ok": True, "request": record}
+                raw_reply = encode_message({"ok": True, "request": record})
             elif op == "handoff.get":
                 record = self.store.get(req.get("request_id"), source_box=source_box)
-                reply = {"ok": True, "request": record}
+                raw_reply = encode_message({"ok": True, "request": record})
             elif op == "handoff.list":
                 status = req.get("status")
                 limit = req.get("limit", 20)
                 items = self.store.list_requests(source_box=source_box, status=status, limit=limit)
-                reply = {"ok": True, "requests": items}
+                raw_reply = _encode_bounded_list_reply({"ok": True}, items)
             else:
                 raise ApprovalError(f"unsupported box operation: {op!r}", code="unsupported_op")
         except ApprovalError as error:
-            reply = {"ok": False, "code": error.code, "error": str(error)}
+            raw_reply = encode_message({"ok": False, "code": error.code, "error": str(error)})
         except Exception as error:
-            reply = {"ok": False, "code": "internal_error", "error": str(error)}
-        try:
-            writer.write(encode_message(reply))
-            await writer.drain()
-        except OSError:
-            pass
+            raw_reply = encode_message({"ok": False, "code": "internal_error", "error": str(error)})
         finally:
-            writer.close()
-            with suppress(OSError):
-                await writer.wait_closed()
+            self._total_box_conns -= 1
+            remaining = self._active_box_conns.get(source_box, 1) - 1
+            if remaining <= 0:
+                self._active_box_conns.pop(source_box, None)
+            else:
+                self._active_box_conns[source_box] = remaining
+            if raw_reply is not None:
+                await self._write_and_close(writer, raw_reply)
+            else:
+                writer.close()
+                with suppress(OSError):
+                    await writer.wait_closed()
 
     async def _handle_decision_client(self, reader, writer):
+        raw_reply = None
         try:
-            req = await _read_line(reader)
+            req = await _read_line(reader, timeout=DECISION_READ_TIMEOUT)
             if req is None:
                 return
             op = req.get("op")
@@ -291,48 +369,51 @@ class ApprovalService:
                 status = req.get("status")
                 limit = req.get("limit", 50)
                 items = self.store.list_requests(status=status, limit=limit)
-                reply = {
-                    "ok": True,
-                    "host_label": self.host_label,
-                    "requests": items,
-                }
+                raw_reply = _encode_bounded_list_reply(
+                    {"ok": True, "host_label": self.host_label},
+                    items,
+                )
             elif op == "get":
                 record = self.store.get(req.get("request_id"))
-                reply = {"ok": True, "host_label": self.host_label, "request": record}
+                raw_reply = encode_message({
+                    "ok": True,
+                    "host_label": self.host_label,
+                    "request": record,
+                })
             elif op == "decide":
                 record = await self._decide(
                     req.get("request_id"),
                     req.get("decision"),
                     req.get("note"),
                 )
-                reply = {"ok": True, "host_label": self.host_label, "request": record}
+                raw_reply = encode_message({
+                    "ok": True,
+                    "host_label": self.host_label,
+                    "request": record,
+                })
             else:
                 raise ApprovalError(f"unsupported decision operation: {op!r}", code="unsupported_op")
         except ApprovalError as error:
-            reply = {"ok": False, "code": error.code, "error": str(error)}
+            raw_reply = encode_message({"ok": False, "code": error.code, "error": str(error)})
         except Exception as error:
-            reply = {"ok": False, "code": "internal_error", "error": str(error)}
-        try:
-            writer.write(encode_message(reply))
-            await writer.drain()
-        except OSError:
-            pass
-        finally:
+            raw_reply = encode_message({"ok": False, "code": "internal_error", "error": str(error)})
+        if raw_reply is not None:
+            await self._write_and_close(writer, raw_reply)
+        else:
             writer.close()
             with suppress(OSError):
                 await writer.wait_closed()
 
     async def _stream_events(self, writer):
         if len(self._subscribers) >= MAX_SUBSCRIBERS:
-            writer.write(encode_message({
-                "ok": False,
-                "code": "too_many_subscribers",
-                "error": "too many event subscribers",
-            }))
-            await writer.drain()
-            writer.close()
-            with suppress(OSError):
-                await writer.wait_closed()
+            await self._write_and_close(
+                writer,
+                encode_message({
+                    "ok": False,
+                    "code": "too_many_subscribers",
+                    "error": "too many event subscribers",
+                }),
+            )
             return
         queue = asyncio.Queue(maxsize=MAX_SUBSCRIBER_QUEUE)
         self._subscribers.add(queue)
@@ -346,7 +427,11 @@ class ApprovalService:
                 event = await queue.get()
                 if event is None:
                     break
-                writer.write(encode_message(event))
+                try:
+                    raw = encode_message(event)
+                except ApprovalError:
+                    continue
+                writer.write(raw)
                 await writer.drain()
         except (OSError, asyncio.CancelledError):
             pass
@@ -372,6 +457,15 @@ class ApprovalService:
                 executing,
                 approvals_cfg=self.approvals_cfg,
             )
+        except HandoffExecutionError as error:
+            failed = self.store.fail_approve(
+                request_id,
+                error=str(error),
+                workspace_id=error.workspace_id,
+                agent_id=error.agent_id,
+            )
+            self._broadcast("request.updated", failed)
+            return failed
         except Exception as error:
             failed = self.store.fail_approve(request_id, error=str(error))
             self._broadcast("request.updated", failed)

@@ -27,8 +27,9 @@
 ### 1. 可选：在 `~/.config/pylon/host.toml` 调整默认项
 
 省略 `[approvals]` 时，宿主标识默认取主机名（加 `[paseo].label_suffix` 如有），
-请求有效期默认 1800 秒（30 分钟），单盒最多 10 条待审，目标盒自动选用第一个可用的 provider
-并沿用目标盒默认模型和模式。需要固定宿主名或目标盒默认模型时可显式配置：
+请求有效期默认 1800 秒（30 分钟），单盒最多 10 条待审；目标盒按固定偏好顺序
+（`claude`、`codex`、`antigravity`、`opencode`，再选其他已就绪的启用 provider）自动挑选
+状态为 `ready` 的 provider，并沿用目标盒默认模型和模式。需要固定宿主名或目标盒默认模型时可显式配置：
 
 ```toml
 [approvals]
@@ -51,8 +52,9 @@ pylon approvals serve
 
 在 Guix 宿主上，将 `src/guix/pylon/services/approvals.scm` 导出的
 `pylon-approvals-shepherd-service` 加入 System Shepherd 服务列表。默认自动发现
-`$XDG_STATE_HOME/pylon/boxes/` 中的所有盒子并每 5 秒同步新增或删除的盒子；需要限定盒子时
-可传 `#:boxes '("dev" "privileged")`。
+`$XDG_STATE_HOME/pylon/boxes/` 中的所有盒子并每 5 秒同步新增或删除的盒子；需要限定允许发起
+请求的来源盒子时，可传 `#:boxes '("dev" "privileged")`（只限制哪些盒子获得请求 socket，目标盒
+仍校验为本机已存在的盒子）。
 
 ### 3. 在宿主 `paseo-host-v2` 启用插件并收紧访问控制
 
@@ -65,12 +67,23 @@ paseo plugin install <approvals_plugin_dir> --home ~/.local/state/pylon/paseo-ho
 ```
 
 安装完成后，在桌面和手机 Paseo 首次打开时确认信任客户端代码，侧边栏顶部即出现 **Approvals**。
-因为跨盒转交审批依赖宿主 Paseo 会话鉴权而不是单次通行密钥签名，建议同时在宿主
-`paseo-host-v2` 上启用 `paseo access`（插件的 `approvals.list` 和 `approvals.decide` RPC
-均要求 `daemon.manage` 权限），避免未授权设备或低权限凭证访问审批入口。
+因为跨盒转交审批依赖宿主 Paseo 已配对会话而不是单次通行密钥签名，上线前**必须**在宿主
+`paseo-host-v2` 上启用 `paseo access` 并仅向人自己的 owner 设备开放：虽然插件的
+`approvals.list`、`approvals.get` 和 `approvals.decide` RPC 均声明了 `daemon.manage` 权限，
+但宿主 `paseo-host-v2` 容器内允许打开终端，且容器内已挂载 `decision.sock` 与各盒 `paseo.sock`；
+任何拿到宿主 Paseo 终端权限（例如拥有 `workspace.write` 的 collaborator 凭证）的客户端都能
+以同 UID 直接连接这些 socket。因此不得在 `paseo-host-v2` 上向非 owner 签发 collaborator 或
+终端凭证。
+
+升级或回滚 `box-host` profile 后，`approvals_plugin_dir` 对应的 `/gnu/store` 路径会变化。
+先运行 `pylon paseo-host check --json` 获取新的 `approvals_plugin_dir`，在重启宿主 Paseo 前
+执行 `paseo plugin remove pylon-approvals --home ~/.local/state/pylon/paseo-host` 并重新
+`paseo plugin install <new_approvals_plugin_dir>`；回滚时切回旧 generation 的路径即可。
+在 `guix gc` 回收旧 generation 前务必先切到新路径。
 
 已知限制：Paseo 0.23.0 在 3 分钟内有任意客户端活跃时会抑制手机推送，离桌或推送未到达时
-可直接在桌面或手机侧边栏打开 **Approvals** 查看。
+可直接在桌面或手机侧边栏打开 **Approvals** 查看。审批界面默认只按摘要加载列表，批准前须
+先点击“展开查看完整交接内容”核对全文。
 
 ## 盒内提交与宿主终端兜底
 
@@ -84,10 +97,11 @@ EOF
 
 - 加 `--wait` 可等待结果直至批准、拒绝、过期或失败；不加则立即返回请求 ID。
 - `pylon approvals status <id>` 和 `pylon approvals ls` 只返回当前盒子自己提交的请求。
-- 宿主 Paseo 离线或排障时，可在宿主终端直接处理：
+- 宿主 Paseo 离线或排障时，可在宿主终端先核对全文再决定：
 
 ```sh
 pylon approvals list
+pylon approvals show <id>
 pylon approvals approve <id>
 pylon approvals reject <id> --note "改在原盒处理"
 ```

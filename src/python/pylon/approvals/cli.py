@@ -33,6 +33,11 @@ def configure(commands):
     host_list.add_argument("--limit", type=int, default=50)
     host_list.add_argument("--json", action="store_true")
 
+    host_show = actions.add_parser("show", help="show full details and prompt for one request on the host")
+    host_show.add_argument("request_id")
+    host_show.add_argument("--socket", type=Path, help="explicit decision.sock path")
+    host_show.add_argument("--json", action="store_true")
+
     for name in ("approve", "reject"):
         dec = actions.add_parser(name, help=f"{name} a pending request via the host decision socket")
         dec.add_argument("request_id")
@@ -86,13 +91,15 @@ def _read_prompt(args):
     raise ApprovalError("provide handoff brief via --prompt, --prompt-file, or stdin", code="invalid_request")
 
 
-def _print_record(record):
+def _print_record(record, *, show_full=False):
     route = (
         f"{record['source_box']} -> {record['target_box']}"
         if record.get("target_box") else record["source_box"]
     )
     print(f"{record['id']}\t{record['status']}\t{route}\t{record['title']}")
     print(f"  host: {record['host_label']}")
+    if record.get("cwd"):
+        print(f"  cwd: {record['cwd']}")
     print(f"  expires: {format_beijing(record['expires_at'])}")
     if record.get("result_workspace_id") or record.get("result_agent_id"):
         print(
@@ -101,6 +108,13 @@ def _print_record(record):
         )
     if record.get("error"):
         print(f"  error: {record['error']}")
+    if show_full:
+        print(f"  summary (untrusted): {record.get('summary') or ''}")
+        if record.get("external_url"):
+            print(f"  external_url: {record['external_url']}")
+        if record.get("prompt"):
+            print("  --- untrusted prompt ---")
+            print(record["prompt"])
 
 
 def _decision_socket(args):
@@ -136,6 +150,13 @@ def run(args):
                 return 0
             for item in items:
                 _print_record(item)
+            return 0
+        if args.action == "show":
+            res = client.get_host_request(_decision_socket(args), args.request_id)
+            if args.json:
+                print(json.dumps(res, indent=2, ensure_ascii=False))
+            else:
+                _print_record(res["request"], show_full=True)
             return 0
         if args.action in ("approve", "reject"):
             res = client.decide_host_request(

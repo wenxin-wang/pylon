@@ -2,7 +2,7 @@ import { useRpc } from "@getpaseo/plugin/client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
-import { decideApprovalRpc, listApprovalsRpc } from "../shared/approvals.js";
+import { decideApprovalRpc, getApprovalRpc, listApprovalsRpc } from "../shared/approvals.js";
 import { openExternalHttps } from "./web.js";
 
 function formatBeijingTime(iso) {
@@ -29,9 +29,12 @@ const STATUS_LABELS = {
 export function ApprovalsScreen({ theme, layout }) {
   const queryClient = useQueryClient();
   const listApprovals = useRpc(listApprovalsRpc);
+  const getApproval = useRpc(getApprovalRpc);
   const decideApproval = useRpc(decideApprovalRpc);
   const [notice, setNotice] = useState(null);
   const [expanded, setExpanded] = useState({});
+  const [loadedPrompts, setLoadedPrompts] = useState({});
+  const [loadingId, setLoadingId] = useState(null);
   const [pendingId, setPendingId] = useState(null);
 
   const query = useQuery({
@@ -52,19 +55,52 @@ export function ApprovalsScreen({ theme, layout }) {
       } else if (req.status === "rejected") {
         setNotice(`已拒绝 ${req.id}`);
       } else if (req.status === "failed") {
-        setNotice(`批准已记录，但创建目标会话失败（${req.id}）：${req.error || "未知错误"}`);
+        const partial = req.result_workspace_id || req.result_agent_id
+          ? `（已返回部分资源 workspace=${req.result_workspace_id || "-"} / agent=${req.result_agent_id || "-"}，请先在目标盒核对再决定是否重试）`
+          : "";
+        setNotice(`批准已记录，但创建目标会话失败（${req.id}）${partial}：${req.error || "未知错误"}`);
       } else {
         setNotice(`已更新 ${req.id}：${req.status}`);
       }
       void queryClient.invalidateQueries({ queryKey: ["pylon-approvals", "list"] });
     },
     onError: (err) => {
-      setNotice(`操作失败：${err instanceof Error ? err.message : String(err)}`);
+      setNotice(
+        `操作未确认完成：${err instanceof Error ? err.message : String(err)}。请先刷新核对当前状态与目标盒会话，避免重复提交。`,
+      );
+      void queryClient.invalidateQueries({ queryKey: ["pylon-approvals", "list"] });
     },
     onSettled: () => {
       setPendingId(null);
     },
   });
+
+  const togglePrompt = async (item) => {
+    const id = item.id;
+    if (expanded[id]) {
+      setExpanded((prev) => ({ ...prev, [id]: false }));
+      return;
+    }
+    if (item.prompt != null) {
+      setLoadedPrompts((prev) => ({ ...prev, [id]: item.prompt }));
+      setExpanded((prev) => ({ ...prev, [id]: true }));
+      return;
+    }
+    if (loadedPrompts[id] !== undefined) {
+      setExpanded((prev) => ({ ...prev, [id]: true }));
+      return;
+    }
+    setLoadingId(id);
+    try {
+      const res = await getApproval({ requestId: id });
+      setLoadedPrompts((prev) => ({ ...prev, [id]: res.request.prompt ?? "" }));
+      setExpanded((prev) => ({ ...prev, [id]: true }));
+    } catch (err) {
+      setNotice(`读取完整交接内容失败（${id}）：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setLoadingId((prev) => (prev === id ? null : prev));
+    }
+  };
 
   const styles = useMemo(
     () => ({
@@ -189,15 +225,16 @@ export function ApprovalsScreen({ theme, layout }) {
   const pendingItems = requests.filter((r) => r.status === "pending" || r.status === "executing");
   const historyItems = requests.filter((r) => r.status !== "pending" && r.status !== "executing");
 
-  const toggleExpanded = (id) => {
-    setExpanded((prev) => ({ ...prev, [id]: !prev[id] }));
-  };
-
   const renderCard = (item) => {
     const busy = pendingId === item.id;
+    const loadingPrompt = loadingId === item.id;
     const isPending = item.status === "pending";
     const isPrivilegedTarget = item.kind === "handoff" && item.target_box === "privileged";
     const isExpanded = Boolean(expanded[item.id]);
+    const fullPrompt = item.prompt ?? loadedPrompts[item.id];
+    const hasPrompt = Boolean(item.has_prompt ?? item.prompt);
+    const promptReviewed = !hasPrompt || loadedPrompts[item.id] !== undefined || item.prompt != null;
+    const approveDisabled = busy || (item.kind === "handoff" && !promptReviewed);
     const route =
       item.kind === "handoff"
         ? `${item.source_box} → ${item.target_box || "?"}`
@@ -220,7 +257,7 @@ export function ApprovalsScreen({ theme, layout }) {
           ) : null}
           {item.result_workspace_id || item.result_agent_id ? (
             <Text style={styles.muted}>
-              已创建会话：workspace={item.result_workspace_id || "-"} / agent={item.result_agent_id || "-"}
+              目标会话记录：workspace={item.result_workspace_id || "-"} / agent={item.result_agent_id || "-"}
             </Text>
           ) : null}
           {item.error ? <Text style={styles.muted}>错误：{item.error}</Text> : null}
@@ -237,50 +274,67 @@ export function ApprovalsScreen({ theme, layout }) {
         <View style={styles.untrustedBox}>
           <Text style={styles.untrustedHeader}>发起盒自述（未经宿主核实）</Text>
           <Text style={styles.promptText}>{item.summary}</Text>
-          {item.prompt ? (
+          {hasPrompt ? (
             <>
-              <Pressable accessibilityRole="button" onPress={() => toggleExpanded(item.id)}>
-                <Text style={styles.muted}>{isExpanded ? "收起完整交接内容 ▲" : "展开完整交接内容 ▼"}</Text>
+              <Pressable
+                accessibilityRole="button"
+                disabled={loadingPrompt}
+                onPress={() => void togglePrompt(item)}
+              >
+                <Text style={styles.muted}>
+                  {loadingPrompt
+                    ? "正在读取完整交接内容..."
+                    : isExpanded
+                      ? "收起完整交接内容 ▲"
+                      : "展开查看完整交接内容 ▼"}
+                </Text>
               </Pressable>
-              {isExpanded ? <Text style={styles.promptText}>{item.prompt}</Text> : null}
+              {isExpanded && fullPrompt != null ? (
+                <Text style={styles.promptText}>{fullPrompt}</Text>
+              ) : null}
             </>
           ) : null}
         </View>
 
         {isPending ? (
-          <View style={styles.row}>
-            {item.kind === "handoff" ? (
+          <>
+            {item.kind === "handoff" && !promptReviewed ? (
+              <Text style={styles.muted}>请先点击“展开查看完整交接内容”核对全文，再启用批准按钮。</Text>
+            ) : null}
+            <View style={styles.row}>
+              {item.kind === "handoff" ? (
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={approveDisabled}
+                  style={[styles.primaryBtn, approveDisabled ? styles.primaryBtnDisabled : null]}
+                  onPress={() => decide.mutate({ requestId: item.id, decision: "approve" })}
+                >
+                  <Text style={styles.primaryBtnText}>{busy ? "处理中..." : "批准并创建会话"}</Text>
+                </Pressable>
+              ) : item.external_url ? (
+                <Pressable
+                  accessibilityRole="link"
+                  style={styles.primaryBtn}
+                  onPress={() => {
+                    void openExternalHttps(item.external_url).catch((err) => {
+                      setNotice(`打开外部链接失败：${err instanceof Error ? err.message : String(err)}`);
+                    });
+                  }}
+                >
+                  <Text style={styles.primaryBtnText}>打开 Arbiter（Passkey 签名）</Text>
+                </Pressable>
+              ) : null}
+
               <Pressable
                 accessibilityRole="button"
                 disabled={busy}
-                style={[styles.primaryBtn, busy ? styles.primaryBtnDisabled : null]}
-                onPress={() => decide.mutate({ requestId: item.id, decision: "approve" })}
+                style={[styles.secondaryBtn, busy ? styles.primaryBtnDisabled : null]}
+                onPress={() => decide.mutate({ requestId: item.id, decision: "reject" })}
               >
-                <Text style={styles.primaryBtnText}>{busy ? "处理中..." : "批准并创建会话"}</Text>
+                <Text style={styles.secondaryBtnText}>拒绝</Text>
               </Pressable>
-            ) : item.external_url ? (
-              <Pressable
-                accessibilityRole="link"
-                style={styles.primaryBtn}
-                onPress={() => {
-                  void openExternalHttps(item.external_url).catch((err) => {
-                    setNotice(`打开外部链接失败：${err instanceof Error ? err.message : String(err)}`);
-                  });
-                }}
-              >
-                <Text style={styles.primaryBtnText}>打开 Arbiter（Passkey 签名）</Text>
-              </Pressable>
-            ) : null}
-
-            <Pressable
-              accessibilityRole="button"
-              disabled={busy}
-              style={[styles.secondaryBtn, busy ? styles.primaryBtnDisabled : null]}
-              onPress={() => decide.mutate({ requestId: item.id, decision: "reject" })}
-            >
-              <Text style={styles.secondaryBtnText}>拒绝</Text>
-            </Pressable>
-          </View>
+            </View>
+          </>
         ) : null}
       </View>
     );
@@ -308,6 +362,12 @@ export function ApprovalsScreen({ theme, layout }) {
       {notice ? (
         <View style={styles.notice}>
           <Text style={styles.muted}>{notice}</Text>
+        </View>
+      ) : null}
+
+      {query.data?.truncated ? (
+        <View style={styles.notice}>
+          <Text style={styles.muted}>历史记录较多，列表仅展示最新部分摘要。</Text>
         </View>
       ) : null}
 

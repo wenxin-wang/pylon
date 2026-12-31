@@ -70,7 +70,9 @@ COLUMNS = (
 
 
 def _row_to_dict(row):
-    return {col: row[col] for col in COLUMNS}
+    data = {col: row[col] for col in COLUMNS}
+    data["has_prompt"] = bool(data.get("prompt"))
+    return data
 
 
 class ApprovalStore:
@@ -315,6 +317,7 @@ class ApprovalStore:
     def begin_approve(self, request_id, *, note=None, now=None):
         now_dt = utc_now() if now is None else now
         now_iso = format_iso(now_dt)
+        expired = False
         with self._tx() as conn:
             row = conn.execute("SELECT * FROM requests WHERE id = ?", (request_id,)).fetchone()
             if row is None:
@@ -334,22 +337,25 @@ class ApprovalStore:
                     "UPDATE requests SET status = 'expired', decided_at = ? WHERE id = ?",
                     (now_iso, request_id),
                 )
-                raise ApprovalError(
-                    f"request {request_id} has expired",
-                    code="request_expired",
+                expired = True
+            else:
+                conn.execute(
+                    """
+                    UPDATE requests
+                       SET status = 'executing',
+                           decided_at = ?,
+                           decision_note = ?
+                     WHERE id = ? AND status = 'pending'
+                    """,
+                    (now_iso, note, request_id),
                 )
-            conn.execute(
-                """
-                UPDATE requests
-                   SET status = 'executing',
-                       decided_at = ?,
-                       decision_note = ?
-                 WHERE id = ? AND status = 'pending'
-                """,
-                (now_iso, note, request_id),
+                updated = conn.execute("SELECT * FROM requests WHERE id = ?", (request_id,)).fetchone()
+                return _row_to_dict(updated)
+        if expired:
+            raise ApprovalError(
+                f"request {request_id} has expired",
+                code="request_expired",
             )
-            updated = conn.execute("SELECT * FROM requests WHERE id = ?", (request_id,)).fetchone()
-            return _row_to_dict(updated)
 
     def finish_approve(self, request_id, *, workspace_id, agent_id):
         with self._tx() as conn:
@@ -367,16 +373,18 @@ class ApprovalStore:
             row = conn.execute("SELECT * FROM requests WHERE id = ?", (request_id,)).fetchone()
             return _row_to_dict(row)
 
-    def fail_approve(self, request_id, *, error):
+    def fail_approve(self, request_id, *, error, workspace_id=None, agent_id=None):
         with self._tx() as conn:
             conn.execute(
                 """
                 UPDATE requests
                    SET status = 'failed',
+                       result_workspace_id = COALESCE(?, result_workspace_id),
+                       result_agent_id = COALESCE(?, result_agent_id),
                        error = ?
                  WHERE id = ? AND status = 'executing'
                 """,
-                (str(error)[:1000], request_id),
+                (workspace_id, agent_id, str(error)[:1000], request_id),
             )
             row = conn.execute("SELECT * FROM requests WHERE id = ?", (request_id,)).fetchone()
             return _row_to_dict(row)
@@ -384,6 +392,7 @@ class ApprovalStore:
     def reject(self, request_id, *, note=None, now=None):
         now_dt = utc_now() if now is None else now
         now_iso = format_iso(now_dt)
+        expired = False
         with self._tx() as conn:
             row = conn.execute("SELECT * FROM requests WHERE id = ?", (request_id,)).fetchone()
             if row is None:
@@ -398,19 +407,22 @@ class ApprovalStore:
                     "UPDATE requests SET status = 'expired', decided_at = ? WHERE id = ?",
                     (now_iso, request_id),
                 )
-                raise ApprovalError(
-                    f"request {request_id} has expired",
-                    code="request_expired",
+                expired = True
+            else:
+                conn.execute(
+                    """
+                    UPDATE requests
+                       SET status = 'rejected',
+                           decided_at = ?,
+                           decision_note = ?
+                     WHERE id = ? AND status = 'pending'
+                    """,
+                    (now_iso, note, request_id),
                 )
-            conn.execute(
-                """
-                UPDATE requests
-                   SET status = 'rejected',
-                       decided_at = ?,
-                       decision_note = ?
-                 WHERE id = ? AND status = 'pending'
-                """,
-                (now_iso, note, request_id),
+                updated = conn.execute("SELECT * FROM requests WHERE id = ?", (request_id,)).fetchone()
+                return _row_to_dict(updated)
+        if expired:
+            raise ApprovalError(
+                f"request {request_id} has expired",
+                code="request_expired",
             )
-            updated = conn.execute("SELECT * FROM requests WHERE id = ?", (request_id,)).fetchone()
-            return _row_to_dict(updated)

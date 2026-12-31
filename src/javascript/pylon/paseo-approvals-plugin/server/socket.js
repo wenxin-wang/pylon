@@ -1,0 +1,101 @@
+import net from "node:net";
+
+export const MAX_FRAME_BYTES = 256 * 1024;
+// Stay strictly under Paseo 0.23.0's 30s plugin RPC timeout.
+export const RPC_TIMEOUT_MS = 25_000;
+
+export class LineFrameDecoder {
+  constructor(maxBytes = MAX_FRAME_BYTES) {
+    this.maxBytes = maxBytes;
+    this.chunks = [];
+    this.bufferedBytes = 0;
+  }
+
+  push(chunk) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    if (buf.length === 0) return [];
+    this.chunks.push(buf);
+    this.bufferedBytes += buf.length;
+    if (this.bufferedBytes > this.maxBytes) {
+      throw new Error("Response from pylon approvals service exceeded frame limit");
+    }
+    const merged = this.chunks.length === 1 ? this.chunks[0] : Buffer.concat(this.chunks, this.bufferedBytes);
+    const lines = [];
+    let start = 0;
+    while (true) {
+      const nl = merged.indexOf(0x0a, start);
+      if (nl === -1) break;
+      // Decode complete UTF-8 line bytes only after framing, never mid-codepoint.
+      lines.push(merged.subarray(start, nl).toString("utf8"));
+      start = nl + 1;
+    }
+    if (start > 0) {
+      const remainder = merged.subarray(start);
+      this.chunks = remainder.length > 0 ? [Buffer.from(remainder)] : [];
+      this.bufferedBytes = remainder.length;
+    } else if (this.chunks.length > 1) {
+      this.chunks = [merged];
+    }
+    return lines;
+  }
+}
+
+export function callDecisionSocket(sockPath, payload, timeoutMs = RPC_TIMEOUT_MS) {
+  return new Promise((resolve, reject) => {
+    if (!sockPath) {
+      reject(new Error("PYLON_APPROVALS_SOCKET is not configured"));
+      return;
+    }
+    const client = net.createConnection(sockPath);
+    const decoder = new LineFrameDecoder(MAX_FRAME_BYTES);
+    let settled = false;
+
+    const finish = (err, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      client.destroy();
+      if (err) reject(err);
+      else resolve(value);
+    };
+
+    const timer = setTimeout(() => {
+      finish(new Error("Timed out waiting for pylon approvals service; refresh to check final status"));
+    }, timeoutMs);
+
+    client.on("error", (err) => {
+      finish(new Error(`Cannot connect to pylon approvals socket: ${err.message}`));
+    });
+
+    client.on("connect", () => {
+      client.write(`${JSON.stringify(payload)}\n`);
+    });
+
+    client.on("data", (chunk) => {
+      let lines;
+      try {
+        lines = decoder.push(chunk);
+      } catch (err) {
+        finish(err instanceof Error ? err : new Error(String(err)));
+        return;
+      }
+      if (lines.length === 0) return;
+      try {
+        const parsed = JSON.parse(lines[0]);
+        if (!parsed.ok) {
+          finish(new Error(parsed.error || parsed.code || "Approval service error"));
+          return;
+        }
+        finish(null, parsed);
+      } catch (err) {
+        finish(new Error(`Invalid JSON from pylon approvals service: ${err.message}`));
+      }
+    });
+
+    client.on("end", () => {
+      if (!settled) {
+        finish(new Error("pylon approvals service closed connection before replying"));
+      }
+    });
+  });
+}

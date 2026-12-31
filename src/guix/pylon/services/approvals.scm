@@ -10,7 +10,8 @@
 (define* (pylon-approvals-shepherd-service user uid group home #:key (boxes '()))
   "Run the host cross-box handoff approval service as USER.
 When BOXES is empty, the service discovers boxes under USER's pylon state
-directory automatically."
+directory automatically.  When BOXES is non-empty, only those source boxes
+receive request sockets (any existing box may still be named as a handoff target)."
   (define (box-name? name)
     (and (string? name) (<= 1 (string-length name) 63)
          (string-every (string->char-set "abcdefghijklmnopqrstuvwxyz0123456789-") name)

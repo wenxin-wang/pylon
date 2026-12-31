@@ -1,73 +1,12 @@
 import net from "node:net";
-import { decideApprovalRpc, listApprovalsRpc } from "../shared/approvals.js";
+import { decideApprovalRpc, getApprovalRpc, listApprovalsRpc } from "../shared/approvals.js";
+import { callDecisionSocket, LineFrameDecoder, MAX_FRAME_BYTES } from "./socket.js";
 
-const MAX_FRAME_BYTES = 128 * 1024;
-const RPC_TIMEOUT_MS = 45_000;
 const INITIAL_RECONNECT_MS = 1_000;
 const MAX_RECONNECT_MS = 30_000;
 
 function socketPathFromEnv() {
   return process.env.PYLON_APPROVALS_SOCKET || "";
-}
-
-function callDecisionSocket(sockPath, payload, timeoutMs = RPC_TIMEOUT_MS) {
-  return new Promise((resolve, reject) => {
-    if (!sockPath) {
-      reject(new Error("PYLON_APPROVALS_SOCKET is not configured"));
-      return;
-    }
-    const client = net.createConnection(sockPath);
-    let settled = false;
-    let buffer = "";
-
-    const finish = (err, value) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      client.destroy();
-      if (err) reject(err);
-      else resolve(value);
-    };
-
-    const timer = setTimeout(() => {
-      finish(new Error("Timed out waiting for pylon approvals service"));
-    }, timeoutMs);
-
-    client.on("error", (err) => {
-      finish(new Error(`Cannot connect to pylon approvals socket: ${err.message}`));
-    });
-
-    client.on("connect", () => {
-      client.write(`${JSON.stringify(payload)}\n`);
-    });
-
-    client.on("data", (chunk) => {
-      buffer += chunk.toString("utf8");
-      if (Buffer.byteLength(buffer, "utf8") > MAX_FRAME_BYTES) {
-        finish(new Error("Response from pylon approvals service exceeded frame limit"));
-        return;
-      }
-      const idx = buffer.indexOf("\n");
-      if (idx === -1) return;
-      const line = buffer.slice(0, idx);
-      try {
-        const parsed = JSON.parse(line);
-        if (!parsed.ok) {
-          finish(new Error(parsed.error || parsed.code || "Approval service error"));
-          return;
-        }
-        finish(null, parsed);
-      } catch (err) {
-        finish(new Error(`Invalid JSON from pylon approvals service: ${err.message}`));
-      }
-    });
-
-    client.on("end", () => {
-      if (!settled) {
-        finish(new Error("pylon approvals service closed connection before replying"));
-      }
-    });
-  });
 }
 
 function notificationCopy(req) {
@@ -105,8 +44,8 @@ export default function contribute(server) {
   const connectSubscriber = () => {
     if (stopped || !sockPath) return;
     const conn = net.createConnection(sockPath);
+    const decoder = new LineFrameDecoder(MAX_FRAME_BYTES * 2);
     subSocket = conn;
-    let buf = "";
 
     conn.on("connect", () => {
       reconnectDelay = INITIAL_RECONNECT_MS;
@@ -114,16 +53,15 @@ export default function contribute(server) {
     });
 
     conn.on("data", (chunk) => {
-      buf += chunk.toString("utf8");
-      if (Buffer.byteLength(buf, "utf8") > MAX_FRAME_BYTES * 2) {
+      let lines;
+      try {
+        lines = decoder.push(chunk);
+      } catch {
         conn.destroy();
         return;
       }
-      let idx = buf.indexOf("\n");
-      while (idx !== -1) {
-        const line = buf.slice(0, idx).trim();
-        buf = buf.slice(idx + 1);
-        idx = buf.indexOf("\n");
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
         if (!line) continue;
         let msg;
         try {
@@ -166,6 +104,7 @@ export default function contribute(server) {
         hostLabel: fallbackLabel,
         socketPath: "",
         error: "PYLON_APPROVALS_SOCKET 未配置，请使用 pylon paseo-host 启动宿主 Paseo。",
+        truncated: false,
         requests: [],
       };
     }
@@ -180,6 +119,7 @@ export default function contribute(server) {
         hostLabel: reply.host_label || fallbackLabel,
         socketPath: sockPath,
         error: null,
+        truncated: Boolean(reply.truncated),
         requests: reply.requests || [],
       };
     } catch (err) {
@@ -188,9 +128,21 @@ export default function contribute(server) {
         hostLabel: fallbackLabel,
         socketPath: sockPath,
         error: err instanceof Error ? err.message : String(err),
+        truncated: false,
         requests: [],
       };
     }
+  });
+
+  server.handle(getApprovalRpc, async ({ requestId }) => {
+    const reply = await callDecisionSocket(sockPath, {
+      op: "get",
+      request_id: requestId,
+    });
+    return {
+      hostLabel: reply.host_label || server.host.label || server.host.id,
+      request: reply.request,
+    };
   });
 
   server.handle(decideApprovalRpc, async ({ requestId, decision, note }) => {

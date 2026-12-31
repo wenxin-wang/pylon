@@ -12,6 +12,7 @@ export const ApprovalRequestSchema = z.object({
   summary: z.string(),
   cwd: z.string().nullable(),
   prompt: z.string().nullable(),
+  has_prompt: z.boolean().optional(),
   external_url: z.string().nullable(),
   created_at: z.string(),
   expires_at: z.string(),
@@ -34,7 +35,20 @@ export const listApprovalsRpc = defineRpc({
     hostLabel: z.string(),
     socketPath: z.string(),
     error: z.string().nullable(),
+    truncated: z.boolean().optional(),
     requests: z.array(ApprovalRequestSchema),
+  }),
+});
+
+export const getApprovalRpc = defineRpc({
+  name: "approvals.get",
+  permissions: ["daemon.manage"],
+  input: z.object({
+    requestId: z.string().min(1),
+  }),
+  output: z.object({
+    hostLabel: z.string(),
+    request: ApprovalRequestSchema,
   }),
 });
 

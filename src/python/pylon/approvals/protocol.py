@@ -20,15 +20,17 @@ MAX_TTL_SECONDS = 86400
 DEFAULT_MAX_PENDING_PER_BOX = 10
 MAX_PENDING_LIMIT = 100
 
-MAX_FRAME_BYTES = 128 * 1024
+MAX_FRAME_BYTES = 256 * 1024
 CLIENT_TIMEOUT = 15.0
 
 MAX_TITLE_CHARS = 120
 MAX_SUMMARY_CHARS = 500
 MAX_PROMPT_CHARS = 32768
+MAX_PROMPT_BYTES = 32 * 1024
 MAX_NOTE_CHARS = 500
 MAX_CWD_CHARS = 1024
 MAX_WORKSPACE_TITLE_UTF16 = 60
+MAX_RESULT_ID_CHARS = 128
 
 REQUEST_KINDS = frozenset({"handoff", "external_link"})
 TERMINAL_STATUSES = frozenset({"approved", "rejected", "expired", "failed"})
@@ -164,6 +166,11 @@ def validate_handoff_payload(payload, *, source_box, owner_home):
         if raw_summary is not None else ""
     )
     prompt = _check_multiline(payload.get("prompt"), "prompt", MAX_PROMPT_CHARS)
+    if len(prompt.encode("utf-8")) > MAX_PROMPT_BYTES:
+        raise ApprovalError(
+            f"prompt exceeds {MAX_PROMPT_BYTES} UTF-8 bytes",
+            code="invalid_request",
+        )
     cwd = validate_cwd(payload.get("cwd"), owner_home)
     if not summary:
         first_line = prompt.splitlines()[0].strip()
@@ -187,6 +194,36 @@ def validate_decision(decision, note=None):
     if note is not None and note != "":
         cleaned_note = _check_multiline(note, "note", MAX_NOTE_CHARS, allow_empty=True) or None
     return decision, cleaned_note
+
+
+def validate_ttl_seconds(value):
+    if type(value) is not int or not (MIN_TTL_SECONDS <= value <= MAX_TTL_SECONDS):
+        raise ApprovalError(
+            f"ttl_seconds must be an integer between {MIN_TTL_SECONDS} and {MAX_TTL_SECONDS}",
+            code="invalid_request",
+        )
+    return value
+
+
+def validate_result_id(value, field):
+    if value is None:
+        return None
+    if (
+        not isinstance(value, str)
+        or not value
+        or len(value) > MAX_RESULT_ID_CHARS
+        or any(ord(ch) < 32 or ord(ch) == 127 or not ch.isprintable() for ch in value)
+    ):
+        raise ApprovalError(f"invalid {field} returned by target Paseo", code="target_rpc_error")
+    return value
+
+
+def summarize_request(record):
+    """Return a summary copy without full prompt text so list responses stay small and bounded."""
+    copy = dict(record)
+    copy["has_prompt"] = bool(record.get("prompt"))
+    copy["prompt"] = None
+    return copy
 
 
 def truncate_utf16(text, max_units):
