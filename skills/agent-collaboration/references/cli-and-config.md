@@ -4,7 +4,7 @@
 
 `scripts/delegate.py` layers three configuration levels (lowest to highest priority):
 
-1. **Built-in defaults**: `gpt-6.3-astra` and `gpt-6.2-sol` (`xhigh`); `gemini-4-neon`, `claude-opus-5-5`, and `claude-sonnet-5-5` (`high`); aliases `gpt`, `astra`, `sol`, `claude`, `opus`, `sonnet`, `gemini`, `neon`; sandboxed `codex` `write_mode = "full-access"`.
+1. **Built-in defaults**: `gpt-6.3-astra` and `gpt-6.2-sol` (`xhigh`); `gemini-4-neon`, `claude-opus-5-5`, and `claude-sonnet-5-5` (`high`); aliases `gpt`, `astra`, `sol`, `claude`, `opus`, `sonnet`, `gemini`, `neon`; sandboxed `codex` and `antigravity` `write_mode = "full-access"`.
 2. **Per-host / per-box config**: `$XDG_CONFIG_HOME/agent-collaboration/models.toml` (default `~/.config/agent-collaboration/models.toml`; never commit to a public repo).
 3. **Per-call CLI overrides**: `--effort`, `--harness`, `--provider-model-id`, `--mode`.
 
