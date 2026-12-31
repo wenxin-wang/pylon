@@ -62,9 +62,9 @@ authority. Bring new work back for prioritization before expanding agreed scope.
 
 - Agents call the owner "the human" (中文“人”) and the AI "agent", never write in
   the human's voice. Preserve any explicitly designated human-written passages.
-- `docs/glossary.md` fixes one name per concept for repo-specific terms and local
-  names that could conflict across docs; register those before reuse, and explain
-  ordinary domain terms inline on first mention.
+- `docs/glossary.md` fixes one name per concept and one concept per name for
+  repo-specific terms and local names that could conflict across docs; register
+  those before reuse, and explain ordinary domain terms inline on first mention.
 - Root `README.md`, `AGENTS.md` and skills are English; `docs/` is Chinese. Keep
   identifiers, commands and paths as written.
 - Write for human reading, not telegraphic compression: keep complete sentences
