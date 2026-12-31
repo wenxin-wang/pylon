@@ -57,15 +57,17 @@ tutorials, reading notes, exercises and experiments, organized as the work needs
 Project outcomes, decisions and progress stay in the project documents. Maintained
 guides and reusable references belong in area guides or Resources.
 
-Agents may choose any programming language for `exp/`; prose follows the repo's
-documentation language unless `AGENTS.md` says otherwise. This does not authorize
-new external dependencies or deployment. Use `exp/` for one-off verification of a
-specific technical question—do not iterate features or maintain multi-version
-compatibility shims in `exp/`. Write maintained code directly in `src/`, following
-the repo's implementation language and area requirements. Maintained implementation,
-tests, command entry points and deployment configuration must not depend on `exp/`
-or its archive; promote needed code into `src/` first. For workspace archival, see
-[Archives](archives.md).
+Agents may choose any programming language and internal directory structure inside
+`exp/<yymmdd>-<name>/`; prose follows the repo's documentation language unless
+`AGENTS.md` says otherwise. This does not authorize new external dependencies or
+deployment. Use `exp/` for technical spikes, prototypes, and iterative research
+workspaces that will archive when the experiment or project ends; edit or rewrite
+in place rather than adding backwards-compatibility layers between experiment
+versions. Put code meant for ongoing maintenance or reuse directly in `src/`,
+following the repo's implementation language and area requirements. Maintained
+implementation, tests, command entry points and deployment configuration must not
+depend on `exp/` or its archive; promote needed code into `src/` first. For
+workspace archival, see [Archives](archives.md).
 
 ## Skills
 
