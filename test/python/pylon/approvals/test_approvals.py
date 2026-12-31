@@ -209,7 +209,7 @@ class ProtocolTest(unittest.TestCase):
             effective_cwd="/home/alice/src/pylon",
             effective_project="pylon",
         )
-        self.assertIn("Target Project: pylon", matched_text)
+        self.assertIn("Matched Target Project (host-resolved): pylon", matched_text)
         self.assertIn("Working Directory: /home/alice/src/pylon", matched_text)
 
         fallback_text = protocol.format_handoff_prompt(
@@ -217,9 +217,10 @@ class ProtocolTest(unittest.TestCase):
             approved_at="2026-12-31T04:00:00Z",
             effective_cwd="/home/alice",
             effective_project=None,
+            project_fallback_reason="no matching active project in target box",
         )
-        self.assertIn("Requested Project: missing-repo", fallback_text)
-        self.assertIn("fell back to /home/alice", fallback_text)
+        self.assertIn("Requested Project Hint (from source box, untrusted): missing-repo", fallback_text)
+        self.assertIn("no matching active project in target box; fell back to /home/alice", fallback_text)
 
 
 class CliProjectInferenceTest(unittest.TestCase):
@@ -228,9 +229,10 @@ class CliProjectInferenceTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
 
-        # Normal repo and nested subdirectory.
+        # Normal repo (with .git/HEAD) and nested subdirectory.
         repo = root / "pylon"
         (repo / ".git").mkdir(parents=True)
+        (repo / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
         sub = repo / "src" / "python"
         sub.mkdir(parents=True)
         self.assertEqual(cli.infer_git_project_name(repo), "pylon")
@@ -245,8 +247,13 @@ class CliProjectInferenceTest(unittest.TestCase):
         (worktree / ".git").write_text(f"gitdir: {wt_gitdir}\n", encoding="utf-8")
         self.assertEqual(cli.infer_git_project_name(worktree), "pylon")
 
-        # Non-git directory returns None.
-        plain = root / "plain-dir"
+        # Empty .git directory without HEAD is not a git repo.
+        empty_dot_git = root / "not-a-repo"
+        (empty_dot_git / ".git").mkdir(parents=True)
+        self.assertIsNone(cli.infer_git_project_name(empty_dot_git))
+
+        # Non-git directory returns None (even if an ancestor contains an empty .git dir).
+        plain = empty_dot_git / "plain-dir"
         plain.mkdir()
         self.assertIsNone(cli.infer_git_project_name(plain))
 
@@ -799,14 +806,17 @@ class ExecutorTest(unittest.TestCase):
             sock_path = sock_dir / config.PASEO_SOCKET_NAME
 
             scenarios = [
-                ("pylon", "/home/alice/src/pylon", "prj_pylon", "Target Project: pylon"),
-                ("missing-repo", "/home/alice", None, "Requested Project: missing-repo"),
-                ("rpc-error", "/home/alice", None, "Requested Project: rpc-error"),
+                ("pylon", "/home/alice/src/pylon", "prj_pylon", "Matched Target Project (host-resolved): pylon"),
+                ("missing-repo", "/home/alice", None, "no matching active project in target box"),
+                ("rpc-error", "/home/alice", None, "target Paseo project lookup failed"),
+                ("ambiguous-fwd", "/home/alice", None, "multiple active projects matched in target box"),
+                ("ambiguous-rev", "/home/alice", None, "multiple active projects matched in target box"),
             ]
             for requested_project, expected_cwd, expected_project_id, expected_prompt_snippet in scenarios:
                 captured = []
+                lookup_name = "demo" if requested_project.startswith("ambiguous-") else requested_project
 
-                def fake_paseo(proj_name=requested_project):
+                def fake_paseo(scenario_key=requested_project):
                     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as srv:
                         srv.bind(str(sock_path))
                         srv.listen(2)
@@ -820,7 +830,7 @@ class ExecutorTest(unittest.TestCase):
                             })
                             _, proj_req = _ws_server_recv_text(conn, buf)
                             captured.append(proj_req["message"])
-                            if proj_name == "rpc-error":
+                            if scenario_key == "rpc-error":
                                 _ws_server_send_text(conn, {
                                     "type": "session",
                                     "message": {
@@ -832,6 +842,17 @@ class ExecutorTest(unittest.TestCase):
                                     },
                                 })
                             else:
+                                dup_a = {
+                                    "projectId": "prj_demo_src",
+                                    "projectDisplayName": "demo",
+                                    "projectRootPath": "/home/alice/src/demo",
+                                }
+                                dup_b = {
+                                    "projectId": "prj_demo_fork",
+                                    "projectDisplayName": "demo",
+                                    "projectRootPath": "/home/alice/fork/demo",
+                                }
+                                dups = [dup_b, dup_a] if scenario_key == "ambiguous-rev" else [dup_a, dup_b]
                                 _ws_server_send_text(conn, {
                                     "type": "session",
                                     "message": {
@@ -852,6 +873,7 @@ class ExecutorTest(unittest.TestCase):
                                                     "projectRootPath": "/home/alice/src/pylon",
                                                     "projectKind": "git",
                                                 },
+                                                *dups,
                                             ],
                                         },
                                     },
@@ -887,7 +909,7 @@ class ExecutorTest(unittest.TestCase):
                     "title": "Project match test",
                     "summary": "Check project matching",
                     "cwd": "/home/alice",
-                    "project": requested_project,
+                    "project": lookup_name,
                     "prompt": "Run host check.",
                     "decided_at": "2026-12-31T04:00:00Z",
                 }
@@ -1005,6 +1027,7 @@ class ServiceIntegrationTest(unittest.TestCase):
         # Box 'dev' submits a handoff via CLI from a git repo -> project auto-inferred.
         fake_repo = self.base / "repos" / "pylon"
         (fake_repo / ".git").mkdir(parents=True)
+        (fake_repo / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
         submit = subprocess.run(
             [
                 sys.executable, str(CLI), "approvals", "request",
@@ -1082,7 +1105,38 @@ class ServiceIntegrationTest(unittest.TestCase):
             client._rpc(dev_sock, {"op": "decide", "request_id": created["id"], "decision": "approve"})
         self.assertEqual(ctx.exception.code, "unsupported_op")
 
-        # Approve via host CLI -> executor runs once.
+        # Legacy decision client (without ack_project) cannot approve a project-bearing request,
+        # but can still reject it and can still approve legacy non-project requests.
+        with self.assertRaises(protocol.ApprovalError) as ctx:
+            client.decide_host_request(dec_sock, created["id"], "approve", ack_project=False)
+        self.assertEqual(ctx.exception.code, "client_upgrade_required")
+        self.assertEqual(executed, [])
+
+        legacy_no_proj = client.submit_handoff(
+            "privileged",
+            title="Legacy non-project",
+            prompt="No project field.",
+            cwd="/home/alice",
+            sock_path=dev_sock,
+        )
+        legacy_approved = client.decide_host_request(
+            dec_sock, legacy_no_proj["id"], "approve", ack_project=False
+        )["request"]
+        self.assertEqual(legacy_approved["status"], "approved")
+
+        legacy_reject_proj = client.submit_handoff(
+            "privileged",
+            title="Legacy reject with project",
+            prompt="Reject still works on old client.",
+            project="pylon",
+            sock_path=dev_sock,
+        )
+        legacy_rejected = client.decide_host_request(
+            dec_sock, legacy_reject_proj["id"], "reject", ack_project=False
+        )["request"]
+        self.assertEqual(legacy_rejected["status"], "rejected")
+
+        # Approve via updated host CLI -> executor runs once for created.
         approve = subprocess.run(
             [
                 sys.executable, str(CLI), "approvals", "approve",
@@ -1094,7 +1148,7 @@ class ServiceIntegrationTest(unittest.TestCase):
         approved_res = json.loads(approve.stdout)["request"]
         self.assertEqual(approved_res["status"], "approved")
         self.assertEqual(approved_res["result_workspace_id"], "wks_handoff_1")
-        self.assertEqual(executed, [created["id"]])
+        self.assertEqual(executed, [legacy_no_proj["id"], created["id"]])
 
         # Re-approving must fail and never re-run executor.
         again = subprocess.run(
@@ -1105,7 +1159,7 @@ class ServiceIntegrationTest(unittest.TestCase):
             capture_output=True, text=True, env={**os.environ, **self.env},
         )
         self.assertNotEqual(again.returncode, 0)
-        self.assertEqual(executed, [created["id"]])
+        self.assertEqual(executed, [legacy_no_proj["id"], created["id"]])
 
         # Partial failure preserves created workspace/agent IDs and marks status 'uncertain'.
         partial_req = client.submit_handoff(

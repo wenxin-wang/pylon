@@ -14,7 +14,7 @@ export function deriveHandoffPrimaryAction({ hasPrompt, promptReviewed, loadingP
 export function formatTargetDestination(item) {
   if (item?.project) {
     const fallback = item.cwd || "~";
-    return `目标项目：${item.project}（未匹配时回退 ${fallback}）`;
+    return `目标项目（发起盒建议）：${item.project}（未唯一匹配时回退 ${fallback}）`;
   }
   if (item?.cwd) {
     return `目标目录：${item.cwd}`;

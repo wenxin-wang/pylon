@@ -116,7 +116,7 @@ def infer_git_project_name(start_dir=None):
     for candidate_dir in (current, *current.parents):
         dot_git = candidate_dir / ".git"
         try:
-            if dot_git.is_dir():
+            if dot_git.is_dir() and (dot_git / "HEAD").is_file():
                 name = candidate_dir.name
             elif dot_git.is_file():
                 line = _read_small_text(dot_git)

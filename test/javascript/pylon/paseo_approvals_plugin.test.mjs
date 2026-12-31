@@ -56,7 +56,7 @@ test("deriveHandoffPrimaryAction requires expanding before approving", () => {
 test("formatTargetDestination distinguishes project match fallback and explicit cwd", () => {
   assert.equal(
     formatTargetDestination({ project: "pylon", cwd: "/home/wenxin" }),
-    "目标项目：pylon（未匹配时回退 /home/wenxin）",
+    "目标项目（发起盒建议）：pylon（未唯一匹配时回退 /home/wenxin）",
   );
   assert.equal(
     formatTargetDestination({ project: null, cwd: "/home/wenxin/src/pylon" }),

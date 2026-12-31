@@ -260,16 +260,24 @@ def workspace_title_for_handoff(source_box, title):
     return truncate_utf16(f"[{source_box}] {title}", MAX_WORKSPACE_TITLE_UTF16)
 
 
-def format_handoff_prompt(record, *, approved_at, effective_cwd=None, effective_project=None):
+def format_handoff_prompt(
+    record,
+    *,
+    approved_at,
+    effective_cwd=None,
+    effective_project=None,
+    project_fallback_reason=None,
+):
     """Build the target-box initial prompt with verified host metadata separated from untrusted brief."""
     resolved_cwd = effective_cwd or record["cwd"]
     project_line = ""
     if effective_project:
-        project_line = f"- Target Project: {effective_project}\n"
+        project_line = f"- Matched Target Project (host-resolved): {effective_project}\n"
     elif record.get("project"):
+        reason = project_fallback_reason or "could not resolve a unique matching project in target box"
         project_line = (
-            f"- Requested Project: {record['project']} "
-            f"(no matching project in target box; fell back to {resolved_cwd})\n"
+            f"- Requested Project Hint (from source box, untrusted): {record['project']} "
+            f"({reason}; fell back to {resolved_cwd})\n"
         )
     privileged_note = ""
     if record["target_box"] == "privileged":

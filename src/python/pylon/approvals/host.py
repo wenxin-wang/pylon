@@ -401,6 +401,7 @@ class ApprovalService:
                         req.get("request_id"),
                         req.get("decision"),
                         req.get("note"),
+                        ack_project=bool(req.get("ack_project")),
                     )
                     raw_reply = encode_message({
                         "ok": True,
@@ -457,12 +458,21 @@ class ApprovalService:
             with suppress(OSError):
                 await writer.wait_closed()
 
-    async def _decide(self, request_id, decision, note=None):
+    async def _decide(self, request_id, decision, note=None, *, ack_project=False):
         action, cleaned_note = validate_decision(decision, note)
         if action == "reject":
             record = self.store.reject(request_id, note=cleaned_note)
             self._broadcast("request.updated", record)
             return record
+
+        if not ack_project:
+            existing = self.store.get(request_id)
+            if existing["status"] == "pending" and existing.get("project"):
+                raise ApprovalError(
+                    "approval client does not display target project; upgrade the pylon-approvals "
+                    "plugin or approve with the updated host CLI",
+                    code="client_upgrade_required",
+                )
 
         executing = self.store.begin_approve(request_id, note=cleaned_note)
         self._broadcast("request.updated", executing)

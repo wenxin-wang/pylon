@@ -489,12 +489,16 @@ def _extract_optional_id(obj, field):
 
 
 def _select_matching_project(projects, requested_project):
-    """Find an active target-box Paseo project matching requested_project by name or root basename."""
+    """Find a unique active target-box Paseo project matching requested_project.
+
+    Returns ``(matched_dict, None)`` on a unique match, or ``(None, reason)`` when
+    no project matches or multiple projects tie in the highest matching tier.
+    """
     if not isinstance(requested_project, str):
-        return None
+        return None, "no matching active project in target box"
     needle = requested_project.strip()
     if not needle or not isinstance(projects, list):
-        return None
+        return None, "no matching active project in target box"
     needle_lower = needle.lower()
     tiers = ([], [], [], [])
     for entry in projects:
@@ -533,13 +537,19 @@ def _select_matching_project(projects, requested_project):
         elif basename.lower() == needle_lower:
             tiers[3].append(matched)
     for bucket in tiers:
-        if bucket:
-            return bucket[0]
-    return None
+        if not bucket:
+            continue
+        unique = {}
+        for item in bucket:
+            unique[item["project_id"]] = item
+        if len(unique) == 1:
+            return next(iter(unique.values())), None
+        return None, "multiple active projects matched in target box"
+    return None, "no matching active project in target box"
 
 
 def _resolve_target_project(conn, buf, requested_project, deadline):
-    """Query target Paseo active projects and match requested_project, returning None on miss."""
+    """Query target Paseo active projects and match requested_project, returning (matched, fallback_reason)."""
     try:
         resp = _ws_call(
             conn,
@@ -550,7 +560,7 @@ def _resolve_target_project(conn, buf, requested_project, deadline):
         )
     except ApprovalError as error:
         if error.code == "target_rpc_error":
-            return None
+            return None, "target Paseo project lookup failed"
         raise
     return _select_matching_project(resp.get("projects"), requested_project)
 
@@ -568,8 +578,11 @@ def execute_handoff(layout, record, *, approvals_cfg=None, timeout=HANDOFF_WS_TI
         target_cwd = record["cwd"]
         target_project_id = None
         matched_project_name = None
+        project_fallback_reason = None
         if record.get("project"):
-            matched_project = _resolve_target_project(conn, buf, record["project"], deadline)
+            matched_project, project_fallback_reason = _resolve_target_project(
+                conn, buf, record["project"], deadline
+            )
             if matched_project is not None:
                 target_project_id = matched_project["project_id"]
                 target_cwd = matched_project["root_path"]
@@ -601,6 +614,7 @@ def execute_handoff(layout, record, *, approvals_cfg=None, timeout=HANDOFF_WS_TI
             approved_at=record["decided_at"],
             effective_cwd=target_cwd,
             effective_project=matched_project_name,
+            project_fallback_reason=project_fallback_reason,
         )
         source = {
             "kind": "directory",

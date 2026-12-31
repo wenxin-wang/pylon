@@ -150,6 +150,7 @@ export default function contribute(server) {
       op: "decide",
       request_id: requestId,
       decision,
+      ack_project: true,
       ...(note ? { note } : {}),
     });
     return {
