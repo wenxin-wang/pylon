@@ -274,16 +274,30 @@ class ApprovalService:
             except Exception as error:
                 print(f"approvals: background reconcile error: {error}", file=sys.stderr, flush=True)
 
+    async def _close_writer(self, writer, *, force_abort=False):
+        transport = getattr(writer, "transport", None)
+        if force_abort:
+            if transport is not None:
+                transport.abort()
+            else:
+                writer.close()
+            return
+        writer.close()
+        try:
+            await asyncio.wait_for(writer.wait_closed(), timeout=WRITE_TIMEOUT)
+        except (OSError, asyncio.TimeoutError):
+            if transport is not None:
+                transport.abort()
+
     async def _write_and_close(self, writer, raw_bytes):
+        aborted = False
         try:
             writer.write(raw_bytes)
             await asyncio.wait_for(writer.drain(), timeout=WRITE_TIMEOUT)
         except (OSError, asyncio.TimeoutError):
-            pass
+            aborted = True
         finally:
-            writer.close()
-            with suppress(OSError, asyncio.TimeoutError):
-                await asyncio.wait_for(writer.wait_closed(), timeout=WRITE_TIMEOUT)
+            await self._close_writer(writer, force_abort=aborted)
 
     async def _handle_box_client(self, source_box, reader, writer):
         per_box = self._active_box_conns.get(source_box, 0)
@@ -303,42 +317,41 @@ class ApprovalService:
         try:
             try:
                 req = await _read_line(reader, timeout=BOX_READ_TIMEOUT)
-                if req is None:
-                    return
-                op = req.get("op")
-                if op == "handoff.create":
-                    fields = validate_handoff_payload(
-                        req.get("payload"),
-                        source_box=source_box,
-                        owner_home=self.layout.owner_home,
-                    )
-                    if not self._known_target_box(fields["target_box"]):
-                        raise ApprovalError(
-                            f"unknown target box {fields['target_box']!r}",
-                            code="unknown_target_box",
+                if req is not None:
+                    op = req.get("op")
+                    if op == "handoff.create":
+                        fields = validate_handoff_payload(
+                            req.get("payload"),
+                            source_box=source_box,
+                            owner_home=self.layout.owner_home,
                         )
-                    record = self.store.create_handoff(
-                        host_label=self.host_label,
-                        source_box=source_box,
-                        target_box=fields["target_box"],
-                        title=fields["title"],
-                        summary=fields["summary"],
-                        cwd=fields["cwd"],
-                        prompt=fields["prompt"],
-                        ttl_seconds=self.ttl_seconds,
-                    )
-                    self._broadcast("request.created", record)
-                    raw_reply = encode_message({"ok": True, "request": record})
-                elif op == "handoff.get":
-                    record = self.store.get(req.get("request_id"), source_box=source_box)
-                    raw_reply = encode_message({"ok": True, "request": record})
-                elif op == "handoff.list":
-                    status = req.get("status")
-                    limit = req.get("limit", 20)
-                    items = self.store.list_requests(source_box=source_box, status=status, limit=limit)
-                    raw_reply = _encode_bounded_list_reply({"ok": True}, items)
-                else:
-                    raise ApprovalError(f"unsupported box operation: {op!r}", code="unsupported_op")
+                        if not self._known_target_box(fields["target_box"]):
+                            raise ApprovalError(
+                                f"unknown target box {fields['target_box']!r}",
+                                code="unknown_target_box",
+                            )
+                        record = self.store.create_handoff(
+                            host_label=self.host_label,
+                            source_box=source_box,
+                            target_box=fields["target_box"],
+                            title=fields["title"],
+                            summary=fields["summary"],
+                            cwd=fields["cwd"],
+                            prompt=fields["prompt"],
+                            ttl_seconds=self.ttl_seconds,
+                        )
+                        self._broadcast("request.created", record)
+                        raw_reply = encode_message({"ok": True, "request": record})
+                    elif op == "handoff.get":
+                        record = self.store.get(req.get("request_id"), source_box=source_box)
+                        raw_reply = encode_message({"ok": True, "request": record})
+                    elif op == "handoff.list":
+                        status = req.get("status")
+                        limit = req.get("limit", 20)
+                        items = self.store.list_requests(source_box=source_box, status=status, limit=limit)
+                        raw_reply = _encode_bounded_list_reply({"ok": True}, items)
+                    else:
+                        raise ApprovalError(f"unsupported box operation: {op!r}", code="unsupported_op")
             except ApprovalError as error:
                 raw_reply = encode_message({"ok": False, "code": error.code, "error": str(error)})
             except Exception as error:
@@ -347,9 +360,7 @@ class ApprovalService:
             if raw_reply is not None:
                 await self._write_and_close(writer, raw_reply)
             else:
-                writer.close()
-                with suppress(OSError, asyncio.TimeoutError):
-                    await asyncio.wait_for(writer.wait_closed(), timeout=WRITE_TIMEOUT)
+                await self._close_writer(writer)
         finally:
             self._total_box_conns -= 1
             remaining = self._active_box_conns.get(source_box, 1) - 1
@@ -360,52 +371,53 @@ class ApprovalService:
 
     async def _handle_decision_client(self, reader, writer):
         raw_reply = None
+        handed_to_stream = False
         try:
             req = await _read_line(reader, timeout=DECISION_READ_TIMEOUT)
-            if req is None:
-                return
-            op = req.get("op")
-            if op == "subscribe":
-                await self._stream_events(writer)
-                return
-            if op == "list":
-                status = req.get("status")
-                limit = req.get("limit", 50)
-                items = self.store.list_requests(status=status, limit=limit)
-                raw_reply = _encode_bounded_list_reply(
-                    {"ok": True, "host_label": self.host_label},
-                    items,
-                )
-            elif op == "get":
-                record = self.store.get(req.get("request_id"))
-                raw_reply = encode_message({
-                    "ok": True,
-                    "host_label": self.host_label,
-                    "request": record,
-                })
-            elif op == "decide":
-                record = await self._decide(
-                    req.get("request_id"),
-                    req.get("decision"),
-                    req.get("note"),
-                )
-                raw_reply = encode_message({
-                    "ok": True,
-                    "host_label": self.host_label,
-                    "request": record,
-                })
-            else:
-                raise ApprovalError(f"unsupported decision operation: {op!r}", code="unsupported_op")
+            if req is not None:
+                op = req.get("op")
+                if op == "subscribe":
+                    handed_to_stream = True
+                    await self._stream_events(writer)
+                    return
+                if op == "list":
+                    status = req.get("status")
+                    limit = req.get("limit", 50)
+                    items = self.store.list_requests(status=status, limit=limit)
+                    raw_reply = _encode_bounded_list_reply(
+                        {"ok": True, "host_label": self.host_label},
+                        items,
+                    )
+                elif op == "get":
+                    record = self.store.get(req.get("request_id"))
+                    raw_reply = encode_message({
+                        "ok": True,
+                        "host_label": self.host_label,
+                        "request": record,
+                    })
+                elif op == "decide":
+                    record = await self._decide(
+                        req.get("request_id"),
+                        req.get("decision"),
+                        req.get("note"),
+                    )
+                    raw_reply = encode_message({
+                        "ok": True,
+                        "host_label": self.host_label,
+                        "request": record,
+                    })
+                else:
+                    raise ApprovalError(f"unsupported decision operation: {op!r}", code="unsupported_op")
         except ApprovalError as error:
             raw_reply = encode_message({"ok": False, "code": error.code, "error": str(error)})
         except Exception as error:
             raw_reply = encode_message({"ok": False, "code": "internal_error", "error": str(error)})
-        if raw_reply is not None:
-            await self._write_and_close(writer, raw_reply)
-        else:
-            writer.close()
-            with suppress(OSError):
-                await writer.wait_closed()
+        finally:
+            if not handed_to_stream:
+                if raw_reply is not None:
+                    await self._write_and_close(writer, raw_reply)
+                else:
+                    await self._close_writer(writer)
 
     async def _stream_events(self, writer):
         if len(self._subscribers) >= MAX_SUBSCRIBERS:

@@ -765,6 +765,58 @@ class ServiceIntegrationTest(unittest.TestCase):
         threading.Event().wait(0.2)
         self.assertEqual(service._active_box_conns.get("dev", 0), 0)
 
+    def test_empty_eof_and_write_timeout_abort_cleanly(self):
+        def fake_executor(layout, record, *, approvals_cfg=None):
+            return {"workspace_id": "wks_1", "agent_id": "agt_1", "provider": "codex"}
+
+        async def scenario():
+            with mock.patch.object(host, "WRITE_TIMEOUT", 0.2):
+                service = host.ApprovalService(
+                    self.layout, host_label="test-host", max_pending_per_box=200, executor=fake_executor
+                )
+                await service.start()
+                try:
+                    dev_server, dev_sock = service._box_servers["dev"]
+                    dec_sock = self.layout.approvals_host_dir / protocol.DECISION_SOCKET_NAME
+                    # 1. Empty EOF connections on both box and decision sockets must not leak transports.
+                    for target in (dev_sock, dec_sock):
+                        for _ in range(25):
+                            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+                                conn.connect(str(target))
+                                conn.shutdown(socket.SHUT_WR)
+                    await asyncio.sleep(0.2)
+                    self.assertEqual(service._total_box_conns, 0)
+                    self.assertEqual(dev_server._active_count, 0)
+
+                    # 2. Slow-reading peer exceeding WRITE_TIMEOUT gets aborted so service.close() returns immediately.
+                    for i in range(140):
+                        rec = service.store.create_handoff(
+                            host_label="test-host",
+                            source_box="dev",
+                            target_box="privileged",
+                            title=f"Timeout abort {i}",
+                            summary="说明" * 245,
+                            cwd="/tmp",
+                            prompt="p",
+                        )
+                        service.store.reject(rec["id"])
+                    peer = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                    try:
+                        peer.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+                        peer.connect(str(dev_sock))
+                        peer.sendall(protocol.encode_message({"op": "handoff.list", "limit": 200}))
+                        await asyncio.sleep(0.6)
+                        self.assertEqual(service._total_box_conns, 0)
+                        self.assertEqual(dev_server._active_count, 0)
+                        # Service close must succeed even while peer still holds its end open.
+                        await asyncio.wait_for(service.close(), timeout=2.0)
+                    finally:
+                        peer.close()
+                finally:
+                    await service.close()
+
+        asyncio.run(scenario())
+
 
 if __name__ == "__main__":
     unittest.main()
