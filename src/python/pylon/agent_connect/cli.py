@@ -2,6 +2,7 @@
 
 import asyncio
 from datetime import date
+import fcntl
 import os
 from pathlib import Path
 import sqlite3
@@ -10,18 +11,21 @@ import sys
 import tempfile
 
 from . import bridge, host
+from .feishu import Feishu, FeishuError
 from .paseo import Unavailable, connect
 from .weixin import Weixin, WeixinError
 
 
 def configure(commands):
-    parser = commands.add_parser("agent-connect", help="send Weixin notices and follow up in Paseo")
+    parser = commands.add_parser("agent-connect", help="send Weixin or Feishu notices and follow up in Paseo")
     parser.set_defaults(run=run)
     actions = parser.add_subparsers(dest="action", required=True)
-    login = actions.add_parser("login", help="scan a new binding in a trusted host terminal")
+    login = actions.add_parser("login", help="scan a new Weixin binding in a trusted host terminal")
+    probe = actions.add_parser("probe-feishu", help="wait for one Feishu message and print chat_id and owner_open_id")
     serve = actions.add_parser("serve", help="run one host receiver in the foreground")
-    for action in (login, serve):
-        action.add_argument("--config", type=Path, required=True, help="private cc-connect TOML")
+    login.add_argument("--config", type=Path, required=True, help="private cc-connect TOML")
+    probe.add_argument("--config", type=Path, required=True, help="private Feishu TOML with app_id and secret")
+    serve.add_argument("--config", type=Path, required=True, help="private Weixin or Feishu TOML")
     serve.add_argument("--box", action="append", required=True, help="allow a box (repeatable)")
 
     revisit = actions.add_parser("revisit", help="find a scheduled run by Beijing date")
@@ -87,11 +91,43 @@ def login(path):
     print("已绑定。启动接收程序后，请先给机器人发一条消息。")
 
 
+async def probe_feishu(path):
+    path = path.absolute()
+    bridge.private_directory(path.parent)
+    with (path.parent / "receiver.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Unavailable("该目录已有运行中的收件服务，请先停止后再探测，避免分流真实消息。") from None
+        client = Feishu.from_config(path, require_target=False)
+        found = []
+
+        def on_connected():
+            print("已连接飞书，请在目标话题群里发送任意一条消息以获取 chat_id 和 owner_open_id…",
+                  file=sys.stderr, flush=True)
+
+        def on_event(payload):
+            msg = client.parse_event(payload, filter_target=False)
+            if msg is None:
+                return False
+            found.append(msg)
+            return True
+
+        await client.listen_once(on_event, stop_after_event=True, on_connected=on_connected)
+    if not found:
+        raise Unavailable("飞书长连接在收到消息前已断开。")
+    msg = found[0]
+    print(f'chat_id = "{msg.chat_id}"')
+    print(f'owner_open_id = "{msg.owner_open_id}"')
+
+
 def run(args):
     os.umask(0o077)
     try:
         if args.action == "login":
             login(args.config)
+        elif args.action == "probe-feishu":
+            asyncio.run(probe_feishu(args.config))
         elif args.action == "serve":
             asyncio.run(host.serve(args))
         elif args.action == "listen":
@@ -100,8 +136,9 @@ def run(args):
             text = sys.stdin.read(bridge.FRAME_LIMIT + 1)
             if len(text) > bridge.FRAME_LIMIT:
                 raise Unavailable("通知输入过长，未发送。请缩短内容。")
-            bridge.send(args, text)
-            print("微信已接受通知。")
+            channel = bridge.send(args, text)
+            label = "飞书" if channel == "feishu" else "微信"
+            print(f"{label}已接受通知。")
         elif args.action == "revisit":
             with connect(args.paseo) as client:
                 target = client.lookup(args.schedule, args.date, args.run_id)
@@ -110,7 +147,7 @@ def run(args):
                 print(f"run={target.run} workspace={target.workspace} agent={target.agent}")
     except KeyboardInterrupt:
         return 130
-    except (Unavailable, WeixinError) as error:
+    except (Unavailable, WeixinError, FeishuError) as error:
         print(error, file=sys.stderr)
         return 1
     except (OSError, sqlite3.Error, ValueError, RecursionError):

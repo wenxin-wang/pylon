@@ -29,6 +29,14 @@
 - [单独归档的普通会话](https://github.com/wenxin-wang/pylon/pull/152)。隔离检查用真实 Paseo
   和模拟微信验证了普通会话恢复、同工作区会话隔离和定时任务自动归档后的恢复。
   这些检查没有覆盖真实盒子重建。
+- 飞书通知与话题追问后端（与微信并列保留，由宿主 `config.toml` 选择通道，零外部 Python 依赖）：
+  - `feishu.py` 实现 OpenAPI 发卡/话题回复与纯标准库 TLS WebSocket + `pbbp2` 长连接，支持
+    `app_secret` 或 SOPS 投放的 `app_secret_file`，并新增 `probe-feishu` 一次探测 `chat_id` 与 `owner_open_id`。
+  - 已通过离线单测（[test_feishu.py](../../../test/python/pylon/agent_connect/test_feishu.py)、
+    [test_delivery.py](../../../test/python/pylon/agent_connect/test_delivery.py)、
+    [test_box_policy.py](../../../test/python/pylon/policy/test_box_policy.py)、
+    [test_box.py](../../../test/python/pylon/box/test_box.py)）以及对真实飞书长连接端点的纯标准库认证与 ping/pong 连通验证。
+  - 待宿主部署后实测：正式切换宿主配置到飞书后，验证一次每日调研主动推送与自动归档后的话题追问恢复。
 
 ## 飞书账号与聊天追溯
 

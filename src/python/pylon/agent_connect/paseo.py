@@ -231,14 +231,15 @@ class Paseo:
                 or current != target or row.get("archivedAt")):
             raise Unavailable("Paseo 未确认原会话恢复。")
 
-    def ask(self, target, question):
+    def ask(self, target, question, *, channel="weixin"):
         self.prepare(target)
         agent = target.agent
         subscription = self.call("agent.timeline.set_subscription.request", agentIds=[agent])
         if subscription["agentIds"] != [agent]:
             raise Unavailable("无法跟踪原会话。")
         mid = str(uuid.uuid4())
-        prompt = "【微信追问】" + question
+        prefix = "【飞书追问】" if channel == "feishu" else "【微信追问】"
+        prompt = prefix + question
         request = self.request("send_agent_message_request", agentId=agent, text=prompt,
                                messageId=mid, activeTurnBehavior="queue")
         # Events can arrive before the acknowledgement. Require both.

@@ -60,23 +60,23 @@ def read(stream):
     return decode(stream.readline(FRAME_LIMIT + 1))
 
 
-def notice(name, text):
+def notice(name, text, *, limit=MAX_TEXT):
     if (not isinstance(name, str) or not 1 <= len(name.strip()) <= 64
             or not name.isprintable() or "【" in name or "】" in name
             or not isinstance(text, str) or not text.strip()):
         raise Unavailable("需要简短的单行自称和非空消息。")
     body = f"【{name.strip()}】\n{text.strip()}"
-    if len(body) > MAX_TEXT:
-        raise Unavailable("微信通知含自称最多 3800 字，请缩短内容。")
+    if limit is not None and len(body) > limit:
+        raise Unavailable(f"微信通知含自称最多 {limit} 字，请缩短内容。")
     return body
 
 
 def send(args, text):
-    notice(args.name, text)
+    notice(args.name, text, limit=None)
     with connect(args.paseo) as client:
         target = client.origin()
         name = client.notice_name(target, args.name.strip())
-        notice(name, text)
+        notice(name, text, limit=None)
     # Only the box can resolve this opaque handle. Save before sending so an
     # immediate quote is routable even if the acknowledgement is lost.
     route = uuid.uuid4().hex
@@ -90,16 +90,23 @@ def send(args, text):
         with conn.makefile("rb") as stream:
             response = read(stream)
             if response.get("rejected") is True:
-                raise Unavailable("微信拒绝发送。请检查绑定或先在微信发“收到”。")
+                reason = response.get("reason")
+                if isinstance(reason, str) and reason.strip():
+                    raise Unavailable(reason.strip())
+                raise Unavailable("通知通道拒绝发送，请检查配置或绑定。")
             if response.get("ok") is not True:
                 raise Unavailable("无法确认通知已发出，请勿自动重发。")
+            channel = response.get("channel")
+            return channel if channel in ("weixin", "feishu") else None
 
 
 def answer(args, question):
     route = question.get("route")
     text = question.get("text")
+    channel = question.get("channel", "weixin")
     if (not isinstance(route, str) or not re.fullmatch("[0-9a-f]{32}", route)
-            or not isinstance(text, str) or not text.strip()):
+            or not isinstance(text, str) or not text.strip()
+            or channel not in ("weixin", "feishu")):
         raise Unavailable("无效的追问。")
     with routes(args.state) as db:
         row = db.execute("SELECT target FROM routes WHERE id=?", (route,)).fetchone()
@@ -107,7 +114,7 @@ def answer(args, question):
         raise Unavailable("找不到原会话，请到 Paseo 查看。")
     target = Target(**json.loads(row[0]))
     with connect(args.paseo) as client:
-        return client.ask(target, text)
+        return client.ask(target, text, channel=channel)
 
 
 def listen(args):

@@ -3378,6 +3378,26 @@ class BoxManagerTest(unittest.TestCase):
         _run_git(repo, "add", "boxes")
         _run_git(repo, "commit", "-m", "grant weixin")
 
+    def test_feishu_grant_mounts_agent_connect_and_starts_listener(self):
+        repo = self.layout.sources_root / skills.POLICY
+        _make_git_repo(repo, remote=skills.SOURCES[skills.POLICY])
+        (repo / "boxes").mkdir()
+        (repo / "boxes/dev.toml").write_text("version = 1\n[agent_connect]\nfeishu = true\n")
+        _run_git(repo, "add", "boxes")
+        _run_git(repo, "commit", "-m", "grant feishu")
+        box.create_box(self.layout, "dev", codex_auth_mode="login", host_home=self.owner_home)
+        with mock.patch.object(paseo, "wait_for_paseo_socket"):
+            box.start_box(self.layout, "dev", network=False, paseo=True,
+                          nested_podman=False, gpu=False, podman_bin=self.fake_podman)
+        run = json.loads(self.podman_log.read_text().splitlines()[-1])
+        root = self.layout.agent_connect_dir
+        self.assertIn(
+            f"type=bind,source={root / 'dev'},destination=/run/agent-connect,readonly=true",
+            run,
+        )
+        init = self.layout.box_runtime("dev") / "rootfs/etc/pylon-box-init.py"
+        self.assertIn(f"AGENT_CONNECT_BIN = {str(self.guest_profile / 'bin/pylon')!r}", init.read_text())
+
     def test_weixin_mount_and_listener_require_grant_and_paseo(self):
         self._grant_weixin("dev", "offline")
         root = self.layout.agent_connect_dir

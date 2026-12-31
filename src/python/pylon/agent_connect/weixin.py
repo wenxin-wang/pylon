@@ -63,6 +63,10 @@ def _unique_fields(pairs):
 
 
 class Weixin:
+    channel = "weixin"
+    channel_label = "微信"
+    max_text = MAX_TEXT
+
     def __init__(self, account: str, owner: str, token: str, base: str):
         for identity in (account, owner):
             if not re.fullmatch(r"[A-Za-z0-9_.@+-]+", identity):
