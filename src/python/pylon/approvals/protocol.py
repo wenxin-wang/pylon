@@ -33,7 +33,7 @@ MAX_WORKSPACE_TITLE_UTF16 = 60
 MAX_RESULT_ID_CHARS = 128
 
 REQUEST_KINDS = frozenset({"handoff", "external_link"})
-TERMINAL_STATUSES = frozenset({"approved", "rejected", "expired", "failed"})
+TERMINAL_STATUSES = frozenset({"approved", "rejected", "expired", "failed", "uncertain"})
 ALL_STATUSES = frozenset({"pending", "executing", *TERMINAL_STATUSES})
 
 

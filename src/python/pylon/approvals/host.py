@@ -30,6 +30,7 @@ from pylon.policy.box_policy import valid_box_name
 RECONCILE_INTERVAL = 5.0
 BOX_READ_TIMEOUT = 5.0
 DECISION_READ_TIMEOUT = 15.0
+WRITE_TIMEOUT = 5.0
 MAX_CONNS_PER_BOX = 8
 MAX_TOTAL_BOX_CONNS = 64
 MAX_SUBSCRIBERS = 32
@@ -276,13 +277,13 @@ class ApprovalService:
     async def _write_and_close(self, writer, raw_bytes):
         try:
             writer.write(raw_bytes)
-            await writer.drain()
-        except OSError:
+            await asyncio.wait_for(writer.drain(), timeout=WRITE_TIMEOUT)
+        except (OSError, asyncio.TimeoutError):
             pass
         finally:
             writer.close()
-            with suppress(OSError):
-                await writer.wait_closed()
+            with suppress(OSError, asyncio.TimeoutError):
+                await asyncio.wait_for(writer.wait_closed(), timeout=WRITE_TIMEOUT)
 
     async def _handle_box_client(self, source_box, reader, writer):
         per_box = self._active_box_conns.get(source_box, 0)
@@ -300,47 +301,55 @@ class ApprovalService:
         self._total_box_conns += 1
         raw_reply = None
         try:
-            req = await _read_line(reader, timeout=BOX_READ_TIMEOUT)
-            if req is None:
-                return
-            op = req.get("op")
-            if op == "handoff.create":
-                fields = validate_handoff_payload(
-                    req.get("payload"),
-                    source_box=source_box,
-                    owner_home=self.layout.owner_home,
-                )
-                if not self._known_target_box(fields["target_box"]):
-                    raise ApprovalError(
-                        f"unknown target box {fields['target_box']!r}",
-                        code="unknown_target_box",
+            try:
+                req = await _read_line(reader, timeout=BOX_READ_TIMEOUT)
+                if req is None:
+                    return
+                op = req.get("op")
+                if op == "handoff.create":
+                    fields = validate_handoff_payload(
+                        req.get("payload"),
+                        source_box=source_box,
+                        owner_home=self.layout.owner_home,
                     )
-                record = self.store.create_handoff(
-                    host_label=self.host_label,
-                    source_box=source_box,
-                    target_box=fields["target_box"],
-                    title=fields["title"],
-                    summary=fields["summary"],
-                    cwd=fields["cwd"],
-                    prompt=fields["prompt"],
-                    ttl_seconds=self.ttl_seconds,
-                )
-                self._broadcast("request.created", record)
-                raw_reply = encode_message({"ok": True, "request": record})
-            elif op == "handoff.get":
-                record = self.store.get(req.get("request_id"), source_box=source_box)
-                raw_reply = encode_message({"ok": True, "request": record})
-            elif op == "handoff.list":
-                status = req.get("status")
-                limit = req.get("limit", 20)
-                items = self.store.list_requests(source_box=source_box, status=status, limit=limit)
-                raw_reply = _encode_bounded_list_reply({"ok": True}, items)
+                    if not self._known_target_box(fields["target_box"]):
+                        raise ApprovalError(
+                            f"unknown target box {fields['target_box']!r}",
+                            code="unknown_target_box",
+                        )
+                    record = self.store.create_handoff(
+                        host_label=self.host_label,
+                        source_box=source_box,
+                        target_box=fields["target_box"],
+                        title=fields["title"],
+                        summary=fields["summary"],
+                        cwd=fields["cwd"],
+                        prompt=fields["prompt"],
+                        ttl_seconds=self.ttl_seconds,
+                    )
+                    self._broadcast("request.created", record)
+                    raw_reply = encode_message({"ok": True, "request": record})
+                elif op == "handoff.get":
+                    record = self.store.get(req.get("request_id"), source_box=source_box)
+                    raw_reply = encode_message({"ok": True, "request": record})
+                elif op == "handoff.list":
+                    status = req.get("status")
+                    limit = req.get("limit", 20)
+                    items = self.store.list_requests(source_box=source_box, status=status, limit=limit)
+                    raw_reply = _encode_bounded_list_reply({"ok": True}, items)
+                else:
+                    raise ApprovalError(f"unsupported box operation: {op!r}", code="unsupported_op")
+            except ApprovalError as error:
+                raw_reply = encode_message({"ok": False, "code": error.code, "error": str(error)})
+            except Exception as error:
+                raw_reply = encode_message({"ok": False, "code": "internal_error", "error": str(error)})
+
+            if raw_reply is not None:
+                await self._write_and_close(writer, raw_reply)
             else:
-                raise ApprovalError(f"unsupported box operation: {op!r}", code="unsupported_op")
-        except ApprovalError as error:
-            raw_reply = encode_message({"ok": False, "code": error.code, "error": str(error)})
-        except Exception as error:
-            raw_reply = encode_message({"ok": False, "code": "internal_error", "error": str(error)})
+                writer.close()
+                with suppress(OSError, asyncio.TimeoutError):
+                    await asyncio.wait_for(writer.wait_closed(), timeout=WRITE_TIMEOUT)
         finally:
             self._total_box_conns -= 1
             remaining = self._active_box_conns.get(source_box, 1) - 1
@@ -348,12 +357,6 @@ class ApprovalService:
                 self._active_box_conns.pop(source_box, None)
             else:
                 self._active_box_conns[source_box] = remaining
-            if raw_reply is not None:
-                await self._write_and_close(writer, raw_reply)
-            else:
-                writer.close()
-                with suppress(OSError):
-                    await writer.wait_closed()
 
     async def _handle_decision_client(self, reader, writer):
         raw_reply = None
@@ -463,6 +466,7 @@ class ApprovalService:
                 error=str(error),
                 workspace_id=error.workspace_id,
                 agent_id=error.agent_id,
+                uncertain=bool(error.outcome_unknown or error.workspace_id or error.agent_id),
             )
             self._broadcast("request.updated", failed)
             return failed

@@ -169,7 +169,7 @@ def run(args):
                 print(json.dumps(res, indent=2, ensure_ascii=False))
             else:
                 _print_record(res["request"])
-            return 1 if res["request"]["status"] == "failed" else 0
+            return 1 if res["request"]["status"] in ("failed", "uncertain") else 0
         if args.action == "request":
             prompt = _read_prompt(args)
             record = client.submit_handoff(

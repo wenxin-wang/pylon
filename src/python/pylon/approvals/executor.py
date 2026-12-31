@@ -146,7 +146,10 @@ def _ws_connect(sock_path, deadline):
             "clientId": f"pylon-approvals-{uuid.uuid4().hex[:12]}",
             "clientType": "cli",
             "protocolVersion": 1,
-            "capabilities": {"all_providers": True},
+            "capabilities": {
+                "all_providers": True,
+                "projectless_workspaces": True,
+            },
         })
         while time.monotonic() < deadline:
             kind, payload = _ws_recv_session(conn, buf, deadline)
@@ -317,32 +320,43 @@ def execute_handoff(layout, record, *, approvals_cfg=None, timeout=HANDOFF_WS_TI
             agent_config["thinkingOptionId"] = host_opts["thinking"]
 
         prompt_text = format_handoff_prompt(record, approved_at=record["decided_at"])
-        response = _ws_call(
-            conn,
-            buf,
-            {
-                "type": "workspace.create.request",
-                "idempotencyKey": f"pylon-handoff-{record['id']}",
-                "title": workspace_title_for_handoff(record["source_box"], record["title"]),
-                "background": False,
-                "source": {
-                    "kind": "directory",
-                    "path": record["cwd"],
-                },
-                "agent": {
-                    "config": agent_config,
-                    "initialPrompt": prompt_text,
-                    "labels": {
-                        "pylon.handoff-id": record["id"],
-                        "pylon.handoff-source": record["source_box"],
-                        "pylon.handoff-host": record["host_label"],
-                    },
+        create_payload = {
+            "type": "workspace.create.request",
+            "idempotencyKey": f"pylon-handoff-{record['id']}",
+            "title": workspace_title_for_handoff(record["source_box"], record["title"]),
+            "background": False,
+            "source": {
+                "kind": "directory",
+                "path": record["cwd"],
+            },
+            "agent": {
+                "config": agent_config,
+                "initialPrompt": prompt_text,
+                "labels": {
+                    "pylon.handoff-id": record["id"],
+                    "pylon.handoff-source": record["source_box"],
+                    "pylon.handoff-host": record["host_label"],
                 },
             },
-            "workspace.create.response",
-            deadline,
-            raise_on_payload_error=False,
-        )
+        }
+        try:
+            response = _ws_call(
+                conn,
+                buf,
+                create_payload,
+                "workspace.create.response",
+                deadline,
+                raise_on_payload_error=False,
+            )
+        except ApprovalError as error:
+            if error.code in ("target_timeout", "target_unavailable"):
+                raise HandoffExecutionError(
+                    f"handoff request was sent to target box Paseo, but outcome could not be confirmed; "
+                    f"check target box Paseo before retrying ({error})",
+                    code="target_outcome_unknown",
+                    outcome_unknown=True,
+                ) from None
+            raise
     finally:
         conn.close()
 

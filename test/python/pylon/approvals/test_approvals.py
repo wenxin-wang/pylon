@@ -287,10 +287,10 @@ class StoreTest(unittest.TestCase):
         finally:
             st1.close()
 
-        # Reopening converts any leftover 'executing' row to 'failed' instead of replaying.
+        # Reopening converts any leftover 'executing' row to 'uncertain' instead of replaying.
         with store.ApprovalStore(self.state_dir) as st3:
             recovered = st3.get(req["id"], now=t0 + timedelta(seconds=2))
-            self.assertEqual(recovered["status"], "failed")
+            self.assertEqual(recovered["status"], "uncertain")
             self.assertIn("stopped while executing", recovered["error"])
 
 
@@ -406,6 +406,7 @@ class ExecutorTest(unittest.TestCase):
                 "agent_id": "agt_0123456789abcdef",
                 "provider": "codex",
             })
+            self.assertTrue(captured[0]["capabilities"].get("projectless_workspaces"))
             create_msg = captured[3]["message"]
             self.assertEqual(create_msg["type"], "workspace.create.request")
             self.assertFalse(create_msg["background"])
@@ -501,6 +502,46 @@ class ExecutorTest(unittest.TestCase):
             self.assertEqual(ctx.exception.agent_id, "agt_partial_1")
             self.assertTrue(ctx.exception.outcome_unknown)
             self.assertIn("check target box Paseo before retrying", str(ctx.exception))
+            sock_path.unlink()
+
+            # 3. Timeout or disconnect AFTER sending workspace.create.request produces outcome_unknown=True.
+            for mode in ("timeout", "disconnect"):
+                def fake_ambiguous(behavior=mode):
+                    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as srv:
+                        srv.bind(str(sock_path))
+                        srv.listen(2)
+                        conn, _ = srv.accept()
+                        with conn:
+                            buf = _ws_server_accept(conn)
+                            _ws_server_recv_text(conn, buf)  # hello
+                            _ws_server_send_text(conn, {
+                                "type": "session",
+                                "message": {"type": "status", "payload": {"status": "server_info", "serverId": "srv_target"}},
+                            })
+                            _, create = _ws_server_recv_text(conn, buf)
+                            self.assertEqual(create["message"]["type"], "workspace.create.request")
+                            if behavior == "timeout":
+                                threading.Event().wait(0.6)
+                            # behavior == "disconnect": close socket immediately without replying.
+
+                thread = threading.Thread(target=fake_ambiguous, daemon=True)
+                thread.start()
+                for _ in range(50):
+                    if sock_path.exists():
+                        break
+                    threading.Event().wait(0.02)
+
+                with self.subTest(mode=mode), self.assertRaises(executor.HandoffExecutionError) as ctx:
+                    executor.execute_handoff(
+                        layout,
+                        record,
+                        approvals_cfg=config.HostApprovals(provider="codex"),
+                        timeout=0.25,
+                    )
+                thread.join(timeout=5)
+                self.assertTrue(ctx.exception.outcome_unknown)
+                self.assertEqual(ctx.exception.code, "target_outcome_unknown")
+                sock_path.unlink(missing_ok=True)
 
 
 class ServiceIntegrationTest(unittest.TestCase):
@@ -662,7 +703,7 @@ class ServiceIntegrationTest(unittest.TestCase):
         self.assertNotEqual(again.returncode, 0)
         self.assertEqual(executed, [created["id"]])
 
-        # Partial failure preserves created workspace/agent IDs on failed record.
+        # Partial failure preserves created workspace/agent IDs and marks status 'uncertain'.
         partial_req = client.submit_handoff(
             "privileged",
             title="Trigger partial failure",
@@ -670,7 +711,7 @@ class ServiceIntegrationTest(unittest.TestCase):
             sock_path=dev_sock,
         )
         partial_dec = client.decide_host_request(dec_sock, partial_req["id"], "approve")["request"]
-        self.assertEqual(partial_dec["status"], "failed")
+        self.assertEqual(partial_dec["status"], "uncertain")
         self.assertEqual(partial_dec["result_workspace_id"], "wks_partial_keep")
         self.assertEqual(partial_dec["result_agent_id"], "agt_partial_keep")
 
@@ -688,6 +729,41 @@ class ServiceIntegrationTest(unittest.TestCase):
         self.assertTrue(all(item["prompt"] is None and item["has_prompt"] for item in listed["requests"]))
         fetched = client.get_host_request(dec_sock, listed["requests"][0]["id"])["request"]
         self.assertEqual(fetched["prompt"], chinese_prompt)
+
+    def test_box_connection_limit_held_through_write(self):
+        def fake_executor(layout, record, *, approvals_cfg=None):
+            return {"workspace_id": "wks_1", "agent_id": "agt_1", "provider": "codex"}
+
+        service = self._run_service(executor_fn=fake_executor, max_pending=200)
+        dev_sock = self.layout.approvals_boxes_dir / "dev" / protocol.REQUEST_SOCKET_NAME
+        # Populate enough records so handoff.list produces a ~250 KiB reply (> kernel AF_UNIX buffer).
+        for i in range(140):
+            client.submit_handoff(
+                "privileged",
+                title=f"Slow write test {i}",
+                summary="说明" * 245,
+                prompt="prompt",
+                sock_path=dev_sock,
+            )
+        slow_sockets = []
+        try:
+            for _ in range(host.MAX_CONNS_PER_BOX):
+                conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                conn.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+                conn.settimeout(5)
+                conn.connect(str(dev_sock))
+                conn.sendall(protocol.encode_message({"op": "handoff.list", "limit": 200}))
+                slow_sockets.append(conn)
+            threading.Event().wait(0.2)
+            self.assertEqual(service._active_box_conns.get("dev"), host.MAX_CONNS_PER_BOX)
+            with self.assertRaises(protocol.ApprovalError) as ctx:
+                client.list_box_requests(limit=1, sock_path=dev_sock)
+            self.assertEqual(ctx.exception.code, "too_many_connections")
+        finally:
+            for conn in slow_sockets:
+                conn.close()
+        threading.Event().wait(0.2)
+        self.assertEqual(service._active_box_conns.get("dev", 0), 0)
 
 
 if __name__ == "__main__":

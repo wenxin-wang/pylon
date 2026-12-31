@@ -4,7 +4,7 @@ import { z } from "zod";
 export const ApprovalRequestSchema = z.object({
   id: z.string(),
   kind: z.enum(["handoff", "external_link"]),
-  status: z.enum(["pending", "executing", "approved", "rejected", "expired", "failed"]),
+  status: z.enum(["pending", "executing", "approved", "rejected", "expired", "failed", "uncertain"]),
   host_label: z.string(),
   source_box: z.string(),
   target_box: z.string().nullable(),
@@ -27,7 +27,7 @@ export const listApprovalsRpc = defineRpc({
   name: "approvals.list",
   permissions: ["daemon.manage"],
   input: z.object({
-    status: z.enum(["all", "pending", "executing", "approved", "rejected", "expired", "failed"]).optional(),
+    status: z.enum(["all", "pending", "executing", "approved", "rejected", "expired", "failed", "uncertain"]).optional(),
     limit: z.number().int().min(1).max(200).optional(),
   }),
   output: z.object({

@@ -24,6 +24,7 @@ const STATUS_LABELS = {
   rejected: "已拒绝",
   expired: "已过期",
   failed: "执行失败",
+  uncertain: "结果未确认（请先核对目标盒）",
 };
 
 export function ApprovalsScreen({ theme, layout }) {
@@ -54,11 +55,13 @@ export function ApprovalsScreen({ theme, layout }) {
         setNotice(`已批准 ${req.id}：已在 ${req.target_box} 创建工作区 ${req.result_workspace_id || ""}`);
       } else if (req.status === "rejected") {
         setNotice(`已拒绝 ${req.id}`);
-      } else if (req.status === "failed") {
+      } else if (req.status === "uncertain") {
         const partial = req.result_workspace_id || req.result_agent_id
-          ? `（已返回部分资源 workspace=${req.result_workspace_id || "-"} / agent=${req.result_agent_id || "-"}，请先在目标盒核对再决定是否重试）`
+          ? `（已返回 workspace=${req.result_workspace_id || "-"} / agent=${req.result_agent_id || "-"}）`
           : "";
-        setNotice(`批准已记录，但创建目标会话失败（${req.id}）${partial}：${req.error || "未知错误"}`);
+        setNotice(`批准已发出但结果未确认（${req.id}）${partial}：请先在 ${req.target_box} 的 Paseo 核对会话是否已创建，切勿盲目重试。${req.error || ""}`);
+      } else if (req.status === "failed") {
+        setNotice(`批准已记录，但创建目标会话失败（${req.id}）：${req.error || "未知错误"}`);
       } else {
         setNotice(`已更新 ${req.id}：${req.status}`);
       }

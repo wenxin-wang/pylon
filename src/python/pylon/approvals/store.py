@@ -153,7 +153,7 @@ class ApprovalStore:
             conn.execute(
                 """
                 UPDATE requests
-                   SET status = 'failed',
+                   SET status = 'uncertain',
                        decided_at = COALESCE(decided_at, ?),
                        error = 'approval service stopped while executing handoff; check target box Paseo before retrying'
                  WHERE status = 'executing'
@@ -373,18 +373,19 @@ class ApprovalStore:
             row = conn.execute("SELECT * FROM requests WHERE id = ?", (request_id,)).fetchone()
             return _row_to_dict(row)
 
-    def fail_approve(self, request_id, *, error, workspace_id=None, agent_id=None):
+    def fail_approve(self, request_id, *, error, workspace_id=None, agent_id=None, uncertain=False):
+        final_status = "uncertain" if uncertain else "failed"
         with self._tx() as conn:
             conn.execute(
                 """
                 UPDATE requests
-                   SET status = 'failed',
+                   SET status = ?,
                        result_workspace_id = COALESCE(?, result_workspace_id),
                        result_agent_id = COALESCE(?, result_agent_id),
                        error = ?
                  WHERE id = ? AND status = 'executing'
                 """,
-                (workspace_id, agent_id, str(error)[:1000], request_id),
+                (final_status, workspace_id, agent_id, str(error)[:1000], request_id),
             )
             row = conn.execute("SELECT * FROM requests WHERE id = ?", (request_id,)).fetchone()
             return _row_to_dict(row)
