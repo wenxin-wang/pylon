@@ -3,10 +3,12 @@
 import base64
 import json
 import os
+from pathlib import Path
 import socket
 import stat
 import struct
 import time
+import tomllib
 import uuid
 
 from pylon.approvals.protocol import (
@@ -18,7 +20,27 @@ from pylon.approvals.protocol import (
 from pylon.box.config import BoxError, PASEO_SOCKET_NAME
 from pylon.box.paseo import _ws_send_text
 
-PROVIDER_PREFERENCE = ("claude", "codex", "antigravity", "opencode")
+# Mirrors agent-collaboration's built-in defaults for independent visible main sessions (spawn).
+DEFAULT_SPAWN_ALIASES = {
+    "gpt": "gpt-6.3-astra",
+    "claude": "claude-opus-5-5",
+    "gemini": "gemini-4-neon",
+    "astra": "gpt-6.3-astra",
+    "sol": "gpt-6.2-sol",
+    "neon": "gemini-4-neon",
+    "opus": "claude-opus-5-5",
+    "sonnet": "claude-sonnet-5-5",
+}
+DEFAULT_SPAWN_MODELS = ("gemini-4-neon", "claude-opus-5-5", "gpt-6.3-astra")
+DEFAULT_MODEL_SPECS = {
+    "gpt-6.3-astra": {"harness": "codex", "model": "gpt-6.3-astra", "effort": "xhigh"},
+    "gpt-6.2-sol": {"harness": "codex", "model": "gpt-6.2-sol", "effort": "xhigh"},
+    "gemini-4-neon": {"harness": "antigravity", "model": "gemini-4-neon", "effort": "high"},
+    "claude-opus-5-5": {"harness": "claude", "model": "claude-opus-5-5", "effort": "high"},
+    "claude-sonnet-5-5": {"harness": "claude", "model": "claude-sonnet-5-5", "effort": "high"},
+}
+MAX_MODELS_TOML_BYTES = 1024 * 1024
+
 # Keep total wall-clock execution strictly under Paseo's 30s plugin RPC timeout.
 HANDOFF_WS_TIMEOUT = 20.0
 PROVIDER_LOADING_WAIT = 5.0
@@ -42,6 +64,139 @@ class HandoffExecutionError(ApprovalError):
         self.workspace_id = workspace_id
         self.agent_id = agent_id
         self.outcome_unknown = outcome_unknown
+
+
+def _read_host_models_toml(layout):
+    """Read optional host $XDG_CONFIG_HOME/agent-collaboration/models.toml without following symlinks."""
+    config_root = Path(layout.host_config).parent.parent
+    models_path = config_root / "agent-collaboration" / "models.toml"
+    try:
+        fd = os.open(models_path, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        raise ApprovalError(
+            f"cannot read host agent-collaboration models.toml ({models_path}): {error.strerror}",
+            code="invalid_models_config",
+        ) from None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise ApprovalError(
+                f"host agent-collaboration models.toml must be a regular file: {models_path}",
+                code="invalid_models_config",
+            )
+        if info.st_size > MAX_MODELS_TOML_BYTES:
+            raise ApprovalError(
+                f"host agent-collaboration models.toml exceeds {MAX_MODELS_TOML_BYTES} bytes",
+                code="invalid_models_config",
+            )
+        with os.fdopen(fd, "rb") as stream:
+            fd = None
+            raw = stream.read(MAX_MODELS_TOML_BYTES + 1)
+    finally:
+        if fd is not None:
+            os.close(fd)
+    if len(raw) > MAX_MODELS_TOML_BYTES:
+        raise ApprovalError(
+            f"host agent-collaboration models.toml exceeds {MAX_MODELS_TOML_BYTES} bytes",
+            code="invalid_models_config",
+        )
+    try:
+        parsed = tomllib.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
+        raise ApprovalError(
+            f"invalid host agent-collaboration models.toml ({models_path}): {error}",
+            code="invalid_models_config",
+        ) from None
+    if not isinstance(parsed, dict):
+        raise ApprovalError(
+            f"host agent-collaboration models.toml must be a TOML table: {models_path}",
+            code="invalid_models_config",
+        )
+    return parsed
+
+
+def load_host_spawn_candidates(layout):
+    """Resolve ordered main-agent (spawn) candidates from host models.toml overlaid on defaults."""
+    aliases = dict(DEFAULT_SPAWN_ALIASES)
+    models = {name: dict(spec) for name, spec in DEFAULT_MODEL_SPECS.items()}
+    spawn_list = list(DEFAULT_SPAWN_MODELS)
+
+    raw = _read_host_models_toml(layout)
+    if raw is not None:
+        raw_aliases = raw.get("aliases", {})
+        if raw_aliases:
+            if not isinstance(raw_aliases, dict):
+                raise ApprovalError("models.toml [aliases] must be a table", code="invalid_models_config")
+            for key, val in raw_aliases.items():
+                if not isinstance(key, str) or not isinstance(val, str) or not key.strip() or not val.strip():
+                    raise ApprovalError(f"invalid models.toml alias {key!r}", code="invalid_models_config")
+                aliases[key.strip()] = val.strip()
+
+        raw_defaults = raw.get("defaults", {})
+        if raw_defaults:
+            if not isinstance(raw_defaults, dict):
+                raise ApprovalError("models.toml [defaults] must be a table", code="invalid_models_config")
+            if "spawn" in raw_defaults:
+                val = raw_defaults["spawn"]
+                if isinstance(val, str) and val.strip():
+                    spawn_list = [val.strip()]
+                elif isinstance(val, list) and val and all(isinstance(x, str) and x.strip() for x in val):
+                    spawn_list = [x.strip() for x in val]
+                else:
+                    raise ApprovalError(
+                        "models.toml [defaults].spawn must be a non-empty string or list of strings",
+                        code="invalid_models_config",
+                    )
+
+        raw_models = raw.get("models", {})
+        if raw_models:
+            if not isinstance(raw_models, dict):
+                raise ApprovalError("models.toml [models] must be a table", code="invalid_models_config")
+            for name, entry in raw_models.items():
+                if not isinstance(entry, dict):
+                    raise ApprovalError(f"models.toml [models.{name}] must be a table", code="invalid_models_config")
+                merged = dict(models.get(name, {}))
+                for field in ("harness", "model"):
+                    if field in entry:
+                        val = entry[field]
+                        if not isinstance(val, str) or not val.strip():
+                            raise ApprovalError(
+                                f"models.toml [models.{name}].{field} must be a non-empty string",
+                                code="invalid_models_config",
+                            )
+                        merged[field] = val.strip()
+                if "effort" in entry:
+                    val = entry["effort"]
+                    if not isinstance(val, str):
+                        raise ApprovalError(
+                            f"models.toml [models.{name}].effort must be a string",
+                            code="invalid_models_config",
+                        )
+                    merged["effort"] = val.strip()
+                models[name] = merged
+
+    alias_ci = {k.lower(): v for k, v in aliases.items()}
+    model_ci = {k.lower(): k for k in models}
+    candidates = []
+    for item in spawn_list:
+        logical = alias_ci.get(item.lower(), item)
+        canonical = model_ci.get(logical.lower())
+        if canonical is None:
+            continue
+        spec = models[canonical]
+        provider = spec.get("harness")
+        if not isinstance(provider, str) or not provider:
+            continue
+        model_id = spec.get("model") or canonical
+        effort = spec.get("effort") or None
+        candidates.append({
+            "provider": provider,
+            "model": model_id,
+            "thinking": effort,
+        })
+    return candidates
 
 
 def _ws_read_exact(conn, buf, count):
@@ -217,10 +372,11 @@ def _ws_call(conn, buf, message, expected_response, deadline, *, raise_on_payloa
             return data
 
 
-def _select_provider(entries):
-    """Select an enabled provider with Paseo 0.23.0 status == 'ready'."""
-    ready = []
-    loading = False
+def _select_spawn_target(entries, spawn_candidates):
+    """Pick the highest-priority host spawn candidate ready on target Paseo, or first ready provider."""
+    ready_entries = {}
+    ready_order = []
+    loading_providers = set()
     for entry in entries:
         if not isinstance(entry, dict):
             continue
@@ -231,18 +387,49 @@ def _select_provider(entries):
             continue
         status = entry.get("status")
         if status == "ready":
-            ready.append(provider)
+            ready_entries[provider] = entry
+            ready_order.append(provider)
         elif status == "loading":
-            loading = True
-    for preferred in PROVIDER_PREFERENCE:
-        if preferred in ready:
-            return preferred, False
-    if ready:
-        return ready[0], False
-    return None, loading
+            loading_providers.add(provider)
+
+    for candidate in spawn_candidates:
+        provider = candidate["provider"]
+        if provider in loading_providers:
+            # Wait briefly if a higher-priority spawn provider is still loading.
+            return None, True
+        entry = ready_entries.get(provider)
+        if entry is None:
+            continue
+        model_id = candidate.get("model")
+        thinking = candidate.get("thinking")
+        advertised_models = entry.get("models")
+        if isinstance(advertised_models, list) and advertised_models and model_id:
+            matched_model = next(
+                (m for m in advertised_models if isinstance(m, dict) and m.get("id") == model_id),
+                None,
+            )
+            if matched_model is None:
+                continue
+            thinking_opts = matched_model.get("thinkingOptions")
+            if thinking and isinstance(thinking_opts, list) and thinking_opts:
+                supported = {
+                    opt.get("id") for opt in thinking_opts if isinstance(opt, dict) and opt.get("id")
+                }
+                if supported and thinking not in supported:
+                    thinking = None
+        selected = {"provider": provider}
+        if model_id:
+            selected["model"] = model_id
+        if thinking:
+            selected["thinking"] = thinking
+        return selected, False
+
+    if ready_order:
+        return {"provider": ready_order[0]}, False
+    return None, bool(loading_providers)
 
 
-def _resolve_ready_provider(conn, buf, cwd, deadline):
+def _resolve_ready_target(conn, buf, cwd, spawn_candidates, deadline):
     loading_deadline = min(deadline, time.monotonic() + PROVIDER_LOADING_WAIT)
     while True:
         snapshot = _ws_call(
@@ -255,11 +442,18 @@ def _resolve_ready_provider(conn, buf, cwd, deadline):
         entries = snapshot.get("entries")
         if not isinstance(entries, list):
             raise ApprovalError("invalid providers snapshot from target Paseo", code="target_rpc_error")
-        provider, loading = _select_provider(entries)
-        if provider is not None:
-            return provider
+        selected, should_wait = _select_spawn_target(entries, spawn_candidates)
+        if selected is not None:
+            return selected
         remaining_wait = loading_deadline - time.monotonic()
-        if not loading or remaining_wait <= 0:
+        if not should_wait or remaining_wait <= 0:
+            # Final fallback if a preferred provider stayed loading while another ready provider exists.
+            fallback, _ = _select_spawn_target(
+                [e for e in entries if isinstance(e, dict) and e.get("status") == "ready"],
+                spawn_candidates,
+            )
+            if fallback is not None:
+                return fallback
             raise ApprovalError(
                 "target box Paseo has no ready enabled provider; configure [approvals] in host.toml or sign in",
                 code="no_available_provider",
@@ -299,25 +493,31 @@ def execute_handoff(layout, record, *, approvals_cfg=None, timeout=HANDOFF_WS_TI
     target_box = record["target_box"]
     sock_path = layout.box_run_dir(target_box) / PASEO_SOCKET_NAME
     host_opts = _resolve_target_agent_options(approvals_cfg, target_box)
+    spawn_candidates = [] if host_opts.get("provider") else load_host_spawn_candidates(layout)
     deadline = time.monotonic() + timeout
 
     conn, buf = _ws_connect(sock_path, deadline)
     try:
-        provider = host_opts.get("provider")
-        if not provider:
-            provider = _resolve_ready_provider(conn, buf, record["cwd"], deadline)
+        if host_opts.get("provider"):
+            resolved = dict(host_opts)
+        else:
+            resolved = _resolve_ready_target(conn, buf, record["cwd"], spawn_candidates, deadline)
+            for key in ("model", "mode", "thinking"):
+                if key in host_opts:
+                    resolved[key] = host_opts[key]
 
+        provider = resolved["provider"]
         agent_config = {
             "provider": provider,
             "cwd": record["cwd"],
             "title": workspace_title_for_handoff(record["source_box"], record["title"]),
         }
-        if "model" in host_opts:
-            agent_config["model"] = host_opts["model"]
-        if "mode" in host_opts:
-            agent_config["modeId"] = host_opts["mode"]
-        if "thinking" in host_opts:
-            agent_config["thinkingOptionId"] = host_opts["thinking"]
+        if resolved.get("model"):
+            agent_config["model"] = resolved["model"]
+        if resolved.get("mode"):
+            agent_config["modeId"] = resolved["mode"]
+        if resolved.get("thinking"):
+            agent_config["thinkingOptionId"] = resolved["thinking"]
 
         prompt_text = format_handoff_prompt(record, approved_at=record["decided_at"])
         create_payload = {

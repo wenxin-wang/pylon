@@ -412,8 +412,121 @@ class ExecutorTest(unittest.TestCase):
             self.assertFalse(create_msg["background"])
             self.assertEqual(create_msg["idempotencyKey"], "pylon-handoff-apr_abcdef0123456789")
             self.assertEqual(create_msg["agent"]["config"]["provider"], "codex")
+            self.assertEqual(create_msg["agent"]["config"]["model"], "gpt-6.3-astra")
+            self.assertEqual(create_msg["agent"]["config"]["thinkingOptionId"], "xhigh")
             self.assertNotIn("modeId", create_msg["agent"]["config"])
             self.assertEqual(create_msg["agent"]["labels"]["pylon.handoff-source"], "dev")
+
+    def test_execute_handoff_follows_host_models_toml_spawn_order(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        base = Path(temp.name)
+        env = self._layout_in(base)
+        models_toml = base / "config/agent-collaboration/models.toml"
+        models_toml.parent.mkdir(parents=True)
+        models_toml.write_text(
+            '[defaults]\n'
+            'spawn = ["gemini-4-neon", "gpt-6.3-astra", "deepseek-flash"]\n'
+            '[models."deepseek-flash"]\n'
+            'harness = "opencode"\n'
+            'model = "deepseek/deepseek-flash"\n'
+            'effort = "high"\n',
+            encoding="utf-8",
+        )
+        with mock.patch.dict(os.environ, env):
+            layout = config.Layout.default()
+            sock_dir = layout.box_run_dir("dev")
+            sock_dir.mkdir(mode=0o700, parents=True)
+            sock_path = sock_dir / config.PASEO_SOCKET_NAME
+            captured = []
+
+            def fake_paseo():
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as srv:
+                    srv.bind(str(sock_path))
+                    srv.listen(2)
+                    conn, _ = srv.accept()
+                    with conn:
+                        buf = _ws_server_accept(conn)
+                        _ws_server_recv_text(conn, buf)  # hello
+                        _ws_server_send_text(conn, {
+                            "type": "session",
+                            "message": {"type": "status", "payload": {"status": "server_info", "serverId": "srv_dev"}},
+                        })
+                        _, snap = _ws_server_recv_text(conn, buf)
+                        # Even though claude is 'ready', host spawn order excludes claude and prefers antigravity.
+                        _ws_server_send_text(conn, {
+                            "type": "session",
+                            "message": {
+                                "type": "get_providers_snapshot_response",
+                                "payload": {
+                                    "requestId": snap["message"]["requestId"],
+                                    "entries": [
+                                        {"provider": "claude", "status": "ready", "enabled": True, "models": [{"id": "claude-opus-5-5"}]},
+                                        {
+                                            "provider": "antigravity",
+                                            "status": "ready",
+                                            "enabled": True,
+                                            "models": [{
+                                                "id": "gemini-4-neon",
+                                                "thinkingOptions": [{"id": "low"}, {"id": "high"}],
+                                            }],
+                                        },
+                                        {"provider": "codex", "status": "ready", "enabled": True, "models": [{"id": "gpt-6.3-astra"}]},
+                                    ],
+                                },
+                            },
+                        })
+                        _, create = _ws_server_recv_text(conn, buf)
+                        captured.append(create["message"])
+                        _ws_server_send_text(conn, {
+                            "type": "session",
+                            "message": {
+                                "type": "workspace.create.response",
+                                "payload": {
+                                    "requestId": create["message"]["requestId"],
+                                    "workspace": {"id": "wks_spawn_1"},
+                                    "agent": {"id": "agt_spawn_1"},
+                                    "setupTerminalId": None,
+                                    "error": None,
+                                },
+                            },
+                        })
+
+            thread = threading.Thread(target=fake_paseo, daemon=True)
+            thread.start()
+            for _ in range(50):
+                if sock_path.exists():
+                    break
+                threading.Event().wait(0.02)
+
+            record = {
+                "id": "apr_spawn00000000001",
+                "host_label": "lappie",
+                "source_box": "other",
+                "target_box": "dev",
+                "title": "Follow spawn order",
+                "summary": "Summary",
+                "cwd": "/home/alice",
+                "prompt": "Prompt",
+                "decided_at": "2026-12-31T04:00:00Z",
+            }
+            res = executor.execute_handoff(layout, record)
+            thread.join(timeout=5)
+            self.assertEqual(res["provider"], "antigravity")
+            cfg = captured[0]["agent"]["config"]
+            self.assertEqual(cfg["provider"], "antigravity")
+            self.assertEqual(cfg["model"], "gemini-4-neon")
+            self.assertEqual(cfg["thinkingOptionId"], "high")
+            self.assertNotIn("modeId", cfg)
+
+            # Symlink models.toml is rejected cleanly.
+            target_file = base / "other.toml"
+            target_file.write_text("[defaults]\nspawn = ['gpt']\n", encoding="utf-8")
+            models_toml.unlink()
+            models_toml.symlink_to(target_file)
+            with self.assertRaises(protocol.ApprovalError) as ctx:
+                executor.load_host_spawn_candidates(layout)
+            self.assertEqual(ctx.exception.code, "invalid_models_config")
 
     def test_execute_handoff_preserves_partial_ids_and_rejects_symlink_socket(self):
         temp = tempfile.TemporaryDirectory()

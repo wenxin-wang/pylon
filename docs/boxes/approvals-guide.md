@@ -27,9 +27,13 @@
 ### 1. 可选：在 `~/.config/pylon/host.toml` 调整默认项
 
 省略 `[approvals]` 时，宿主标识默认取主机名（加 `[paseo].label_suffix` 如有），
-请求有效期默认 1800 秒（30 分钟），单盒最多 10 条待审；目标盒按固定偏好顺序
-（`claude`、`codex`、`antigravity`、`opencode`，再选其他已就绪的启用 provider）自动挑选
-状态为 `ready` 的 provider，并沿用目标盒默认模型和模式。需要固定宿主名或目标盒默认模型时可显式配置：
+请求有效期默认 1800 秒（30 分钟），单盒最多 10 条待审；目标盒主 agent 按三层顺序选择：
+
+1. `host.toml` 中显式配置的 `[approvals.boxes.<目标盒>]` → `[approvals]`；
+2. 宿主 `$XDG_CONFIG_HOME/agent-collaboration/models.toml`（默认 `~/.config/agent-collaboration/models.toml`）的 `[defaults].spawn`（主 agent 顺序，未配置该文件时沿用内置 `spawn` 默认顺序 `gemini-4-neon → claude-opus-5-5 → gpt-6.3-astra`），按序选目标盒中第一个 `status == "ready"` 且支持对应模型的候选，并带入其 `provider`、`model` 与 `thinkingOptionId`（不传递越权 `modeId`）；
+3. 若上述候选在目标盒均不可用，最后兜底选用目标盒 Paseo 返回的第一个 `ready` provider 并沿用目标盒默认模型。
+
+平时无需重复维护顺序；仅当需要固定宿主名、超时或给特定盒子（例如 `privileged`）指定专用模型时才需填写：
 
 ```toml
 [approvals]
