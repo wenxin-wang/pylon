@@ -1140,7 +1140,7 @@ def _start_box_locked(
         extra_mount_dirs.append(CODEX_AUTH_MOUNT)
     if paseo:
         guard_bin = _resolve_schedule_guard_bin(guest_profile)
-    if paseo and policy.weixin:
+    if paseo and (policy.weixin or policy.feishu):
         connect_bin = resolve_tool("pylon", guest_profile)
         connect_dir = layout.agent_connect_dir / name
         for directory in (layout.agent_connect_dir, connect_dir):

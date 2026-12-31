@@ -8,8 +8,8 @@
   #:export (pylon-agent-connect-shepherd-service))
 
 (define (pylon-agent-connect-shepherd-service user uid group home boxes)
-  "Run one Weixin receiver as USER for BOXES.  Listing a box here does
-not grant it access.  The receiver checks the accepted policy at runtime."
+  "Run one Weixin or Feishu receiver as USER for BOXES.  Listing a box here
+does not grant it access.  The receiver checks the accepted policy at runtime."
   ;; Reject a bad list before switching systems.  Keep in sync with
   ;; valid_box_name in pylon.policy.box_policy.
   (define (box-name? name)
@@ -32,7 +32,7 @@ not grant it access.  The receiver checks the accepted policy at runtime."
     (shepherd-service
      (provision '(pylon-agent-connect))
      (requirement '(user-processes networking))
-     (documentation "Receive Weixin messages and route replies to authorized boxes.")
+     (documentation "Receive Weixin or Feishu messages and route replies to authorized boxes.")
      (respawn-delay 2)
      (respawn-limit #~'(5 . 60))
      (start

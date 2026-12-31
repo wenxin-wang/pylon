@@ -110,6 +110,7 @@ class Policy:
     allow_egress: tuple[EgressRule, ...] = ()
     host_ssh: bool = False
     weixin: bool = False
+    feishu: bool = False
     github_permissions: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = ()
 
     def extra_github_permissions(self, repo: str) -> tuple[tuple[str, str], ...]:
@@ -370,18 +371,23 @@ def parse(data, *, source, path):
     agent_connect = document.get("agent_connect", {})
     if not isinstance(agent_connect, dict):
         fail(source, path, "agent_connect", "expected a table")
-    if agent_connect.keys() - {"weixin"}:
+    if agent_connect.keys() - {"weixin", "feishu"}:
         fail(source, path, "agent_connect", "unknown field")
     weixin = agent_connect.get("weixin", False)
     if type(weixin) is not bool:
         fail(source, path, "agent_connect.weixin", "expected a boolean")
+    feishu = agent_connect.get("feishu", False)
+    if type(feishu) is not bool:
+        fail(source, path, "agent_connect.feishu", "expected a boolean")
     host_ssh = _parse_host_ssh(document.get("ssh", {}), source=source, path=path)
     policy = Policy(tuple(canonical), tuple(shared_paths), allow_egress, host_ssh=host_ssh,
-                    weixin=weixin, github_permissions=github_permissions)
+                    weixin=weixin, feishu=feishu, github_permissions=github_permissions)
     # A per-box file may grant permissions on a repository inherited from another source.
     if Path(path).name == f"{DEFAULT_POLICY_NAME}.toml":
         if weixin:
             fail(source, path, "agent_connect.weixin", "can only be enabled per box")
+        if feishu:
+            fail(source, path, "agent_connect.feishu", "can only be enabled per box")
         _check_permission_repositories(policy, source=source, path=path)
     return policy
 
@@ -413,6 +419,8 @@ def _check_default(policy, source):
     path = f"boxes/{DEFAULT_POLICY_NAME}.toml"
     if policy.weixin:
         fail(source, path, "agent_connect.weixin", "can only be enabled per box")
+    if policy.feishu:
+        fail(source, path, "agent_connect.feishu", "can only be enabled per box")
     _check_github_permissions(policy, source=source, path=path)
     _check_permission_repositories(policy, source=source, path=path)
 
@@ -443,6 +451,7 @@ def _merge_default(default, default_owner, name, policy, owner):
                   default.allow_egress + policy.allow_egress,
                   host_ssh=policy.host_ssh,
                   weixin=policy.weixin,
+                  feishu=policy.feishu,
                   github_permissions=tuple(sorted(permissions.items())))
 
 

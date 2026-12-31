@@ -41,8 +41,9 @@
 对选中的仓库，在可信宿主上用 `pylon github protect OWNER/REPO` 设置保护，
 确认生效后再给盒子写权限。其他仓库无需操作。
 
-[微信通知和引用追问](boxes/agent-connect-guide.md)由 `pylon agent-connect` 提供。
-默认关闭。人按盒子授权后，盒内会话可主动发文字通知，绑定者可以引用通知或回答接着聊。
+[微信与飞书通知和追问](boxes/agent-connect-guide.md)由 `pylon agent-connect` 提供。
+默认关闭。人按盒子授权（`[agent_connect].weixin` 或 `[agent_connect].feishu`）并在宿主配置中选定通道后，
+盒内会话可主动发通知，绑定者可以在微信引用或飞书原话题下接着聊。
 [设计与验证](projects/261216-agent-connect/weixin-design.md)说明定时任务的恢复限制。
 
 [跨盒转交审批](boxes/approvals-guide.md)由 `pylon approvals` 与宿主 Paseo 插件
@@ -572,7 +573,7 @@ Codex 认证记为 `absent` 后继续同步模型配置。如果复制认证后�
 这个用途不增加盒内可领取的仓库或权限。
 启用[特权盒子登录宿主](boxes/host-ssh-guide.md)时，另由 `pylon-host-ssh` 服务常驻监听专用 Unix socket，
 每次连接以目标普通用户运行一次 `pylon box ssh-session`。
-需要微信收发的宿主单独注册 [`pylon-agent-connect`](boxes/agent-connect-guide.md#接入-system-shepherd)。
+需要微信或飞书收发的宿主单独注册 [`pylon-agent-connect`](boxes/agent-connect-guide.md#接入-system-shepherd)。
 它以同一普通用户运行 `pylon agent-connect serve`，不依赖宿主 Paseo 或桌面登录。
 需要跨盒转交审批的宿主单独注册 [`pylon-approvals`](boxes/approvals-guide.md#2-启动宿主审批服务)，
 以同一普通用户运行 `pylon approvals serve`，向各盒提供专用请求 socket 并向 `paseo-host-v2`
@@ -629,7 +630,7 @@ autostart = ["system-dev", "web"]
 |---|---|
 | `boxes/<name>/` | 盒子的 `rootfs`、`runroot`、凭据与发布代理的 socket、PID 文件和日志，宿主 Paseo 不挂载 |
 | `paseo/<name>/` | 挂到本盒 `/run/box`，用于 `paseo.sock` 和 `.network-ready`。宿主 Paseo 只读挂载整个 `paseo/` |
-| `agent-connect/<name>/` | 微信收发用的 `connect.sock`，只读挂到获准盒子的 `/run/agent-connect` |
+| `agent-connect/<name>/` | 微信或飞书收发用的 `connect.sock`，只读挂到获准盒子的 `/run/agent-connect` |
 | `approvals/host/` | 跨盒审批回执用的 `decision.sock`，只读挂到宿主 Paseo 的 `bwrap` 容器 |
 | `approvals/boxes/<name>/` | 本盒专用的审批请求 `request.sock`，只读挂到该盒子的 `/run/box-approvals`，宿主 Paseo 不挂载 |
 | `xdg-runtime/` | 宿主侧 Podman、pasta 和 Paseo CLI 调用共用的独立 `XDG_RUNTIME_DIR` |
@@ -679,14 +680,14 @@ autostart = ["system-dev", "web"]
   中断时已写入的设置仍然有效。给同一条命令加 `--verify` 只读检查，再按[指南](boxes/github-protection-guide.md)
   恢复。仓库管理员可修改规则，因此不能把管理权限或本人的凭据交给盒子。
 
-- **微信接入。** 宿主以普通用户身份向微信服务收发文字，保管绑定凭据、收件进度和待处理问题。
+- **消息通道接入（`agent-connect`）。** 宿主以普通用户身份向微信或飞书服务收发消息，保管绑定凭据（微信配置或飞书 App Secret / `app_secret_file`）、收件进度和待处理问题。
   盒内只挂载本盒的接入目录，盒内接收进程能使用本盒 Paseo 的全部权限。
   授权单位是整个盒子，同盒程序都能调用发送工具、查看或修改本盒的消息关联。
   绑定者的追问会以原会话权限执行，能够使用该会话可用的工具和数据。只授权可信盒子。
-  单独归档普通会话不会使旧引用失效。工作区未归档、原会话和原目录仍在时，追问能重新打开原会话。
+  单独归档普通会话不会使旧引用或旧话题失效。工作区未归档、原会话和原目录仍在时，追问能重新打开原会话。
   归档整个普通工作区会阻止新的追问，但已经通过工作区检查的追问仍可能执行。
   停止宿主接收程序可停止收发。撤销逐盒授权后，新请求会被拒绝，
-  已投递的问题仍可能执行，已发送的消息和微信端凭据不会自动撤回。
+  已投递的问题仍可能执行，已发送的消息和微信/飞书端凭据不会自动撤回。
 - **盒内浏览器。** `box-guest.scm` 为所有盒子提供私有显示浏览器（`agent-browser` 与 `browser-profile`），配套说明由顶层 `skills/agent-browser/` 随全局 skills 来源分发。
   各盒的浏览器登录态与任务副本独立保存在本盒 HOME 的 `~/.local/state/agent-browser/`，不自动读取宿主或
   其他盒子的浏览器数据，也不写回宿主；`shared_paths` 禁止挂载宿主 `~/.local/state/agent-browser`。

@@ -3,6 +3,7 @@
 import asyncio
 from contextlib import closing, redirect_stdout
 from datetime import date
+import fcntl
 import io
 import json
 from pathlib import Path
@@ -14,7 +15,7 @@ import threading
 import unittest
 from unittest.mock import Mock, patch
 
-from pylon.agent_connect import bridge, cli, host, paseo
+from pylon.agent_connect import bridge, cli, feishu, host, paseo
 from pylon.agent_connect.paseo import Turn, Unavailable
 from pylon.box.paseo import _ws_recv_frame
 
@@ -411,3 +412,322 @@ class PaseoTests(unittest.TestCase):
                 self.assertEqual(target.agent, "agt_agy")
                 self.assertEqual(target.workspace, "wks_1")
                 self.assertEqual(row["provider"], "antigravity")
+
+
+def feishu_event(mid="om_in_1", root_id="om_root_1", parent_id="om_root_1", text="多少篇？",
+                 msg_type="text", open_id="ou_owner", chat_id="oc_chat"):
+    content = json.dumps({"text": text}) if msg_type == "text" else json.dumps({"image_key": "img_1"})
+    return {
+        "schema": "2.0",
+        "header": {"event_type": "im.message.receive_v1"},
+        "event": {
+            "sender": {"sender_type": "user", "sender_id": {"open_id": open_id}},
+            "message": {
+                "message_id": mid,
+                "root_id": root_id,
+                "parent_id": parent_id,
+                "thread_id": "omt_1",
+                "chat_id": chat_id,
+                "message_type": msg_type,
+                "content": content,
+            },
+        },
+    }
+
+
+class FeishuDeliveryTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.client = feishu.Feishu("cli_synthetic123", "synthetic-secret-value", "oc_chat", "ou_owner")
+        self.sent_notices = []
+        self.sent_replies = []
+        self._counter = 0
+
+        def fake_notice(title, body):
+            self._counter += 1
+            mid = f"om_root_{self._counter}"
+            self.sent_notices.append((mid, title, body))
+            return mid
+
+        def fake_reply(target, title, body, *, template="blue", note=None):
+            self._counter += 1
+            mid = f"om_reply_{self._counter}"
+            self.sent_replies.append((mid, target, title, body, template))
+            return mid
+
+        self.enterContext(patch.object(self.client, "send_notice", side_effect=fake_notice))
+        self.enterContext(patch.object(self.client, "reply_card", side_effect=fake_reply))
+        self.db = self.enterContext(closing(sqlite3.connect(":memory:")))
+        self.allowed = Mock(return_value=True)
+        self.gateway = host.Gateway(self.client, self.db, ("green", "blue"), self.allowed)
+        await self.gateway.publish("今日摘要", "", "green", "identity", "route", "简报")
+
+    def ready(self, box, identity="identity"):
+        job = asyncio.get_running_loop().create_future()
+        self.gateway.waiters[box] = identity, job
+        self.gateway.ready[box].set()
+        return job
+
+    async def run_job(self, box, mid):
+        async with asyncio.timeout(2):
+            worker = asyncio.create_task(self.gateway.deliver(box))
+            try:
+                while True:
+                    row = self.db.execute("SELECT status FROM inbox WHERE mid=?", (mid,)).fetchone()
+                    if row and row["status"] in ("done", "uncertain", "rejected"):
+                        break
+                    await asyncio.sleep(.01)
+            finally:
+                worker.cancel()
+                await asyncio.gather(worker, return_exceptions=True)
+
+    async def test_topic_followup_and_dedup(self):
+        self.assertTrue(self.gateway.ingest_feishu(feishu_event()))
+        self.assertTrue(self.gateway.ingest_feishu(feishu_event()))
+        self.assertEqual(self.db.execute("SELECT count(*) FROM inbox").fetchone()[0], 1)
+        waiter = self.ready("green")
+        task = asyncio.create_task(self.run_job("green", "om_in_1"))
+        question, result = await asyncio.wait_for(waiter, 1)
+        self.assertEqual(question, {"route": "route", "text": "多少篇？", "channel": "feishu"})
+        result.set_result({"answer": "七篇"})
+        await task
+        self.assertEqual(len(self.sent_replies), 1)
+        mid, target, title, body, template = self.sent_replies[0]
+        self.assertEqual(target, "om_root_1")
+        self.assertEqual(title, "简报")
+        self.assertEqual(template, "blue")
+        self.assertIn("> 追问：多少篇？", body)
+        self.assertIn("七篇", body)
+        self.assertEqual(self.db.execute("SELECT route FROM sent WHERE mid=?", (mid,)).fetchone()[0], "route")
+
+    async def test_fallback_to_root_after_transient_offline_reply(self):
+        # First question while box is offline produces an error reply with route=None
+        self.gateway.ingest_feishu(feishu_event(mid="om_in_off"))
+
+        async def fail_wait(coro, *args, **kwargs):
+            coro.close()
+            raise TimeoutError
+
+        with patch.object(asyncio, "wait_for", side_effect=fail_wait):
+            await self.run_job("green", "om_in_off")
+        err_mid = self.sent_replies[0][0]
+        self.assertIsNone(self.db.execute("SELECT route FROM sent WHERE mid=?", (err_mid,)).fetchone()[0])
+        # Second question quoting the error reply falls back to root_id which still holds route
+        self.gateway.ingest_feishu(feishu_event(mid="om_in_retry", root_id="om_root_1", parent_id=err_mid))
+        waiter = self.ready("green")
+        task = asyncio.create_task(self.run_job("green", "om_in_retry"))
+        question, result = await asyncio.wait_for(waiter, 1)
+        self.assertEqual(question["route"], "route")
+        result.set_result({"answer": "恢复回答"})
+        await task
+        self.assertIn("恢复回答", self.sent_replies[1][3])
+
+    async def test_unmatched_and_non_text_never_reach_box(self):
+        self.gateway.ingest_feishu(feishu_event(mid="om_top", root_id="", parent_id="", text="新消息"))
+        await self.run_job(None, "om_top")
+        self.assertEqual(self.sent_replies[0][1], "om_top")
+        self.assertEqual(self.sent_replies[0][4], "grey")
+        self.assertIn("已有通知的话题", self.sent_replies[0][3])
+
+        self.gateway.ingest_feishu(feishu_event(mid="om_img", msg_type="image"))
+        await self.run_job("green", "om_img")
+        self.assertEqual(self.sent_replies[1][1], "om_root_1")
+        self.assertEqual(self.sent_replies[1][4], "grey")
+        self.assertIn("只支持文字追问", self.sent_replies[1][3])
+
+        # Mixed text + image post must never reach the box
+        mixed = feishu_event(mid="om_mixed", msg_type="post")
+        mixed["event"]["message"]["content"] = json.dumps({
+            "title": "",
+            "content": [
+                [{"tag": "text", "text": "只修改图中的那项"}],
+                [{"tag": "img", "image_key": "img_1"}],
+            ],
+        })
+        waiter = self.ready("green")
+        self.gateway.ingest_feishu(mixed)
+        await self.run_job("green", "om_mixed")
+        self.assertFalse(waiter.done())
+        self.assertEqual(self.sent_replies[2][4], "grey")
+        self.assertIn("只支持文字追问", self.sent_replies[2][3])
+
+    async def test_post_preserves_mentions_distinct_href_and_strikethrough_in_delivery(self):
+        cases = [
+            (
+                "om_post_at",
+                {
+                    "title": "",
+                    "content": [[
+                        {"tag": "text", "text": "只统计 "},
+                        {"tag": "at", "user_id": "ou_li", "user_name": "小李"},
+                        {"tag": "text", "text": " 今天的提交。"},
+                    ]],
+                },
+                "只统计 @小李 今天的提交。",
+            ),
+            (
+                "om_post_href",
+                {
+                    "title": "",
+                    "content": [[
+                        {"tag": "a", "text": "https://example.org/releases/10", "href": "https://example.org/releases/1"},
+                    ]],
+                },
+                "https://example.org/releases/10 (https://example.org/releases/1)",
+            ),
+            (
+                "om_post_strike",
+                {
+                    "title": "",
+                    "content": [[
+                        {"tag": "text", "text": "请检查 "},
+                        {"tag": "text", "text": "A 和", "style": ["lineThrough"]},
+                        {"tag": "text", "text": " B 的改动。"},
+                    ]],
+                },
+                "请检查 ~~A 和~~ B 的改动。",
+            ),
+        ]
+        for mid, post_body, expected in cases:
+            event = feishu_event(mid=mid, msg_type="post")
+            event["event"]["message"]["content"] = json.dumps(post_body)
+            self.gateway.ingest_feishu(event)
+            waiter = self.ready("green")
+            task = asyncio.create_task(self.run_job("green", mid))
+            question, result = await asyncio.wait_for(waiter, 1)
+            self.assertEqual(question["text"], expected)
+            result.set_result({"answer": "好的"})
+            await task
+
+    async def test_two_digit_text_mentions_preserve_exact_targets_and_reject_missing(self):
+        mentions_asc = [
+            {"key": "@_user_1", "id": {"open_id": "ou_wang"}, "name": "小王"},
+            {"key": "@_user_10", "id": {"open_id": "ou_li"}, "name": "小李"},
+        ]
+        for mid, mentions in (("om_m_asc", mentions_asc), ("om_m_desc", list(reversed(mentions_asc)))):
+            ev = feishu_event(mid=mid, text="只统计 @_user_10 的提交。")
+            ev["event"]["message"]["mentions"] = mentions
+            self.gateway.ingest_feishu(ev)
+            waiter = self.ready("green")
+            task = asyncio.create_task(self.run_job("green", mid))
+            question, result = await asyncio.wait_for(waiter, 1)
+            self.assertEqual(question["text"], "只统计 @小李 的提交。")
+            result.set_result({"answer": "好的"})
+            await task
+
+        # Missing @_user_10 metadata must be rejected even when @_user_1 exists
+        ev_missing = feishu_event(mid="om_m_missing", text="只看 @_user_10 的提交。")
+        ev_missing["event"]["message"]["mentions"] = [mentions_asc[0]]
+        waiter = self.ready("green")
+        self.gateway.ingest_feishu(ev_missing)
+        await self.run_job("green", "om_m_missing")
+        self.assertFalse(waiter.done())
+        self.assertEqual(self.sent_replies[-1][4], "grey")
+        self.assertIn("只支持文字追问", self.sent_replies[-1][3])
+
+    async def test_oversized_chinese_answer_falls_back_before_30kb_limit(self):
+        self.gateway.ingest_feishu(feishu_event(mid="om_big_ans"))
+        waiter = self.ready("green")
+        task = asyncio.create_task(self.run_job("green", "om_big_ans"))
+        _, result = await asyncio.wait_for(waiter, 1)
+        result.set_result({"answer": "答" * 11000})
+        await task
+        self.assertEqual(self.db.execute("SELECT status FROM inbox WHERE mid='om_big_ans'").fetchone()[0], "done")
+        self.assertIn("到 Paseo 查看全文", self.sent_replies[0][3])
+
+    async def test_oversized_chinese_notice_rejected_over_socket(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sock_dir = Path(tmp)
+            server = await asyncio.start_unix_server(
+                lambda r, w: self.gateway.handle("green", r, w), sock=host.bind_socket(sock_dir))
+            async with server, asyncio.timeout(3):
+                reader, writer = await asyncio.open_unix_connection(str(sock_dir / "connect.sock"))
+                writer.write(bridge.frame(dict(
+                    op="send", box_id="a" * 32, route="b" * 32, name="长调研", text="摘" * 11000,
+                )))
+                await writer.drain()
+                resp = bridge.decode(await reader.readline())
+                writer.close()
+                await writer.wait_closed()
+        self.assertTrue(resp.get("rejected"))
+        self.assertIn("字节", resp.get("reason", ""))
+
+    async def test_probe_feishu_refuses_when_receiver_lock_is_held(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            root.chmod(0o700)
+            cfg = root / "config.toml"
+            cfg.write_text('[feishu]\napp_id = "cli_synthetic123"\napp_secret = "synthetic-secret-value"\n')
+            cfg.chmod(0o600)
+            with (root / "receiver.lock").open("a") as held:
+                fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with self.assertRaisesRegex(Unavailable, "请先停止"):
+                    await cli.probe_feishu(cfg)
+
+    async def test_feishu_allows_longer_notice_over_socket_than_weixin(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sock_dir = Path(tmp)
+            server = await asyncio.start_unix_server(
+                lambda r, w: self.gateway.handle("green", r, w), sock=host.bind_socket(sock_dir))
+            async with server, asyncio.timeout(3):
+                reader, writer = await asyncio.open_unix_connection(str(sock_dir / "connect.sock"))
+                long_text = "摘" * 5000
+                writer.write(bridge.frame(dict(
+                    op="send", box_id="a" * 32, route="b" * 32, name="长调研", text=long_text,
+                )))
+                await writer.drain()
+                resp = bridge.decode(await reader.readline())
+                writer.close()
+                await writer.wait_closed()
+        self.assertEqual(resp, {"ok": True, "channel": "feishu"})
+        self.assertEqual(self.sent_notices[-1][1], "长调研")
+        self.assertEqual(len(self.sent_notices[-1][2]), 5000)
+
+    def test_load_client_detects_channel_and_rejects_ambiguous(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "config.toml"
+            cfg.touch(mode=0o600)
+            cfg.write_text(
+                '[feishu]\napp_id = "cli_synthetic123"\napp_secret = "synthetic-secret-value"\n'
+                'chat_id = "oc_chat"\nowner_open_id = "ou_owner"\n',
+                encoding="utf-8",
+            )
+            client, db_name = host.load_client(cfg)
+            self.assertIsInstance(client, feishu.Feishu)
+            self.assertEqual(db_name, "feishu.sqlite3")
+
+            cfg.write_text(
+                '[[projects]]\nname = "demo"\n[[projects.platforms]]\ntype = "weixin"\n'
+                '[projects.platforms.options]\naccount_id = "bot"\nallow_from = "owner"\ntoken = "tok"\n',
+                encoding="utf-8",
+            )
+            client, db_name = host.load_client(cfg)
+            self.assertEqual(client.channel, "weixin")
+            self.assertEqual(db_name, "weixin.sqlite3")
+
+            cfg.write_text(cfg.read_text(encoding="utf-8") + '\n[feishu]\napp_id = "cli_x"\n', encoding="utf-8")
+            with self.assertRaises(Unavailable):
+                host.load_client(cfg)
+
+    def test_paseo_ask_prefixes_feishu_channel(self):
+        client = Mock()
+        target = Mock(agent="a", workspace="w")
+        client.call.return_value = {"agentIds": ["a"]}
+        client.request.return_value = "req"
+        client.identify.return_value = (target, {"status": "idle"}, {})
+        client.receive.side_effect = [
+            ("send_agent_message_response", dict(requestId="req", agentId="a", messageId="mid",
+                                                 accepted=True, activeTurnBehavior="queue")),
+            ("agent_stream", dict(agentId="a", event=dict(
+                type="timeline", turnId="one",
+                item=dict(type="user_message", messageId="mid", text="【飞书追问】追问"),
+            ))),
+            ("agent_stream", dict(agentId="a", event=dict(
+                type="timeline", turnId="one",
+                item=dict(type="assistant_message", messageId="m", text="答复"),
+            ))),
+            ("agent_stream", dict(agentId="a", event=dict(type="turn_completed", turnId="one"))),
+        ]
+        with patch.object(paseo.uuid, "uuid4", return_value="mid"):
+            self.assertEqual(paseo.Paseo.ask(client, target, "追问", channel="feishu"), "答复")
+        self.assertEqual(client.request.call_args.kwargs["text"], "【飞书追问】追问")
+

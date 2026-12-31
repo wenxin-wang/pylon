@@ -33,10 +33,14 @@ class PolicyTest(unittest.TestCase):
                 self.parse(text)
 
     def test_weixin_requires_an_explicit_per_box_boolean(self):
-        for fields in ("", "[agent_connect]", "[agent_connect]\nweixin = false"):
-            self.assertIs(self.parse("version = 1\n" + fields).weixin, False)
+        for fields in ("", "[agent_connect]", "[agent_connect]\nweixin = false\nfeishu = false"):
+            policy = self.parse("version = 1\n" + fields)
+            self.assertIs(policy.weixin, False)
+            self.assertIs(policy.feishu, False)
+        self.assertIs(self.parse("version = 1\n[agent_connect]\nfeishu = true").feishu, True)
         for fields in ("agent_connect = true", "agent_connect.other = true",
-                       "agent_connect.weixin = 1", 'agent_connect.weixin = "true"'):
+                       "agent_connect.weixin = 1", 'agent_connect.weixin = "true"',
+                       "agent_connect.feishu = 1", 'agent_connect.feishu = "true"'):
             with self.subTest(fields=fields), self.assertRaisesRegex(box_policy.Error, "agent_connect"):
                 self.parse("version = 1\n" + fields)
 
@@ -532,12 +536,14 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual(self.read_both(), ({"task": box_policy.Policy(("owner/repo",))},) * 2)
 
     def test_weixin_grant_survives_default_merge_only_for_named_box(self):
-        (self.boxes / "_default.toml").write_text("version = 1\n[agent_connect]\nweixin = false\n")
-        self.policy.write_text("version = 1\n[agent_connect]\nweixin = true\n")
+        (self.boxes / "_default.toml").write_text("version = 1\n[agent_connect]\nweixin = false\nfeishu = false\n")
+        self.policy.write_text("version = 1\n[agent_connect]\nweixin = true\nfeishu = true\n")
         for found in self.read_both():
             policies = box_policy.combine([("source", found)], box="other")
             self.assertIs(policies["task"].weixin, True)
             self.assertIs(policies["other"].weixin, False)
+            self.assertIs(policies["task"].feishu, True)
+            self.assertIs(policies["other"].feishu, False)
 
     def test_default_cannot_enable_weixin(self):
         (self.boxes / "_default.toml").write_text("version = 1\n[agent_connect]\nweixin = true\n")
@@ -546,6 +552,16 @@ class ReaderTest(unittest.TestCase):
                      lambda: box_policy.from_git(self.source, commit, only="other")]:
             with self.assertRaisesRegex(box_policy.Error, r"_default\.toml: agent_connect\.weixin"):
                 read()
+
+    def test_default_cannot_enable_feishu(self):
+        (self.boxes / "_default.toml").write_text("version = 1\n[agent_connect]\nfeishu = true\n")
+        commit = self.commit()
+        for read in [lambda: box_policy.from_directory(self.source),
+                     lambda: box_policy.from_git(self.source, commit, only="other")]:
+            with self.assertRaisesRegex(box_policy.Error, r"_default\.toml: agent_connect\.feishu"):
+                read()
+        with self.assertRaisesRegex(box_policy.Error, "agent_connect.feishu"):
+            box_policy.combine([("one", {"_default": box_policy.Policy(feishu=True)})], box="task")
 
     def test_privileged_host_ssh_survives_default_merge_in_both_readers(self):
         (self.boxes / "_default.toml").write_text(
