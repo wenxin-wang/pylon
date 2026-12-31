@@ -5,11 +5,38 @@ import path from "node:path";
 import fs from "node:fs";
 import test from "node:test";
 
-import { LineFrameDecoder, callDecisionSocket } from "../../../src/javascript/pylon/paseo-approvals-plugin/server/socket.js";
+import {
+  buildDecideSocketPayload,
+  callDecisionSocket,
+  LineFrameDecoder,
+} from "../../../src/javascript/pylon/paseo-approvals-plugin/server/socket.js";
 import {
   deriveHandoffPrimaryAction,
   formatTargetDestination,
 } from "../../../src/javascript/pylon/paseo-approvals-plugin/client/approval-action.js";
+
+test("buildDecideSocketPayload forwards ack_project only when explicitly true", () => {
+  // Legacy client UI omits ackProject -> server must NOT vouch for it.
+  assert.deepEqual(
+    buildDecideSocketPayload({ requestId: "apr_1", decision: "approve" }),
+    { op: "decide", request_id: "apr_1", decision: "approve" },
+  );
+  // Non-boolean truthy values must not be coerced to ack_project: true.
+  assert.deepEqual(
+    buildDecideSocketPayload({ requestId: "apr_1", decision: "approve", ackProject: "yes" }),
+    { op: "decide", request_id: "apr_1", decision: "approve" },
+  );
+  // Updated client UI explicitly passes ackProject: true.
+  assert.deepEqual(
+    buildDecideSocketPayload({
+      requestId: "apr_1",
+      decision: "approve",
+      ackProject: true,
+      note: "ok",
+    }),
+    { op: "decide", request_id: "apr_1", decision: "approve", ack_project: true, note: "ok" },
+  );
+});
 
 test("deriveHandoffPrimaryAction requires expanding before approving", () => {
   assert.deepEqual(

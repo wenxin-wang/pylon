@@ -1,6 +1,6 @@
 import net from "node:net";
 import { decideApprovalRpc, getApprovalRpc, listApprovalsRpc } from "../shared/approvals.js";
-import { callDecisionSocket, LineFrameDecoder, MAX_FRAME_BYTES } from "./socket.js";
+import { buildDecideSocketPayload, callDecisionSocket, LineFrameDecoder, MAX_FRAME_BYTES } from "./socket.js";
 
 const INITIAL_RECONNECT_MS = 1_000;
 const MAX_RECONNECT_MS = 30_000;
@@ -145,14 +145,11 @@ export default function contribute(server) {
     };
   });
 
-  server.handle(decideApprovalRpc, async ({ requestId, decision, note }) => {
-    const reply = await callDecisionSocket(sockPath, {
-      op: "decide",
-      request_id: requestId,
-      decision,
-      ack_project: true,
-      ...(note ? { note } : {}),
-    });
+  server.handle(decideApprovalRpc, async ({ requestId, decision, note, ackProject }) => {
+    const reply = await callDecisionSocket(
+      sockPath,
+      buildDecideSocketPayload({ requestId, decision, note, ackProject }),
+    );
     return {
       hostLabel: reply.host_label || server.host.label || server.host.id,
       request: reply.request,

@@ -1105,11 +1105,16 @@ class ServiceIntegrationTest(unittest.TestCase):
             client._rpc(dev_sock, {"op": "decide", "request_id": created["id"], "decision": "approve"})
         self.assertEqual(ctx.exception.code, "unsupported_op")
 
-        # Legacy decision client (without ack_project) cannot approve a project-bearing request,
-        # but can still reject it and can still approve legacy non-project requests.
-        with self.assertRaises(protocol.ApprovalError) as ctx:
-            client.decide_host_request(dec_sock, created["id"], "approve", ack_project=False)
-        self.assertEqual(ctx.exception.code, "client_upgrade_required")
+        # Legacy decision client (missing or non-boolean ack_project) cannot approve a
+        # project-bearing request, leaving it pending without invoking the executor.
+        for bad_payload in (
+            {"op": "decide", "request_id": created["id"], "decision": "approve"},
+            {"op": "decide", "request_id": created["id"], "decision": "approve", "ack_project": "true"},
+        ):
+            with self.assertRaises(protocol.ApprovalError) as ctx:
+                client._rpc(dec_sock, bad_payload)
+            self.assertEqual(ctx.exception.code, "client_upgrade_required")
+        self.assertEqual(client.get_host_request(dec_sock, created["id"])["request"]["status"], "pending")
         self.assertEqual(executed, [])
 
         legacy_no_proj = client.submit_handoff(

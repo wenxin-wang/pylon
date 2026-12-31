@@ -401,7 +401,7 @@ class ApprovalService:
                         req.get("request_id"),
                         req.get("decision"),
                         req.get("note"),
-                        ack_project=bool(req.get("ack_project")),
+                        ack_project=(req.get("ack_project") is True),
                     )
                     raw_reply = encode_message({
                         "ok": True,

@@ -343,7 +343,11 @@ export function ApprovalsScreen({ theme, layout }) {
                   if (primaryAction.action === "expand") {
                     void togglePrompt(item);
                   } else if (primaryAction.action === "approve") {
-                    decide.mutate({ requestId: item.id, decision: "approve" });
+                    decide.mutate({
+                      requestId: item.id,
+                      decision: "approve",
+                      ackProject: true,
+                    });
                   }
                 }}
               >

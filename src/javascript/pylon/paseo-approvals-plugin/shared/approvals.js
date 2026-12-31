@@ -60,6 +60,7 @@ export const decideApprovalRpc = defineRpc({
     requestId: z.string().min(1),
     decision: z.enum(["approve", "reject"]),
     note: z.string().max(500).optional(),
+    ackProject: z.boolean().optional(),
   }),
   output: z.object({
     hostLabel: z.string(),
