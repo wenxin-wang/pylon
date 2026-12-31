@@ -97,13 +97,29 @@ service.
 
 ## Cross-box handoff
 
+- **Propose before submitting at a boundary:** When work in an ordinary box
+  reaches a box or host boundary (for example, code, tests, and PRs are ready
+  and only the host-login step remains for `privileged`), proactively ask the
+  human whether to hand off to that target box and present the proposed brief
+  in the conversation first: target box, target project or directory, scoped
+  goal (for `privileged`, only the host-login step), verified progress, and
+  next action with explicit gaps. Wait for confirmation before submitting the
+  request unless the human already explicitly asked you to submit the handoff
+  right away (in which case still summarize what you submitted).
 - **Submit via host approval service when available:** If
   `/run/box-approvals/request.sock` exists, submit a short, secret-free brief
   with the target box, scoped goal (for `privileged`, only the host-login step),
   verified progress, and next action with explicit gaps:
-  - `pylon approvals request --to <target-box> --title "<short title>" [--cwd <path>]`
+  - `pylon approvals request --to <target-box> --title "<short title>" [--project <name> | --cwd <path>]`
     (pass the brief via stdin or `--prompt-file`; add `--wait` only when waiting
     for the human's decision in the same turn).
+  - When neither `--cwd` nor `--project` is passed, `pylon approvals request`
+    automatically infers the current git repository name (resolving worktrees
+    back to the main repo name) and asks the host to match an active project
+    with the same name in the target box's Paseo, falling back to the target
+    box's home directory (`~`) if no matching project exists. Pass `--project`
+    only to override that name, or `--cwd <path>` to target an explicit
+    directory instead of project matching (for example `--cwd ~`).
   - Check your own request later with `pylon approvals status <id>` or
     `pylon approvals ls`.
   - The host identifies this box from its dedicated socket and asks the human to

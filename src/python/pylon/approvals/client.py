@@ -61,6 +61,7 @@ def submit_handoff(
     prompt,
     summary=None,
     cwd=None,
+    project=None,
     sock_path=DEFAULT_REQUEST_SOCKET,
     timeout=CLIENT_TIMEOUT,
 ):
@@ -73,6 +74,8 @@ def submit_handoff(
         payload["summary"] = summary
     if cwd is not None:
         payload["cwd"] = cwd
+    if project is not None:
+        payload["project"] = project
     reply = _rpc(sock_path, {"op": "handoff.create", "payload": payload}, timeout=timeout)
     return reply["request"]
 

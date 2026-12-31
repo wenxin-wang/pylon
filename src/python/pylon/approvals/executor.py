@@ -488,6 +488,73 @@ def _extract_optional_id(obj, field):
     return validate_result_id(raw, field)
 
 
+def _select_matching_project(projects, requested_project):
+    """Find an active target-box Paseo project matching requested_project by name or root basename."""
+    if not isinstance(requested_project, str):
+        return None
+    needle = requested_project.strip()
+    if not needle or not isinstance(projects, list):
+        return None
+    needle_lower = needle.lower()
+    tiers = ([], [], [], [])
+    for entry in projects:
+        if not isinstance(entry, dict) or entry.get("archivedAt"):
+            continue
+        raw_id = entry.get("projectId")
+        raw_root = entry.get("projectRootPath")
+        if not isinstance(raw_id, str) or not raw_id.strip():
+            continue
+        if not isinstance(raw_root, str) or not raw_root.startswith("/"):
+            continue
+        root_path = Path(raw_root)
+        if ".." in root_path.parts:
+            continue
+        try:
+            project_id = validate_result_id(raw_id, "project_id")
+        except ApprovalError:
+            continue
+        custom = entry.get("projectCustomName")
+        display = entry.get("projectDisplayName")
+        custom_name = custom.strip() if isinstance(custom, str) and custom.strip() else ""
+        display_name = display.strip() if isinstance(display, str) and display.strip() else ""
+        basename = root_path.name
+        names = [n for n in (custom_name, display_name) if n]
+        matched = {
+            "project_id": project_id,
+            "root_path": str(root_path),
+            "display_name": custom_name or display_name or basename,
+        }
+        if needle in names:
+            tiers[0].append(matched)
+        elif basename == needle:
+            tiers[1].append(matched)
+        elif any(n.lower() == needle_lower for n in names):
+            tiers[2].append(matched)
+        elif basename.lower() == needle_lower:
+            tiers[3].append(matched)
+    for bucket in tiers:
+        if bucket:
+            return bucket[0]
+    return None
+
+
+def _resolve_target_project(conn, buf, requested_project, deadline):
+    """Query target Paseo active projects and match requested_project, returning None on miss."""
+    try:
+        resp = _ws_call(
+            conn,
+            buf,
+            {"type": "project.list.request"},
+            "project.list.response",
+            deadline,
+        )
+    except ApprovalError as error:
+        if error.code == "target_rpc_error":
+            return None
+        raise
+    return _select_matching_project(resp.get("projects"), requested_project)
+
+
 def execute_handoff(layout, record, *, approvals_cfg=None, timeout=HANDOFF_WS_TIMEOUT):
     """Create a visible main workspace and agent in the target box's Paseo daemon."""
     target_box = record["target_box"]
@@ -498,10 +565,20 @@ def execute_handoff(layout, record, *, approvals_cfg=None, timeout=HANDOFF_WS_TI
 
     conn, buf = _ws_connect(sock_path, deadline)
     try:
+        target_cwd = record["cwd"]
+        target_project_id = None
+        matched_project_name = None
+        if record.get("project"):
+            matched_project = _resolve_target_project(conn, buf, record["project"], deadline)
+            if matched_project is not None:
+                target_project_id = matched_project["project_id"]
+                target_cwd = matched_project["root_path"]
+                matched_project_name = matched_project["display_name"]
+
         if host_opts.get("provider"):
             resolved = dict(host_opts)
         else:
-            resolved = _resolve_ready_target(conn, buf, record["cwd"], spawn_candidates, deadline)
+            resolved = _resolve_ready_target(conn, buf, target_cwd, spawn_candidates, deadline)
             for key in ("model", "mode", "thinking"):
                 if key in host_opts:
                     resolved[key] = host_opts[key]
@@ -509,7 +586,7 @@ def execute_handoff(layout, record, *, approvals_cfg=None, timeout=HANDOFF_WS_TI
         provider = resolved["provider"]
         agent_config = {
             "provider": provider,
-            "cwd": record["cwd"],
+            "cwd": target_cwd,
             "title": workspace_title_for_handoff(record["source_box"], record["title"]),
         }
         if resolved.get("model"):
@@ -519,16 +596,24 @@ def execute_handoff(layout, record, *, approvals_cfg=None, timeout=HANDOFF_WS_TI
         if resolved.get("thinking"):
             agent_config["thinkingOptionId"] = resolved["thinking"]
 
-        prompt_text = format_handoff_prompt(record, approved_at=record["decided_at"])
+        prompt_text = format_handoff_prompt(
+            record,
+            approved_at=record["decided_at"],
+            effective_cwd=target_cwd,
+            effective_project=matched_project_name,
+        )
+        source = {
+            "kind": "directory",
+            "path": target_cwd,
+        }
+        if target_project_id:
+            source["projectId"] = target_project_id
         create_payload = {
             "type": "workspace.create.request",
             "idempotencyKey": f"pylon-handoff-{record['id']}",
             "title": workspace_title_for_handoff(record["source_box"], record["title"]),
             "background": False,
-            "source": {
-                "kind": "directory",
-                "path": record["cwd"],
-            },
+            "source": source,
             "agent": {
                 "config": agent_config,
                 "initialPrompt": prompt_text,

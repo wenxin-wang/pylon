@@ -337,6 +337,7 @@ class ApprovalService:
                             title=fields["title"],
                             summary=fields["summary"],
                             cwd=fields["cwd"],
+                            project=fields["project"],
                             prompt=fields["prompt"],
                             ttl_seconds=self.ttl_seconds,
                         )

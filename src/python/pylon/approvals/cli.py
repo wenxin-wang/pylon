@@ -13,6 +13,7 @@ from pylon.approvals.protocol import (
     DEFAULT_REQUEST_SOCKET,
     MAX_PROMPT_CHARS,
     format_beijing,
+    validate_project,
 )
 from pylon.box.config import BoxError, Layout
 
@@ -49,7 +50,14 @@ def configure(commands):
     req.add_argument("--to", dest="target_box", required=True, help="target box name")
     req.add_argument("--title", required=True, help="short single-line title")
     req.add_argument("--summary", help="optional short summary shown on approval card")
-    req.add_argument("--cwd", help="working directory in target box (defaults to target home)")
+    req.add_argument(
+        "--project",
+        help="target project name to match in target box Paseo (defaults to current git repo when --cwd is omitted)",
+    )
+    req.add_argument(
+        "--cwd",
+        help="explicit working directory in target box (disables automatic project matching; defaults to target home)",
+    )
     req.add_argument("--prompt", help="handoff brief text (or pass --prompt-file / stdin)")
     req.add_argument("--prompt-file", type=Path, help="read handoff brief from UTF-8 file")
     req.add_argument("--wait", action="store_true", help="wait for approval decision")
@@ -91,6 +99,64 @@ def _read_prompt(args):
     raise ApprovalError("provide handoff brief via --prompt, --prompt-file, or stdin", code="invalid_request")
 
 
+def _read_small_text(path, limit=4096):
+    with open(path, "rb") as stream:
+        raw = stream.read(limit + 1)
+    if len(raw) > limit:
+        return None
+    return raw.decode("utf-8").strip()
+
+
+def infer_git_project_name(start_dir=None):
+    """Infer the repository project name from a checkout or git worktree without running git."""
+    try:
+        current = Path(start_dir if start_dir is not None else os.getcwd()).resolve()
+    except OSError:
+        return None
+    for candidate_dir in (current, *current.parents):
+        dot_git = candidate_dir / ".git"
+        try:
+            if dot_git.is_dir():
+                name = candidate_dir.name
+            elif dot_git.is_file():
+                line = _read_small_text(dot_git)
+                if not line or not line.lower().startswith("gitdir:"):
+                    return None
+                raw_gitdir = line.split(":", 1)[1].strip()
+                if not raw_gitdir:
+                    return None
+                gitdir = Path(raw_gitdir)
+                if not gitdir.is_absolute():
+                    gitdir = (candidate_dir / gitdir).resolve()
+                else:
+                    gitdir = gitdir.resolve()
+                commondir_file = gitdir / "commondir"
+                if commondir_file.is_file():
+                    raw_common = _read_small_text(commondir_file)
+                    if not raw_common:
+                        return None
+                    common = Path(raw_common)
+                    if not common.is_absolute():
+                        common = (gitdir / common).resolve()
+                    else:
+                        common = common.resolve()
+                    if common.name == ".git":
+                        name = common.parent.name
+                    else:
+                        name = common.name[:-4] if common.name.endswith(".git") else common.name
+                else:
+                    name = candidate_dir.name
+            else:
+                continue
+        except (OSError, UnicodeDecodeError):
+            return None
+        try:
+            return validate_project(name)
+        except ApprovalError:
+            return None
+    return None
+
+
 def _print_record(record, *, show_full=False):
     route = (
         f"{record['source_box']} -> {record['target_box']}"
@@ -98,7 +164,10 @@ def _print_record(record, *, show_full=False):
     )
     print(f"{record['id']}\t{record['status']}\t{route}\t{record['title']}")
     print(f"  host: {record['host_label']}")
-    if record.get("cwd"):
+    if record.get("project"):
+        fallback = record.get("cwd") or "~"
+        print(f"  project: {record['project']} (fallback cwd: {fallback})")
+    elif record.get("cwd"):
         print(f"  cwd: {record['cwd']}")
     print(f"  expires: {format_beijing(record['expires_at'])}")
     if record.get("result_workspace_id") or record.get("result_agent_id"):
@@ -171,6 +240,14 @@ def run(args):
                 _print_record(res["request"])
             return 1 if res["request"]["status"] in ("failed", "uncertain") else 0
         if args.action == "request":
+            if args.cwd is not None and args.project is not None:
+                raise ApprovalError(
+                    "specify at most one of --cwd or --project",
+                    code="invalid_request",
+                )
+            project = args.project
+            if args.cwd is None and project is None:
+                project = infer_git_project_name()
             prompt = _read_prompt(args)
             record = client.submit_handoff(
                 args.target_box,
@@ -178,6 +255,7 @@ def run(args):
                 prompt=prompt,
                 summary=args.summary,
                 cwd=args.cwd,
+                project=project,
                 sock_path=args.socket,
             )
             if args.wait:

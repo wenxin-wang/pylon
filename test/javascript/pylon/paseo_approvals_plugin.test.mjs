@@ -6,6 +6,64 @@ import fs from "node:fs";
 import test from "node:test";
 
 import { LineFrameDecoder, callDecisionSocket } from "../../../src/javascript/pylon/paseo-approvals-plugin/server/socket.js";
+import {
+  deriveHandoffPrimaryAction,
+  formatTargetDestination,
+} from "../../../src/javascript/pylon/paseo-approvals-plugin/client/approval-action.js";
+
+test("deriveHandoffPrimaryAction requires expanding before approving", () => {
+  assert.deepEqual(
+    deriveHandoffPrimaryAction({
+      hasPrompt: true,
+      promptReviewed: false,
+      loadingPrompt: false,
+      busy: false,
+    }),
+    { action: "expand", disabled: false, label: "审批（先展开全文）" },
+  );
+
+  assert.deepEqual(
+    deriveHandoffPrimaryAction({
+      hasPrompt: true,
+      promptReviewed: false,
+      loadingPrompt: true,
+      busy: false,
+    }),
+    { action: "none", disabled: true, label: "正在读取全文..." },
+  );
+
+  assert.deepEqual(
+    deriveHandoffPrimaryAction({
+      hasPrompt: true,
+      promptReviewed: true,
+      loadingPrompt: false,
+      busy: false,
+    }),
+    { action: "approve", disabled: false, label: "确认批准并创建会话" },
+  );
+
+  assert.deepEqual(
+    deriveHandoffPrimaryAction({
+      hasPrompt: true,
+      promptReviewed: true,
+      loadingPrompt: false,
+      busy: true,
+    }),
+    { action: "none", disabled: true, label: "处理中..." },
+  );
+});
+
+test("formatTargetDestination distinguishes project match fallback and explicit cwd", () => {
+  assert.equal(
+    formatTargetDestination({ project: "pylon", cwd: "/home/wenxin" }),
+    "目标项目：pylon（未匹配时回退 /home/wenxin）",
+  );
+  assert.equal(
+    formatTargetDestination({ project: null, cwd: "/home/wenxin/src/pylon" }),
+    "目标目录：/home/wenxin/src/pylon",
+  );
+  assert.equal(formatTargetDestination({}), null);
+});
 
 test("LineFrameDecoder preserves multi-byte UTF-8 characters split mid-codepoint", () => {
   const sample = JSON.stringify({

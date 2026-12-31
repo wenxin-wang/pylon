@@ -11,6 +11,7 @@ export const ApprovalRequestSchema = z.object({
   title: z.string(),
   summary: z.string(),
   cwd: z.string().nullable(),
+  project: z.string().nullable().optional(),
   prompt: z.string().nullable(),
   has_prompt: z.boolean().optional(),
   external_url: z.string().nullable(),
