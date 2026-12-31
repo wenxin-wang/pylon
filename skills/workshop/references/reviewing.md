@@ -5,6 +5,11 @@
   is a good outcome when nothing materially hurts correctness, clarity, or
   decisions. Assess reusable workflows, conventions and skills through a concrete
   use case.
+- For human-facing docs (`README.md`, `docs/`, `docs/glossary.md`, `TODO.md`),
+  apply the workshop's human-reading standard: flag cramped lines packing
+  multiple rules, tangled phrasing, or unnecessary glossary terms that plain
+  words or a single doc could handle—without nitpicking wording when the
+  meaning is already clear.
 - Classify findings by realistic worst-case impact (`Blocker`, `Deferrable`,
   `Low-impact`) with location, fix and verification; separate human-only
   decisions. When reviewing directly on GitHub, post each round as one PR comment
