@@ -113,19 +113,20 @@ service.
   - `pylon approvals request --to <target-box> --title "<short title>" [--project <name> | --cwd <path>]`
     (pass the brief via stdin or `--prompt-file`; add `--wait` only when waiting
     for the human's decision in the same turn).
-  - When neither `--cwd` nor `--project` is passed, `pylon approvals request`
-    automatically infers the current git repository name (resolving worktrees
-    back to the main repo name) and asks the host to match an active project
-    with the same name in the target box's Paseo, falling back to the target
-    box's home directory (`~`) if no matching project exists. Pass `--project`
-    only to override that name, or `--cwd <path>` to target an explicit
-    directory **inside the target box** instead of project matching (for
-    example `--cwd ~`). Never pass a source-box-only path or a host path
-    reached over SSH to `--cwd`; when handing off host-login work to
-    `privileged`, omit `--cwd` (or pass `--cwd ~`) and put any host paths in
-    the handoff brief instead. If an explicit `--cwd` does not exist in the
-    target box, the host automatically falls back to `~` and records that
-    fallback in the verified handoff header.
+  - By default, omit both `--cwd` and `--project` (including when handing off
+    host-login work to `privileged`; put any host paths in the handoff brief
+    instead): `pylon approvals request` automatically infers the current git
+    repository name (resolving worktrees back to the main repo name) and asks
+    the host to match an active project with the same name in the target box's
+    Paseo, automatically falling back to the target box's home directory (`~`)
+    if no matching project exists. Pass `--project` only to override that name.
+    Passing `--cwd <path>` **disables automatic project matching** (including
+    `--cwd ~`), so use it only when you intentionally want to skip matching the
+    current repo's project or pin an explicit directory **inside the target
+    box**. Never pass a source-box-only path or a host path reached over SSH to
+    `--cwd`. If an explicit `--cwd` does not exist in the target box, the host
+    automatically falls back to `~` and records that fallback in the verified
+    handoff header.
   - Check your own request later with `pylon approvals status <id>` or
     `pylon approvals ls`.
   - The host identifies this box from its dedicated socket and asks the human to

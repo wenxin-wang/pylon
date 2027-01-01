@@ -257,7 +257,7 @@ def truncate_utf16(text, max_units):
 
 
 def workspace_title_for_handoff(source_box, title):
-    return truncate_utf16(f"[{source_box}] {title}", MAX_WORKSPACE_TITLE_UTF16)
+    return truncate_utf16(f"来自 {source_box}：{title}", MAX_WORKSPACE_TITLE_UTF16)
 
 
 def format_handoff_prompt(

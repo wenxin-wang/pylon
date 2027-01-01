@@ -184,6 +184,16 @@ class ProtocolTest(unittest.TestCase):
             with self.assertRaises(protocol.ApprovalError):
                 protocol.validate_external_url(bad)
 
+    def test_workspace_title_for_handoff_marks_source_and_truncates_utf16(self):
+        self.assertEqual(
+            protocol.workspace_title_for_handoff("privileged", "核对宿主服务日志"),
+            "来自 privileged：核对宿主服务日志",
+        )
+        long_title = protocol.workspace_title_for_handoff("dev", "😀" * 40)
+        self.assertTrue(long_title.startswith("来自 dev："))
+        utf16_units = sum(2 if ord(ch) > 0xFFFF else 1 for ch in long_title)
+        self.assertLessEqual(utf16_units, protocol.MAX_WORKSPACE_TITLE_UTF16)
+
     def test_format_handoff_prompt_marks_verified_and_privileged_boundary(self):
         rec = {
             "id": "apr_0123456789abcdef",
@@ -573,6 +583,8 @@ class ExecutorTest(unittest.TestCase):
             self.assertEqual(create_msg["type"], "workspace.create.request")
             self.assertFalse(create_msg["background"])
             self.assertEqual(create_msg["idempotencyKey"], "pylon-handoff-apr_abcdef0123456789")
+            self.assertEqual(create_msg["title"], "来自 dev：Apply host service update")
+            self.assertEqual(create_msg["agent"]["config"]["title"], "来自 dev：Apply host service update")
             self.assertEqual(create_msg["agent"]["config"]["provider"], "codex")
             self.assertEqual(create_msg["agent"]["config"]["model"], "gpt-6.3-astra")
             self.assertEqual(create_msg["agent"]["config"]["thinkingOptionId"], "xhigh")
