@@ -534,7 +534,7 @@ agent 编排优先使用 Paseo MCP，支持后台 worktree、子 agent 面板、
 回调与 `send_agent_prompt` 纠偏。保留 `paseo` CLI（显式传 `--host unix:///run/box/paseo.sock`）
 作为兜底；在 Codex `auto` 沙箱内，原生 MCP 可经父进程回环端点正常连通，但 shell 侧访问该 Unix
 socket 会被内层沙箱以 `EPERM` 拦截，需在沙箱外或 `full-access` 下使用 CLI 兜底。Claude Code
-已升级至 `2.1.358` 并通过 Paseo `0.23.0` MCP 实测，四家 CLI 与定时任务持久化记录见 [TODO](TODO.md)。
+已升级至 `2.1.358`，并在隔离 `/tmp` Unix socket Paseo `0.23.0` 实例（配本地回环模拟 Messages API）中通过 MCP 实测（盒内联网端点未验证）；四家 CLI 与定时任务持久化记录见 [TODO](TODO.md)。
 
 Paseo v0.21.3 以 Unix socket 为主监听时，会[自动绑定内部 HTTP 端点][paseo-loopback-endpoint]
 `127.0.0.1:0`，供 `/mcp/agents` 与 `/api/terminal-activity` 使用，校验来源地址和

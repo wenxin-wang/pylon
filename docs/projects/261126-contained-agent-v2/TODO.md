@@ -65,11 +65,15 @@
      换用新版后，两盒都不能读取或改写对方的笔记，宿主旧笔记原样保留。
    - 重建和从回收站恢复后，给 `session-notes` 钩子传入模拟的压缩和恢复事件，只读到本盒待办。
      正式盒子仍需[切换挂载](../../boxes.md#用法与接入)，第 5 项接入前再用 Claude Code 实测压缩。
-3. **已完成**（#116、#173 升级包版本至 `claude-code 2.1.358`、`codex 0.180.0`、`opencode 2.6.7`、`antigravity-cli 1.6.4` 与 `paseo 0.23.0`；2027-01-01 完成盒内 Unix socket 实测）。
-   - **在线四家实测中的三家通过（`dev` 盒，`/run/box/paseo.sock`）：** Antigravity `1.6.4`（ACP，`gemini-helium`）、OpenCode `2.6.7`（原生 bridge，`github-copilot/gemini-helium`）与 Codex `0.180.0`（`auto` 沙箱，`gpt-6.2-sol`）均完成 Paseo MCP `list_hosts`、子 agent 委派（`create_agent`）、自动完成回调与子 agent 归档。
+3. **已完成核心路径与隔离持久化实测，真机联网 Claude 端点与宿主机盒子重启/重建待复验**（#116 先将 `claude-code` 升至 `2.1.348`，#173 升级至 `claude-code 2.1.358`、`codex 0.180.0`、`opencode 2.6.7`、`antigravity-cli 1.6.4` 与 `paseo 0.23.0`；2027-01-01 完成盒内 Unix socket 实测）。
+   - **`dev` 盒在线实测（三家通过，`/run/box/paseo.sock`）：** Antigravity `1.6.4`（ACP，`gemini-helium`）、OpenCode `2.6.7`（原生 bridge，`github-copilot/gemini-helium`）与 Codex `0.180.0`（`auto` 沙箱，`gpt-6.2-sol`）均完成 Paseo MCP `list_hosts`、子 agent 委派（`create_agent`）、自动完成回调与子 agent 归档。
    - **Codex `auto` 沙箱边界：** 原生 Paseo MCP 经父进程 `app-server` 连接内部回环端点可用（每个 MCP 工具首次调用触发审批），但 shell 侧 `paseo --host unix:///run/box/paseo.sock` CLI 兜底会被内层 `workspace-write` 沙箱以 `connect EPERM /run/box/paseo.sock` 拦截；在沙箱外或 `full-access` 模式下显式传 `--host unix:///run/box/paseo.sock` 可正常连接。
-   - **Claude Code `2.1.358` 隔离实测通过：** 因当前盒内 Claude 端点指向受出网隔离拦截的私网地址，改在隔离 `/tmp` Unix socket Paseo `0.23.0` 实例中用本地回环 Messages API 驱动真实 `claude 2.1.358` 二进制；确认 Paseo 注入 47 个延迟 MCP 工具，经 `ToolSearch` 加载并跑通 `list_hosts`、子 agent 委派、完成回调与归档。
-   - **定时任务与 heartbeat 持久化（隔离实测）：** 在隔离 Unix socket Paseo `0.23.0` 实例（配本地回环模型服务端）创建每分钟执行的 schedule 与 heartbeat，依次验证首次触发（`1/1`）、清理 `paseo.pid` 重启后 `server-id` 与 `active` 状态保留并继续触发（`2/2`）、清空旧运行目录仅保留持久 `$HOME` 模拟重建后仍保留并继续触发（`3/3`），以及显式删除后跨分钟边界 70 秒无新触发。
+   - **Claude Code `2.1.358` 隔离实测通过：** 因当前盒内 Claude 端点指向受出网隔离拦截的私网地址，改在隔离 `/tmp` Unix socket Paseo `0.23.0` 实例中用本地回环模拟 Messages API 驱动真实 `claude 2.1.358` 二进制；确认 Paseo 注入 47 个延迟 MCP 工具，经 `ToolSearch` 加载并跑通 `list_hosts`、子 agent 委派、完成回调与归档。
+   - **定时任务与 heartbeat 持久化（隔离实测）：** 在隔离 Unix socket Paseo `0.23.0` 实例（配本地回环模型服务端）创建每分钟执行的 schedule 与 heartbeat：
+     - 首次运行：schedule 与 heartbeat 各触发 1 次；
+     - 清理 `paseo.pid` 重启后：`server-id` 与 `active` 状态保留，各触发第 2 次；
+     - 清空旧运行目录、仅保留持久 `$HOME` 模拟重建后：`server-id` 与 `active` 状态保留，各触发第 3 次；
+     - 显式删除两者后：从 `paseo schedule ls --all` 消失，跨分钟边界等待 70 秒零新触发。
    - **未覆盖项：** 未在 `dev` 盒验证联网 Anthropic API（需可达的远端端点），也未在宿主机对真实 Podman 盒执行停机重启与 `pylon box rebuild` 复验 schedule 与 heartbeat。
 4. 和人确认[后续范围](README.md#待定)，包括 sudo 审批和宿主部署接口。
    [定时反思](../../boxes.md#定时反思)已有宿主配置入口，实机验收见 [reflection 第 4 步](../261122-reflection/TODO.md)。

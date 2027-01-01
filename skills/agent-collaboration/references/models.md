@@ -31,7 +31,7 @@ Notes on model and harness behavior for tuning `~/.config/agent-collaboration/mo
 ### `claude-opus-5-5` (`claude` / `opencode`, default `effort = high`)
 - **Strengths**: Strong alternative for independent review and repository-level implementation.
 - **Harness notes (`claude`)**:
-  - `plan` mode is read-only; Paseo MCP injection requires Claude Code `>= 2.1.326` (failed on `2.1.287`; verified on `2.1.358` + Paseo `0.23.0` with 47 deferred Paseo MCP tools loaded via `ToolSearch`).
+  - `plan` mode is read-only; Paseo MCP injection requires Claude Code `>= 2.1.326` (failed on `2.1.287`; verified on `2.1.358` + Paseo `0.23.0` in an isolated `/tmp` Unix-socket daemon with a local loopback Messages API mock: 47 deferred Paseo MCP tools loaded via `ToolSearch`).
 
 ### `qoder` models (`qoder` ACP, `mode = auto`)
 - **Tier split (`review` `n=1`, `search` `n=1`, `vision chart reading` `n=1`, `main-agent handoff` `n=1`; bounded `exec` still pending)**:
