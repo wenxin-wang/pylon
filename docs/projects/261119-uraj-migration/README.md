@@ -10,10 +10,15 @@
 
 ### 近期
 
-迁移工作先取得两个具体能力：[contained-agent-v2](../261126-contained-agent-v2/README.md)
-提供日常盒子；[profile 环境组合](../../archive/projects/261203-guix-profile-composition/README.md)
-先用一个新用户的裸运行 Codex/Paseo 环境，验证软件与宿主配置分开更新的组织方式。
-各自的验收标准与证据留在对应项目，本项目维护迁移边界，不重复维护它们的进度。
+- 前置能力已完成或持续推进：[boxes](../261126-contained-agent-v2/README.md) 提供日常盒子；[profile 环境组合](../../archive/projects/261203-guix-profile-composition/README.md) 已验证软件与宿主配置分开更新。
+- **本阶段目标（已解除 `lappie` 暂缓）**：建立面向 `lappie`、`hypie`、`storie` 与 foreign distro 的分层系统架构、同源基线双层 channel lock、以及 SOPS 秘密与私有仓明文隐私边界；在功能不降级并补齐已知缺口的前提下，将 `lappie` 宿主配置、共享独立桌面 Home 及所需 Guix 包迁入 `pylon`，完成求值、单测与 dry-run 验证并交付无损切换预案（真机切换由人审阅合并后执行）。
+
+### 验收标准
+
+- `hosts`（`operate`）与 `secrets`（`explain`）领域入口与影响范围完整落地，不抬升既有 `operate` 领域级别。
+- `pylon` 中不包含任何个人隐私（内网 IP、私有域名、硬件/显示器序列号、主机公钥清单等）或明文秘密；私有配置加载默认 fail-closed，合成夹具可完成公开求值与 dry-run 验证。
+- `lappie`（安装态与 `TO_ISO=1` 活镜像）及共享独立桌面 Home（Guix System 与 foreign distro 两种目标）全部通过 Guix 求值检查，不依赖 `uraj` 模块，且完全移除 v1 `contained-agent` / `paseo-broker` 遗产。
+- 补齐 `lappie` 四项既有缺口：`pylon-approvals` System Shepherd 接入、桌面 `paseo-desktop` 使用 `pylon` 同源包、持久化 `fs.inotify.max_user_instances = 1024`、修正 approvals 默认 `host_label` 重复后缀。
 
 ## 背景
 
@@ -64,10 +69,12 @@ Guile、Guix、Python 四种语言，人已经看不懂了。原因不是缺了�
 - 11/26：第一个迁 contained-agent-v2，作为单独的项目，见 [contained-agent-v2](../261126-contained-agent-v2/README.md)。
 - 12/03：可复用的 profile 环境组合另开[项目](../../archive/projects/261203-guix-profile-composition/README.md)，
   先跑新用户的 Codex/Paseo 首例，不等待 v2 或其余模块迁完。
+- 12/31：解除 `lappie` 宿主配置迁入暂缓；确定按 System / 独立 Home / 独立软件 profile 分层，一次兼顾 `lappie`、`hypie`、`storie` 与 foreign distro，丢弃 v1 遗产并收敛 `contained-agent-v2` 命名；确定 SOPS 只加密真正的秘密，非凭证隐私以明文存放在独立私有配置仓库中。详见[分层系统架构设计](hosts-layered-design.md)。
 - 12/04：从 profile 首例开始在 pylon 维护 Guix 包定义，不继续 import uraj 的 LLM
   包模块；首批维护 Codex、Paseo 及必要 helper，归属
   [guix-packages](../../guix-packages.md)（operate）。
 
 ## 文档
 
+- [分层系统架构设计](hosts-layered-design.md)：四类目标形态盘点、分层架构、channel lock 权衡、秘密与隐私边界、命名收敛、功能核对与 `lappie` 切换回滚方案。
 - [TODO](TODO.md)：进度。
