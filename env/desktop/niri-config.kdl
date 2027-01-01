@@ -1,0 +1,320 @@
+// Niri configuration with Noctalia (v5) integration.
+// Reference: https://yalter.github.io/niri/Configuration:-Introduction
+
+input {
+    keyboard {
+        xkb {
+            // Empty: niri fetches xkb settings from org.freedesktop.locale1.
+            // Use `localectl set-x11-keymap` to change layouts.
+        }
+
+        repeat-delay 300
+        repeat-rate 30
+    }
+
+    touchpad {
+        tap
+        dwt
+        natural-scroll
+    }
+
+    // warp-mouse-to-focus
+}
+
+// Settings that influence how windows are positioned and sized.
+layout {
+    gaps 8
+
+    focus-ring {
+        width 2
+        active-color "#7fc8ff"
+        inactive-color "#505050"
+    }
+
+    border {
+        off
+    }
+
+    // Brighter, chunkier tab indicator: explicit colors (the defaults fall
+    // back to the focus ring's #505050 for inactive tabs, which halves to
+    // near-invisible when the column isn't focused).
+    tab-indicator {
+        hide-when-single-tab
+        width 8
+        length total-proportion=1.0
+        gaps-between-tabs 2
+        corner-radius 4
+        active-color "#7fc8ff"
+        inactive-color "#606060"
+        urgent-color "#ff5555"
+    }
+
+    preset-column-widths {
+        proportion 0.33333
+        proportion 0.5
+        proportion 0.66667
+    }
+
+    default-column-width { proportion 0.5; }
+}
+
+// Set variables for applications spawned by niri.
+environment {
+    XDG_CURRENT_DESKTOP "niri"
+    XDG_SESSION_TYPE "wayland"
+    // X11 apps run on Xwayland :1, which the session Shepherd keeps up
+    // (see (pylon packages window-managers)).  This covers niri's direct
+    // spawns -- terminals and their children; apps launched via noctalia
+    // inherit shepherd's env instead.
+    DISPLAY ":1"
+}
+
+// Personal display layout (output "..." blocks) is appended at Home build time
+// when $PYLON_PRIVATE_DIR/privacy/dotfiles/niri/outputs.kdl is provided.
+
+// Start user Shepherd for Guix Home; noctalia, fcitx5, the portals,
+// Xwayland and the display targets are its services.
+spawn-at-startup "shepherd"
+
+// Set Xft.dpi once Xwayland (xwayland-satellite) is up: satellite
+// reports 96 DPI regardless of output scale, which makes X11 apps
+// (Feishu, emacs, ...) render too small on scaled panels.  Pin the DPI
+// to 96 x the largest output scale so they are right on the densest
+// screen; they render large on any lower-scale external, which we
+// accept.
+spawn-at-startup "sh" "-c" "i=0; while [ \"$i\" -lt 30 ]; do dpi=$(niri msg outputs | awk '/^  Scale:/ { if ($2 > m) m = $2 } END { printf \"%d\", 96 * m }'); if [ \"$dpi\" != 0 ] && command -v xrdb >/dev/null 2>&1; then printf 'Xft.dpi: %s\n' \"$dpi\" | xrdb -merge - && exit 0; fi; i=$((i + 1)); sleep 1; done"
+
+// Xwayland is provided by the session Shepherd on :1 (see (pylon packages
+// window-managers)).  niri's own spawner starts xwayland-satellite on
+// demand -- on the first X client connection -- which is too late for
+// fcitx5's XIM frontend: it connects to X at startup and does not retry,
+// so X must be up before the graphical-session services start.  Keep
+// exactly one X server: the Shepherd's.
+xwayland-satellite {
+    off
+}
+
+hotkey-overlay {
+    skip-at-startup
+}
+
+// Ask clients to omit their client-side decorations.
+prefer-no-csd
+
+screenshot-path "~/tmp/Pictures/Screenshots/%Y%m%d-%H%M%S.png"
+
+// Noctalia: rounded corners for all windows.
+window-rule {
+    geometry-corner-radius 20
+    clip-to-geometry true
+}
+
+// The Satty annotation window floats above the tiled layout.
+window-rule {
+    match app-id=r#"^org\.satty\.satty$"#
+    open-floating true
+    geometry-corner-radius 0
+    clip-to-geometry false
+}
+
+// Feishu popups float; the main window (native Wayland, app-id "") stays
+// tiled.  Meeting notifications and the screen-share panel are Xwayland
+// windows whose WM_CLASS instance names are as below; the image viewer
+// sets no WM_CLASS at all, so it can only be matched by title.
+window-rule {
+    match app-id=r#"^((Main_)?Meeting|ShareScreenFloatingPanelWindowBase)$"#
+    open-floating true
+}
+
+window-rule {
+    match title=r#"^(Feishu Meetings|Picture)$"#
+    open-floating true
+}
+
+// Feishu Meetings (Xwayland) requests activation when a meeting reminder
+// arrives; honoring it switches workspaces.  The invalid-serial debug flag
+// below is needed so opening a link raises the browser, so the meeting
+// window opts out of activation focusing instead.
+window-rule {
+    match app-id=r#"^((Main_)?Meeting)$"#
+    match title=r#"^Feishu Meetings$"#
+    focus-on-xdg-activate false
+}
+
+// Brocadesoft print client (Xwayland Qt tray app): the spooled-jobs dialog and
+// its notifications are all dialogs, so none of them want a tile.  Its title is
+// translated ("任务队列" here), so match the locale-independent app-id.
+window-rule {
+    match app-id=r#"^bsprintnotify$"#
+    open-floating true
+}
+
+// Links opened from other apps reach the browser with an invalid activation
+// serial; without this, their windows are only marked urgent.  The Feishu
+// Meetings window opts out of activation focusing with the window rule above.
+debug {
+    honor-xdg-activation-with-invalid-serial
+}
+
+binds {
+    Mod+Shift+Slash { show-hotkey-overlay; }
+
+    // Applications.
+    Mod+Return { spawn "ghostty"; }
+
+    // Noctalia.
+    Mod+Z            { spawn "noctalia" "msg" "panel-toggle" "control-center"; }
+    Mod+D            { spawn "noctalia" "msg" "panel-toggle" "launcher"; }
+    Mod+Shift+Ctrl+S { spawn "noctalia" "msg" "settings-toggle"; }
+    Mod+Shift+Q      { spawn "noctalia" "msg" "session" "lock"; }
+    Mod+Ctrl+Q       { spawn "noctalia" "msg" "panel-toggle" "session"; }
+    Mod+Shift+E      { spawn "herd" "restart" "noctalia"; }
+
+    // Volume and media keys.
+    XF86AudioRaiseVolume  allow-when-locked=true { spawn "noctalia" "msg" "volume-up"; }
+    XF86AudioLowerVolume  allow-when-locked=true { spawn "noctalia" "msg" "volume-down"; }
+    XF86AudioMute         allow-when-locked=true { spawn "noctalia" "msg" "volume-mute"; }
+    XF86AudioMicMute      allow-when-locked=true { spawn "noctalia" "msg" "mic-mute"; }
+    XF86AudioPlay         allow-when-locked=true { spawn "noctalia" "msg" "media" "playPause"; }
+    XF86AudioStop         allow-when-locked=true { spawn "noctalia" "msg" "media" "pause"; }
+    XF86AudioPrev         allow-when-locked=true { spawn "noctalia" "msg" "media" "previous"; }
+    XF86AudioNext         allow-when-locked=true { spawn "noctalia" "msg" "media" "next"; }
+    XF86MonBrightnessUp   allow-when-locked=true { spawn "noctalia" "msg" "brightness-up"; }
+    XF86MonBrightnessDown allow-when-locked=true { spawn "noctalia" "msg" "brightness-down"; }
+
+    // Webcam hardware kill (lappie's F11 sends KEY_CAMERA): announce the
+    // camera's new state, see (pylon home camera).
+    XF86WebCam allow-when-locked=true { spawn "sh" "-c" "exec \"$HOME/.local/bin/camera-privacy-notify\""; }
+
+    // Windows and workspaces.
+    Mod+Q repeat=false { close-window; }
+    Mod+A repeat=false { toggle-overview; }
+
+    Mod+Left  { focus-column-left; }
+    Mod+Down  { focus-window-down; }
+    Mod+Up    { focus-window-up; }
+    Mod+Right { focus-column-right; }
+    Mod+H     { focus-column-left; }
+    Mod+O     { focus-window-down; }
+    Mod+I     { focus-window-up; }
+    Mod+L     { focus-column-right; }
+
+    Mod+Shift+Left  { move-column-left; }
+    Mod+Shift+Down  { move-window-down; }
+    Mod+Shift+Up    { move-window-up; }
+    Mod+Shift+Right { move-column-right; }
+    Mod+Shift+H     { move-column-left; }
+    Mod+Shift+O     { move-window-down; }
+    Mod+Shift+I     { move-window-up; }
+    Mod+Shift+L     { move-column-right; }
+
+    Mod+Home { focus-column-first; }
+    Mod+End  { focus-column-last; }
+    Mod+Shift+Home { move-column-to-first; }
+    Mod+Shift+End  { move-column-to-last; }
+
+    Mod+Ctrl+Left  { focus-monitor-left; }
+    Mod+Ctrl+Down  { focus-monitor-down; }
+    Mod+Ctrl+Up    { focus-monitor-up; }
+    Mod+Ctrl+Right { focus-monitor-right; }
+    Mod+Ctrl+H     { focus-monitor-left; }
+    Mod+Ctrl+O     { focus-monitor-down; }
+    Mod+Ctrl+I     { focus-monitor-up; }
+    Mod+Ctrl+L     { focus-monitor-right; }
+
+    Mod+Ctrl+Shift+Left  { move-column-to-monitor-left; }
+    Mod+Ctrl+Shift+Down  { move-column-to-monitor-down; }
+    Mod+Ctrl+Shift+Up    { move-column-to-monitor-up; }
+    Mod+Ctrl+Shift+Right { move-column-to-monitor-right; }
+    Mod+Ctrl+Shift+H     { move-column-to-monitor-left; }
+    Mod+Ctrl+Shift+O     { move-column-to-monitor-down; }
+    Mod+Ctrl+Shift+I     { move-column-to-monitor-up; }
+    Mod+Ctrl+Shift+L     { move-column-to-monitor-right; }
+
+    Mod+Page_Down      { focus-workspace-down; }
+    Mod+Page_Up        { focus-workspace-up; }
+    Mod+J              { focus-workspace-down; }
+    Mod+K              { focus-workspace-up; }
+    Mod+Shift+Page_Down { move-column-to-workspace-down; }
+    Mod+Shift+Page_Up   { move-column-to-workspace-up; }
+    Mod+Shift+J         { move-column-to-workspace-down; }
+    // At the top, move into a new workspace without a permanent empty one.
+    Mod+Shift+K repeat=false { spawn "sh" "-c" "exec python3 \"$HOME/.config/niri/workspace-up.py\""; }
+
+    Mod+Ctrl+Page_Down { move-workspace-down; }
+    Mod+Ctrl+Page_Up   { move-workspace-up; }
+    Mod+Ctrl+J         { move-workspace-down; }
+    Mod+Ctrl+K         { move-workspace-up; }
+
+    Mod+WheelScrollDown       cooldown-ms=150 { focus-workspace-down; }
+    Mod+WheelScrollUp         cooldown-ms=150 { focus-workspace-up; }
+    Mod+Ctrl+WheelScrollDown  cooldown-ms=150 { move-column-to-workspace-down; }
+    Mod+Ctrl+WheelScrollUp    cooldown-ms=150 { move-column-to-workspace-up; }
+    Mod+Shift+WheelScrollDown cooldown-ms=150 { focus-column-right; }
+    Mod+Shift+WheelScrollUp   cooldown-ms=150 { focus-column-left; }
+    Mod+Shift+Ctrl+WheelScrollRight cooldown-ms=150 { move-column-right; }
+    Mod+Shift+Ctrl+WheelScrollLeft  cooldown-ms=150 { move-column-left; }
+
+    Mod+WheelScrollRight      { focus-column-right; }
+    Mod+WheelScrollLeft       { focus-column-left; }
+    Mod+Ctrl+WheelScrollRight { move-column-right; }
+    Mod+Ctrl+WheelScrollLeft  { move-column-left; }
+
+    Mod+1 { focus-workspace 1; }
+    Mod+2 { focus-workspace 2; }
+    Mod+3 { focus-workspace 3; }
+    Mod+4 { focus-workspace 4; }
+    Mod+5 { focus-workspace 5; }
+    Mod+6 { focus-workspace 6; }
+    Mod+7 { focus-workspace 7; }
+    Mod+8 { focus-workspace 8; }
+    Mod+9 { focus-workspace 9; }
+    Mod+Shift+1 { move-column-to-workspace 1; }
+    Mod+Shift+2 { move-column-to-workspace 2; }
+    Mod+Shift+3 { move-column-to-workspace 3; }
+    Mod+Shift+4 { move-column-to-workspace 4; }
+    Mod+Shift+5 { move-column-to-workspace 5; }
+    Mod+Shift+6 { move-column-to-workspace 6; }
+    Mod+Shift+7 { move-column-to-workspace 7; }
+    Mod+Shift+8 { move-column-to-workspace 8; }
+    Mod+Shift+9 { move-column-to-workspace 9; }
+
+    Mod+BracketLeft  { consume-or-expel-window-left; }
+    Mod+BracketRight { consume-or-expel-window-right; }
+
+    Mod+Comma  { consume-window-into-column; }
+    Mod+Period { expel-window-from-column; }
+
+    Mod+R { switch-preset-column-width; }
+    Mod+Shift+R { switch-preset-window-height; }
+    Mod+Ctrl+R { reset-window-height; }
+    Mod+F { maximize-column; }
+    Mod+Shift+F { fullscreen-window; }
+    Mod+Ctrl+F { expand-column-to-available-width; }
+
+    Mod+C { center-column; }
+    Mod+Shift+C { center-visible-columns; }
+
+    Mod+Minus { set-column-width "-10%"; }
+    Mod+Equal { set-column-width "+10%"; }
+    Mod+Shift+Minus { set-window-height "-10%"; }
+    Mod+Shift+Equal { set-window-height "+10%"; }
+
+    Mod+V       { toggle-window-floating; }
+    Mod+Ctrl+V { switch-focus-between-floating-and-tiling; }
+
+    Mod+T { toggle-column-tabbed-display; }
+
+    // niri captures; Satty annotates. Ctrl+S saves, Ctrl+C copies.
+    // Laptop screenshot key emits Super+Ctrl+S rather than Print.
+    Mod+S       { spawn "sh" "-c" "exec python3 \"$HOME/.config/niri/screenshot.py\" region"; }
+    Print       { spawn "sh" "-c" "exec python3 \"$HOME/.config/niri/screenshot.py\" region"; }
+    Mod+Shift+S { spawn "sh" "-c" "exec python3 \"$HOME/.config/niri/screenshot.py\" screen"; }
+    Shift+Print { spawn "sh" "-c" "exec python3 \"$HOME/.config/niri/screenshot.py\" screen"; }
+    Mod+Ctrl+S  { spawn "sh" "-c" "exec python3 \"$HOME/.config/niri/screenshot.py\" window"; }
+    Ctrl+Print  { spawn "sh" "-c" "exec python3 \"$HOME/.config/niri/screenshot.py\" window"; }
+
+    Mod+Escape allow-inhibiting=false { toggle-keyboard-shortcuts-inhibit; }
+
+    Mod+Shift+P { power-off-monitors; }
+}

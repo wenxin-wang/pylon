@@ -1,0 +1,6 @@
+// Synthetic display layout fixture for testing optional private outputs.kdl merge.
+output "Example Corp. Demo Display 00000000" {
+    position x=0 y=0
+    scale 1.25
+    focus-at-startup
+}

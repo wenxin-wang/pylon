@@ -1,0 +1,48 @@
+# Public strongSwan road-warrior template.  Only @NAME@ is substituted at
+# build time.
+#
+# Non-credential private topology fields (remote_addrs, remote_port,
+# local.id, local.eap_id, remote.id) are loaded at runtime from
+# /etc/pylon-private/strongswan/@NAME@.conf (root:root 0600, never in
+# /gnu/store).  Credential secrets (secrets.eap-*.id / secret) are loaded
+# from the SOPS secret decrypted under /run/secrets (root:root 0400).
+connections {
+  @NAME@ {
+    version = 2
+    vips = 0.0.0.0, ::
+    encap = no
+
+    # A local port other than 500 prefixes the non-ESP marker from the first
+    # packet so NAT-T stays on the configured remote_port instead of switching
+    # to 4500 mid-exchange.  Provide remote_port in the B-class runtime file.
+    local_port = 4500
+
+    # Move an existing IKE SA when the network changes.  If it expires, retry.
+    mobike = yes
+    dpd_delay = 30s
+    keyingtries = 0
+
+    local {
+      auth = eap
+      # id and eap_id are provided by /etc/pylon-private/strongswan/@NAME@.conf.
+    }
+    remote {
+      auth = pubkey
+      # Certificate identity (id) is provided by /etc/pylon-private/strongswan/@NAME@.conf.
+    }
+
+    children {
+      @NAME@ {
+        local_ts = dynamic
+        # The server narrows these selectors to its permitted networks.
+        remote_ts = 0.0.0.0/0, ::/0
+        ipcomp = no
+
+        # Loading is inert.  Reconnect only after a manual initiation.
+        start_action = none
+        dpd_action = restart
+        close_action = start
+      }
+    }
+  }
+}

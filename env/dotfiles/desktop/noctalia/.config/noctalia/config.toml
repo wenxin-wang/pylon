@@ -1,0 +1,77 @@
+# Noctalia v5 configuration (TOML, hot-reloaded via inotify).
+# All settings below are at their defaults except the night light schedule
+# and the [idle.behavior.*] overrides at the end; see the full reference at
+# https://raw.githubusercontent.com/noctalia-dev/noctalia-shell/v5.0.0-beta.8/example.toml
+
+[shell]
+font_family           = "sans-serif"
+telemetry_enabled     = false
+
+[wallpaper]
+enabled               = true
+fill_mode             = "crop"
+
+[bar.main]
+position              = "left"
+start                 = ["launcher", "wallpaper", "workspaces"]
+center                = ["clock"]
+end                   = ["privacy", "media", "tray", "notifications", "clipboard", "network", "bluetooth", "volume", "brightness", "battery", "control-center", "session"]
+concave_edge_corners  = false
+auto_hide             = true       # slide out after pointer leaves; reveal from edge trigger strip
+smart_auto_hide       = true       # show when the active workspace is empty; hide when it has windows
+show_on_workspace_switch = true  # with auto_hide: briefly reveal when the active workspace changes
+reserve_space         = false        # reserve compositor exclusive zone / push windows away
+
+# 麦克风/摄像头/屏幕共享占用指示，只认 PipeWire 流：直接打开
+# /dev/video* 的程序（zbar、ffmpeg -f v4l2 等）不会显示，那些靠摄像头
+# 旁的硬件灯。F11 硬件关摄像头的状态见 (pylon home camera) 的通知。
+[widget.privacy]
+type                  = "privacy"
+hide_inactive         = true
+
+[dock]
+enabled               = false
+
+# fcitx5 切换输入法时，fcitx 的托盘状态变化会触发 noctalia 自绘的
+# keyboard-layout OSD（屏幕中央/角落弹当前输入法名），非桌面通知，关掉
+[osd.kinds]
+keyboard_layout       = false
+
+# 夜间模式（wlr gamma-control 调色温，不改背光亮度）按固定时间切换：
+# custom_schedule 让日夜时间取下面的 sunset/sunrise，而不是按经纬度算
+# 日出日落；这个日夜划分也会被主题自动切换沿用。背光的白天/夜间亮度
+# 切换（src/guix/pylon/system/desktop.scm 的 backlight-schedule-service）
+# 用同一组时间，改这里时一起改。
+[location]
+custom_schedule       = true
+sunset                = "19:00"
+sunrise               = "07:30"
+
+[nightlight]
+enabled               = true
+
+# 空闲行为（noctalia 内置 idle manager，经 ext-idle-notify-v1 从 niri
+# 拿输入空闲状态）。两个超时都从最后一次输入算起：先锁屏，一分钟后
+# 关屏（wlr-output-power-management，等同 niri 的 power-off-monitors）；
+# 移动鼠标/按键即恢复供电，回到锁屏界面。
+[idle.behavior.lock]
+timeout = 600
+action = "lock"
+enabled = true
+
+[idle.behavior.screen-off]
+timeout = 660
+action = "screen_off"
+enabled = true
+
+# 仅在电池供电时空闲 15 分钟自动挂起（接电源时什么都不做，命令直接
+# exit 0）。/sys/class/power_supply/*/online 为 1 表示有外部电源（AC、
+# USB-C PD 等都会暴露）。还必须存在系统电池（type=Battery 且 scope 不是
+# Device，排除无线鼠标/手柄这类外设电池），否则台式机没有任何
+# power_supply 会被误判为"电池供电"而挂起。此前 lock(600s)/screen-off(660s)
+# 已先锁屏关屏，唤醒后仍停留在锁屏界面；播放视频等持有 inhibit 的应用会
+# 阻止触发。
+[idle.behavior.suspend-on-battery]
+timeout = 900
+command = 'bat=; for d in /sys/class/power_supply/*; do [ "$(cat "$d/online" 2>/dev/null)" = 1 ] && exit 0; [ "$(cat "$d/type" 2>/dev/null)" = Battery ] && [ "$(cat "$d/scope" 2>/dev/null)" != Device ] && bat=1; done; [ -z "$bat" ] || loginctl suspend'
+enabled = true

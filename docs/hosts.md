@@ -22,13 +22,13 @@
 - [boxes](boxes.md)维护盒子运行时、`pylon` 命令行与各独立盒子 profile；`hosts` 负责通过 System Shepherd 在宿主上开机拉起 `paseo-host`（过渡期主名 `paseo-host-v2`）、`pylon-host-ssh`、`pylon-approvals`、`pylon-agent-connect`、`pylon-boxes-autostart` 和 `pylon-auto-update`。
 - [secrets](secrets.md)维护公开仓、私有仓明文隐私与 SOPS 密文的边界及纯数据加载校验；`hosts` 消费私有配置仓库提供的非秘密宿主参数与 SOPS 密文声明。
 
-## 实现位置与设计
+## 实现位置、指南与设计
 
+- 操作与切换指南：[`lappie` 分层宿主配置与切换指南](hosts/lappie-migration-guide.md)
 - 架构与切换预案：[分层系统架构设计](projects/261119-uraj-migration/hosts-layered-design.md)
-- 规划中的实现路径（随 [uraj-migration](projects/261119-uraj-migration/TODO.md) 子步 3b/3c 落地，合入前 `main` 上尚未存在）：
-  - System 共享层与硬件：`src/guix/pylon/system/`、`src/guix/pylon/hardware/`、`src/guix/pylon/services/`
-  - 独立 Home 层与 dotfiles：`src/guix/pylon/home/`、`env/dotfiles/`、`env/emacs/`、`env/desktop/`、`env/strongswan/`
-  - 宿主与 Home 入口：`env/guix/hosts/lappie.scm`、`env/guix/home/desktop.scm`、`env/guix/channels-hosts-lock.scm`
+- System 共享层、硬件与服务：`src/guix/pylon/system/`、`src/guix/pylon/hardware/`、`src/guix/pylon/services/`
+- 独立 Home 层与 dotfiles：`src/guix/pylon/home/`、`env/dotfiles/`、`env/emacs/`、`env/desktop/`、`env/strongswan/`
+- 宿主与 Home 入口：`env/guix/hosts/lappie.scm`、`env/guix/home/desktop.scm`、`env/guix/channels-hosts-lock.scm`、`env/guix/trusted-channels.scm`
 
 ## 影响范围
 
