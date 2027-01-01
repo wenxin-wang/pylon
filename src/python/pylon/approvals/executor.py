@@ -14,6 +14,7 @@ import uuid
 from pylon.approvals.protocol import (
     ApprovalError,
     format_handoff_prompt,
+    sanitize_agent_title,
     validate_result_id,
     workspace_title_for_handoff,
 )
@@ -256,7 +257,15 @@ def _connect_pinned_socket(sock_path, deadline):
         if remaining <= 0:
             raise ApprovalError("timed out connecting to target Paseo", code="target_timeout")
         conn.settimeout(remaining)
-        conn.connect(f"/proc/self/fd/{path_fd}")
+        try:
+            conn.connect(f"/proc/self/fd/{path_fd}")
+        except TimeoutError:
+            raise ApprovalError("timed out connecting to target Paseo", code="target_timeout") from None
+        except OSError as error:
+            raise ApprovalError(
+                f"cannot connect to target box Paseo socket {sock_path}: {error.strerror or error}",
+                code="target_unavailable",
+            ) from None
         return conn
     except BaseException:
         conn.close()
@@ -612,7 +621,125 @@ def _send_workspace_create(conn, buf, create_payload, deadline):
         raise
 
 
-def execute_handoff(layout, record, *, approvals_cfg=None, timeout=HANDOFF_WS_TIMEOUT):
+def _verify_agent_on_connection(conn, buf, box_name, agent_id, deadline):
+    """Query a box Paseo daemon over an open WebSocket and require an active unarchived agent."""
+    resp = _ws_call(
+        conn,
+        buf,
+        {"type": "fetch_agent_request", "agentId": agent_id},
+        "fetch_agent_response",
+        deadline,
+        raise_on_payload_error=False,
+    )
+    agent = resp.get("agent")
+    if agent is None:
+        resp_error = resp.get("error")
+        if resp_error and not str(resp_error).lower().startswith("agent not found"):
+            raise ApprovalError(
+                f"failed to verify session in box {box_name!r}: {resp_error}",
+                code="target_rpc_error",
+            )
+        raise ApprovalError(
+            f"session {agent_id!r} not found in box {box_name!r}",
+            code="session_not_found",
+        )
+    if not isinstance(agent, dict):
+        raise ApprovalError(
+            f"invalid agent response from box {box_name!r} Paseo",
+            code="target_rpc_error",
+        )
+    if agent.get("archivedAt"):
+        raise ApprovalError(
+            f"session {agent_id!r} in box {box_name!r} is archived",
+            code="session_archived",
+        )
+    raw_ws = agent.get("workspaceId")
+    return {
+        "agent_id": validate_result_id(agent.get("id") or agent_id, "agent_id"),
+        "workspace_id": validate_result_id(raw_ws, "workspace_id") if raw_ws else None,
+        "title": sanitize_agent_title(agent.get("title")),
+        "status": agent.get("status"),
+    }
+
+
+def verify_box_agent(layout, box_name, agent_id, *, timeout=10.0):
+    """Verify that agent_id exists and is not archived in box_name's Paseo daemon."""
+    sock_path = layout.box_run_dir(box_name) / PASEO_SOCKET_NAME
+    deadline = time.monotonic() + timeout
+    conn, buf = _ws_connect(sock_path, deadline)
+    try:
+        return _verify_agent_on_connection(conn, buf, box_name, agent_id, deadline)
+    finally:
+        conn.close()
+
+
+def send_box_agent_message(
+    layout,
+    box_name,
+    agent_id,
+    text,
+    *,
+    message_id,
+    timeout=HANDOFF_WS_TIMEOUT,
+):
+    """Verify an active agent in box_name and queue a message to it without interrupting."""
+    sock_path = layout.box_run_dir(box_name) / PASEO_SOCKET_NAME
+    deadline = time.monotonic() + timeout
+    conn, buf = _ws_connect(sock_path, deadline)
+    try:
+        verified = _verify_agent_on_connection(conn, buf, box_name, agent_id, deadline)
+        try:
+            resp = _ws_call(
+                conn,
+                buf,
+                {
+                    "type": "send_agent_message_request",
+                    "agentId": verified["agent_id"],
+                    "text": text,
+                    "messageId": message_id,
+                    "activeTurnBehavior": "queue",
+                },
+                "send_agent_message_response",
+                deadline,
+                raise_on_payload_error=False,
+            )
+        except ApprovalError as error:
+            if error.code in ("target_timeout", "target_unavailable"):
+                raise HandoffExecutionError(
+                    f"message was sent to box {box_name!r} Paseo, but delivery could not be confirmed; "
+                    f"check target session before retrying ({error})",
+                    code="target_outcome_unknown",
+                    workspace_id=verified["workspace_id"],
+                    agent_id=verified["agent_id"],
+                    outcome_unknown=True,
+                ) from None
+            raise
+    finally:
+        conn.close()
+
+    if resp.get("accepted") is not True:
+        detail = str(resp.get("error") or f"box {box_name!r} Paseo rejected message")
+        if detail.lower().startswith("agent not found"):
+            raise ApprovalError(detail, code="session_not_found")
+        raise ApprovalError(detail, code="target_rpc_error")
+    return {
+        "agent_id": verified["agent_id"],
+        "workspace_id": verified["workspace_id"],
+        "message_id": resp.get("messageId") or message_id,
+        "disposition": resp.get("disposition"),
+        "delivery_status": resp.get("deliveryStatus"),
+    }
+
+
+def execute_handoff(
+    layout,
+    record,
+    *,
+    approvals_cfg=None,
+    link_id=None,
+    lease_expires_at=None,
+    timeout=HANDOFF_WS_TIMEOUT,
+):
     """Create a visible main workspace and agent in the target box's Paseo daemon."""
     target_box = record["target_box"]
     sock_path = layout.box_run_dir(target_box) / PASEO_SOCKET_NAME
@@ -676,6 +803,8 @@ def execute_handoff(layout, record, *, approvals_cfg=None, timeout=HANDOFF_WS_TI
                 effective_project=effective_project,
                 project_fallback_reason=proj_fallback_reason,
                 cwd_fallback_from=fallback_from,
+                link_id=link_id,
+                lease_expires_at=lease_expires_at,
             )
             source = {
                 "kind": "directory",
@@ -683,6 +812,13 @@ def execute_handoff(layout, record, *, approvals_cfg=None, timeout=HANDOFF_WS_TI
             }
             if project_id:
                 source["projectId"] = project_id
+            labels = {
+                "pylon.handoff-id": record["id"],
+                "pylon.handoff-source": record["source_box"],
+                "pylon.handoff-host": record["host_label"],
+            }
+            if link_id:
+                labels["pylon.link-id"] = link_id
             return {
                 "type": "workspace.create.request",
                 "idempotencyKey": idempotency_key,
@@ -692,11 +828,7 @@ def execute_handoff(layout, record, *, approvals_cfg=None, timeout=HANDOFF_WS_TI
                 "agent": {
                     "config": agent_config,
                     "initialPrompt": prompt_text,
-                    "labels": {
-                        "pylon.handoff-id": record["id"],
-                        "pylon.handoff-source": record["source_box"],
-                        "pylon.handoff-host": record["host_label"],
-                    },
+                    "labels": labels,
                 },
             }
 
