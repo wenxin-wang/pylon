@@ -1,18 +1,28 @@
 import net from "node:net";
 import {
   approvalChangesSub,
+  closeLinkRpc,
   decideApprovalRpc,
   getApprovalRpc,
   listApprovalsRpc,
+  listLinksRpc,
+  renewLinkRpc,
 } from "../shared/approvals.js";
 import {
+  linkHasSessionTarget,
   lookupBoxServerIds,
   requestHasSessionTarget,
 } from "./hosts.js";
 import {
   buildDecideSocketPayload,
+  buildLinkCloseSocketPayload,
+  buildLinkListSocketPayload,
+  buildLinkRenewSocketPayload,
+  buildListSocketPayload,
+  buildSubscribeSocketPayload,
   callDecisionSocket,
   createApprovalChangeHub,
+  formatApprovalNotification,
   LineFrameDecoder,
   mapHostSocketEventToChange,
   MAX_FRAME_BYTES,
@@ -23,20 +33,6 @@ const MAX_RECONNECT_MS = 30_000;
 
 function socketPathFromEnv() {
   return process.env.PYLON_APPROVALS_SOCKET || "";
-}
-
-function notificationCopy(req) {
-  if (req.kind === "external_link") {
-    return {
-      title: `外部审批：${req.source_box} (${req.host_label})`,
-      body: `${req.title} — 点击查看并打开外部签名页。`,
-    };
-  }
-  const route = `${req.source_box} → ${req.target_box || "?"}`;
-  return {
-    title: `跨盒转交审批：${route} (${req.host_label})`,
-    body: `${req.title} — ${req.summary}`.slice(0, 220),
-  };
 }
 
 export default function contribute(server) {
@@ -66,7 +62,7 @@ export default function contribute(server) {
 
     conn.on("connect", () => {
       reconnectDelay = INITIAL_RECONNECT_MS;
-      conn.write(`${JSON.stringify({ op: "subscribe" })}\n`);
+      conn.write(`${JSON.stringify(buildSubscribeSocketPayload())}\n`);
     });
 
     conn.on("data", (chunk) => {
@@ -87,7 +83,7 @@ export default function contribute(server) {
           continue;
         }
         if (msg.event === "request.created" && msg.request) {
-          const copy = notificationCopy(msg.request);
+          const copy = formatApprovalNotification(msg.request);
           void server.notifications
             .send({
               title: copy.title,
@@ -131,11 +127,10 @@ export default function contribute(server) {
       };
     }
     try {
-      const reply = await callDecisionSocket(sockPath, {
-        op: "list",
-        ...(status ? { status } : {}),
-        ...(limit ? { limit } : {}),
-      });
+      const reply = await callDecisionSocket(
+        sockPath,
+        buildListSocketPayload({ status, limit }),
+      );
       const requests = reply.requests || [];
       const boxServerIds = requests.some(requestHasSessionTarget)
         ? await lookupBoxServerIds(server.paseo ?? ctx?.paseo)
@@ -170,29 +165,117 @@ export default function contribute(server) {
     return {
       hostLabel: reply.host_label || server.host.label || server.host.id,
       request: reply.request,
+      link: reply.link ?? null,
     };
   });
 
   server.handle(approvalChangesSub, (_input, { push, signal }) => changeHub.subscribe(push, signal));
 
-  server.handle(decideApprovalRpc, async ({ requestId, decision, note, ackProject }, ctx) => {
+  server.handle(
+    decideApprovalRpc,
+    async ({ requestId, decision, note, ackProject, ackLink, leaseSeconds }, ctx) => {
+      const reply = await callDecisionSocket(
+        sockPath,
+        buildDecideSocketPayload({
+          requestId,
+          decision,
+          note,
+          ackProject,
+          ackLink,
+          leaseSeconds,
+        }),
+      );
+      changeHub.publish({ type: "changed" });
+      let targetServerId = null;
+      if (requestHasSessionTarget(reply.request)) {
+        const boxServerIds = await lookupBoxServerIds(server.paseo ?? ctx?.paseo);
+        const boxName = reply.request.target_box;
+        if (boxName && Object.hasOwn(boxServerIds, boxName)) {
+          targetServerId = boxServerIds[boxName];
+        }
+      }
+      return {
+        hostLabel: reply.host_label || server.host.label || server.host.id,
+        request: reply.request,
+        link: reply.link ?? null,
+        targetServerId,
+      };
+    },
+  );
+
+  server.handle(listLinksRpc, async ({ status, limit }, ctx) => {
+    const fallbackLabel = server.host.label ?? server.host.id;
+    if (!sockPath) {
+      return {
+        connected: false,
+        unsupported: false,
+        hostLabel: fallbackLabel,
+        socketPath: "",
+        error: "PYLON_APPROVALS_SOCKET 未配置，请使用 pylon paseo-host 启动宿主 Paseo。",
+        truncated: false,
+        links: [],
+        boxServerIds: {},
+      };
+    }
+    try {
+      const reply = await callDecisionSocket(
+        sockPath,
+        buildLinkListSocketPayload({ status, limit }),
+      );
+      const links = reply.links || [];
+      const boxServerIds = links.some(linkHasSessionTarget)
+        ? await lookupBoxServerIds(server.paseo ?? ctx?.paseo)
+        : {};
+      return {
+        connected: true,
+        unsupported: false,
+        hostLabel: reply.host_label || fallbackLabel,
+        socketPath: sockPath,
+        error: null,
+        truncated: Boolean(reply.truncated),
+        links,
+        boxServerIds,
+      };
+    } catch (err) {
+      const unsupported = Boolean(err && typeof err === "object" && err.code === "unsupported_op");
+      return {
+        connected: unsupported,
+        unsupported,
+        hostLabel: fallbackLabel,
+        socketPath: sockPath,
+        error: unsupported
+          ? "当前宿主 pylon-approvals 服务版本尚不支持双向连接，请先升级并重启宿主审批服务。"
+          : err instanceof Error
+            ? err.message
+            : String(err),
+        truncated: false,
+        links: [],
+        boxServerIds: {},
+      };
+    }
+  });
+
+  server.handle(renewLinkRpc, async ({ linkId, leaseSeconds }) => {
     const reply = await callDecisionSocket(
       sockPath,
-      buildDecideSocketPayload({ requestId, decision, note, ackProject }),
+      buildLinkRenewSocketPayload({ linkId, leaseSeconds }),
     );
     changeHub.publish({ type: "changed" });
-    let targetServerId = null;
-    if (requestHasSessionTarget(reply.request)) {
-      const boxServerIds = await lookupBoxServerIds(server.paseo ?? ctx?.paseo);
-      const boxName = reply.request.target_box;
-      if (boxName && Object.hasOwn(boxServerIds, boxName)) {
-        targetServerId = boxServerIds[boxName];
-      }
-    }
     return {
       hostLabel: reply.host_label || server.host.label || server.host.id,
-      request: reply.request,
-      targetServerId,
+      link: reply.link,
+    };
+  });
+
+  server.handle(closeLinkRpc, async ({ linkId }) => {
+    const reply = await callDecisionSocket(
+      sockPath,
+      buildLinkCloseSocketPayload({ linkId }),
+    );
+    changeHub.publish({ type: "changed" });
+    return {
+      hostLabel: reply.host_label || server.host.label || server.host.id,
+      link: reply.link,
     };
   });
 

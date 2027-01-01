@@ -1,8 +1,8 @@
 {
   "id": "pylon-approvals",
   "name": "Pylon Approvals",
-  "version": "0.1.0",
-  "description": "Review and approve cross-box handoffs from host Paseo, with external Arbiter link support.",
+  "version": "0.2.0",
+  "description": "Review and approve cross-box handoffs, bidirectional link leases, and renewals from host Paseo, with external Arbiter link support.",
   "requirements": {
     "paseo": ">=0.23.0"
   }

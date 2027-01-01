@@ -40,19 +40,121 @@ export class LineFrameDecoder {
   }
 }
 
-export function buildDecideSocketPayload({ requestId, decision, note, ackProject }) {
+export const MIN_LEASE_SECONDS = 60;
+export const MAX_LEASE_SECONDS = 86400;
+
+function validateOptionalLeaseSeconds(leaseSeconds, { allowZero }) {
+  if (leaseSeconds === undefined || leaseSeconds === null) {
+    return null;
+  }
+  if (typeof leaseSeconds !== "number" || !Number.isInteger(leaseSeconds)) {
+    throw new Error(
+      allowZero
+        ? `leaseSeconds must be 0 or an integer between ${MIN_LEASE_SECONDS} and ${MAX_LEASE_SECONDS}`
+        : `leaseSeconds must be an integer between ${MIN_LEASE_SECONDS} and ${MAX_LEASE_SECONDS}`,
+    );
+  }
+  if (leaseSeconds === 0 && allowZero) {
+    return 0;
+  }
+  if (leaseSeconds < MIN_LEASE_SECONDS || leaseSeconds > MAX_LEASE_SECONDS) {
+    throw new Error(
+      allowZero
+        ? `leaseSeconds must be 0 or an integer between ${MIN_LEASE_SECONDS} and ${MAX_LEASE_SECONDS}`
+        : `leaseSeconds must be an integer between ${MIN_LEASE_SECONDS} and ${MAX_LEASE_SECONDS}`,
+    );
+  }
+  return leaseSeconds;
+}
+
+export function buildListSocketPayload({ status, limit } = {}) {
+  return {
+    op: "list",
+    supports_link_renew: true,
+    ...(status ? { status } : {}),
+    ...(limit ? { limit } : {}),
+  };
+}
+
+export function buildSubscribeSocketPayload() {
+  return {
+    op: "subscribe",
+    supports_link_renew: true,
+  };
+}
+
+export function buildDecideSocketPayload({
+  requestId,
+  decision,
+  note,
+  ackProject,
+  ackLink,
+  leaseSeconds,
+}) {
+  const validatedLease = validateOptionalLeaseSeconds(leaseSeconds, { allowZero: true });
   return {
     op: "decide",
     request_id: requestId,
     decision,
     ...(ackProject === true ? { ack_project: true } : {}),
+    ...(ackLink === true ? { ack_link: true } : {}),
+    ...(validatedLease !== null ? { lease_seconds: validatedLease } : {}),
     ...(note ? { note } : {}),
+  };
+}
+
+export function buildLinkListSocketPayload({ status, limit } = {}) {
+  return {
+    op: "link.list",
+    ...(status ? { status } : {}),
+    ...(limit ? { limit } : {}),
+  };
+}
+
+export function buildLinkRenewSocketPayload({ linkId, leaseSeconds }) {
+  const validatedLease = validateOptionalLeaseSeconds(leaseSeconds, { allowZero: false });
+  return {
+    op: "link.renew",
+    link_id: linkId,
+    ...(validatedLease !== null ? { lease_seconds: validatedLease } : {}),
+  };
+}
+
+export function buildLinkCloseSocketPayload({ linkId }) {
+  return {
+    op: "link.close",
+    link_id: linkId,
+  };
+}
+
+export function formatApprovalNotification(req) {
+  if (req.kind === "external_link") {
+    return {
+      title: `外部审批：${req.source_box} (${req.host_label})`,
+      body: `${req.title} — 点击查看并打开外部签名页。`,
+    };
+  }
+  const route = `${req.source_box} → ${req.target_box || "?"}`;
+  if (req.kind === "link_renew") {
+    return {
+      title: `跨盒连接续期审批：${route} (${req.host_label})`,
+      body: `${req.title} — ${req.summary}`.slice(0, 220),
+    };
+  }
+  return {
+    title: `跨盒转交审批：${route} (${req.host_label})`,
+    body: `${req.title} — ${req.summary}`.slice(0, 220),
   };
 }
 
 export function mapHostSocketEventToChange(msg) {
   if (!msg || typeof msg !== "object") return null;
-  if (msg.event === "request.created" || msg.event === "request.updated") {
+  if (
+    msg.event === "request.created" ||
+    msg.event === "request.updated" ||
+    msg.event === "link.created" ||
+    msg.event === "link.updated"
+  ) {
     return { type: "changed" };
   }
   if (msg.event === "ready") {
@@ -188,7 +290,11 @@ export function callDecisionSocket(sockPath, payload, timeoutMs = RPC_TIMEOUT_MS
       try {
         const parsed = JSON.parse(lines[0]);
         if (!parsed.ok) {
-          finish(new Error(parsed.error || parsed.code || "Approval service error"));
+          const serviceErr = new Error(parsed.error || parsed.code || "Approval service error");
+          if (typeof parsed.code === "string" && parsed.code) {
+            serviceErr.code = parsed.code;
+          }
+          finish(serviceErr);
           return;
         }
         finish(null, parsed);
