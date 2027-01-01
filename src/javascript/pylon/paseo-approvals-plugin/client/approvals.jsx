@@ -24,19 +24,23 @@ import {
   formatBeijingTime,
   formatLeaseDuration,
   formatLinkClosedBy,
-  formatSessionLabel,
   formatTargetDestination,
   isHostOnline,
   leasePresetsForTarget,
+  mergeLinkBucketResults,
   openApprovalSession,
   resolveApprovalSessionNavigation,
   resolveLinkEndpointNavigation,
+  resolveLinkRenewRecipientAgentId,
   resolveSelectedLeaseSeconds,
   splitLinksByState,
 } from "./approval-action.js";
 import { openExternalHttps } from "./web.js";
 
 const EMPTY_SUB_INPUT = {};
+const ACTIVE_LINKS_LIMIT = 200;
+const EXPIRED_LINKS_LIMIT = 200;
+const CLOSED_LINKS_LIMIT = 50;
 
 export function ApprovalChangeSubscriber({ hostId, onStatusChange }) {
   const queryClient = useQueryClient();
@@ -92,6 +96,7 @@ export function ApprovalsScreen({ host, theme, layout, navigation }) {
   const [linkFeedback, setLinkFeedback] = useState({});
   const [expanded, setExpanded] = useState({});
   const [loadedPrompts, setLoadedPrompts] = useState({});
+  const [loadedLinks, setLoadedLinks] = useState({});
   const [leaseSelections, setLeaseSelections] = useState({});
   const [linkLeaseSelections, setLinkLeaseSelections] = useState({});
   const [showClosedLinks, setShowClosedLinks] = useState(false);
@@ -100,6 +105,8 @@ export function ApprovalsScreen({ host, theme, layout, navigation }) {
   const [linkPendingIds, setLinkPendingIds] = useState({});
   const [subStatus, setSubStatus] = useState("connecting");
   const mountedRef = useRef(true);
+  const pendingReqRef = useRef(new Set());
+  const pendingLinkRef = useRef(new Set());
   const hostsRef = useRef(hosts);
   const navigationRef = useRef(navigation);
   const boxServerIdsRef = useRef({});
@@ -132,7 +139,21 @@ export function ApprovalsScreen({ host, theme, layout, navigation }) {
 
   const linksQuery = useQuery({
     queryKey: approvalsQueryKey(hostId, "links"),
-    queryFn: () => listLinks({ status: "all", limit: 50 }),
+    queryFn: async () => {
+      const [active, expired, closed] = await Promise.all([
+        listLinks({ status: "active", limit: ACTIVE_LINKS_LIMIT }),
+        listLinks({ status: "expired", limit: EXPIRED_LINKS_LIMIT }),
+        listLinks({ status: "closed", limit: CLOSED_LINKS_LIMIT }),
+      ]);
+      return mergeLinkBucketResults({
+        active,
+        expired,
+        closed,
+        activeLimit: ACTIVE_LINKS_LIMIT,
+        expiredLimit: EXPIRED_LINKS_LIMIT,
+        closedLimit: CLOSED_LINKS_LIMIT,
+      });
+    },
     enabled: hostOnline,
     refetchInterval: effectiveSubStatus === "live" ? 30_000 : 5_000,
   });
@@ -200,6 +221,7 @@ export function ApprovalsScreen({ host, theme, layout, navigation }) {
     },
     onSettled: (_data, _err, vars) => {
       if (!vars?.requestId) return;
+      pendingReqRef.current.delete(vars.requestId);
       setPendingIds((prev) => {
         if (!Object.hasOwn(prev, vars.requestId)) return prev;
         const next = { ...prev };
@@ -208,6 +230,15 @@ export function ApprovalsScreen({ host, theme, layout, navigation }) {
       });
     },
   });
+
+  const submitDecision = (vars) => {
+    if (!vars?.requestId || pendingReqRef.current.has(vars.requestId)) {
+      return;
+    }
+    pendingReqRef.current.add(vars.requestId);
+    setPendingIds((prev) => ({ ...prev, [vars.requestId]: true }));
+    decide.mutate(vars);
+  };
 
   const renewLink = useMutation({
     mutationFn: async (vars) => {
@@ -234,6 +265,7 @@ export function ApprovalsScreen({ host, theme, layout, navigation }) {
     },
     onSettled: (_data, _err, vars) => {
       if (!vars?.linkId) return;
+      pendingLinkRef.current.delete(vars.linkId);
       setLinkPendingIds((prev) => {
         if (!Object.hasOwn(prev, vars.linkId)) return prev;
         const next = { ...prev };
@@ -268,6 +300,7 @@ export function ApprovalsScreen({ host, theme, layout, navigation }) {
     },
     onSettled: (_data, _err, vars) => {
       if (!vars?.linkId) return;
+      pendingLinkRef.current.delete(vars.linkId);
       setLinkPendingIds((prev) => {
         if (!Object.hasOwn(prev, vars.linkId)) return prev;
         const next = { ...prev };
@@ -276,6 +309,24 @@ export function ApprovalsScreen({ host, theme, layout, navigation }) {
       });
     },
   });
+
+  const submitLinkRenew = (vars) => {
+    if (!vars?.linkId || pendingLinkRef.current.has(vars.linkId)) {
+      return;
+    }
+    pendingLinkRef.current.add(vars.linkId);
+    setLinkPendingIds((prev) => ({ ...prev, [vars.linkId]: true }));
+    renewLink.mutate(vars);
+  };
+
+  const submitLinkClose = (vars) => {
+    if (!vars?.linkId || pendingLinkRef.current.has(vars.linkId)) {
+      return;
+    }
+    pendingLinkRef.current.add(vars.linkId);
+    setLinkPendingIds((prev) => ({ ...prev, [vars.linkId]: true }));
+    closeLink.mutate(vars);
+  };
 
   const togglePrompt = async (item) => {
     const id = item.id;
@@ -296,6 +347,9 @@ export function ApprovalsScreen({ host, theme, layout, navigation }) {
     try {
       const res = await getApproval({ requestId: id });
       setLoadedPrompts((prev) => ({ ...prev, [id]: res.request.prompt ?? "" }));
+      if (res.link?.id) {
+        setLoadedLinks((prev) => ({ ...prev, [res.link.id]: res.link }));
+      }
       setExpanded((prev) => ({ ...prev, [id]: true }));
     } catch (err) {
       setNotice({
@@ -636,6 +690,15 @@ export function ApprovalsScreen({ host, theme, layout, navigation }) {
 
   const links = linksQuery.data?.links ?? [];
   const { activeLinks, expiredLinks, openLinks, closedLinks } = splitLinksByState(links);
+  const linksById = useMemo(() => {
+    const map = { ...loadedLinks };
+    for (const link of links) {
+      if (link?.id) {
+        map[link.id] = link;
+      }
+    }
+    return map;
+  }, [links, loadedLinks]);
 
   const openSessionWithNotice = (target) => {
     try {
@@ -712,6 +775,13 @@ export function ApprovalsScreen({ host, theme, layout, navigation }) {
         ? `${item.source_box} → ${item.target_box || "?"}（连接续期投递）`
         : `${item.source_box}（外部签名）`;
     const kindLabel = KIND_LABELS[item.kind] || item.kind;
+    const associatedLink =
+      isRenew && item.link_id && Object.hasOwn(linksById, item.link_id)
+        ? linksById[item.link_id]
+        : null;
+    const renewRecipientAgentId = isRenew
+      ? resolveLinkRenewRecipientAgentId(item, associatedLink)
+      : null;
 
     return (
       <View key={item.id} style={styles.card}>
@@ -731,17 +801,22 @@ export function ApprovalsScreen({ host, theme, layout, navigation }) {
             <Text style={styles.muted}>连接 ID（已核实）：{item.link_id}</Text>
           ) : null}
           {isHandoff && item.source_agent_id ? (
-            <Text style={styles.muted}>
-              来源会话（已核实）：{formatSessionLabel(item.source_agent_id, item.source_agent_title)}
-            </Text>
+            <Text style={styles.muted}>来源会话 ID（已核实）：{item.source_agent_id}</Text>
+          ) : null}
+          {isHandoff && item.source_agent_title ? (
+            <Text style={styles.muted}>来源会话标题参考：{item.source_agent_title}</Text>
           ) : null}
           {isHandoff && !item.source_agent_id && isPending ? (
             <Text style={styles.muted}>连接模式：仅单次转交（发起盒未绑定来源会话）</Text>
           ) : null}
           {isRenew && item.source_agent_id ? (
-            <Text style={styles.muted}>
-              发送会话（已核实）：{formatSessionLabel(item.source_agent_id, item.source_agent_title)}
-            </Text>
+            <Text style={styles.muted}>发送会话 ID（已核实）：{item.source_agent_id}</Text>
+          ) : null}
+          {isRenew && item.source_agent_title ? (
+            <Text style={styles.muted}>会话标题参考：{item.source_agent_title}</Text>
+          ) : null}
+          {isRenew && isPending && renewRecipientAgentId ? (
+            <Text style={styles.muted}>接收会话 ID（已核实）：{renewRecipientAgentId}</Text>
           ) : null}
           {destinationLabel ? <Text style={styles.muted}>{destinationLabel}</Text> : null}
           {!isPending && isHandoff && item.status === "approved" && item.link_id ? (
@@ -762,8 +837,12 @@ export function ApprovalsScreen({ host, theme, layout, navigation }) {
           {!isPending && isRenew && typeof item.lease_seconds === "number" ? (
             <Text style={styles.muted}>
               {item.lease_seconds === 0
-                ? "放行方式：仅发送本条消息并关闭连接"
-                : `续期时长：${formatLeaseDuration(item.lease_seconds)}`}
+                ? item.status === "approved"
+                  ? "放行方式：仅发送本条消息并关闭连接"
+                  : item.status === "uncertain"
+                    ? "原选放行方式：仅发送本条消息并关闭连接（已按单次放行关闭连接，但消息投递未确认）"
+                    : "原选放行方式：仅发送本条消息并关闭连接（本次投递失败，连接可能仍处于开放状态，请在下方核对并按需手动关闭）"
+                : `原选续期时长：${formatLeaseDuration(item.lease_seconds)}`}
             </Text>
           ) : null}
           <Text style={styles.muted}>
@@ -890,7 +969,7 @@ export function ApprovalsScreen({ host, theme, layout, navigation }) {
                   if (handoffAction.action === "expand") {
                     void togglePrompt(item);
                   } else if (handoffAction.action === "approve") {
-                    decide.mutate({
+                    submitDecision({
                       requestId: item.id,
                       decision: "approve",
                       ackProject: true,
@@ -915,7 +994,7 @@ export function ApprovalsScreen({ host, theme, layout, navigation }) {
                     if (renewActions.primary.action === "expand") {
                       void togglePrompt(item);
                     } else if (renewActions.primary.action === "approve_renew") {
-                      decide.mutate({
+                      submitDecision({
                         requestId: item.id,
                         decision: "approve",
                         ackLink: true,
@@ -935,7 +1014,7 @@ export function ApprovalsScreen({ host, theme, layout, navigation }) {
                       renewActions.sendOnce.disabled ? styles.primaryBtnDisabled : null,
                     ]}
                     onPress={() => {
-                      decide.mutate({
+                      submitDecision({
                         requestId: item.id,
                         decision: "approve",
                         ackLink: true,
@@ -969,7 +1048,7 @@ export function ApprovalsScreen({ host, theme, layout, navigation }) {
               accessibilityRole="button"
               disabled={busy}
               style={[styles.secondaryBtn, busy ? styles.primaryBtnDisabled : null]}
-              onPress={() => decide.mutate({ requestId: item.id, decision: "reject" })}
+              onPress={() => submitDecision({ requestId: item.id, decision: "reject" })}
             >
               <Text style={styles.secondaryBtnText}>拒绝</Text>
             </Pressable>
@@ -1040,10 +1119,13 @@ export function ApprovalsScreen({ host, theme, layout, navigation }) {
             方向（已核实）：{link.source_box} ↔ {link.target_box} · 连接 ID：{link.id}
           </Text>
           <Text style={styles.muted}>
-            来源会话：{link.source_box} · {formatSessionLabel(link.source_agent_id, link.source_agent_title)}
+            来源会话 ID（已核实）：{link.source_box} · {link.source_agent_id}
           </Text>
+          {link.source_agent_title ? (
+            <Text style={styles.muted}>来源会话标题参考：{link.source_agent_title}</Text>
+          ) : null}
           <Text style={styles.muted}>
-            目标会话：{link.target_box} · {link.target_agent_id}
+            目标会话 ID（已核实）：{link.target_box} · {link.target_agent_id}
           </Text>
           <Text style={styles.muted}>
             租约到期：
@@ -1070,9 +1152,13 @@ export function ApprovalsScreen({ host, theme, layout, navigation }) {
         </View>
 
         {inlineErr ? (
-          <View style={styles.errorBox}>
-            <Text style={styles.errorTitle}>{inlineErr.title}</Text>
-            <Text style={styles.errorText}>{inlineErr.text}</Text>
+          <View style={inlineErr.tone === "warning" ? styles.warningBox : styles.errorBox}>
+            <Text style={inlineErr.tone === "warning" ? styles.warningTitle : styles.errorTitle}>
+              {inlineErr.title}
+            </Text>
+            <Text style={inlineErr.tone === "warning" ? styles.warningText : styles.errorText}>
+              {inlineErr.text}
+            </Text>
           </View>
         ) : null}
 
@@ -1115,7 +1201,7 @@ export function ApprovalsScreen({ host, theme, layout, navigation }) {
                   disabled={busy}
                   style={[styles.primaryBtn, busy ? styles.primaryBtnDisabled : null]}
                   onPress={() =>
-                    renewLink.mutate({
+                    submitLinkRenew({
                       linkId: link.id,
                       leaseSeconds: selectedLease,
                     })
@@ -1129,7 +1215,7 @@ export function ApprovalsScreen({ host, theme, layout, navigation }) {
                   accessibilityRole="button"
                   disabled={busy}
                   style={[styles.dangerBtn, busy ? styles.primaryBtnDisabled : null]}
-                  onPress={() => closeLink.mutate({ linkId: link.id })}
+                  onPress={() => submitLinkClose({ linkId: link.id })}
                 >
                   <Text style={styles.dangerBtnText}>关闭连接</Text>
                 </Pressable>
@@ -1257,30 +1343,42 @@ export function ApprovalsScreen({ host, theme, layout, navigation }) {
         )}
 
         <Text style={styles.sectionTitle}>
-          双向连接（活跃 {activeLinks.length} · 到期 {expiredLinks.length}）
+          双向连接（活跃 {activeLinks.length}
+          {linksQuery.data?.activeMayBeIncomplete ? "+" : ""} · 到期 {expiredLinks.length}
+          {linksQuery.data?.expiredMayBeIncomplete ? "+" : ""}）
         </Text>
-        {linksQuery.data?.truncated ? (
-          <View style={styles.notice}>
-            <Text style={styles.muted}>双向连接记录较多，列表仅展示最新部分。</Text>
+        {linksQuery.data?.activeMayBeIncomplete || linksQuery.data?.expiredMayBeIncomplete ? (
+          <View style={styles.warningBox}>
+            <Text style={styles.warningTitle}>双向连接列表可能不完整</Text>
+            <Text style={styles.warningText}>
+              活跃或已到期连接达到界面展示上限，可能仍有更早的连接（含特权盒回传通道）未展示；请在宿主终端运行
+              {" "}pylon approvals links 核对并关闭不再需要的连接。
+            </Text>
           </View>
         ) : null}
         {linksQuery.data?.unsupported ? (
           <View style={styles.warningBox}>
             <Text style={styles.warningText}>{linksQuery.data.error}</Text>
           </View>
-        ) : linksQuery.data?.error && !query.data?.error ? (
-          <View style={styles.warningBox}>
-            <Text style={styles.warningText}>读取双向连接列表失败：{linksQuery.data.error}</Text>
-          </View>
-        ) : linksQuery.error ? (
-          <View style={styles.errorBox}>
-            <Text style={styles.errorTitle}>读取双向连接列表失败</Text>
-            <Text style={styles.errorText}>{String(linksQuery.error)}</Text>
-          </View>
-        ) : openLinks.length === 0 ? (
-          <Text style={styles.muted}>当前没有活跃或已到期的双向连接。</Text>
         ) : (
-          openLinks.map(renderLinkCard)
+          <>
+            {linksQuery.data?.error && !query.data?.error ? (
+              <View style={styles.warningBox}>
+                <Text style={styles.warningText}>读取双向连接列表存在错误：{linksQuery.data.error}</Text>
+              </View>
+            ) : null}
+            {linksQuery.error ? (
+              <View style={styles.errorBox}>
+                <Text style={styles.errorTitle}>读取双向连接列表失败</Text>
+                <Text style={styles.errorText}>{String(linksQuery.error)}</Text>
+              </View>
+            ) : null}
+            {openLinks.length === 0 && !linksQuery.data?.error && !linksQuery.error ? (
+              <Text style={styles.muted}>当前没有活跃或已到期的双向连接。</Text>
+            ) : (
+              openLinks.map(renderLinkCard)
+            )}
+          </>
         )}
 
         {closedLinks.length > 0 ? (
@@ -1292,10 +1390,17 @@ export function ApprovalsScreen({ host, theme, layout, navigation }) {
             >
               <Text style={styles.expandBtnText}>
                 {showClosedLinks
-                  ? `收起已关闭连接（${closedLinks.length}） ▲`
-                  : `展开已关闭连接（${closedLinks.length}） ▼`}
+                  ? `收起已关闭连接（${closedLinks.length}${linksQuery.data?.closedMayBeIncomplete ? "+" : ""}） ▲`
+                  : `展开已关闭连接（${closedLinks.length}${linksQuery.data?.closedMayBeIncomplete ? "+" : ""}） ▼`}
               </Text>
             </Pressable>
+            {showClosedLinks && linksQuery.data?.closedMayBeIncomplete ? (
+              <View style={styles.notice}>
+                <Text style={styles.muted}>
+                  已关闭连接仅展示最新部分；完整列表请在宿主终端运行 pylon approvals links --status closed 查看。
+                </Text>
+              </View>
+            ) : null}
             {showClosedLinks ? closedLinks.map(renderLinkCard) : null}
           </>
         ) : null}

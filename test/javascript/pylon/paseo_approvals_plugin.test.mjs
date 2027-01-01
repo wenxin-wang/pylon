@@ -47,9 +47,11 @@ import {
   isHostOnline,
   isHostRegistered,
   leasePresetsForTarget,
+  mergeLinkBucketResults,
   openApprovalSession,
   resolveApprovalSessionNavigation,
   resolveLinkEndpointNavigation,
+  resolveLinkRenewRecipientAgentId,
   resolveSelectedLeaseSeconds,
   splitLinksByState,
 } from "../../../src/javascript/pylon/paseo-approvals-plugin/client/approval-action.js";
@@ -1236,6 +1238,175 @@ test("notices, alerts, and session navigation handle link_renew and cross-box li
       hosts,
       navigation: nav,
     }),
+    null,
+  );
+});
+
+test("R1 review regressions: mid-delivery link closure, bucketed link lists (>50), precheck errors, and recipient ID", () => {
+  // B1: link_renew approved while link closed mid-delivery must NOT claim renewed.
+  const closedMidDelivery = buildDecisionNotice(
+    {
+      id: "apr_r_closed",
+      kind: "link_renew",
+      status: "approved",
+      target_box: "privileged",
+      link_id: "apr_link_1",
+      lease_seconds: 300,
+    },
+    {
+      link: {
+        id: "apr_link_1",
+        status: "closed",
+        closed_by: "host",
+        lease_expires_at: "2027-01-01T12:00:00Z",
+      },
+    },
+  );
+  assert.equal(closedMidDelivery.tone, "warning");
+  assert.match(closedMidDelivery.title, /连接已关闭，未续期/);
+  assert.match(closedMidDelivery.text, /宿主/);
+  assert.doesNotMatch(closedMidDelivery.text, /已续期/);
+
+  // B2: split bucket merging preserves >50 expired links, deduplicates transitions, and flags limits.
+  const fiftyOneExpired = Array.from({ length: 51 }, (_, i) => ({
+    id: `apr_exp_${i}`,
+    status: "active",
+    effective_status: "expired",
+    lease_expires_at: "2027-01-01T11:00:00Z",
+  }));
+  const mergedOk = mergeLinkBucketResults({
+    active: {
+      connected: true,
+      truncated: false,
+      links: [{ id: "apr_exp_0", status: "active", effective_status: "active", lease_expires_at: "2027-01-01T12:30:00Z" }],
+      boxServerIds: { dev: "srv_dev" },
+    },
+    expired: {
+      connected: true,
+      truncated: false,
+      links: fiftyOneExpired,
+      boxServerIds: { privileged: "srv_priv" },
+    },
+    closed: {
+      connected: true,
+      truncated: false,
+      links: Array.from({ length: 50 }, (_, i) => ({
+        id: `apr_cls_${i}`,
+        status: "closed",
+        effective_status: "closed",
+        lease_expires_at: "2027-01-01T10:00:00Z",
+      })),
+      boxServerIds: {},
+    },
+    activeLimit: 200,
+    expiredLimit: 200,
+    closedLimit: 50,
+  });
+  assert.equal(mergedOk.connected, true);
+  assert.equal(mergedOk.links.length, 101);
+  // Transitioning link apr_exp_0 keeps stricter expired status over active.
+  assert.equal(mergedOk.links.find((l) => l.id === "apr_exp_0").effective_status, "expired");
+  assert.equal(mergedOk.activeMayBeIncomplete, false);
+  assert.equal(mergedOk.expiredMayBeIncomplete, false);
+  assert.equal(mergedOk.closedMayBeIncomplete, true);
+  assert.deepEqual(mergedOk.boxServerIds, { dev: "srv_dev", privileged: "srv_priv" });
+
+  // Reaching expiredLimit flags expiredMayBeIncomplete even when truncated is false.
+  const atLimit = mergeLinkBucketResults({
+    active: { connected: true, truncated: false, links: [] },
+    expired: {
+      connected: true,
+      truncated: false,
+      links: Array.from({ length: 200 }, (_, i) => ({ id: `e_${i}`, status: "active", effective_status: "expired" })),
+    },
+    closed: { connected: true, truncated: false, links: [] },
+    activeLimit: 200,
+    expiredLimit: 200,
+    closedLimit: 50,
+  });
+  assert.equal(atLimit.expiredMayBeIncomplete, true);
+
+  // Unsupported backend short-circuits cleanly.
+  const unsup = mergeLinkBucketResults({
+    active: { connected: true, unsupported: true, error: "upgrade backend", links: [] },
+    expired: { connected: true, unsupported: true, error: "upgrade backend", links: [] },
+    closed: { connected: true, unsupported: true, error: "upgrade backend", links: [] },
+  });
+  assert.equal(unsup.unsupported, true);
+  assert.equal(unsup.error, "upgrade backend");
+
+  // D1: send-once link_renew failure warns that the link may still be open.
+  const sendOnceFailedNotice = buildDecisionNotice({
+    id: "apr_r_fail0",
+    kind: "link_renew",
+    status: "failed",
+    target_box: "privileged",
+    lease_seconds: 0,
+    error: "peer offline",
+  });
+  assert.equal(sendOnceFailedNotice.tone, "error");
+  assert.match(sendOnceFailedNotice.text, /连接未自动关闭/);
+  const sendOnceFailedAlert = deriveCardAlert({
+    id: "apr_r_fail0",
+    kind: "link_renew",
+    status: "failed",
+    target_box: "privileged",
+    lease_seconds: 0,
+    error: "peer offline",
+  });
+  assert.match(sendOnceFailedAlert.text, /连接未因本次失败而关闭/);
+
+  // D2 (gemini): link precheck failure guides user to pick one-way instead of claiming outcome unknown.
+  const precheckErr = buildDecisionErrorNotice(
+    new Error("target box 'privileged' does not have an active request socket on this approval service; approve with --one-way"),
+    "apr_h_pre",
+  );
+  assert.equal(precheckErr.tone, "warning");
+  assert.match(precheckErr.title, /未创建目标会话/);
+  assert.match(precheckErr.text, /仅单次（不建连）/);
+
+  // D3 (astra): link renew/close transport timeout is marked uncertain, while explicit service error stays failed.
+  const linkTimeoutErr = buildLinkErrorNotice(
+    "close",
+    new Error("Timed out waiting for pylon approvals service; refresh to check final status"),
+    "apr_link_1",
+  );
+  assert.equal(linkTimeoutErr.tone, "warning");
+  assert.match(linkTimeoutErr.title, /未确认完成/);
+  const explicitClosedErr = Object.assign(new Error("cross-box link apr_link_1 is closed"), {
+    code: "link_closed",
+  });
+  const linkBusinessErr = buildLinkErrorNotice("renew", explicitClosedErr, "apr_link_1");
+  assert.equal(linkBusinessErr.tone, "error");
+  assert.match(linkBusinessErr.title, /续期连接失败/);
+
+  // D3 (gemini): pending link_renew resolves verified recipient agent ID from associated link in both directions.
+  const linkRecord = {
+    id: "apr_link_1",
+    source_box: "dev",
+    source_agent_id: "agt_dev_1",
+    target_box: "privileged",
+    target_agent_id: "agt_priv_1",
+  };
+  assert.equal(
+    resolveLinkRenewRecipientAgentId(
+      { kind: "link_renew", source_box: "dev", target_box: "privileged" },
+      linkRecord,
+    ),
+    "agt_priv_1",
+  );
+  assert.equal(
+    resolveLinkRenewRecipientAgentId(
+      { kind: "link_renew", source_box: "privileged", target_box: "dev" },
+      linkRecord,
+    ),
+    "agt_dev_1",
+  );
+  assert.equal(
+    resolveLinkRenewRecipientAgentId(
+      { kind: "link_renew", source_box: "dev", target_box: "other" },
+      linkRecord,
+    ),
     null,
   );
 });

@@ -83,7 +83,9 @@ paseo plugin install <approvals_plugin_dir> --home ~/.local/state/pylon/paseo-ho
 （存在待审批请求时会实时在行尾显示待审数量角标，并在图标右上角标出红点）。
 因为跨盒转交审批依赖宿主 Paseo 已配对会话而不是单次通行密钥签名，上线前**必须**在宿主
 `paseo-host-v2` 上启用 `paseo access` 并仅向人自己的 owner 设备开放：虽然插件的
-`approvals.list`、`approvals.get`、`approvals.decide` RPC 和 `approvals.changes` 订阅均声明了 `daemon.manage` 权限，
+`approvals.list`、`approvals.get`、`approvals.decide`、`approvals.links.list`、
+`approvals.links.renew`、`approvals.links.close` RPC 和 `approvals.changes` 订阅均声明了
+`daemon.manage` 权限，
 但宿主 `paseo-host-v2` 容器内允许打开终端，且容器内已挂载 `decision.sock` 与各盒 `paseo.sock`；
 任何拿到宿主 Paseo 终端权限（例如拥有 `workspace.write` 的 collaborator 凭证）的客户端都能
 以同 UID 直接连接这些 socket。因此不得在 `paseo-host-v2` 上向非 owner 签发 collaborator 或

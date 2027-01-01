@@ -114,6 +114,95 @@ export function splitLinksByState(links, nowMs = Date.now()) {
   };
 }
 
+export function resolveLinkRenewRecipientAgentId(item, link) {
+  if (!item || item.kind !== "link_renew" || !link) {
+    return null;
+  }
+  const targetBox = nonEmptyString(item.target_box);
+  if (!targetBox) {
+    return null;
+  }
+  if (targetBox === nonEmptyString(link.target_box)) {
+    return nonEmptyString(link.target_agent_id);
+  }
+  if (targetBox === nonEmptyString(link.source_box)) {
+    return nonEmptyString(link.source_agent_id);
+  }
+  return null;
+}
+
+export function mergeLinkBucketResults({
+  active,
+  expired,
+  closed,
+  activeLimit = 200,
+  expiredLimit = 200,
+  closedLimit = 50,
+}) {
+  const buckets = [active, expired, closed].filter(Boolean);
+  const unsupportedBucket = buckets.find((b) => b.unsupported === true);
+  if (unsupportedBucket) {
+    return {
+      connected: true,
+      unsupported: true,
+      error: unsupportedBucket.error || null,
+      links: [],
+      boxServerIds: {},
+      activeMayBeIncomplete: false,
+      expiredMayBeIncomplete: false,
+      closedMayBeIncomplete: false,
+    };
+  }
+
+  const failedBucket = buckets.find((b) => b.connected === false || b.error);
+  const byId = new Map();
+  // Priority: closed > expired > active so concurrent state transitions don't regress to a looser state.
+  const rank = { active: 0, expired: 1, closed: 2 };
+  for (const bucket of [active, expired, closed]) {
+    if (!Array.isArray(bucket?.links)) continue;
+    for (const link of bucket.links) {
+      if (!link || typeof link.id !== "string" || !link.id) continue;
+      const existing = byId.get(link.id);
+      if (!existing) {
+        byId.set(link.id, link);
+        continue;
+      }
+      const nextRank = rank[link.effective_status] ?? (link.status === "closed" ? 2 : 0);
+      const prevRank = rank[existing.effective_status] ?? (existing.status === "closed" ? 2 : 0);
+      if (nextRank >= prevRank) {
+        byId.set(link.id, link);
+      }
+    }
+  }
+
+  const boxServerIds = {};
+  for (const bucket of [closed, expired, active]) {
+    if (bucket?.boxServerIds && typeof bucket.boxServerIds === "object") {
+      for (const [k, v] of Object.entries(bucket.boxServerIds)) {
+        if (k === "__proto__" || k === "constructor" || k === "prototype") continue;
+        if (typeof v === "string" && v) {
+          boxServerIds[k] = v;
+        }
+      }
+    }
+  }
+
+  const activeCount = Array.isArray(active?.links) ? active.links.length : 0;
+  const expiredCount = Array.isArray(expired?.links) ? expired.links.length : 0;
+  const closedCount = Array.isArray(closed?.links) ? closed.links.length : 0;
+
+  return {
+    connected: !failedBucket,
+    unsupported: false,
+    error: failedBucket ? failedBucket.error || "连接列表查询失败" : null,
+    links: Array.from(byId.values()),
+    boxServerIds,
+    activeMayBeIncomplete: Boolean(active?.truncated || activeCount >= activeLimit),
+    expiredMayBeIncomplete: Boolean(expired?.truncated || expiredCount >= expiredLimit),
+    closedMayBeIncomplete: Boolean(closed?.truncated || closedCount >= closedLimit),
+  };
+}
+
 export function formatLinkClosedBy(closedBy) {
   const clean = nonEmptyString(closedBy);
   if (!clean) return "未知";
@@ -432,6 +521,14 @@ export function buildDecisionNotice(req, { link = null, navTarget = null, navErr
           text: `已批准 ${req.id}：消息已排队投递到 ${req.target_box}，连接 ${linkId} 已按单次放行关闭。`,
         };
       }
+      if (link?.status === "closed") {
+        const closedBy = link.closed_by ? `（关闭方：${formatLinkClosedBy(link.closed_by)}）` : "";
+        return {
+          tone: "warning",
+          title: "消息已投递（连接已关闭，未续期）",
+          text: `已批准 ${req.id}：消息已排队投递到 ${req.target_box}，但连接 ${linkId} 在投递期间已关闭${closedBy}，未延长租约。`,
+        };
+      }
       const leaseLabel =
         typeof req.lease_seconds === "number" && req.lease_seconds > 0
           ? formatLeaseDuration(req.lease_seconds)
@@ -525,10 +622,14 @@ export function buildDecisionNotice(req, { link = null, navTarget = null, navErr
   }
   if (req.status === "failed") {
     if (isRenew) {
+      const stillOpenNote =
+        req.lease_seconds === 0
+          ? " 本次单次放行失败，连接未自动关闭，请在下方「双向连接」核对并按需手动关闭。"
+          : "";
       return {
         tone: "error",
         title: "续期投递失败",
-        text: `批准已记录，但向 ${req.target_box} 投递消息失败（${req.id}）：${req.error || "未知错误"}`,
+        text: `批准已记录，但向 ${req.target_box} 投递消息失败（${req.id}）：${req.error || "未知错误"}${stillOpenNote}`,
       };
     }
     return {
@@ -544,9 +645,36 @@ export function buildDecisionNotice(req, { link = null, navTarget = null, navErr
   };
 }
 
+function isLinkPrecheckRejection(message) {
+  return (
+    typeof message === "string" &&
+    (/cannot open a bidirectional link because/i.test(message) ||
+      /does not have an active request socket/i.test(message))
+  );
+}
+
+function isUncertainTransportError(err, message) {
+  if (err && typeof err === "object" && typeof err.code === "string" && err.code) {
+    return false;
+  }
+  return (
+    typeof message === "string" &&
+    /timed out|closed connection before replying|cannot connect to pylon approvals socket|network|econnreset|epipe|aborted/i.test(
+      message,
+    )
+  );
+}
+
 export function buildDecisionErrorNotice(err, requestId) {
   const message = err instanceof Error ? err.message : String(err);
   const prefix = requestId ? `请求 ${requestId} ` : "";
+  if (isLinkPrecheckRejection(message)) {
+    return {
+      tone: "warning",
+      title: "无法建立双向连接（未创建目标会话）",
+      text: `${prefix}仍处于待审批状态，未创建目标会话。原因：${message}。如需继续转交，请在卡片中选择「仅单次（不建连）」后重新批准。`,
+    };
+  }
   return {
     tone: "error",
     title: "操作未确认完成",
@@ -576,24 +704,36 @@ export function buildLinkActionNotice(action, link) {
 
 export function buildLinkErrorNotice(action, err, linkId) {
   const message = err instanceof Error ? err.message : String(err);
-  const title = action === "close" ? "关闭连接失败" : "续期连接失败";
+  const actionLabel = action === "close" ? "关闭连接" : "续期连接";
   const prefix = linkId ? `连接 ${linkId} ` : "";
+  if (isUncertainTransportError(err, message)) {
+    return {
+      tone: "warning",
+      title: `${actionLabel}未确认完成`,
+      text: `${prefix}${actionLabel}未收到明确回执：${message}。宿主可能已完成处理，请先刷新核对连接当前状态。`,
+    };
+  }
   return {
     tone: "error",
-    title,
-    text: `${prefix}${title}：${message}`,
+    title: `${actionLabel}失败`,
+    text: `${prefix}${actionLabel}失败：${message}`,
   };
 }
 
 export function deriveCardAlert(item, inlineFeedback) {
   const isRenew = item?.kind === "link_renew";
   if (item?.status === "failed") {
+    const stillOpenNote =
+      isRenew && item?.lease_seconds === 0
+        ? " 连接未因本次失败而关闭，请在下方「双向连接」核对并按需手动关闭。"
+        : "";
     return {
       tone: "error",
       title: isRenew ? "续期投递失败（消息未送达）" : "执行失败（未创建目标会话）",
-      text:
+      text: `${
         item.error ||
-        (isRenew ? "向目标盒投递消息失败，未返回详细错误信息。" : "创建目标会话失败，未返回详细错误信息。"),
+        (isRenew ? "向目标盒投递消息失败，未返回详细错误信息。" : "创建目标会话失败，未返回详细错误信息。")
+      }${stillOpenNote}`,
     };
   }
   if (item?.status === "uncertain") {
