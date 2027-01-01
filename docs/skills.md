@@ -495,7 +495,7 @@ node --test test/skills/workshop/pylon_opencode.test.mjs
 - **容器**：容器里要只读挂载 `~/.local/share/agent-policies`、`~/.agents`，用 Codex 的话还有
   `~/.codex`，用 Qoder CLI 的话还有 `~/.qoder/AGENTS.md` 和 `~/.qoder/skills`，否则链接是断的。
   这种直挂方式只适用于通用容器。
-  [v2 盒子](boxes.md#用法与接入)通过共享只读的 agent 策略快照分发偏好和 skills。
+  [盒子](boxes.md#用法与接入)通过共享只读的 agent 策略快照分发偏好和 skills。
 
 ### 盒子接入的影响范围
 
@@ -523,7 +523,7 @@ node --test test/skills/workshop/pylon_opencode.test.mjs
 
 ## 项目
 
-- [contained-agent-v2](projects/261126-contained-agent-v2/README.md)：盒子策略生效前检查、
+- [boxes（原 contained-agent-v2）](projects/261126-contained-agent-v2/README.md)：盒子策略生效前检查、
   全局 agent 策略分发及与运行授权的衔接。
 
 ## 为什么不经 Guix

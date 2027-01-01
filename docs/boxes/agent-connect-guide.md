@@ -103,7 +103,8 @@
 ```
 
 - 前四项对应管理盒子的普通用户名、UID、主组和家目录。每次启动都核对账号，进程只用主组。
-  沿用 V2 开机准备的[运行目录](../boxes.md#运行目录与-generation) `/run/pylon/<uid>`，
+  沿用开机准备的[运行目录](../boxes.md#运行目录与-generation) `/run/pylon/<uid>`（推荐通过
+  `(pylon services boxes)` 的 `pylon-host-services` 或 `pylon-agent-connect-service` 封装，在启动前自动准备该目录），
   以该用户的 `~/.local/state/pylon/profiles/box-host` 提供 pylon、Git 和 HTTPS 证书。
   登录配置和状态留在 `~/.config/pylon/agent-connect/`，不要在系统配置里写入凭据。
 - 最后一项列出要监听的盒名，例如 `'("research" "news")`。同一进程为每个盒子监听一个
@@ -111,7 +112,7 @@
 - 修改清单后，更新 Guix System 配置并应用，再由管理员执行 `herd restart pylon-agent-connect`。
   运行中的服务会沿用旧清单直到重启。用 `herd status pylon-agent-connect` 核对命令中的
   `--box` 参数与新清单一致。
-- 服务随系统启动，退出后由 Shepherd 尝试重新拉起。它与 `paseo-host-v2`、盒子自动启动
+- 服务随系统启动，退出后由 Shepherd 尝试重新拉起。它与宿主 Paseo（`paseo-host-v2` / `paseo-host`）、盒子自动启动
   各自独立。管理员用 `herd status pylon-agent-connect` 查看进程和近期日志。
   确认手机收到测试通知后，引用它追问，再到 Paseo 核对原会话。
 - 只做前台测试时，在同一宿主用户和运行目录下执行

@@ -1,4 +1,4 @@
-;; Guest-side profile for contained-agent v2 (~/.local/state/pylon/profiles/box-guest).
+;; Guest-side profile for pylon boxes (~/.local/state/pylon/profiles/box-guest).
 ;; Build with:
 ;;   guix time-machine -C env/guix/channels-lock.scm -- package -L src/guix \
 ;;     -p ~/.local/state/pylon/profiles/box-guest -m env/guix/manifests/box-guest.scm

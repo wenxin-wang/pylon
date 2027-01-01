@@ -19,7 +19,7 @@
 
 向环境提供的工具和包内部依赖分开声明。程序自身需要的依赖由包定义携带，不要求把
 整个依赖闭包逐项加入用户包清单。profile 提供软件与搜索路径；权限与隔离由宿主和
-具体运行边界提供。[contained-agent-v2](../projects/261126-contained-agent-v2/box-design.md#包和用户服务的部署)
+具体运行边界提供。[盒子设计](../projects/261126-contained-agent-v2/box-design.md#包和用户服务的部署)
 保留自己的容器和授权设计。
 
 ## 按更新范围选择部署单位
@@ -100,8 +100,8 @@ System Shepherd 以目标普通用户运行，开机准备用户专属的 `/run`
 注销时清理的 `/run/user/<uid>`。Guix Home 的用户 Shepherd 只管依赖桌面会话、随会话
 起停的服务。同一服务只交给一个管理者。
 
-例如，[v2 的启动入口](../boxes.md#无桌面登录时启动)使用 `/run/pylon/<uid>`，
-System Shepherd 同时负责常驻的 `paseo-host-v2` 和一次性的 `pylon-boxes-autostart`。
+例如，[盒子的宿主启动入口](../boxes.md#无桌面登录时启动)使用 `/run/pylon/<uid>`，
+System Shepherd 通过 `(pylon services boxes)` 统一管理常驻的宿主 Paseo（过渡期主名 `paseo-host-v2`，带别名 `paseo-host`）、`pylon-approvals`、`pylon-agent-connect`、`pylon-host-ssh`、`pylon-auto-update` 和一次性的 `pylon-boxes-autostart`。
 [独立服务账号示例](../guix-packages/system-start-guide.md)使用不同的账号和软件组合。
 
 ## 参考

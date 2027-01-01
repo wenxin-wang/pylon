@@ -561,11 +561,11 @@ Codex 认证记为 `absent` 后继续同步模型配置。如果复制认证后�
 
 ### 无桌面登录时启动
 
-宿主用 System Shepherd 以目标普通用户运行服务。常驻的 `paseo-host-v2` 执行
-`pylon paseo-host run`，一次性的 `pylon-boxes-autostart` 执行 `pylon box autostart`；
+宿主通过 `(pylon services boxes)` 的 `pylon-host-services` 在 System Shepherd 中以目标普通用户运行服务。常驻的宿主 Paseo（过渡期主名 `paseo-host-v2`，同时提供别名 `paseo-host`）执行
+`pylon paseo-host run`，一次性的 `pylon-boxes-autostart` 执行 `pylon box autostart`（注意：`one-shot?` 服务完成后处于 `stopped`，在线 `guix system reconfigure` 时会再次按 `[boxes].autostart` 清单核对并拉起清单中已手动停止的盒子；已运行的盒子保持不变）；
 定时更新入口由 `pylon-auto-update` 服务执行 `pylon auto-update run`，每 5 分钟快进宿主
 受管 pylon 检出并同步各来源，不读写 `~/src/pylon`，不重建或切换 profile，也不重启服务，见
-[skills 的定时更新](skills.md#定时更新)。服务定义和开机创建目录由宿主配置负责；
+[skills 的定时更新](skills.md#定时更新)。服务定义与开机准备 `/run/pylon/<uid>`、`/var/log/pylon` 由 `(pylon services boxes)` 统一提供；
 `pylon-auto-update` 需要目标用户的 `HOME`。有来源使用 `auth = "github_app"` 时还需配置
 `[github_app]` 并提供可读的私钥。
 `box-host` profile 提供 OpenSSH、Git、`gh`、OpenSSL 和 CA 证书。宿主直接申请
@@ -670,7 +670,7 @@ autostart = ["system-dev", "web"]
 
 盒子的边界与生命周期设计见
 [box-design](projects/261126-contained-agent-v2/box-design.md)。实现与验收由
-[contained-agent-v2](projects/261126-contained-agent-v2/README.md)推进，证据和未完成项
+[boxes（原 contained-agent-v2）](projects/261126-contained-agent-v2/README.md)推进，证据和未完成项
 只记在其 [TODO](projects/261126-contained-agent-v2/TODO.md)。
 
 ## 影响范围

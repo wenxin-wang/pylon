@@ -179,7 +179,7 @@ Paseo 更新需覆盖 CLI、provider 发现、terminal worker 以及 agent 工�
 - [agent-connect](projects/261216-agent-connect/README.md)：使用 cc-connect 扫码绑定个人微信。
 - [guix-profile-composition](archive/projects/261203-guix-profile-composition/README.md)：首例的
   归档设计与验收；当前示例和操作指南见上方入口。
-- [contained-agent-v2](projects/261126-contained-agent-v2/README.md)：按自己的 profile、服务
+- [boxes（原 contained-agent-v2）](projects/261126-contained-agent-v2/README.md)：按自己的 profile、服务
   与隔离设计复用组合约定。
 - [uraj-migration](projects/261119-uraj-migration/README.md)：包与 helper 的来源和迁移边界。
 
