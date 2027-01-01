@@ -57,10 +57,11 @@ def configure(commands):
     req.add_argument(
         "--cwd",
         help=(
-            "explicit working directory inside the target box (disables automatic project "
-            "matching; do not pass source-box-only or host SSH paths—omit --cwd or pass '~' "
-            "when handing off host work to privileged, and put host paths in the brief; "
-            "falls back to target home if missing)"
+            "explicit working directory inside the target box; disables automatic project "
+            "matching (including '~'). Omit --cwd by default—including when handing off host "
+            "work to privileged (the host already falls back to '~' if no matching project "
+            "exists)—and put host paths in the brief. Never pass source-box-only or host SSH "
+            "paths (falls back to target home if missing)"
         ),
     )
     req.add_argument("--prompt", help="handoff brief text (or pass --prompt-file / stdin)")

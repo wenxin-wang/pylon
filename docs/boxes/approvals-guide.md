@@ -19,7 +19,8 @@
   不挂载 `approvals/boxes/`），并通过环境变量 `PYLON_APPROVALS_SOCKET` 告知插件。
   插件只负责列表展示、推送通知和把批准/拒绝写回 `decision.sock`，不调用 Podman，也不直接操作目标盒。
 - **目标盒执行**：人点批准后，由宿主审批服务通过 `/run/pylon/<uid>/paseo/<target>/paseo.sock`
-  以幂等键 `pylon-handoff-<id>` 调用 `workspace.create.request`，在目标盒创建新的可见工作区和主 agent。
+  以幂等键 `pylon-handoff-<id>` 调用 `workspace.create.request`，在目标盒创建新的可见工作区和主 agent
+  （会话标题统一加「来自 `<来源盒>`：」前缀以标明转交来源）。
   若请求带目标项目名（省略 `--cwd` 时 CLI 自动按当前 Git 仓库或 worktree 推导，或显式传 `--project`），
   宿主先通过目标盒 `project.list.request` 匹配目标盒中唯一对应的同名活跃项目并挂入该项目的 `projectId` 与目录；
   目标盒无匹配、存在多个同名项目或项目列表查询失败时，自动回退到目标盒默认家目录（`~`）。
@@ -116,12 +117,13 @@ pylon approvals request --to privileged --title "核对宿主服务日志" <<'EO
 EOF
 ```
 
-- 省略 `--cwd` 和 `--project` 时，CLI 会自动从当前目录的 Git 仓库（含 worktree）推导项目名，
-  批准后优先落入目标盒 Paseo 的同名活跃项目；目标盒无同名项目时回退到默认家目录（`~`）。
-  需要显式指定项目名时传 `--project <name>`，需要固定目录或跳过项目匹配时传 `--cwd <path>`（两者互斥）。
-  `--cwd` 指定的是**目标盒内目录**，切勿传入仅存在于来源盒的路径或宿主 SSH 路径；转交 `privileged`
-  执行宿主操作时直接省略 `--cwd`（或显式传 `--cwd ~`），将宿主路径写在交接正文中即可。
-  若显式 `--cwd` 在目标盒不存在，宿主会自动回退到目标盒 `~` 并在交接头部与审批记录中标明。
+- 默认直接省略 `--cwd` 和 `--project`（包括转交 `privileged` 执行宿主操作时，只需将宿主路径写在交接正文中）：
+  CLI 会自动从当前目录的 Git 仓库（含 worktree）推导项目名，批准后优先落入目标盒 Paseo 的同名活跃项目；
+  即使目标盒无同名项目，宿主也会自动回退到默认家目录（`~`），无需手动传 `--cwd ~`。
+  需要显式指定项目名时传 `--project <name>`；仅在明确需要固定**目标盒内目录**或主动跳过自动项目匹配时才传
+  `--cwd <path>`（两者互斥；注意显式传 `--cwd ~` 同样会关闭自动项目匹配）。
+  切勿向 `--cwd` 传入仅存在于来源盒的路径或宿主 SSH 路径；若显式 `--cwd` 在目标盒不存在，宿主会自动回退到
+  目标盒 `~` 并在交接头部与审批记录中标明。
 - 加 `--wait` 可等待结果直至批准、拒绝、过期或失败；不加则立即返回请求 ID。
 - `pylon approvals status <id>` 和 `pylon approvals ls` 只返回当前盒子自己提交的请求。
 - 宿主 Paseo 离线或排障时，可在宿主终端先核对全文再决定：
