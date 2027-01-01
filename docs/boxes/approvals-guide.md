@@ -14,7 +14,7 @@
   记录保存在 `$XDG_STATE_HOME/pylon/approvals/approvals.sqlite3`（权限 `0600`）。
   每个盒子只拿到自己的专用请求目录 `/run/pylon/<uid>/approvals/boxes/<box>/`（只读挂载到
   盒内 `/run/box-approvals`），服务端按接入 socket 确定真实来源盒名，不采信请求体自报的名称。
-- **宿主 Paseo 插件（`pylon-approvals`）**：运行在宿主 Paseo（过渡期主名 `paseo-host-v2`，同时提供别名 `paseo-host`）的 `bwrap` 沙箱内。
+- **宿主 Paseo 插件（`pylon-approvals`）**：运行在宿主 Paseo（`paseo-host`）的 `bwrap` 沙箱内。
   `pylon paseo-host` 只额外只读挂载 `/run/pylon/<uid>/approvals/host/`（仅含 `decision.sock`，
   不挂载 `approvals/boxes/`），并通过环境变量 `PYLON_APPROVALS_SOCKET` 告知插件。
   插件只负责列表展示、推送通知和把批准/拒绝写回 `decision.sock`，不调用 Podman，也不直接操作目标盒。
@@ -69,10 +69,10 @@ pylon approvals serve
 
 若仅单独调用 `src/guix/pylon/services/approvals.scm` 的 `pylon-approvals-shepherd-service`，需由调用方先保证 `/run/pylon/<uid>` 存在。省略来源盒子列表时默认自动发现 `$XDG_STATE_HOME/pylon/boxes/` 中的所有盒子并每 5 秒同步新增或删除的盒子；限定来源盒子只限制哪些盒子获得请求 socket，目标盒仍校验为本机已存在的盒子。
 
-### 3. 在宿主 `paseo-host-v2` 启用插件并收紧访问控制
+### 3. 在宿主 `paseo-host` 启用插件并收紧访问控制
 
 先用 `pylon paseo-host check --json` 查看本次宿主 profile 对应的 `approvals_plugin_dir` 和
-`approvals_socket`。确认 `paseo-host-v2` 的 `config.json` 已开启 `"pluginsEnabled": true`，
+`approvals_socket`。确认 `paseo-host` 的 `config.json` 已开启 `"pluginsEnabled": true`，
 再把插件安装到宿主 Paseo（不要装在盒内 Paseo）：
 
 ```sh
@@ -81,11 +81,11 @@ paseo plugin install <approvals_plugin_dir> --home ~/.local/state/pylon/paseo-ho
 
 安装完成后，在桌面和手机 Paseo 首次打开时确认信任客户端代码，侧边栏顶部即出现 **Approvals**。
 因为跨盒转交审批依赖宿主 Paseo 已配对会话而不是单次通行密钥签名，上线前**必须**在宿主
-`paseo-host-v2` 上启用 `paseo access` 并仅向人自己的 owner 设备开放：虽然插件的
+`paseo-host` 上启用 `paseo access` 并仅向人自己的 owner 设备开放：虽然插件的
 `approvals.list`、`approvals.get` 和 `approvals.decide` RPC 均声明了 `daemon.manage` 权限，
-但宿主 `paseo-host-v2` 容器内允许打开终端，且容器内已挂载 `decision.sock` 与各盒 `paseo.sock`；
+但宿主 `paseo-host` 容器内允许打开终端，且容器内已挂载 `decision.sock` 与各盒 `paseo.sock`；
 任何拿到宿主 Paseo 终端权限（例如拥有 `workspace.write` 的 collaborator 凭证）的客户端都能
-以同 UID 直接连接这些 socket。因此不得在 `paseo-host-v2` 上向非 owner 签发 collaborator 或
+以同 UID 直接连接这些 socket。因此不得在 `paseo-host` 上向非 owner 签发 collaborator 或
 终端凭证。
 
 升级或回滚 `box-host` profile 后，`approvals_plugin_dir` 对应的 `/gnu/store` 路径会变化。

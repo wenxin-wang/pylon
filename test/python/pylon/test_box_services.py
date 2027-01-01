@@ -25,13 +25,18 @@ def _eval_guix(expr: str) -> subprocess.CompletedProcess:
 
 @unittest.skipUnless(shutil.which("guix"), "guix not installed")
 class BoxServicesGuileTest(unittest.TestCase):
-    def test_primary_host_services_phase1_provisions_and_requirements(self):
+    def test_primary_host_services_provisions_requirements_and_log_path(self):
         expr = r"""
 (use-modules (gnu services)
              (gnu services shepherd)
              (gnu system accounts)
+             (guix derivations)
+             (guix gexp)
+             (guix store)
+             (ice-9 format)
+             (ice-9 textual-ports)
              (pylon services boxes)
-             (ice-9 format))
+             (srfi srfi-1))
 
 (define acct
   (user-account
@@ -58,6 +63,27 @@ class BoxServicesGuileTest(unittest.TestCase):
             (shepherd-service-provision s)
             (shepherd-service-requirement s)))
   shepherd-svcs)
+
+(define paseo-svc
+  (find (lambda (s) (equal? (shepherd-service-provision s) '(paseo-host)))
+        shepherd-svcs))
+(unless paseo-svc
+  (error "Missing paseo-host service"))
+(with-store store
+  (let* ((drv (run-with-store store
+                (gexp->script "paseo-host-start" (shepherd-service-start paseo-svc))))
+         (text (string-concatenate
+                (filter-map
+                 (lambda (p)
+                   (and (file-exists? p)
+                        (call-with-input-file p get-string-all)))
+                 (cons (derivation-file-name drv)
+                       (append (map derivation-input-path (derivation-inputs drv))
+                               (derivation-sources drv)))))))
+    (unless (string-contains text "/var/log/pylon/paseo-host.log")
+      (error "paseo-host start gexp missing /var/log/pylon/paseo-host.log"))
+    (when (string-contains text "paseo-host-v2")
+      (error "paseo-host start gexp still mentions paseo-host-v2"))))
 """
         proc = _eval_guix(expr)
         self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -67,17 +93,17 @@ class BoxServicesGuileTest(unittest.TestCase):
             prov, req = line.split("|", 1)
             parsed[prov] = req
 
-        # Phase 1: old canonical name first, new alias second.
-        self.assertIn("(paseo-host-v2 paseo-host)", parsed)
+        self.assertIn("(paseo-host)", parsed)
+        self.assertNotIn("(paseo-host-v2 paseo-host)", parsed)
         self.assertEqual(
-            parsed["(paseo-host-v2 paseo-host)"],
+            parsed["(paseo-host)"],
             "(user-processes networking guix-daemon)",
         )
-        # Autostart keeps depending on old canonical name during Phase 1 + cgroups2 + host-ssh.
+        # Autostart depends directly on paseo-host + cgroups2 + host-ssh.
         self.assertIn("(pylon-boxes-autostart)", parsed)
         self.assertEqual(
             parsed["(pylon-boxes-autostart)"],
-            "(paseo-host-v2 cgroups2-fs-owner pylon-host-ssh)",
+            "(paseo-host cgroups2-fs-owner pylon-host-ssh)",
         )
         # Auto-update must NOT depend on embedded guix-home-<user>.
         self.assertIn("(pylon-auto-update)", parsed)
@@ -138,11 +164,11 @@ class BoxServicesGuileTest(unittest.TestCase):
 """)
         self.assertNotEqual(bad_ssh.returncode, 0)
 
-        # Reject reserved "v2" suffix (would collide with Phase 1 paseo-host-v2).
+        # Reject invalid service-suffix characters (e.g. leading hyphen).
         bad_suffix = _eval_guix(r"""
 (use-modules (gnu system accounts) (pylon services boxes))
 (pylon-host-services (user-account (name "bob") (group "users") (home-directory "/home/bob"))
-                     #:service-suffix "v2")
+                     #:service-suffix "-bad")
 """)
         self.assertNotEqual(bad_suffix.returncode, 0)
 

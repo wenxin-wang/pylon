@@ -48,7 +48,7 @@
 
 [跨盒转交审批](boxes/approvals-guide.md)由 `pylon approvals` 与宿主 Paseo 插件
 `pylon-approvals` 提供。盒子启动时会只读挂载本盒专用的 `/run/box-approvals`，
-经 `pylon approvals request` 向宿主提交转交请求；人在宿主 `paseo-host-v2` 的
+经 `pylon approvals request` 向宿主提交转交请求；人在宿主 `paseo-host` 的
 **Approvals** 页面或宿主终端确认后，宿主才在目标盒子的 Paseo 中创建可见主 agent。
 宿主与远端的 `sudo` 提权仍由 Arbiter 通行密钥独立验签，不在 Paseo 内直接批准。
 
@@ -561,7 +561,7 @@ Codex 认证记为 `absent` 后继续同步模型配置。如果复制认证后�
 
 ### 无桌面登录时启动
 
-宿主通过 `(pylon services boxes)` 的 `pylon-host-services` 在 System Shepherd 中以目标普通用户运行服务。常驻的宿主 Paseo（过渡期主名 `paseo-host-v2`，同时提供别名 `paseo-host`）执行
+宿主通过 `(pylon services boxes)` 的 `pylon-host-services` 在 System Shepherd 中以目标普通用户运行服务。常驻的宿主 Paseo（`paseo-host`）执行
 `pylon paseo-host run`，一次性的 `pylon-boxes-autostart` 执行 `pylon box autostart`（注意：`one-shot?` 服务完成后处于 `stopped`，在线 `guix system reconfigure` 时会再次按 `[boxes].autostart` 清单核对并拉起清单中已手动停止的盒子；已运行的盒子保持不变）；
 定时更新入口由 `pylon-auto-update` 服务执行 `pylon auto-update run`，每 5 分钟快进宿主
 受管 pylon 检出并同步各来源，不读写 `~/src/pylon`，不重建或切换 profile，也不重启服务，见
@@ -576,7 +576,7 @@ Codex 认证记为 `absent` 后继续同步模型配置。如果复制认证后�
 需要微信或飞书收发的宿主单独注册 [`pylon-agent-connect`](boxes/agent-connect-guide.md#接入-system-shepherd)。
 它以同一普通用户运行 `pylon agent-connect serve`，不依赖宿主 Paseo 或桌面登录。
 需要跨盒转交审批的宿主单独注册 [`pylon-approvals`](boxes/approvals-guide.md#2-启动宿主审批服务)，
-以同一普通用户运行 `pylon approvals serve`，向各盒提供专用请求 socket 并向 `paseo-host-v2`
+以同一普通用户运行 `pylon approvals serve`，向各盒提供专用请求 socket 并向 `paseo-host`
 提供单一回执 socket。
 安装 profile 不会启动服务。Guix Home 的用户
 Shepherd 只管跟桌面会话一起起停的服务。首次从 Secret Service 导出 Google Antigravity CLI
@@ -708,14 +708,14 @@ autostart = ["system-dev", "web"]
 - **跨盒转交审批。** 宿主 `pylon approvals serve` 以宿主普通用户运行，把待审队列与记录
   保存在 `$XDG_STATE_HOME/pylon/approvals/approvals.sqlite3`（权限 `0600`）。每盒只拿到
   本盒专用的 `/run/box-approvals/request.sock`，不能冒用他盒身份、读取他盒请求或直接调用
-  决定接口；`paseo-host-v2` 只额外只读挂载 `approvals/host/`（仅含 `decision.sock`）和插件目录，
+  决定接口；`paseo-host` 只额外只读挂载 `approvals/host/`（仅含 `decision.sock`）和插件目录，
   不直接接触 `podman`、策略仓库或 `approvals/boxes/`。插件的 `approvals.list`、`approvals.get`
-  和 `approvals.decide` RPC 均声明 `daemon.manage` 权限，但宿主 `paseo-host-v2` 容器内可开终端，
+  和 `approvals.decide` RPC 均声明 `daemon.manage` 权限，但宿主 `paseo-host` 容器内可开终端，
   同 UID 终端能直接访问容器内的 `decision.sock` 与各盒 `paseo.sock`；上线前必须为
-  `paseo-host-v2` 启用 `paseo access` 并仅向 owner 设备开放，禁止向非 owner 签发 collaborator
+  `paseo-host` 启用 `paseo access` 并仅向 owner 设备开放，禁止向非 owner 签发 collaborator
   或终端权限。批准跨盒转交只在目标盒创建新的可见主 agent（由宿主决定默认 provider/模型，不采信
   发起盒的越权模式参数），不自动授权修改宿主配置或执行 `sudo`；普通盒子无法访问宿主
-  `paseo-host-v2`，但已获得宿主普通账号的 `privileged` 盒子同用户进程仍能触及宿主 Paseo 与
+  `paseo-host`，但已获得宿主普通账号的 `privileged` 盒子同用户进程仍能触及宿主 Paseo 与
   审批服务，因此 `sudo` 提权不得经此通道直接批准。停止 `pylon-approvals` 服务可立即关闭提交与审批入口。
 - **权限与主机。** 管理服务以宿主普通用户运行，操作该用户的盒子容器、获准挂载、
   网络、设备和每盒凭据 socket。宿主 Paseo 的 `bwrap` 容器保留宿主网络供回环监听与 relay
