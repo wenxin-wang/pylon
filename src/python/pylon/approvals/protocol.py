@@ -425,7 +425,8 @@ def format_handoff_prompt(
     privileged_note = ""
     if record["target_box"] == "privileged":
         privileged_note = (
-            "- This is the privileged box. Read the privileged box guide before acting.\n"
+            "- This is the privileged box. Load the `pylon-box` skill and read "
+            "`references/privileged.md` before acting.\n"
             "- Approving this handoff authorizes opening this session only; it does NOT "
             "authorize changing host config, restarting services, or running sudo. "
             "Explain your concrete plan and obtain explicit human approval first.\n"

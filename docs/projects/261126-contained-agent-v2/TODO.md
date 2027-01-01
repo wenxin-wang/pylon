@@ -65,9 +65,12 @@
      换用新版后，两盒都不能读取或改写对方的笔记，宿主旧笔记原样保留。
    - 重建和从回收站恢复后，给 `session-notes` 钩子传入模拟的压缩和恢复事件，只读到本盒待办。
      正式盒子仍需[切换挂载](../../boxes.md#用法与接入)，第 5 项接入前再用 Claude Code 实测压缩。
-3. 升级盒内 Claude Code（当前固定为 `2.1.287`，Paseo v0.21.3 注入 MCP 需要 `>= 2.1.326`），在主监听为 Unix socket 的测试盒中实测以下行为。
-   - 分别用升级后的 Claude Code、Codex（`auto` 沙箱）、OpenCode 2.5.1 原生 bridge 和 Google Antigravity CLI 1.5.30 ACP 核对工具实际送达，发起委派并确认主 agent 收到 `notifyOnFinish` 回调。Codex 同时验证原生 MCP 的回环连通性和 `paseo` CLI 兜底（显式传 `--host unix:///run/box/paseo.sock`）。
-   - 创建定时任务和 heartbeat，分别重启和重建测试盒，核对任务、启用状态和后续触发情况，显式删除后确认不再运行。
+3. **已完成**（#116、#173 升级包版本至 `claude-code 2.1.358`、`codex 0.180.0`、`opencode 2.6.7`、`antigravity-cli 1.6.4` 与 `paseo 0.23.0`；2027-01-01 完成盒内 Unix socket 实测）。
+   - **在线四家实测中的三家通过（`dev` 盒，`/run/box/paseo.sock`）：** Antigravity `1.6.4`（ACP，`gemini-helium`）、OpenCode `2.6.7`（原生 bridge，`github-copilot/gemini-helium`）与 Codex `0.180.0`（`auto` 沙箱，`gpt-6.2-sol`）均完成 Paseo MCP `list_hosts`、子 agent 委派（`create_agent`）、自动完成回调与子 agent 归档。
+   - **Codex `auto` 沙箱边界：** 原生 Paseo MCP 经父进程 `app-server` 连接内部回环端点可用（每个 MCP 工具首次调用触发审批），但 shell 侧 `paseo --host unix:///run/box/paseo.sock` CLI 兜底会被内层 `workspace-write` 沙箱以 `connect EPERM /run/box/paseo.sock` 拦截；在沙箱外或 `full-access` 模式下显式传 `--host unix:///run/box/paseo.sock` 可正常连接。
+   - **Claude Code `2.1.358` 隔离实测通过：** 因当前盒内 Claude 端点指向受出网隔离拦截的私网地址，改在隔离 `/tmp` Unix socket Paseo `0.23.0` 实例中用本地回环 Messages API 驱动真实 `claude 2.1.358` 二进制；确认 Paseo 注入 47 个延迟 MCP 工具，经 `ToolSearch` 加载并跑通 `list_hosts`、子 agent 委派、完成回调与归档。
+   - **定时任务与 heartbeat 持久化（隔离实测）：** 在隔离 Unix socket Paseo `0.23.0` 实例（配本地回环模型服务端）创建每分钟执行的 schedule 与 heartbeat，依次验证首次触发（`1/1`）、清理 `paseo.pid` 重启后 `server-id` 与 `active` 状态保留并继续触发（`2/2`）、清空旧运行目录仅保留持久 `$HOME` 模拟重建后仍保留并继续触发（`3/3`），以及显式删除后跨分钟边界 70 秒无新触发。
+   - **未覆盖项：** 未在 `dev` 盒验证联网 Anthropic API（需可达的远端端点），也未在宿主机对真实 Podman 盒执行停机重启与 `pylon box rebuild` 复验 schedule 与 heartbeat。
 4. 和人确认[后续范围](README.md#待定)，包括 sudo 审批和宿主部署接口。
    [定时反思](../../boxes.md#定时反思)已有宿主配置入口，实机验收见 [reflection 第 4 步](../261122-reflection/TODO.md)。
 5. 实现[特权盒子](privileged-box-design.md)。
@@ -100,8 +103,12 @@
      Paseo 插件双向租约选择、`link_renew` 续期审批卡片与活跃/到期连接管理界面，以及 System Shepherd
      服务定义（见[跨盒转交审批指南](../../boxes/approvals-guide.md)）；待在宿主部署验收真机桌面/手机
      `paseo-host-v2` 插件审批与 `paseo access` 收紧。
-   - **待补特权盒子的接单指引。** 例如让特权盒子收到转交任务时加载专用 skill，核对任务来源、目标和人已批准的范围。
-     验收时确认它能区分批准转交和批准修改宿主配置，缺少后者时先说明方案，等人批准再改。
+   - **已补齐特权盒子的接单指引并收紧普通开发边界。** `skills/pylon-box/references/privileged.md`
+     已移除跨盒通信就位前的普通开发临时放行条款，改为严格拒绝在 `privileged` 内进行普通开发，并新增
+     跨盒转交接单核对流程（核验宿主生成的 `Verified Cross-Box Handoff Record`、区分批准转交与批准
+     修改宿主配置、缺明确范围先询问、变更前先只读核对并呈报方案等人直接批准、经双向连接回传时脱敏并
+     在收尾后关闭连接）；`src/python/pylon/approvals/protocol.py` 在特权盒转交头中显式要求加载
+     `pylon-box` skill 与 `references/privileged.md`。真机接收转交的端到端验收随宿主部署一并进行。
 6. 逐项盘点宿主服务的日志，集中存放后[验证 system-dev 只能读取日志](shared-mounts-design.md#怎样验证提议)。
    另和人确认[共享路径扩展范围](shared-mounts-design.md#还要支持哪些路径)，实测网络硬盘卸载后再访问和删盒的行为。
 7. 验收无人登录时的宿主自动更新。
