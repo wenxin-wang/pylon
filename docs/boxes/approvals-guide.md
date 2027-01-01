@@ -17,22 +17,25 @@
   普通盒（如 dev）                  宿主（普通用户态）                       目标盒（如 privileged）
 ┌──────────────────┐        ┌──────────────────────────────┐        ┌──────────────────────────┐
 │ pylon approvals  │  只读  │  pylon approvals serve       │  宿主  │ 盒内 Paseo daemon        │
-│ request / send   │───────▶│  - 每盒专用 request.sock     │───────▶│ /run/pylon/<uid>/paseo/  │
-│ ls-links / close │  挂载  │  - SQLite 状态机             │ 主动连 │   <box>/paseo.sock       │
-└──────────────────┘        │  - 宿主专用 decision.sock    │        │ (新建会话 / 排队投递)    │
-                            └──────────────▲───────────────┘        └──────────────────────────┘
-                                           │ 只挂 decision.sock
+│ request / send   │───────▶│  - 每盒专用 request.sock     │───────▶│ /run/box/paseo.sock      │
+│ ls-links / close │  挂载  │  - SQLite 状态机             │ 主动连 │ (宿主侧位于              │
+└──────────────────┘        │  - 宿主专用 decision.sock    │        │  paseo/<box>/paseo.sock) │
+                            └──────────────▲───────────────┘        │ 新建会话 / 排队投递      │
+                                           │ 只挂 decision.sock     └──────────────────────────┘
                             ┌──────────────┴───────────────┐
                             │ 宿主 paseo-host-v2 (bwrap)   │
-                            │  pylon-approvals 插件        │
-                            │  server / client (桌面/手机) │
+                            │  pylon-approvals 插件服务端  │
+                            │  ↔ 桌面 / 手机 Paseo 客户端  │
                             └──────────────────────────────┘
 ```
 
 - **盒内入口（`box-guest`）**：盒内会话使用 `pylon approvals request`、`send`、`ls-links`、
   `close`、`status` 与 `ls`。每个盒子启动时只拿到本盒专用目录
   `/run/pylon/<uid>/approvals/boxes/<box>/`（只读挂载到盒内 `/run/box-approvals`），
-  只能连自己的 `request.sock`，碰不到其他盒子，也接触不到宿主审批入口 `decision.sock`。
+  从容器挂载面上只能连自己的 `request.sock`，碰不到其他盒子，也接触不到宿主审批入口
+  `decision.sock`（双向连接建立后，目标盒同样通过自己的 `request.sock` 显式回传；已获宿主
+  普通账号登录权限的 `privileged` 盒子同用户进程仍可经宿主侧触及审批服务，见
+  [boxes](../boxes.md#影响范围)）。
 - **宿主审批服务（`pylon approvals serve`）**：以宿主普通用户运行，把待审队列、双向连接与消息
   审计记录保存在 `$XDG_STATE_HOME/pylon/approvals/approvals.sqlite3`（权限 `0600`）。
   服务端按接入的是哪个 `request.sock` 确定真实来源盒名，不采信请求体自报的名称；同时在
