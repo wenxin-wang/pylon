@@ -180,7 +180,7 @@ python3 exp/261126-contained-agent-v2/home_init.py --state /path/to/existing-sta
 
 `--gh` 要求原生 ELF；宿主的身份包装脚本不能带入盒子。Podman 与网络仍按
 [首次使用入口](../projects/261126-contained-agent-v2/home-init-design.md#临时入口)的范围使用，
-这条临时路径尚无 v2 的完整目的地址限制，也不启动正式盒子管理服务。
+这条临时路径尚无正式盒子的完整目的地址限制，也不启动正式盒子管理服务。
 
 本地实测 Codex 0.174.0 的网络关闭命令沙箱会拒绝创建 Unix socket。真实 GitHub 操作还需
 联网，应沿用 session 的网络审批流程，获准后再执行命令；本入口不自动修改持久权限。

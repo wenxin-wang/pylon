@@ -1,4 +1,4 @@
-"""Manage long-lived contained-agent v2 boxes with rootless Podman and Guix profiles."""
+"""Manage long-lived pylon boxes with rootless Podman and Guix profiles."""
 
 from pylon.box.config import (
     BoxError,

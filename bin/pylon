@@ -629,7 +629,7 @@ def main():
     check = paseo_actions.add_parser("check", help="validate inputs and show the launch command")
     check.add_argument("--json", action="store_true")
 
-    box = commands.add_parser("box", help="manage contained-agent v2 boxes")
+    box = commands.add_parser("box", help="manage pylon boxes")
     box.set_defaults(run=box_command)
     box.add_argument("--host-profile", type=Path, help="override host Guix profile path")
     box_actions = box.add_subparsers(dest="action", required=True)

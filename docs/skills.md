@@ -375,7 +375,7 @@ Git。使用个人登录或 App 时还需要 `gh`，使用 App 签名还需要 O
 定时入口只在检出或来源有更新、或出现错误时记录带时间的日志；来源未变但修复缺失
 链接成功时不输出，错误不含本地 hook 的完整配置。它**只更新宿主 pylon 检出并更新
 agent 策略分发**，不重新构建或切换 `~/.local/state/pylon/profiles/box-host`，也不重启
-`paseo-host-v2` 或任何盒子；这些软件 profile 的更新以后由 CI 扩展。宿主服务需要提供
+`paseo-host` 或任何盒子；这些软件 profile 的更新以后由 CI 扩展。宿主服务需要提供
 目标用户的 `HOME` 和 CA 证书。使用 App 时还要能读取私钥。工具要求见[更新策略用的 GitHub 身份](#更新策略用的-github-身份)。
 宿主上由 System Shepherd 的 `pylon-auto-update` 服务运行 `pylon auto-update run`，服务定义和启停由
 宿主配置负责。停止服务即可停止定时更新，不会收回
@@ -495,7 +495,7 @@ node --test test/skills/workshop/pylon_opencode.test.mjs
 - **容器**：容器里要只读挂载 `~/.local/share/agent-policies`、`~/.agents`，用 Codex 的话还有
   `~/.codex`，用 Qoder CLI 的话还有 `~/.qoder/AGENTS.md` 和 `~/.qoder/skills`，否则链接是断的。
   这种直挂方式只适用于通用容器。
-  [v2 盒子](boxes.md#用法与接入)通过共享只读的 agent 策略快照分发偏好和 skills。
+  [盒子](boxes.md#用法与接入)通过共享只读的 agent 策略快照分发偏好和 skills。
 
 ### 盒子接入的影响范围
 
@@ -523,7 +523,7 @@ node --test test/skills/workshop/pylon_opencode.test.mjs
 
 ## 项目
 
-- [contained-agent-v2](projects/261126-contained-agent-v2/README.md)：盒子策略生效前检查、
+- [boxes（原 contained-agent-v2）](projects/261126-contained-agent-v2/README.md)：盒子策略生效前检查、
   全局 agent 策略分发及与运行授权的衔接。
 
 ## 为什么不经 Guix

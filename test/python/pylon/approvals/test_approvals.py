@@ -223,6 +223,29 @@ class ProtocolTest(unittest.TestCase):
         self.assertIn("no matching active project in target box; fell back to /home/alice", fallback_text)
 
 
+class HostLabelTest(unittest.TestCase):
+    def test_resolve_host_label_ignores_paseo_label_suffix(self):
+        cfg_with_suffix = config.HostConfig(
+            paseo=config.HostPaseo(host="127.0.0.1:6768", label_suffix="-lappie"),
+            approvals=config.HostApprovals(),
+        )
+        with mock.patch.object(socket, "gethostname", return_value="lappie"):
+            self.assertEqual(host.resolve_host_label(cfg_with_suffix), "lappie")
+            self.assertEqual(host.resolve_host_label(None), "lappie")
+            self.assertEqual(host.resolve_host_label(cfg_with_suffix, explicit="custom"), "custom")
+
+        cfg_with_label = config.HostConfig(
+            paseo=config.HostPaseo(host="127.0.0.1:6768", label_suffix="-lappie"),
+            approvals=config.HostApprovals(host_label="lappie-main"),
+        )
+        with mock.patch.object(socket, "gethostname", return_value="lappie"):
+            self.assertEqual(host.resolve_host_label(cfg_with_label), "lappie-main")
+            self.assertEqual(host.resolve_host_label(cfg_with_label, explicit="override"), "override")
+
+        with mock.patch.object(socket, "gethostname", return_value=""):
+            self.assertEqual(host.resolve_host_label(cfg_with_suffix), "host")
+
+
 class CliProjectInferenceTest(unittest.TestCase):
     def test_infer_git_project_name_checkout_worktree_and_non_repo(self):
         temp = tempfile.TemporaryDirectory()

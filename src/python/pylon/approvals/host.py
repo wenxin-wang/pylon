@@ -42,9 +42,7 @@ def resolve_host_label(host_cfg=None, *, explicit=None):
         return explicit
     if host_cfg is not None and host_cfg.approvals is not None and host_cfg.approvals.host_label:
         return host_cfg.approvals.host_label
-    base = socket.gethostname() or "host"
-    suffix = host_cfg.paseo.label_suffix if (host_cfg is not None and host_cfg.paseo is not None) else None
-    return f"{base}{suffix or ''}"
+    return socket.gethostname() or "host"
 
 
 def _prepare_socket_path(sock_path, uid):

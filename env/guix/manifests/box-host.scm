@@ -1,4 +1,4 @@
-;; Host-side profile for contained-agent v2 (~/.local/state/pylon/profiles/box-host).
+;; Host-side profile for pylon boxes (~/.local/state/pylon/profiles/box-host).
 ;; Build with:
 ;;   guix time-machine -C env/guix/channels-lock.scm -- package -L src/guix \
 ;;     -p ~/.local/state/pylon/profiles/box-host -m env/guix/manifests/box-host.scm
