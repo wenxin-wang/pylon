@@ -173,15 +173,13 @@ export default function contribute(server) {
 
   server.handle(
     decideApprovalRpc,
-    async ({ requestId, decision, note, ackProject, ackLink, leaseSeconds }, ctx) => {
+    async ({ requestId, decision, note, leaseSeconds }, ctx) => {
       const reply = await callDecisionSocket(
         sockPath,
         buildDecideSocketPayload({
           requestId,
           decision,
           note,
-          ackProject,
-          ackLink,
           leaseSeconds,
         }),
       );
@@ -208,7 +206,6 @@ export default function contribute(server) {
     if (!sockPath) {
       return {
         connected: false,
-        unsupported: false,
         hostLabel: fallbackLabel,
         socketPath: "",
         error: "PYLON_APPROVALS_SOCKET 未配置，请使用 pylon paseo-host 启动宿主 Paseo。",
@@ -228,7 +225,6 @@ export default function contribute(server) {
         : {};
       return {
         connected: true,
-        unsupported: false,
         hostLabel: reply.host_label || fallbackLabel,
         socketPath: sockPath,
         error: null,
@@ -237,17 +233,11 @@ export default function contribute(server) {
         boxServerIds,
       };
     } catch (err) {
-      const unsupported = Boolean(err && typeof err === "object" && err.code === "unsupported_op");
       return {
-        connected: unsupported,
-        unsupported,
+        connected: false,
         hostLabel: fallbackLabel,
         socketPath: sockPath,
-        error: unsupported
-          ? "当前宿主 pylon-approvals 服务版本尚不支持双向连接，请先升级并重启宿主审批服务。"
-          : err instanceof Error
-            ? err.message
-            : String(err),
+        error: err instanceof Error ? err.message : String(err),
         truncated: false,
         links: [],
         boxServerIds: {},

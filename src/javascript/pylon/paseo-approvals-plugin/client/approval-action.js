@@ -140,20 +140,6 @@ export function mergeLinkBucketResults({
   closedLimit = 50,
 }) {
   const buckets = [active, expired, closed].filter(Boolean);
-  const unsupportedBucket = buckets.find((b) => b.unsupported === true);
-  if (unsupportedBucket) {
-    return {
-      connected: true,
-      unsupported: true,
-      error: unsupportedBucket.error || null,
-      links: [],
-      boxServerIds: {},
-      activeMayBeIncomplete: false,
-      expiredMayBeIncomplete: false,
-      closedMayBeIncomplete: false,
-    };
-  }
-
   const failedBucket = buckets.find((b) => b.connected === false || b.error);
   const byId = new Map();
   // Priority: closed > expired > active so concurrent state transitions don't regress to a looser state.
@@ -193,7 +179,6 @@ export function mergeLinkBucketResults({
 
   return {
     connected: !failedBucket,
-    unsupported: false,
     error: failedBucket ? failedBucket.error || "连接列表查询失败" : null,
     links: Array.from(byId.values()),
     boxServerIds,

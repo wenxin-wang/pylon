@@ -56,26 +56,18 @@ import {
   splitLinksByState,
 } from "../../../src/javascript/pylon/paseo-approvals-plugin/client/approval-action.js";
 
-test("buildDecideSocketPayload forwards ack_project only when explicitly true", () => {
-  // Legacy client UI omits ackProject -> server must NOT vouch for it.
+test("buildDecideSocketPayload builds decide payloads with optional note", () => {
   assert.deepEqual(
     buildDecideSocketPayload({ requestId: "apr_1", decision: "approve" }),
     { op: "decide", request_id: "apr_1", decision: "approve" },
   );
-  // Non-boolean truthy values must not be coerced to ack_project: true.
-  assert.deepEqual(
-    buildDecideSocketPayload({ requestId: "apr_1", decision: "approve", ackProject: "yes" }),
-    { op: "decide", request_id: "apr_1", decision: "approve" },
-  );
-  // Updated client UI explicitly passes ackProject: true.
   assert.deepEqual(
     buildDecideSocketPayload({
       requestId: "apr_1",
       decision: "approve",
-      ackProject: true,
       note: "ok",
     }),
-    { op: "decide", request_id: "apr_1", decision: "approve", ack_project: true, note: "ok" },
+    { op: "decide", request_id: "apr_1", decision: "approve", note: "ok" },
   );
 });
 
@@ -790,16 +782,14 @@ test("resolveApprovalSessionNavigation and openApprovalSession guard host regist
   );
 });
 
-test("socket payload builders enforce ack_link, supports_link_renew, and lease validation", () => {
+test("socket payload builders construct list/subscribe/link/decide payloads and validate lease", () => {
   assert.deepEqual(buildListSocketPayload({ status: "pending", limit: 25 }), {
     op: "list",
-    supports_link_renew: true,
     status: "pending",
     limit: 25,
   });
   assert.deepEqual(buildSubscribeSocketPayload(), {
     op: "subscribe",
-    supports_link_renew: true,
   });
   assert.deepEqual(buildLinkListSocketPayload({ status: "active", limit: 20 }), {
     op: "link.list",
@@ -823,30 +813,16 @@ test("socket payload builders enforce ack_link, supports_link_renew, and lease v
   assert.throws(() => buildLinkRenewSocketPayload({ linkId: "apr_1", leaseSeconds: 59 }), /between 60 and 86400/);
   assert.throws(() => buildLinkRenewSocketPayload({ linkId: "apr_1", leaseSeconds: 86401 }), /between 60 and 86400/);
 
-  // ackLink must only forward ack_link: true for strict boolean true.
   assert.deepEqual(
     buildDecideSocketPayload({
       requestId: "apr_2",
       decision: "approve",
-      ackProject: true,
-      ackLink: "yes",
-    }),
-    { op: "decide", request_id: "apr_2", decision: "approve", ack_project: true },
-  );
-  assert.deepEqual(
-    buildDecideSocketPayload({
-      requestId: "apr_2",
-      decision: "approve",
-      ackProject: true,
-      ackLink: true,
       leaseSeconds: 0,
     }),
     {
       op: "decide",
       request_id: "apr_2",
       decision: "approve",
-      ack_project: true,
-      ack_link: true,
       lease_seconds: 0,
     },
   );
@@ -854,14 +830,12 @@ test("socket payload builders enforce ack_link, supports_link_renew, and lease v
     buildDecideSocketPayload({
       requestId: "apr_3",
       decision: "approve",
-      ackLink: true,
       leaseSeconds: 300,
     }),
     {
       op: "decide",
       request_id: "apr_3",
       decision: "approve",
-      ack_link: true,
       lease_seconds: 300,
     },
   );
@@ -1326,14 +1300,15 @@ test("R1 review regressions: mid-delivery link closure, bucketed link lists (>50
   });
   assert.equal(atLimit.expiredMayBeIncomplete, true);
 
-  // Unsupported backend short-circuits cleanly.
-  const unsup = mergeLinkBucketResults({
-    active: { connected: true, unsupported: true, error: "upgrade backend", links: [] },
-    expired: { connected: true, unsupported: true, error: "upgrade backend", links: [] },
-    closed: { connected: true, unsupported: true, error: "upgrade backend", links: [] },
+  // Partial bucket error preserves other buckets while surfacing error.
+  const partialFail = mergeLinkBucketResults({
+    active: { connected: true, links: [{ id: "a_1", status: "active", effective_status: "active" }] },
+    expired: { connected: false, error: "socket error", links: [] },
+    closed: { connected: true, links: [] },
   });
-  assert.equal(unsup.unsupported, true);
-  assert.equal(unsup.error, "upgrade backend");
+  assert.equal(partialFail.connected, false);
+  assert.equal(partialFail.error, "socket error");
+  assert.equal(partialFail.links.length, 1);
 
   // D1: send-once link_renew failure warns that the link may still be open.
   const sendOnceFailedNotice = buildDecisionNotice({

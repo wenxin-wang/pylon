@@ -211,10 +211,8 @@ class ApprovalService:
     def _box_served(self, box_name):
         return box_name in self._box_servers
 
-    def _broadcast_payload(self, payload, *, link_capable_only=False):
-        for queue, supports_link_renew in list(self._subscribers):
-            if link_capable_only and not supports_link_renew:
-                continue
+    def _broadcast_payload(self, payload):
+        for queue in list(self._subscribers):
             if queue.full():
                 with suppress(asyncio.QueueEmpty):
                     queue.get_nowait()
@@ -224,11 +222,10 @@ class ApprovalService:
     def _broadcast(self, event_name, record):
         self._broadcast_payload(
             {"event": event_name, "request": summarize_request(record)},
-            link_capable_only=(record.get("kind") == "link_renew"),
         )
 
     def _broadcast_link(self, event_name, link):
-        self._broadcast_payload({"event": event_name, "link": link}, link_capable_only=True)
+        self._broadcast_payload({"event": event_name, "link": link})
 
     def _link_endpoints_for_sender(self, link, sender_box):
         if sender_box == link["source_box"]:
@@ -478,7 +475,7 @@ class ApprovalService:
                 await self._reconcile_task
             self._reconcile_task = None
 
-        for queue, _supports_link_renew in list(self._subscribers):
+        for queue in list(self._subscribers):
             with suppress(asyncio.QueueFull):
                 queue.put_nowait(None)
 
@@ -690,19 +687,14 @@ class ApprovalService:
                 op = req.get("op")
                 if op == "subscribe":
                     handed_to_stream = True
-                    await self._stream_events(
-                        writer,
-                        supports_link_renew=(req.get("supports_link_renew") is True),
-                    )
+                    await self._stream_events(writer)
                     return
                 if op == "list":
                     status = req.get("status")
                     limit = req.get("limit", 50)
-                    include_link_renew = req.get("supports_link_renew") is True
                     items = self.store.list_requests(
                         status=status,
                         limit=limit,
-                        include_link_renew=include_link_renew,
                     )
                     raw_reply = _encode_bounded_list_reply(
                         {"ok": True, "host_label": self.host_label},
@@ -724,8 +716,6 @@ class ApprovalService:
                         req.get("request_id"),
                         req.get("decision"),
                         req.get("note"),
-                        ack_project=(req.get("ack_project") is True),
-                        ack_link=(req.get("ack_link") is True),
                         lease_seconds=validate_lease_seconds(req.get("lease_seconds")),
                     )
                     reply_obj = {
@@ -797,7 +787,7 @@ class ApprovalService:
                 else:
                     await self._close_writer(writer)
 
-    async def _stream_events(self, writer, *, supports_link_renew=False):
+    async def _stream_events(self, writer):
         if len(self._subscribers) >= MAX_SUBSCRIBERS:
             await self._write_and_close(
                 writer,
@@ -809,8 +799,7 @@ class ApprovalService:
             )
             return
         queue = asyncio.Queue(maxsize=MAX_SUBSCRIBER_QUEUE)
-        entry = (queue, bool(supports_link_renew))
-        self._subscribers.add(entry)
+        self._subscribers.add(queue)
         try:
             writer.write(encode_message({
                 "event": "ready",
@@ -830,7 +819,7 @@ class ApprovalService:
         except (OSError, asyncio.CancelledError):
             pass
         finally:
-            self._subscribers.discard(entry)
+            self._subscribers.discard(queue)
             writer.close()
             with suppress(OSError):
                 await writer.wait_closed()
@@ -841,8 +830,6 @@ class ApprovalService:
         decision,
         note=None,
         *,
-        ack_project=False,
-        ack_link=False,
         lease_seconds=None,
     ):
         action, cleaned_note = validate_decision(decision, note)
@@ -852,19 +839,6 @@ class ApprovalService:
             return record
 
         existing = self.store.get(request_id)
-        if existing["status"] == "pending":
-            if existing["kind"] == "link_renew" and not ack_link:
-                raise ApprovalError(
-                    "approval client does not support cross-box link renewals; upgrade the "
-                    "pylon-approvals plugin or approve with the updated host CLI",
-                    code="client_upgrade_required",
-                )
-            if existing["kind"] == "handoff" and not ack_project and existing.get("project"):
-                raise ApprovalError(
-                    "approval client does not display target project; upgrade the pylon-approvals "
-                    "plugin or approve with the updated host CLI",
-                    code="client_upgrade_required",
-                )
 
         if existing["kind"] == "link_renew":
             effective_lease = (
@@ -879,7 +853,7 @@ class ApprovalService:
             self._broadcast("request.updated", executing)
             return await self._execute_link_renew(executing, effective_lease=effective_lease)
 
-        if existing["status"] == "pending" and ack_link:
+        if existing["kind"] == "handoff" and existing["status"] == "pending":
             if lease_seconds is not None and lease_seconds > 0:
                 if not existing.get("source_agent_id"):
                     raise ApprovalError(

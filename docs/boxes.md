@@ -709,18 +709,19 @@ autostart = ["system-dev", "web"]
   保存在 `$XDG_STATE_HOME/pylon/approvals/approvals.sqlite3`（权限 `0600`）。每盒只拿到
   本盒专用的 `/run/box-approvals/request.sock`，不能冒用他盒身份、读取他盒请求或直接调用
   决定接口；`paseo-host-v2` 只额外只读挂载 `approvals/host/`（仅含 `decision.sock`）和插件目录，
-  不直接接触 `podman`、策略仓库或 `approvals/boxes/`。插件的 `approvals.list`、`approvals.get`
-  和 `approvals.decide` RPC 均声明 `daemon.manage` 权限，但宿主 `paseo-host-v2` 容器内可开终端，
+  不直接接触 `podman`、策略仓库或 `approvals/boxes/`。插件的 `approvals.list`、`approvals.get`、
+  `approvals.decide`、`approvals.links.list`、`approvals.links.renew`、`approvals.links.close` RPC
+  和 `approvals.changes` 订阅均声明 `daemon.manage` 权限，但宿主 `paseo-host-v2` 容器内可开终端，
   同 UID 终端能直接访问容器内的 `decision.sock` 与各盒 `paseo.sock`；上线前必须为
   `paseo-host-v2` 启用 `paseo access` 并仅向 owner 设备开放，禁止向非 owner 签发 collaborator
   或终端权限。批准跨盒转交只在目标盒创建新的可见主 agent（由宿主决定默认 provider/模型，不采信
   发起盒的越权模式参数），不自动授权修改宿主配置或执行 `sudo`。当来源会话经宿主向来源盒
-  `paseo.sock` 核实未归档且审批客户端显式确认（`ack_link`）时，批准可同时为两端会话建立有租约
+  `paseo.sock` 核实未归档时，批准可同时为两端会话建立有租约
   的[跨盒连接](boxes/approvals-guide.md#双向跨盒连接租约回传与续期)（默认普通盒 30 分钟、
   `privileged` 5 分钟，可改时长或选 `--one-way` 仅单次转交）：租约期内双方可显式排队发消息，
   普通盒向 `privileged` 方向受租约约束、超时后须人审批续期或仅放行本条并关闭，`privileged`
   向原普通盒的显式回传在连接关闭前保持可用；对端停机不自动启盒，任一端会话归档或删除会自动关闭
-  连接，不新建替身会话；旧版未升级插件批准普通转交时自动退回单次转交，不静默开通双向通道。
+  连接，不新建替身会话。
   普通盒子无法访问宿主
   `paseo-host-v2`，但已获得宿主普通账号的 `privileged` 盒子同用户进程仍能触及宿主 Paseo 与
   审批服务，因此 `sudo` 提权不得经此通道直接批准。停止 `pylon-approvals` 服务可立即关闭提交、

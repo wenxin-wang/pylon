@@ -11,10 +11,32 @@
 
 ## 分工与隔离边界
 
-- **宿主审批服务（`pylon approvals serve`）**：以宿主普通用户运行，把待审队列与历史
-  记录保存在 `$XDG_STATE_HOME/pylon/approvals/approvals.sqlite3`（权限 `0600`）。
-  每个盒子只拿到自己的专用请求目录 `/run/pylon/<uid>/approvals/boxes/<box>/`（只读挂载到
-  盒内 `/run/box-approvals`），服务端按接入 socket 确定真实来源盒名，不采信请求体自报的名称。
+盒子之间不直接互通，全部经由宿主常驻审批服务中转，人通过宿主 Paseo 插件（或宿主终端 CLI）查看并控制开关：
+
+```text
+  普通盒（如 dev）                  宿主（普通用户态）                       目标盒（如 privileged）
+┌──────────────────┐        ┌──────────────────────────────┐        ┌──────────────────────────┐
+│ pylon approvals  │  只读  │  pylon approvals serve       │  宿主  │ 盒内 Paseo daemon        │
+│ request / send   │───────▶│  - 每盒专用 request.sock     │───────▶│ /run/pylon/<uid>/paseo/  │
+│ ls-links / close │  挂载  │  - SQLite 状态机             │ 主动连 │   <box>/paseo.sock       │
+└──────────────────┘        │  - 宿主专用 decision.sock    │        │ (新建会话 / 排队投递)    │
+                            └──────────────▲───────────────┘        └──────────────────────────┘
+                                           │ 只挂 decision.sock
+                            ┌──────────────┴───────────────┐
+                            │ 宿主 paseo-host-v2 (bwrap)   │
+                            │  pylon-approvals 插件        │
+                            │  server / client (桌面/手机) │
+                            └──────────────────────────────┘
+```
+
+- **盒内入口（`box-guest`）**：盒内会话使用 `pylon approvals request`、`send`、`ls-links`、
+  `close`、`status` 与 `ls`。每个盒子启动时只拿到本盒专用目录
+  `/run/pylon/<uid>/approvals/boxes/<box>/`（只读挂载到盒内 `/run/box-approvals`），
+  只能连自己的 `request.sock`，碰不到其他盒子，也接触不到宿主审批入口 `decision.sock`。
+- **宿主审批服务（`pylon approvals serve`）**：以宿主普通用户运行，把待审队列、双向连接与消息
+  审计记录保存在 `$XDG_STATE_HOME/pylon/approvals/approvals.sqlite3`（权限 `0600`）。
+  服务端按接入的是哪个 `request.sock` 确定真实来源盒名，不采信请求体自报的名称；同时在
+  `decision.sock` 上提供查询、批准/拒绝、连接管理与 `subscribe` 实时事件流。
 - **宿主 Paseo 插件（`pylon-approvals`）**：运行在 `paseo-host-v2` 的 `bwrap` 沙箱内。
   `pylon paseo-host` 只额外只读挂载 `/run/pylon/<uid>/approvals/host/`（仅含 `decision.sock`，
   不挂载 `approvals/boxes/`），并通过环境变量 `PYLON_APPROVALS_SOCKET` 告知插件。
@@ -92,25 +114,12 @@ paseo plugin install <approvals_plugin_dir> --home ~/.local/state/pylon/paseo-ho
 终端凭证。
 
 升级或回滚 `box-host` profile 后，`approvals_plugin_dir` 对应的 `/gnu/store` 路径会变化。
-先运行 `pylon paseo-host check --json` 获取新的 `approvals_plugin_dir`，在重启宿主 Paseo 前
+宿主 `pylon-approvals` 服务与 `pylon-approvals` 插件随同一份 `box-host` profile 配套发布，
+升级或回滚时需同步完成：先运行 `pylon paseo-host check --json` 获取新的 `approvals_plugin_dir`，
 执行 `paseo plugin remove pylon-approvals --home ~/.local/state/pylon/paseo-host` 并重新
-`paseo plugin install <new_approvals_plugin_dir> --home ~/.local/state/pylon/paseo-host`；回滚时切回旧 generation 的路径即可。
-在 `guix gc` 回收旧 generation 前务必先切到新路径。涉及审批协议新增安全展示字段（如早期未支持
-`project` 的插件）或双向连接续期（`link_renew`）的升级时，请先同步更新宿主 `pylon-approvals`
-插件和 `pylon-approvals` 服务，再更新盒内 `box-guest` CLI：
-
-- 当前仓库插件（`0.2.0`）已支持 `project`（`ackProject`）、双向连接租约（`ackLink` / `leaseSeconds`）、
-  `link_renew` 续期审批卡片与活跃/到期双向连接管理；未升级到支持双向连接版本的旧插件不能直接批准
-  `link_renew`（宿主服务返回升级提示，并在 `list` 查询与 `subscribe` 实时推送中自动对未声明
-  `supports_link_renew` 的旧插件隐藏 `link_renew` 与 `link.*` 事件，避免触发前端 schema 校验报错或弹出打不开的幽灵通知）；
-- 旧插件批准普通 `handoff` 时不携带 `ack_link`，宿主会自动按**单次转交**安全处理，不会在界面未展示租约的情况下偷偷开通双向通道；
-- 若插件早于宿主 `pylon-approvals` 服务升级，普通转交仍可照常批准，界面中「双向连接」区块会提示先升级并重启宿主审批服务；
-- 盒内升级早于宿主时，可显式传 `--one-way` 兼容旧版宿主服务；
-- 回滚注意：若需将宿主 `pylon-approvals` 服务本身回滚到支持 `link_renew` 之前的旧版本，且
-  `approvals.sqlite3` 中已产生过 `link_renew` 记录（含已拒绝记录），旧版服务端不会过滤这些记录，
-  可能导致旧插件列表校验失败；仅切回旧插件路径而保留新版服务端不受此限制，如需回滚服务端请先备份并清理库中的 `link_renew` 记录。
-
-仅在批准后写入的只读结果字段（如 `effective_cwd`）对旧插件与旧服务均保持向后兼容，不阻断审批。
+`paseo plugin install <new_approvals_plugin_dir> --home ~/.local/state/pylon/paseo-host`，
+再重启宿主 `pylon-approvals` 服务与 `paseo-host-v2`，并同步更新盒内 `box-guest` profile。
+在 `guix gc` 回收旧 generation 前务必先切到新路径。
 
 已知限制：Paseo 0.23.0 在 3 分钟内有任意客户端活跃时会抑制手机推送，离桌或推送未到达时
 可直接在桌面或手机侧边栏打开 **Approvals** 查看。审批界面默认只按摘要加载列表，批准前须
@@ -158,8 +167,8 @@ pylon approvals reject <id> --note "改在原盒处理"
 ## 双向跨盒连接（租约、回传与续期）
 
 当盒内会话带着环境变量 `PASEO_AGENT_ID` 提交转交且未传 `--one-way` 时，宿主会先向来源盒
-`paseo.sock` 核实该会话真实存在且未归档。人在支持双向连接的客户端（宿主 CLI 或新版
-`pylon-approvals` 插件）批准后，宿主在目标盒新建可见主 agent 的同时，会以同一请求 ID 在
+`paseo.sock` 核实该会话真实存在且未归档。人在宿主 Paseo 插件或宿主终端 CLI 批准后，
+宿主在目标盒新建可见主 agent 的同时，会以同一请求 ID 在
 `approvals.sqlite3` 中建立一条双向连接（`links` 表），把连接 ID 和显式回复命令写进目标会话的
 宿主核实头部。
 

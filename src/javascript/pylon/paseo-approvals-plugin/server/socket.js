@@ -70,7 +70,6 @@ function validateOptionalLeaseSeconds(leaseSeconds, { allowZero }) {
 export function buildListSocketPayload({ status, limit } = {}) {
   return {
     op: "list",
-    supports_link_renew: true,
     ...(status ? { status } : {}),
     ...(limit ? { limit } : {}),
   };
@@ -79,7 +78,6 @@ export function buildListSocketPayload({ status, limit } = {}) {
 export function buildSubscribeSocketPayload() {
   return {
     op: "subscribe",
-    supports_link_renew: true,
   };
 }
 
@@ -87,8 +85,6 @@ export function buildDecideSocketPayload({
   requestId,
   decision,
   note,
-  ackProject,
-  ackLink,
   leaseSeconds,
 }) {
   const validatedLease = validateOptionalLeaseSeconds(leaseSeconds, { allowZero: true });
@@ -96,8 +92,6 @@ export function buildDecideSocketPayload({
     op: "decide",
     request_id: requestId,
     decision,
-    ...(ackProject === true ? { ack_project: true } : {}),
-    ...(ackLink === true ? { ack_link: true } : {}),
     ...(validatedLease !== null ? { lease_seconds: validatedLease } : {}),
     ...(note ? { note } : {}),
   };

@@ -109,8 +109,6 @@ export const decideApprovalRpc = defineRpc({
     requestId: z.string().min(1),
     decision: z.enum(["approve", "reject"]),
     note: z.string().max(500).optional(),
-    ackProject: z.boolean().optional(),
-    ackLink: z.boolean().optional(),
     leaseSeconds: LeaseSecondsOrZeroSchema.optional(),
   }),
   output: z.object({
@@ -130,7 +128,6 @@ export const listLinksRpc = defineRpc({
   }),
   output: z.object({
     connected: z.boolean(),
-    unsupported: z.boolean().optional(),
     hostLabel: z.string(),
     socketPath: z.string(),
     error: z.string().nullable(),

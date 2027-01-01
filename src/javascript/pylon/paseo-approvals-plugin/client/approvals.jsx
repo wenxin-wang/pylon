@@ -972,8 +972,6 @@ export function ApprovalsScreen({ host, theme, layout, navigation }) {
                     submitDecision({
                       requestId: item.id,
                       decision: "approve",
-                      ackProject: true,
-                      ackLink: true,
                       leaseSeconds: canLink ? selectedLease : 0,
                     });
                   }
@@ -997,7 +995,6 @@ export function ApprovalsScreen({ host, theme, layout, navigation }) {
                       submitDecision({
                         requestId: item.id,
                         decision: "approve",
-                        ackLink: true,
                         leaseSeconds: selectedLease,
                       });
                     }
@@ -1017,7 +1014,6 @@ export function ApprovalsScreen({ host, theme, layout, navigation }) {
                       submitDecision({
                         requestId: item.id,
                         decision: "approve",
-                        ackLink: true,
                         leaseSeconds: 0,
                       });
                     }}
@@ -1356,29 +1352,21 @@ export function ApprovalsScreen({ host, theme, layout, navigation }) {
             </Text>
           </View>
         ) : null}
-        {linksQuery.data?.unsupported ? (
+        {linksQuery.data?.error && !query.data?.error ? (
           <View style={styles.warningBox}>
-            <Text style={styles.warningText}>{linksQuery.data.error}</Text>
+            <Text style={styles.warningText}>读取双向连接列表存在错误：{linksQuery.data.error}</Text>
           </View>
+        ) : null}
+        {linksQuery.error ? (
+          <View style={styles.errorBox}>
+            <Text style={styles.errorTitle}>读取双向连接列表失败</Text>
+            <Text style={styles.errorText}>{String(linksQuery.error)}</Text>
+          </View>
+        ) : null}
+        {openLinks.length === 0 && !linksQuery.data?.error && !linksQuery.error ? (
+          <Text style={styles.muted}>当前没有活跃或已到期的双向连接。</Text>
         ) : (
-          <>
-            {linksQuery.data?.error && !query.data?.error ? (
-              <View style={styles.warningBox}>
-                <Text style={styles.warningText}>读取双向连接列表存在错误：{linksQuery.data.error}</Text>
-              </View>
-            ) : null}
-            {linksQuery.error ? (
-              <View style={styles.errorBox}>
-                <Text style={styles.errorTitle}>读取双向连接列表失败</Text>
-                <Text style={styles.errorText}>{String(linksQuery.error)}</Text>
-              </View>
-            ) : null}
-            {openLinks.length === 0 && !linksQuery.data?.error && !linksQuery.error ? (
-              <Text style={styles.muted}>当前没有活跃或已到期的双向连接。</Text>
-            ) : (
-              openLinks.map(renderLinkCard)
-            )}
-          </>
+          openLinks.map(renderLinkCard)
         )}
 
         {closedLinks.length > 0 ? (

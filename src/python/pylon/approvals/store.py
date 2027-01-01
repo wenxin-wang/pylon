@@ -524,7 +524,6 @@ class ApprovalStore:
         source_box=None,
         status=None,
         limit=50,
-        include_link_renew=True,
         now=None,
     ):
         if status is not None and status != "all" and status not in ALL_STATUSES:
@@ -540,8 +539,6 @@ class ApprovalStore:
         if status is not None and status != "all":
             clauses.append("status = ?")
             params.append(status)
-        if not include_link_renew:
-            clauses.append("kind != 'link_renew'")
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         with self._tx() as conn:
             self._expire_in_tx(conn, now_dt)
