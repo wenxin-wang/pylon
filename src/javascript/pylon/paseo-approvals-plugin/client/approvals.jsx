@@ -1,10 +1,38 @@
-import { useRpc } from "@getpaseo/plugin/client";
+import { useHosts, useRpc, useSubscription } from "@getpaseo/plugin/client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
-import { decideApprovalRpc, getApprovalRpc, listApprovalsRpc } from "../shared/approvals.js";
-import { deriveHandoffPrimaryAction, formatTargetDestination } from "./approval-action.js";
+import {
+  approvalChangesSub,
+  decideApprovalRpc,
+  getApprovalRpc,
+  listApprovalsRpc,
+} from "../shared/approvals.js";
+import {
+  approvalsQueryKey,
+  deriveHandoffPrimaryAction,
+  formatTargetDestination,
+  isHostOnline,
+} from "./approval-action.js";
 import { openExternalHttps } from "./web.js";
+
+const EMPTY_SUB_INPUT = {};
+
+export function ApprovalChangeSubscriber({ hostId, onStatusChange }) {
+  const queryClient = useQueryClient();
+  const sub = useSubscription(approvalChangesSub, EMPTY_SUB_INPUT, () => {
+    void queryClient.invalidateQueries({ queryKey: approvalsQueryKey(hostId) });
+  });
+
+  useEffect(() => {
+    onStatusChange?.(sub.status);
+    if (sub.status === "live") {
+      void queryClient.invalidateQueries({ queryKey: approvalsQueryKey(hostId) });
+    }
+  }, [hostId, onStatusChange, queryClient, sub.status]);
+
+  return null;
+}
 
 function formatBeijingTime(iso) {
   if (!iso) return "";
@@ -28,7 +56,10 @@ const STATUS_LABELS = {
   uncertain: "结果未确认（请先核对目标盒）",
 };
 
-export function ApprovalsScreen({ theme, layout }) {
+export function ApprovalsScreen({ host, theme, layout }) {
+  const hostId = host?.id ?? "default";
+  const hosts = useHosts();
+  const hostOnline = isHostOnline(hosts, host?.id);
   const queryClient = useQueryClient();
   const listApprovals = useRpc(listApprovalsRpc);
   const getApproval = useRpc(getApprovalRpc);
@@ -38,11 +69,23 @@ export function ApprovalsScreen({ theme, layout }) {
   const [loadedPrompts, setLoadedPrompts] = useState({});
   const [loadingId, setLoadingId] = useState(null);
   const [pendingId, setPendingId] = useState(null);
+  const [subStatus, setSubStatus] = useState("connecting");
+
+  useEffect(() => {
+    if (!hostOnline) {
+      setSubStatus("offline");
+      return;
+    }
+    void queryClient.invalidateQueries({ queryKey: approvalsQueryKey(hostId) });
+  }, [hostId, hostOnline, queryClient]);
+
+  const effectiveSubStatus = hostOnline ? subStatus : "offline";
 
   const query = useQuery({
-    queryKey: ["pylon-approvals", "list"],
+    queryKey: approvalsQueryKey(hostId, "list"),
     queryFn: () => listApprovals({ status: "all", limit: 50 }),
-    refetchInterval: 5000,
+    enabled: hostOnline,
+    refetchInterval: effectiveSubStatus === "live" ? 30_000 : 5_000,
   });
 
   const decide = useMutation({
@@ -66,13 +109,13 @@ export function ApprovalsScreen({ theme, layout }) {
       } else {
         setNotice(`已更新 ${req.id}：${req.status}`);
       }
-      void queryClient.invalidateQueries({ queryKey: ["pylon-approvals", "list"] });
+      void queryClient.invalidateQueries({ queryKey: approvalsQueryKey(hostId) });
     },
     onError: (err) => {
       setNotice(
         `操作未确认完成：${err instanceof Error ? err.message : String(err)}。请先刷新核对当前状态与目标盒会话，避免重复提交。`,
       );
-      void queryClient.invalidateQueries({ queryKey: ["pylon-approvals", "list"] });
+      void queryClient.invalidateQueries({ queryKey: approvalsQueryKey(hostId) });
     },
     onSettled: () => {
       setPendingId(null);
@@ -383,18 +426,27 @@ export function ApprovalsScreen({ theme, layout }) {
 
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
+      {hostOnline ? (
+        <ApprovalChangeSubscriber hostId={hostId} onStatusChange={setSubStatus} />
+      ) : null}
       <View style={styles.headerRow}>
         <View>
           <Text style={styles.heading}>Pylon 审批（Approvals）</Text>
           <Text style={styles.muted}>
-            宿主：{query.data ? query.data.hostLabel : "加载中..."} ·{" "}
-            {query.data?.connected ? "审批服务已连接" : "未连接审批服务"}
+            宿主：{query.data ? query.data.hostLabel : host?.label || "加载中..."} ·{" "}
+            {!hostOnline
+              ? "宿主 Paseo 已断开连接"
+              : query.data?.connected
+                ? "审批服务已连接"
+                : "未连接审批服务"}
           </Text>
         </View>
         <Pressable
           accessibilityRole="button"
           style={styles.secondaryBtn}
-          onPress={() => void query.refetch()}
+          onPress={() => {
+            void queryClient.invalidateQueries({ queryKey: approvalsQueryKey(hostId) });
+          }}
         >
           <Text style={styles.secondaryBtnText}>{query.isFetching ? "刷新中..." : "刷新"}</Text>
         </Pressable>
