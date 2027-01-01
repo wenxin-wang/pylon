@@ -188,7 +188,20 @@ class PrivateConfigAndSopsGuardTest(unittest.TestCase):
             env_overrides={"PYLON_PRIVATE_DIR": None, "PYLON_ALLOW_EXAMPLE_PRIVATE": "1"},
         )
         self.assertEqual(proc_ok.returncode, 0, proc_ok.stderr)
-        self.assertTrue(proc_ok.stdout.strip().endswith("env/guix/hosts/fixtures/example-private"))
+        fixture_dir = proc_ok.stdout.strip()
+        self.assertTrue(fixture_dir.endswith("env/guix/hosts/fixtures/example-private"))
+
+        # Explicitly pointing PYLON_PRIVATE_DIR at the built-in synthetic fixture
+        # must still be rejected unless PYLON_ALLOW_EXAMPLE_PRIVATE=1 is set.
+        proc_bypass = _eval_guix(
+            "(use-modules (pylon system private-config)) (resolve-private-dir)",
+            env_overrides={
+                "PYLON_PRIVATE_DIR": fixture_dir,
+                "PYLON_ALLOW_EXAMPLE_PRIVATE": None,
+            },
+        )
+        self.assertNotEqual(proc_bypass.returncode, 0)
+        self.assertIn("PYLON_ALLOW_EXAMPLE_PRIVATE=1", proc_bypass.stderr)
 
     def test_pure_datum_rejects_code_traversal_symlink_dup_keys_and_bad_types(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -312,6 +325,13 @@ class PrivateConfigAndSopsGuardTest(unittest.TestCase):
                 "sops:\n"
                 "    mac: ENC[AES256_GCM,data:YWJj,iv:AAAA,tag:BBBB,type:str]\n"
             ),
+            "block_scalar_hash_line_plaintext": (
+                "secret: |\n"
+                "    ENC[AES256_GCM,data:YWJj,iv:AAAA,tag:BBBB,type:str]\n"
+                f"    # {canary}\n"
+                "sops:\n"
+                "    mac: ENC[AES256_GCM,data:YWJj,iv:AAAA,tag:BBBB,type:str]\n"
+            ),
             "plaintext_after_sops_block": (
                 "ok: ENC[AES256_GCM,data:YWJj,iv:AAAA,tag:BBBB,type:str]\n"
                 "sops:\n"
@@ -417,6 +437,12 @@ class PrivateConfigAndSopsGuardTest(unittest.TestCase):
                 '          (remote-id . "vpn.example.com")\n'
                 '          (sops-file . "secrets/hosts/lappie/strongswan.yaml")\n'
                 '          (sops-key . ())))))\n'
+            ),
+            "bad_pylon_box_names": (
+                f'((user . ((name . "{canary}") (comment . "{canary}") (uid . 1000)))\n'
+                ' (ssh-public-key . "privacy/keys/example-ssh.pub")\n'
+                ' (asus-ssdt10-dsl . "privacy/firmware/asus-adolbook-air14/SSDT10.dsl")\n'
+                ' (pylon . ((approvals-boxes . ("dev" "dev")))))\n'
             ),
             "invalid_sops_yaml_in_host": (
                 f'((user . ((name . "{canary}") (uid . 1000)))\n'
@@ -552,7 +578,7 @@ class PrivateConfigAndSopsGuardTest(unittest.TestCase):
              (lambda _ #t))))
       (unless rejected?
         (error "Expected validated-sops-secret to reject unsafe key" bad-key))))
-  '(() ("") (" ") ("a" "..") ("a" ".") ("a/b") ("a\\\\b")))
+  '(() ("") (" ") ("a" "..") ("a" ".") ("a/b") ("a\\\\b") ("a\\"b") ("a[0]") (".\\"\\"") ("..[]")))
 
 (define sec-a (validated-sops-secret #:key '("strongswan" "alpha") #:file "{sops_file}"))
 (define sec-a-dup (validated-sops-secret #:key '("strongswan" "alpha") #:file "{sops_file}"))

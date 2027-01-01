@@ -276,7 +276,7 @@ Each connection merges three files at swanctl load time (in include order):
                  (when (and #$boot? #$boot-host)
                    (let ((deadline (+ (current-time) 600)))
                      (define (resolves?)
-                       (zero? (system* #$sh "-c" "\"$0\" ahosts \"$1\" >/dev/null 2>&1"
+                       (zero? (system* #$sh "-c" "\"$0\" ahosts -- \"$1\" >/dev/null 2>&1"
                                        #$getent #$boot-host)))
                      (when (not (resolves?))
                        (format #t "VPN ~a: waiting for its server name to resolve~%"
@@ -285,6 +285,9 @@ Each connection merges three files at swanctl load time (in include order):
                          (when (< (current-time) deadline)
                            (sleep 5)
                            (unless (resolves?) (wait)))))))
+                 ;; For at-boot connections, keep the Shepherd service started even if
+                 ;; initial --initiate times out so charon continues background retries
+                 ;; (keyingtries = 0) and `herd stop vpn-<name>' can still tear it down.
                  (and (run "--load-creds" "--noprompt" "--file" #$config)
                       (run "--load-authorities" "--file" #$config)
                       (run "--load-conns" "--file" #$config)

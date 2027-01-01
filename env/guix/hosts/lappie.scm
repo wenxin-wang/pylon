@@ -75,6 +75,19 @@
 (define (positive-exact-integer? v)
   (and (exact-integer? v) (positive? v)))
 
+(define (valid-box-name? v)
+  (and (string? v)
+       (<= 1 (string-length v) 63)
+       (string-every (string->char-set "abcdefghijklmnopqrstuvwxyz0123456789-") v)
+       (not (string-prefix? "-" v))
+       (not (string-suffix? "-" v))
+       (not (string-contains v "--"))))
+
+(define (valid-box-name-list? v)
+  (and (list? v)
+       (every valid-box-name? v)
+       (equal? v (delete-duplicates v string=?))))
+
 (define (valid-port-number? v)
   (and (exact-integer? v) (<= 1 v 65535)))
 
@@ -111,8 +124,8 @@
            ((listen #f ,non-empty-string?)
             (auto-update? #f ,boolean?)
             (approvals? #f ,boolean?)
-            (approvals-boxes #f ,string-list?)
-            (agent-connect-boxes #f ,string-list?)
+            (approvals-boxes #f ,valid-box-name-list?)
+            (agent-connect-boxes #f ,valid-box-name-list?)
             (box-groups #f ,string-list?)))))
 
 (define to-iso? (not (not (getenv "TO_ISO"))))

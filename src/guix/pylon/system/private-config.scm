@@ -61,7 +61,13 @@ synthetic fixture directory is used."
         (error "PYLON_PRIVATE_DIR must be an absolute path"))
       (unless (directory-exists? env-dir)
         (error "PYLON_PRIVATE_DIR does not exist or is not a directory" env-dir))
-      (canonicalize-path env-dir))
+      (let ((resolved (canonicalize-path env-dir))
+            (fixture (example-private-dir)))
+        (when (and (not allow-example?)
+                   (directory-exists? fixture)
+                   (string=? resolved (canonicalize-path fixture)))
+          (error "Refusing built-in synthetic fixture directory without PYLON_ALLOW_EXAMPLE_PRIVATE=1"))
+        resolved))
      (allow-example?
       (let ((fixture (example-private-dir)))
         (unless (directory-exists? fixture)
@@ -458,10 +464,11 @@ file text in errors."
                    (trimmed (string-trim-both line))
                    (clean (strip-inline-comment trimmed)))
               (cond
-               ;; Blank lines and comments.
-               ((string-null? clean)
+               ;; Inside a multi-line block scalar (`|' or `>') for a business value,
+               ;; `# ...' lines are literal block content, not comments; only skip
+               ;; truly blank lines.
+               ((and block-indent (string-null? trimmed))
                 (loop (cdr rem) (+ lineno 1)))
-               ;; Inside a multi-line block scalar (`|' or `>') for a business value.
                ((and block-indent (> indent block-indent))
                 (set! block-parts (cons trimmed block-parts))
                 (loop (cdr rem) (+ lineno 1)))
@@ -470,6 +477,9 @@ file text in errors."
                   (if (eq? blk 'ok)
                       (loop rem lineno) ; re-process current line outside block
                       blk)))
+               ;; Blank lines and comments outside block scalars.
+               ((string-null? clean)
+                (loop (cdr rem) (+ lineno 1)))
                ;; Skip YAML document start marker.
                ((string=? clean "---")
                 (loop (cdr rem) (+ lineno 1)))

@@ -52,7 +52,7 @@ $PYLON_PRIVATE_DIR/
 
 ### 声明式 strongSwan 拓扑与 SOPS 凭据片段
 
-`swanctl.conf` 按**公共模板 → 声明式私有拓扑 → SOPS 解密凭据**顺序 `include`，装机和修改 VPN 拓扑只需一次 `guix system reconfigure`，无需在宿主机手工维护额外配置文件。
+`swanctl.conf` 按**公共模板 → 声明式私有拓扑 → SOPS 解密凭据**顺序 `include`，装机和修改 VPN 拓扑只需一次 `guix system reconfigure`（运行中的 VPN 连接不会被 `reconfigure` 自动重启，新拓扑在下次启动或重连时生效），无需在宿主机手工维护额外配置文件。
 
 1. **声明式拓扑**（直接写在 `$PYLON_PRIVATE_DIR/privacy/hosts/lappie.scm` 的 `vpn` 列表中，由 `(pylon services strongswan)` 生成并 `include`；开启 `at-boot?` 时，Shepherd 启动前也会直接读取声明的 `remote-addrs` 等待 DNS 解析）：
    ```scheme
