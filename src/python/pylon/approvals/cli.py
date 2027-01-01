@@ -260,8 +260,9 @@ def _print_record(record, *, show_full=False):
             print(f"  cwd: {record['cwd']}")
     print(f"  expires: {format_beijing(record['expires_at'])}")
     if record.get("result_workspace_id") or record.get("result_agent_id"):
+        label = "delivered" if kind == "link_renew" else "created"
         print(
-            f"  created: workspace={record.get('result_workspace_id')} "
+            f"  {label}: workspace={record.get('result_workspace_id')} "
             f"agent={record.get('result_agent_id')}"
         )
     if record.get("link"):
@@ -478,6 +479,12 @@ def run(args):
                 print(f"delivered on link {args.link_id} ({status_note})")
                 if res.get("link"):
                     _print_link(res["link"])
+            elif res.get("renewal_required") and args.wait and res["request"]["status"] != "pending":
+                print(
+                    f"renewal request {res['request']['id']} on link {args.link_id} "
+                    f"ended with status: {res['request']['status']}"
+                )
+                _print_record(res["request"])
             else:
                 print(f"lease expired on link {args.link_id}; submitted renewal approval request:")
                 _print_record(res["request"])

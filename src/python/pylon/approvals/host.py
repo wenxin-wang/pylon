@@ -8,8 +8,10 @@ import secrets
 import signal
 import socket
 import sys
+import time
 
 from pylon.approvals.executor import (
+    HANDOFF_WS_TIMEOUT,
     HandoffExecutionError,
     execute_handoff,
     send_box_agent_message,
@@ -206,8 +208,13 @@ class ApprovalService:
             return target_box in self.pinned_boxes or self.layout.box_meta(target_box).is_file()
         return self.layout.box_meta(target_box).is_file()
 
-    def _broadcast_payload(self, payload):
-        for queue in list(self._subscribers):
+    def _target_box_served(self, target_box):
+        return self.pinned_boxes is None or target_box in self.pinned_boxes
+
+    def _broadcast_payload(self, payload, *, link_capable_only=False):
+        for queue, supports_link_renew in list(self._subscribers):
+            if link_capable_only and not supports_link_renew:
+                continue
             if queue.full():
                 with suppress(asyncio.QueueEmpty):
                     queue.get_nowait()
@@ -215,10 +222,13 @@ class ApprovalService:
                 queue.put_nowait(payload)
 
     def _broadcast(self, event_name, record):
-        self._broadcast_payload({"event": event_name, "request": summarize_request(record)})
+        self._broadcast_payload(
+            {"event": event_name, "request": summarize_request(record)},
+            link_capable_only=(record.get("kind") == "link_renew"),
+        )
 
     def _broadcast_link(self, event_name, link):
-        self._broadcast_payload({"event": event_name, "link": link})
+        self._broadcast_payload({"event": event_name, "link": link}, link_capable_only=True)
 
     def _link_endpoints_for_sender(self, link, sender_box):
         if sender_box == link["source_box"]:
@@ -254,13 +264,22 @@ class ApprovalService:
             code="session_closed",
         )
 
-    async def _verify_endpoint_alive(self, box_name, agent_id, *, link_id=None, role="session"):
+    async def _verify_endpoint_alive(
+        self,
+        box_name,
+        agent_id,
+        *,
+        link_id=None,
+        role="session",
+        timeout=10.0,
+    ):
         try:
             return await asyncio.to_thread(
                 self.agent_verifier,
                 self.layout,
                 box_name,
                 agent_id,
+                timeout=timeout,
             )
         except ApprovalError as error:
             if error.code in ("session_not_found", "session_archived"):
@@ -275,11 +294,22 @@ class ApprovalService:
                 ) from None
             raise
 
+    @staticmethod
+    def _remaining_timeout(deadline, *, cap=None, code="peer_unavailable"):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.1:
+            raise ApprovalError(
+                "cross-box link operation timed out before completing; check peer session status",
+                code=code,
+            )
+        return min(remaining, cap) if cap is not None else remaining
+
     async def _send_link_message(self, sender_box, payload):
         fields = validate_link_send_payload(payload)
         link_id = fields["link_id"]
         text = fields["text"]
         sender_agent_id = fields["sender_agent_id"]
+        deadline = time.monotonic() + HANDOFF_WS_TIMEOUT
 
         link = self.store.get_link(link_id, box=sender_box)
         if link["status"] != "active":
@@ -294,7 +324,7 @@ class ApprovalService:
             _recipient_workspace_id,
         ) = self._link_endpoints_for_sender(link, sender_box)
 
-        if sender_agent_id is not None and sender_agent_id != sender_bound_agent:
+        if sender_agent_id != sender_bound_agent:
             raise ApprovalError(
                 f"current session {sender_agent_id!r} is not bound to cross-box link {link_id}",
                 code="agent_mismatch",
@@ -305,21 +335,30 @@ class ApprovalService:
             sender_bound_agent,
             link_id=link_id,
             role="source",
+            timeout=self._remaining_timeout(deadline, cap=10.0, code="source_unavailable"),
         )
-        now = utc_now()
-        lease_active = parse_iso(link["lease_expires_at"]) > now
-        allowed_directly = lease_active or is_privileged_return(link, sender_box)
 
-        if allowed_directly:
+        msg_id = f"msg_{secrets.token_hex(8)}"
+        text_bytes = len(text.encode("utf-8"))
+        # Atomically re-check link status and lease after async verify, persisting 'sending' before delivery.
+        fresh_link = self.store.begin_link_message(
+            message_id=msg_id,
+            link_id=link_id,
+            sender_box=sender_box,
+            recipient_box=recipient_box,
+            text_bytes=text_bytes,
+            require_active_lease=True,
+            allow_privileged_return=True,
+        )
+
+        if fresh_link is not None:
             formatted = format_link_message(
-                link,
+                fresh_link,
                 sender_box=sender_box,
                 recipient_box=recipient_box,
                 sender_agent_id=sender_bound_agent,
                 text=text,
             )
-            msg_id = f"msg_{secrets.token_hex(8)}"
-            text_bytes = len(text.encode("utf-8"))
             try:
                 delivery = await asyncio.to_thread(
                     self.message_sender,
@@ -328,26 +367,21 @@ class ApprovalService:
                     recipient_bound_agent,
                     formatted,
                     message_id=f"pylon-link-{msg_id}",
+                    timeout=self._remaining_timeout(deadline, code="peer_unavailable"),
                 )
             except HandoffExecutionError as error:
-                self.store.record_link_message(
+                self.store.finish_link_message(
                     message_id=msg_id,
                     link_id=link_id,
-                    sender_box=sender_box,
-                    recipient_box=recipient_box,
                     status="uncertain" if error.outcome_unknown else "failed",
-                    text_bytes=text_bytes,
                     error=str(error),
                 )
                 raise
             except ApprovalError as error:
-                self.store.record_link_message(
+                self.store.finish_link_message(
                     message_id=msg_id,
                     link_id=link_id,
-                    sender_box=sender_box,
-                    recipient_box=recipient_box,
                     status="failed",
-                    text_bytes=text_bytes,
                     error=str(error),
                 )
                 if error.code in ("session_not_found", "session_archived"):
@@ -358,14 +392,19 @@ class ApprovalService:
                         code="peer_unavailable",
                     ) from None
                 raise
+            except Exception as error:
+                self.store.finish_link_message(
+                    message_id=msg_id,
+                    link_id=link_id,
+                    status="failed",
+                    error=str(error),
+                )
+                raise
 
-            updated_link = self.store.record_link_message(
+            updated_link = self.store.finish_link_message(
                 message_id=msg_id,
                 link_id=link_id,
-                sender_box=sender_box,
-                recipient_box=recipient_box,
                 status="delivered",
-                text_bytes=text_bytes,
             )
             self._broadcast_link("link.updated", updated_link)
             return {
@@ -382,6 +421,7 @@ class ApprovalService:
             recipient_bound_agent,
             link_id=link_id,
             role="recipient",
+            timeout=self._remaining_timeout(deadline, cap=10.0, code="peer_unavailable"),
         )
         renew_title = f"续期跨盒连接：{link['title']}"[:MAX_TITLE_CHARS]
         renew_summary = text.splitlines()[0].strip()[:MAX_SUMMARY_CHARS]
@@ -438,7 +478,7 @@ class ApprovalService:
                 await self._reconcile_task
             self._reconcile_task = None
 
-        for queue in list(self._subscribers):
+        for queue, _supports_link_renew in list(self._subscribers):
             with suppress(asyncio.QueueFull):
                 queue.put_nowait(None)
 
@@ -558,6 +598,7 @@ class ApprovalService:
                                 f"unknown target box {fields['target_box']!r}",
                                 code="unknown_target_box",
                             )
+                        source_agent_id = None
                         source_workspace_id = None
                         source_agent_title = None
                         if fields["source_agent_id"] is not None:
@@ -566,6 +607,7 @@ class ApprovalService:
                                 fields["source_agent_id"],
                                 role="source",
                             )
+                            source_agent_id = verified_src["agent_id"]
                             source_workspace_id = verified_src.get("workspace_id")
                             source_agent_title = verified_src.get("title")
                         record = self.store.create_handoff(
@@ -577,7 +619,7 @@ class ApprovalService:
                             cwd=fields["cwd"],
                             project=fields["project"],
                             prompt=fields["prompt"],
-                            source_agent_id=fields["source_agent_id"],
+                            source_agent_id=source_agent_id,
                             source_workspace_id=source_workspace_id,
                             source_agent_title=source_agent_title,
                             ttl_seconds=self.ttl_seconds,
@@ -648,7 +690,10 @@ class ApprovalService:
                 op = req.get("op")
                 if op == "subscribe":
                     handed_to_stream = True
-                    await self._stream_events(writer)
+                    await self._stream_events(
+                        writer,
+                        supports_link_renew=(req.get("supports_link_renew") is True),
+                    )
                     return
                 if op == "list":
                     status = req.get("status")
@@ -752,7 +797,7 @@ class ApprovalService:
                 else:
                     await self._close_writer(writer)
 
-    async def _stream_events(self, writer):
+    async def _stream_events(self, writer, *, supports_link_renew=False):
         if len(self._subscribers) >= MAX_SUBSCRIBERS:
             await self._write_and_close(
                 writer,
@@ -764,7 +809,8 @@ class ApprovalService:
             )
             return
         queue = asyncio.Queue(maxsize=MAX_SUBSCRIBER_QUEUE)
-        self._subscribers.add(queue)
+        entry = (queue, bool(supports_link_renew))
+        self._subscribers.add(entry)
         try:
             writer.write(encode_message({
                 "event": "ready",
@@ -784,7 +830,7 @@ class ApprovalService:
         except (OSError, asyncio.CancelledError):
             pass
         finally:
-            self._subscribers.discard(queue)
+            self._subscribers.discard(entry)
             writer.close()
             with suppress(OSError):
                 await writer.wait_closed()
@@ -834,10 +880,19 @@ class ApprovalService:
             return await self._execute_link_renew(executing, effective_lease=effective_lease)
 
         if existing.get("source_agent_id") and ack_link:
-            effective_lease = (
-                default_lease_seconds(existing["target_box"])
-                if lease_seconds is None else lease_seconds
-            )
+            if not self._target_box_served(existing["target_box"]):
+                if lease_seconds is not None and lease_seconds > 0:
+                    raise ApprovalError(
+                        f"target box {existing['target_box']!r} does not have a request socket on this "
+                        "approval service (--box restriction); approve with --one-way or include the target box",
+                        code="target_box_not_served",
+                    )
+                effective_lease = 0
+            else:
+                effective_lease = (
+                    default_lease_seconds(existing["target_box"])
+                    if lease_seconds is None else lease_seconds
+                )
         else:
             effective_lease = 0
 
@@ -907,6 +962,9 @@ class ApprovalService:
         text = executing["prompt"]
         text_bytes = len(text.encode("utf-8"))
         msg_id = f"msg_{secrets.token_hex(8)}"
+        close_after = effective_lease == 0
+        deadline = time.monotonic() + HANDOFF_WS_TIMEOUT
+        persisted_sending = False
 
         try:
             link = self.store.get_link(link_id)
@@ -925,9 +983,21 @@ class ApprovalService:
                 sender_bound_agent,
                 link_id=link_id,
                 role="source",
+                timeout=self._remaining_timeout(deadline, cap=10.0, code="source_unavailable"),
             )
+            # Re-verify link is still open right before delivery and persist 'sending' audit row.
+            fresh_link = self.store.begin_link_message(
+                message_id=msg_id,
+                link_id=link_id,
+                sender_box=sender_box,
+                recipient_box=recipient_box,
+                text_bytes=text_bytes,
+                via_request_id=request_id,
+                require_active_lease=False,
+            )
+            persisted_sending = True
             formatted = format_link_message(
-                link,
+                fresh_link,
                 sender_box=sender_box,
                 recipient_box=recipient_box,
                 sender_agent_id=sender_bound_agent,
@@ -940,18 +1010,36 @@ class ApprovalService:
                 recipient_bound_agent,
                 formatted,
                 message_id=f"pylon-link-{msg_id}",
+                timeout=self._remaining_timeout(deadline, code="peer_unavailable"),
             )
         except HandoffExecutionError as error:
-            self.store.record_link_message(
-                message_id=msg_id,
-                link_id=link_id,
-                sender_box=sender_box,
-                recipient_box=executing["target_box"],
-                status="uncertain" if error.outcome_unknown else "failed",
-                text_bytes=text_bytes,
-                via_request_id=request_id,
-                error=str(error),
-            )
+            if persisted_sending:
+                self.store.finish_link_message(
+                    message_id=msg_id,
+                    link_id=link_id,
+                    status="uncertain" if error.outcome_unknown else "failed",
+                    error=str(error),
+                )
+            else:
+                self.store.record_link_message(
+                    message_id=msg_id,
+                    link_id=link_id,
+                    sender_box=sender_box,
+                    recipient_box=executing["target_box"],
+                    status="uncertain" if error.outcome_unknown else "failed",
+                    text_bytes=text_bytes,
+                    via_request_id=request_id,
+                    error=str(error),
+                )
+            if close_after and error.outcome_unknown:
+                with suppress(ApprovalError):
+                    closed_link, rejected_pending = self.store.close_link(
+                        link_id,
+                        closed_by="send_once",
+                    )
+                    self._broadcast_link("link.updated", closed_link)
+                    for req in rejected_pending:
+                        self._broadcast("request.updated", req)
             failed = self.store.fail_approve(
                 request_id,
                 error=str(error),
@@ -971,25 +1059,39 @@ class ApprovalService:
                     self._broadcast_link("link.updated", closed_link)
                     for req in rejected_pending:
                         self._broadcast("request.updated", req)
-            self.store.record_link_message(
-                message_id=msg_id,
-                link_id=link_id,
-                sender_box=sender_box,
-                recipient_box=executing["target_box"],
-                status="failed",
-                text_bytes=text_bytes,
-                via_request_id=request_id,
-                error=str(error),
-            )
+            if persisted_sending:
+                self.store.finish_link_message(
+                    message_id=msg_id,
+                    link_id=link_id,
+                    status="failed",
+                    error=str(error),
+                )
+            else:
+                self.store.record_link_message(
+                    message_id=msg_id,
+                    link_id=link_id,
+                    sender_box=sender_box,
+                    recipient_box=executing["target_box"],
+                    status="failed",
+                    text_bytes=text_bytes,
+                    via_request_id=request_id,
+                    error=str(error),
+                )
             failed = self.store.fail_approve(request_id, error=str(error))
             self._broadcast("request.updated", failed)
             return failed
         except Exception as error:
+            if persisted_sending:
+                self.store.finish_link_message(
+                    message_id=msg_id,
+                    link_id=link_id,
+                    status="failed",
+                    error=str(error),
+                )
             failed = self.store.fail_approve(request_id, error=str(error))
             self._broadcast("request.updated", failed)
             return failed
 
-        close_after = effective_lease == 0
         new_lease_expires_at = (
             None
             if close_after

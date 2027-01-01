@@ -16,6 +16,7 @@ from pylon.approvals.protocol import (
     LINK_FILTER_STATUSES,
     enrich_link,
     format_iso,
+    is_privileged_return,
     parse_iso,
     utc_now,
 )
@@ -269,6 +270,36 @@ class ApprovalStore:
     def _recover_interrupted(self):
         now = format_iso(utc_now())
         with self._tx() as conn:
+            send_once_rows = conn.execute(
+                """
+                SELECT id, link_id FROM requests
+                 WHERE status = 'executing' AND kind = 'link_renew' AND lease_seconds = 0
+                """
+            ).fetchall()
+            for row in send_once_rows:
+                link_id = row["link_id"]
+                if not link_id:
+                    continue
+                conn.execute(
+                    """
+                    UPDATE links
+                       SET status = 'closed',
+                           closed_at = COALESCE(closed_at, ?),
+                           closed_by = COALESCE(closed_by, 'send_once')
+                     WHERE id = ? AND status = 'active'
+                    """,
+                    (now, link_id),
+                )
+                conn.execute(
+                    """
+                    UPDATE requests
+                       SET status = 'rejected',
+                           decided_at = ?,
+                           decision_note = 'link closed after send-once'
+                     WHERE kind = 'link_renew' AND link_id = ? AND status = 'pending' AND id != ?
+                    """,
+                    (now, link_id, row["id"]),
+                )
             conn.execute(
                 """
                 UPDATE requests
@@ -278,6 +309,17 @@ class ApprovalStore:
                  WHERE status = 'executing'
                 """,
                 (now,),
+            )
+            conn.execute(
+                """
+                UPDATE link_messages
+                   SET status = 'uncertain',
+                       error = COALESCE(
+                           error,
+                           'approval service stopped while delivering message; check recipient box Paseo before retrying'
+                       )
+                 WHERE status = 'sending'
+                """
             )
 
     def _expire_in_tx(self, conn, now_dt):
@@ -621,7 +663,7 @@ class ApprovalStore:
                 link_id = request_id
                 conn.execute(
                     """
-                    INSERT OR REPLACE INTO links (
+                    INSERT INTO links (
                         id, host_label, source_box, source_workspace_id,
                         source_agent_id, source_agent_title,
                         target_box, target_workspace_id, target_agent_id,
@@ -687,24 +729,35 @@ class ApprovalStore:
             if req_row is None:
                 raise ApprovalError(f"approval request not found: {request_id}", code="not_found")
             link_id = req_row["link_id"]
-            conn.execute(
+            updated_msg = conn.execute(
                 """
-                INSERT INTO link_messages (
-                    id, link_id, sender_box, recipient_box, status,
-                    via_request_id, text_bytes, created_at, delivered_at, error
-                ) VALUES (?, ?, ?, ?, 'delivered', ?, ?, ?, ?, NULL)
+                UPDATE link_messages
+                   SET status = 'delivered',
+                       delivered_at = ?,
+                       error = NULL
+                 WHERE id = ?
                 """,
-                (
-                    message_id,
-                    link_id,
-                    sender_box,
-                    recipient_box,
-                    request_id,
-                    text_bytes,
-                    now_iso,
-                    now_iso,
-                ),
+                (now_iso, message_id),
             )
+            if updated_msg.rowcount == 0:
+                conn.execute(
+                    """
+                    INSERT INTO link_messages (
+                        id, link_id, sender_box, recipient_box, status,
+                        via_request_id, text_bytes, created_at, delivered_at, error
+                    ) VALUES (?, ?, ?, ?, 'delivered', ?, ?, ?, ?, NULL)
+                    """,
+                    (
+                        message_id,
+                        link_id,
+                        sender_box,
+                        recipient_box,
+                        request_id,
+                        text_bytes,
+                        now_iso,
+                        now_iso,
+                    ),
+                )
             link_row = conn.execute("SELECT * FROM links WHERE id = ?", (link_id,)).fetchone()
             if link_row is not None:
                 if close_link:
@@ -754,10 +807,13 @@ class ApprovalStore:
                     conn.execute(
                         """
                         UPDATE links
-                           SET lease_expires_at = COALESCE(?, lease_expires_at),
+                           SET lease_expires_at = CASE
+                                   WHEN status = 'active' THEN COALESCE(?, lease_expires_at)
+                                   ELSE lease_expires_at
+                               END,
                                last_message_at = ?,
                                message_count = message_count + 1
-                         WHERE id = ? AND status = 'active'
+                         WHERE id = ?
                         """,
                         (effective_expiry, now_iso, link_id),
                     )
@@ -783,6 +839,96 @@ class ApprovalStore:
         if updated_link is not None:
             updated_req["link"] = updated_link
         return updated_req, updated_link, rejected_others
+
+    def begin_link_message(
+        self,
+        *,
+        message_id,
+        link_id,
+        sender_box,
+        recipient_box,
+        text_bytes,
+        via_request_id=None,
+        require_active_lease=False,
+        allow_privileged_return=False,
+        now=None,
+    ):
+        """Atomically re-verify link state and persist a 'sending' audit row before delivery."""
+        now_dt = utc_now() if now is None else now
+        now_iso = format_iso(now_dt)
+        with self._tx() as conn:
+            link_row = conn.execute("SELECT * FROM links WHERE id = ?", (link_id,)).fetchone()
+            if link_row is None:
+                raise ApprovalError(f"cross-box link not found: {link_id}", code="not_found")
+            if link_row["status"] != "active":
+                raise ApprovalError(f"cross-box link {link_id} is closed", code="link_closed")
+            link_dict = _link_row_to_dict(link_row, now=now_dt)
+            if require_active_lease:
+                allowed = link_dict["lease_active"] or (
+                    allow_privileged_return and is_privileged_return(link_dict, sender_box)
+                )
+                if not allowed:
+                    return None
+            conn.execute(
+                """
+                INSERT INTO link_messages (
+                    id, link_id, sender_box, recipient_box, status,
+                    via_request_id, text_bytes, created_at, delivered_at, error
+                ) VALUES (?, ?, ?, ?, 'sending', ?, ?, ?, NULL, NULL)
+                """,
+                (
+                    message_id,
+                    link_id,
+                    sender_box,
+                    recipient_box,
+                    via_request_id,
+                    text_bytes,
+                    now_iso,
+                ),
+            )
+            return link_dict
+
+    def finish_link_message(
+        self,
+        *,
+        message_id,
+        link_id,
+        status,
+        error=None,
+        now=None,
+    ):
+        """Transition a persisted 'sending' audit row to delivered/failed/uncertain."""
+        now_dt = utc_now() if now is None else now
+        now_iso = format_iso(now_dt)
+        delivered_at = now_iso if status == "delivered" else None
+        with self._tx() as conn:
+            conn.execute(
+                """
+                UPDATE link_messages
+                   SET status = ?,
+                       delivered_at = ?,
+                       error = ?
+                 WHERE id = ?
+                """,
+                (
+                    status,
+                    delivered_at,
+                    str(error)[:1000] if error else None,
+                    message_id,
+                ),
+            )
+            if status == "delivered":
+                conn.execute(
+                    """
+                    UPDATE links
+                       SET last_message_at = ?,
+                           message_count = message_count + 1
+                     WHERE id = ?
+                    """,
+                    (now_iso, link_id),
+                )
+            link_row = conn.execute("SELECT * FROM links WHERE id = ?", (link_id,)).fetchone()
+            return _link_row_to_dict(link_row, now=now_dt) if link_row is not None else None
 
     def record_link_message(
         self,

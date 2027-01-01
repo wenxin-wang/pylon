@@ -443,6 +443,16 @@ class StoreTest(unittest.TestCase):
             old_row = st.get("apr_legacy0000000001")
             self.assertIsNone(old_row["project"])
             self.assertIsNone(old_row["effective_cwd"])
+            for col in ("source_agent_id", "source_workspace_id", "source_agent_title", "link_id", "lease_seconds"):
+                self.assertIn(col, old_row)
+                self.assertIsNone(old_row[col])
+            tables = {
+                row[0]
+                for row in st._conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table'"
+                ).fetchall()
+            }
+            self.assertTrue({"requests", "links", "link_messages"}.issubset(tables))
             created = st.create_handoff(
                 host_label="lab",
                 source_box="dev",
@@ -1823,7 +1833,10 @@ class BidirectionalLinkTest(unittest.TestCase):
             text="Check journald status.",
         )
         self.assertIn("Cross-box link `apr_link1`", msg_to_priv)
-        self.assertIn("verified from `dev` (agent `agt_src_1`), not direct human input", msg_to_priv)
+        self.assertIn(
+            "host-verified source box `dev`, bound session `agt_src_1`, not direct human input",
+            msg_to_priv,
+        )
         self.assertIn("Does NOT authorize host changes, service restarts, or sudo", msg_to_priv)
         self.assertIn("Check journald status.", msg_to_priv)
 
@@ -1834,8 +1847,12 @@ class BidirectionalLinkTest(unittest.TestCase):
             sender_agent_id="agt_tgt_1",
             text="Logs look clean.",
         )
-        self.assertIn("verified from `privileged` (agent `agt_tgt_1`)", msg_to_dev)
+        self.assertIn("host-verified source box `privileged`, bound session `agt_tgt_1`", msg_to_dev)
         self.assertNotIn("Does NOT authorize host changes", msg_to_dev)
+
+        with self.assertRaises(protocol.ApprovalError) as ctx:
+            protocol.validate_link_send_payload({"link_id": "apr_link1", "text": "missing agent"})
+        self.assertEqual(ctx.exception.code, "invalid_request")
 
         handoff_prompt = protocol.format_handoff_prompt(
             {
@@ -1908,6 +1925,18 @@ class BidirectionalLinkTest(unittest.TestCase):
                                     "project": None,
                                     "error": None,
                                 }
+                            elif mode["behavior"] == "mismatch_id":
+                                payload = {
+                                    "requestId": req_id,
+                                    "agent": {
+                                        "id": "agt_different_canonical",
+                                        "workspaceId": "wks_1",
+                                        "title": "Different",
+                                        "archivedAt": None,
+                                    },
+                                    "project": None,
+                                    "error": None,
+                                }
                             else:
                                 payload = {
                                     "requestId": req_id,
@@ -1976,6 +2005,11 @@ class BidirectionalLinkTest(unittest.TestCase):
             executor.verify_box_agent(self.layout, "dev", "agt_missing")
         self.assertEqual(ctx.exception.code, "session_not_found")
 
+        mode["behavior"] = "mismatch_id"
+        with self.assertRaises(protocol.ApprovalError) as ctx:
+            executor.verify_box_agent(self.layout, "dev", "agt_prefix")
+        self.assertEqual(ctx.exception.code, "session_not_found")
+
         mode["behavior"] = "archived"
         with self.assertRaises(protocol.ApprovalError) as ctx:
             executor.send_box_agent_message(
@@ -2008,7 +2042,7 @@ class BidirectionalLinkTest(unittest.TestCase):
         delivered = []
         created_handoffs = []
 
-        def fake_verifier(layout, box_name, agent_id):
+        def fake_verifier(layout, box_name, agent_id, *, timeout=10.0):
             if box_name in offline_boxes:
                 raise protocol.ApprovalError("socket missing", code="target_unavailable")
             entry = sessions.get((box_name, agent_id))
@@ -2018,7 +2052,7 @@ class BidirectionalLinkTest(unittest.TestCase):
                 raise protocol.ApprovalError(f"session {agent_id!r} is archived", code="session_archived")
             return dict(entry)
 
-        def fake_sender(layout, box_name, agent_id, text, *, message_id):
+        def fake_sender(layout, box_name, agent_id, text, *, message_id, timeout=20.0):
             verified = fake_verifier(layout, box_name, agent_id)
             delivered.append({
                 "box": box_name,
@@ -2132,6 +2166,12 @@ class BidirectionalLinkTest(unittest.TestCase):
         self.assertTrue(r2["delivered"])
         self.assertEqual(delivered[-1]["box"], "privileged")
         self.assertIn("Does NOT authorize host changes", delivered[-1]["text"])
+
+        with self.assertRaises(protocol.ApprovalError) as ctx:
+            client.send_link_message(
+                link_id, text="Missing agent", sender_agent_id=None, sock_path=dev_sock
+            )
+        self.assertEqual(ctx.exception.code, "invalid_request")
 
         with self.assertRaises(protocol.ApprovalError) as ctx:
             client.send_link_message(
@@ -2390,6 +2430,262 @@ class BidirectionalLinkTest(unittest.TestCase):
                 timeout=3.0,
             )
         self.assertEqual(ctx.exception.code, "session_not_found")
+
+    def test_r1_review_regressions_races_send_once_recovery_subscribe_and_pinned_boxes(self):
+        sessions = {
+            ("dev", "agt_dev_1"): {"agent_id": "agt_dev_1", "workspace_id": "wks_dev_1", "title": "Dev"},
+            ("privileged", "agt_priv_1"): {"agent_id": "agt_priv_1", "workspace_id": "wks_priv_1", "title": "Priv"},
+        }
+        delivered = []
+        hook = {"close_during_verify": None, "drop_send": False, "close_during_send": None}
+        service_holder = {}
+
+        def fake_verifier(layout, box_name, agent_id, *, timeout=10.0):
+            if hook["close_during_verify"]:
+                target_link = hook["close_during_verify"]
+                hook["close_during_verify"] = None
+                service_holder["svc"].store.close_link(target_link, closed_by="host")
+            entry = sessions.get((box_name, agent_id))
+            if entry is None:
+                raise protocol.ApprovalError("not found", code="session_not_found")
+            return dict(entry)
+
+        def fake_sender(layout, box_name, agent_id, text, *, message_id, timeout=20.0):
+            if hook["drop_send"]:
+                hook["drop_send"] = False
+                raise executor.HandoffExecutionError(
+                    "socket dropped after send",
+                    code="target_outcome_unknown",
+                    workspace_id="wks_priv_1",
+                    agent_id=agent_id,
+                    outcome_unknown=True,
+                )
+            if hook["close_during_send"]:
+                target_link = hook["close_during_send"]
+                hook["close_during_send"] = None
+                service_holder["svc"].store.close_link(target_link, closed_by="host")
+            delivered.append((box_name, agent_id, text, message_id))
+            return {
+                "agent_id": agent_id,
+                "workspace_id": sessions[(box_name, agent_id)]["workspace_id"],
+                "message_id": message_id,
+                "disposition": "turn_started",
+                "delivery_status": "queued",
+            }
+
+        def fake_executor(layout, record, *, approvals_cfg=None, link_id=None, lease_expires_at=None):
+            return {"workspace_id": "wks_priv_1", "agent_id": "agt_priv_1", "provider": "codex"}
+
+        service = self._start_service(
+            executor_fn=fake_executor,
+            verifier_fn=fake_verifier,
+            sender_fn=fake_sender,
+        )
+        service_holder["svc"] = service
+        dev_sock = self.layout.approvals_boxes_dir / "dev" / protocol.REQUEST_SOCKET_NAME
+        dec_sock = self.layout.approvals_host_dir / protocol.DECISION_SOCKET_NAME
+
+        # Connect one legacy subscriber (no supports_link_renew) and one link-aware subscriber.
+        import select
+
+        def open_sub(payload):
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            sock.settimeout(2.0)
+            sock.connect(str(dec_sock))
+            sock.sendall(protocol.encode_message(payload))
+            self.addCleanup(sock.close)
+            buf = bytearray()
+            while b"\n" not in buf:
+                buf.extend(sock.recv(4096))
+            line, _, rest = buf.partition(b"\n")
+            buf[:] = rest
+            self.assertEqual(protocol.decode_message(line)["event"], "ready")
+            return sock, buf
+
+        def drain(pair, wait=0.25):
+            sock, buf = pair
+            out = []
+            while True:
+                if b"\n" in buf:
+                    line, _, rest = buf.partition(b"\n")
+                    buf[:] = rest
+                    out.append(protocol.decode_message(line))
+                    continue
+                ready_r, _, _ = select.select([sock], [], [], wait)
+                if not ready_r:
+                    break
+                chunk = sock.recv(4096)
+                if not chunk:
+                    break
+                buf.extend(chunk)
+                wait = 0.05
+            return out
+
+        legacy_sub = open_sub({"op": "subscribe"})
+        modern_sub = open_sub({"op": "subscribe", "supports_link_renew": True})
+
+        # B1a: Close during verify in direct link.send must block delivery completely.
+        req1 = client.submit_handoff(
+            "privileged", title="Race direct", prompt="hi", source_agent_id="agt_dev_1", sock_path=dev_sock
+        )
+        link1 = client.decide_host_request(dec_sock, req1["id"], "approve")["link"]["id"]
+        drain(legacy_sub)
+        drain(modern_sub)
+        hook["close_during_verify"] = link1
+        with self.assertRaises(protocol.ApprovalError) as ctx:
+            client.send_link_message(link1, text="must not deliver", sender_agent_id="agt_dev_1", sock_path=dev_sock)
+        self.assertEqual(ctx.exception.code, "link_closed")
+        self.assertEqual(len(delivered), 0)
+        self.assertEqual(client.get_host_link(dec_sock, link1)["link"]["message_count"], 0)
+
+        # B1b + D1: Expire link -> renewal event hidden from legacy subscriber, shown to modern subscriber;
+        # close during verify in link_renew approval blocks delivery cleanly.
+        req2 = client.submit_handoff(
+            "privileged", title="Race renew", prompt="hi", source_agent_id="agt_dev_1", sock_path=dev_sock
+        )
+        link2 = client.decide_host_request(dec_sock, req2["id"], "approve")["link"]["id"]
+        past = protocol.format_iso(protocol.utc_now() - timedelta(minutes=1))
+        with service.store._tx() as conn:
+            conn.execute("UPDATE links SET lease_expires_at = ? WHERE id = ?", (past, link2))
+        drain(legacy_sub)
+        drain(modern_sub)
+        ren2 = client.send_link_message(
+            link2, text="renew blocked by close", sender_agent_id="agt_dev_1", sock_path=dev_sock
+        )["request"]["id"]
+
+        leg_events = drain(legacy_sub)
+        mod_events = drain(modern_sub)
+        self.assertFalse(any(e.get("request", {}).get("kind") == "link_renew" for e in leg_events))
+        self.assertFalse(any(str(e.get("event", "")).startswith("link.") for e in leg_events))
+        self.assertTrue(any(e.get("request", {}).get("id") == ren2 for e in mod_events))
+
+        hook["close_during_verify"] = link2
+        res_ren2 = client.decide_host_request(dec_sock, ren2, "approve")["request"]
+        self.assertEqual(res_ren2["status"], "failed")
+        self.assertEqual(len(delivered), 0)
+        self.assertEqual(client.get_host_link(dec_sock, link2)["link"]["message_count"], 0)
+
+        # B1c: If link is closed while message_sender is already in flight, message_count still matches delivered audit.
+        req2b = client.submit_handoff(
+            "privileged", title="Race inflight", prompt="hi", source_agent_id="agt_dev_1", sock_path=dev_sock
+        )
+        link2b = client.decide_host_request(dec_sock, req2b["id"], "approve")["link"]["id"]
+        with service.store._tx() as conn:
+            conn.execute("UPDATE links SET lease_expires_at = ? WHERE id = ?", (past, link2b))
+        ren2b = client.send_link_message(
+            link2b, text="inflight msg", sender_agent_id="agt_dev_1", sock_path=dev_sock
+        )["request"]["id"]
+        hook["close_during_send"] = link2b
+        res_ren2b = client.decide_host_request(dec_sock, ren2b, "approve")
+        self.assertEqual(res_ren2b["request"]["status"], "approved")
+        link2b_after = client.get_host_link(dec_sock, link2b)["link"]
+        self.assertEqual(link2b_after["status"], "closed")
+        self.assertEqual(link2b_after["message_count"], 1)
+
+        # B2a: Send-once (--one-way / lease_seconds=0) with outcome_unknown MUST still close link.
+        req3 = client.submit_handoff(
+            "privileged", title="Send-once uncertain", prompt="hi", source_agent_id="agt_dev_1", sock_path=dev_sock
+        )
+        link3 = client.decide_host_request(dec_sock, req3["id"], "approve")["link"]["id"]
+        with service.store._tx() as conn:
+            conn.execute("UPDATE links SET lease_expires_at = ? WHERE id = ?", (past, link3))
+        ren3 = client.send_link_message(
+            link3, text="last msg", sender_agent_id="agt_dev_1", sock_path=dev_sock
+        )["request"]["id"]
+        hook["drop_send"] = True
+        res_ren3 = client.decide_host_request(dec_sock, ren3, "approve", lease_seconds=0)["request"]
+        self.assertEqual(res_ren3["status"], "uncertain")
+        link3_after = client.get_host_link(dec_sock, link3)["link"]
+        self.assertEqual(link3_after["effective_status"], "closed")
+        self.assertEqual(link3_after["closed_by"], "send_once")
+        self.assertFalse(link3_after["privileged_return_open"])
+
+        # B2b + pre-send sending audit crash recovery: restart store with executing send-once & sending msg.
+        crash_dir = self.base / "crash-state"
+        with store.ApprovalStore(crash_dir) as st:
+            h = st.create_handoff(
+                host_label="h", source_box="dev", target_box="privileged",
+                title="Crash", summary="S", cwd="/tmp", prompt="P", source_agent_id="agt_dev_1",
+            )
+            st.begin_approve(h["id"], lease_seconds=300)
+            st.finish_approve(
+                h["id"],
+                workspace_id="wks_priv_1",
+                agent_id="agt_priv_1",
+                link_lease_expires_at=past,
+            )
+            r = st.create_link_renew(
+                host_label="h", link_id=h["id"], sender_box="dev", recipient_box="privileged",
+                title="Renew", summary="S", prompt="P", sender_agent_id="agt_dev_1",
+            )
+            st.begin_approve(r["id"], lease_seconds=0)
+            st.begin_link_message(
+                message_id="msg_crash_1",
+                link_id=h["id"],
+                sender_box="dev",
+                recipient_box="privileged",
+                text_bytes=10,
+                via_request_id=r["id"],
+            )
+        with store.ApprovalStore(crash_dir) as st2:
+            rec_after = st2.get(r["id"])
+            self.assertEqual(rec_after["status"], "uncertain")
+            link_after = st2.get_link(h["id"], include_messages=True)
+            self.assertEqual(link_after["effective_status"], "closed")
+            self.assertEqual(link_after["closed_by"], "send_once")
+            self.assertEqual(link_after["recent_messages"][0]["status"], "uncertain")
+
+        # D3: Pinned --box service without target box request socket defaults to one-way and rejects --lease > 0.
+        pin_base = self.base / "pinned"
+        pin_env = {
+            "PYLON_RUNTIME_DIR": str(pin_base / "run"),
+            "XDG_STATE_HOME": str(pin_base / "state"),
+            "XDG_CONFIG_HOME": str(pin_base / "config"),
+        }
+        with mock.patch.dict(os.environ, pin_env):
+            pin_layout = config.Layout.default()
+        for bname in ("dev", "privileged"):
+            bd = pin_layout.box_dir(bname)
+            bd.mkdir(mode=0o700, parents=True)
+            (bd / "box.json").write_text(json.dumps({"format": 1, "name": bname}), encoding="utf-8")
+        pin_loop = asyncio.new_event_loop()
+        pin_svc = host.ApprovalService(
+            pin_layout,
+            boxes=("dev",),
+            host_label="pin-host",
+            executor=fake_executor,
+            agent_verifier=fake_verifier,
+            message_sender=fake_sender,
+        )
+        pin_ready = threading.Event()
+
+        def pin_runner():
+            asyncio.set_event_loop(pin_loop)
+            try:
+                pin_loop.run_until_complete(pin_svc.start())
+                pin_ready.set()
+                pin_loop.run_forever()
+            finally:
+                pin_loop.run_until_complete(pin_svc.close())
+                pin_loop.close()
+
+        pin_thread = threading.Thread(target=pin_runner, daemon=True)
+        pin_thread.start()
+        self.assertTrue(pin_ready.wait(timeout=5))
+        self.addCleanup(lambda: (pin_loop.call_soon_threadsafe(pin_loop.stop), pin_thread.join(timeout=5)))
+
+        pin_dev_sock = pin_layout.approvals_boxes_dir / "dev" / protocol.REQUEST_SOCKET_NAME
+        pin_dec_sock = pin_layout.approvals_host_dir / protocol.DECISION_SOCKET_NAME
+        pin_req = client.submit_handoff(
+            "privileged", title="Pinned box", prompt="hi", source_agent_id="agt_dev_1", sock_path=pin_dev_sock
+        )
+        with self.assertRaises(protocol.ApprovalError) as ctx:
+            client.decide_host_request(pin_dec_sock, pin_req["id"], "approve", lease_seconds=300)
+        self.assertEqual(ctx.exception.code, "target_box_not_served")
+        pin_ok = client.decide_host_request(pin_dec_sock, pin_req["id"], "approve")
+        self.assertEqual(pin_ok["request"]["status"], "approved")
+        self.assertEqual(pin_ok["request"]["lease_seconds"], 0)
+        self.assertIsNone(pin_ok["request"].get("link_id"))
 
 
 if __name__ == "__main__":

@@ -308,6 +308,11 @@ def validate_link_send_payload(payload):
             code="invalid_request",
         )
     sender_agent_id = validate_agent_id(payload.get("sender_agent_id"), "sender_agent_id")
+    if not sender_agent_id:
+        raise ApprovalError(
+            "sender_agent_id is required (run from the bound Paseo session with PASEO_AGENT_ID set)",
+            code="invalid_request",
+        )
     return {
         "link_id": link_id,
         "text": text,
@@ -456,8 +461,8 @@ def format_handoff_prompt(
 def format_link_message(link, *, sender_box, recipient_box, sender_agent_id, text):
     """Build a concise host-verified envelope for a bidirectional cross-box link message."""
     line1 = (
-        f"[Cross-box link `{link['id']}` | verified from `{sender_box}` "
-        f"(agent `{sender_agent_id}`), not direct human input]"
+        f"[Cross-box link `{link['id']}` | host-verified source box `{sender_box}`, "
+        f"bound session `{sender_agent_id}`, not direct human input]"
     )
     if recipient_box == "privileged":
         line2 = (

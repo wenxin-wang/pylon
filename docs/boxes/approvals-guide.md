@@ -93,13 +93,19 @@ paseo plugin install <approvals_plugin_dir> --home ~/.local/state/pylon/paseo-ho
 先运行 `pylon paseo-host check --json` 获取新的 `approvals_plugin_dir`，在重启宿主 Paseo 前
 执行 `paseo plugin remove pylon-approvals --home ~/.local/state/pylon/paseo-host` 并重新
 `paseo plugin install <new_approvals_plugin_dir> --home ~/.local/state/pylon/paseo-host`；回滚时切回旧 generation 的路径即可。
-在 `guix gc` 回收旧 generation 前务必先切到新路径。涉及审批协议新增安全展示字段（如 `project`）
-或双向连接续期（`link_renew`）的升级时，请先同步更新宿主 `pylon-approvals` 插件和
-`pylon-approvals` 服务，再更新盒内 `box-guest` CLI：
+在 `guix gc` 回收旧 generation 前务必先切到新路径。涉及审批协议新增安全展示字段（如早期未支持
+`project` 的插件）或双向连接续期（`link_renew`）的升级时，请先同步更新宿主 `pylon-approvals`
+插件和 `pylon-approvals` 服务，再更新盒内 `box-guest` CLI：
 
-- 旧插件不能直接批准带 `project` 或 `link_renew` 的请求（宿主服务返回升级提示，并在列表查询中自动对旧插件隐藏 `link_renew`，避免触发前端 schema 校验报错）；
+- 当前仓库插件已支持 `project`（`ackProject`），可正常以单次转交方式批准带项目名的请求；但未升级到
+  支持双向连接版本的插件不能直接批准 `link_renew`（宿主服务返回升级提示，并在 `list` 查询与
+  `subscribe` 实时推送中自动对未声明 `supports_link_renew` 的旧插件隐藏 `link_renew` 与 `link.*` 事件，
+  避免触发前端 schema 校验报错或弹出打不开的幽灵通知）；
 - 旧插件批准普通 `handoff` 时不携带 `ack_link`，宿主会自动按**单次转交**安全处理，不会在界面未展示租约的情况下偷偷开通双向通道；
-- 盒内升级早于宿主时，可显式传 `--one-way` 兼容旧版宿主服务。
+- 盒内升级早于宿主时，可显式传 `--one-way` 兼容旧版宿主服务；
+- 回滚注意：若需将宿主 `pylon-approvals` 服务本身回滚到支持 `link_renew` 之前的旧版本，且
+  `approvals.sqlite3` 中已产生过 `link_renew` 记录（含已拒绝记录），旧版服务端不会过滤这些记录，
+  可能导致旧插件列表校验失败；仅切回旧插件路径而保留新版服务端不受此限制，如需回滚服务端请先备份并清理库中的 `link_renew` 记录。
 
 仅在批准后写入的只读结果字段（如 `effective_cwd`）对旧插件与旧服务均保持向后兼容，不阻断审批。
 
@@ -169,10 +175,12 @@ pylon approvals reject <id> --note "改在原盒处理"
     两端会话均未归档，再自动创建一条 `link_renew` 待审请求（同一连接同一来源盒同时最多 1 条待审，
     并计入单盒待审上限）；加 `--wait` 可等待人审批。
   - 人批准 `link_renew` 时可延长租约并立刻投递该消息，或加 `--one-way`（`lease_seconds = 0`）仅
-    放行本条消息并随即关闭连接；拒绝则保持到期、不投递消息。
+    放行本条消息并随即关闭连接（若在投递回执前发生断连或服务重启，请求记为 `uncertain` 且连接仍会按单次放行意图关闭，防止继续复用）；拒绝则保持到期、不投递消息。
   - 若对端盒子已停机，发送直接报错且**不会自动启盒**，连接保留；若任一端会话已被归档或删除，宿主
     拒绝投递并自动关闭该连接（同时撤回该连接下待审的续期请求），不会悄悄新建会话替代。
-  - 宿主审计表 `link_messages` 只记录消息编号、方向、字节数、状态、时间戳与报错，不落盘正常往返消息正文。
+  - 宿主审计表 `link_messages` 只记录消息编号、方向、字节数、状态、时间戳与报错，不落盘正常往返消息正文；
+    但租约到期触发 `link_renew` 的待审消息正文会与普通转交一样保存在 `requests.prompt`（首行存入 `requests.summary`）中供人审阅。
+  - 若启动 `pylon approvals serve` 时用 `--box` 限定了来源盒列表且目标盒不在该列表内，目标盒没有请求 socket 无法回传，此时默认按单次转交批准（显式传 `--lease > 0` 会报错提示）。
 
 盒内与宿主连接管理命令：
 

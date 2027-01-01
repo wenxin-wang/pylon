@@ -653,9 +653,21 @@ def _verify_agent_on_connection(conn, buf, box_name, agent_id, deadline):
             f"session {agent_id!r} in box {box_name!r} is archived",
             code="session_archived",
         )
+    raw_id = agent.get("id")
+    if not isinstance(raw_id, str) or not raw_id:
+        raise ApprovalError(
+            f"invalid agent response from box {box_name!r} Paseo",
+            code="target_rpc_error",
+        )
+    canonical_id = validate_result_id(raw_id, "agent_id")
+    if canonical_id != agent_id:
+        raise ApprovalError(
+            f"session {agent_id!r} does not match canonical agent ID {canonical_id!r} in box {box_name!r}",
+            code="session_not_found",
+        )
     raw_ws = agent.get("workspaceId")
     return {
-        "agent_id": validate_result_id(agent.get("id") or agent_id, "agent_id"),
+        "agent_id": canonical_id,
         "workspace_id": validate_result_id(raw_ws, "workspace_id") if raw_ws else None,
         "title": sanitize_agent_title(agent.get("title")),
         "status": agent.get("status"),
@@ -719,9 +731,18 @@ def send_box_agent_message(
 
     if resp.get("accepted") is not True:
         detail = str(resp.get("error") or f"box {box_name!r} Paseo rejected message")
-        if detail.lower().startswith("agent not found"):
+        lowered = detail.lower()
+        if lowered.startswith("agent not found"):
             raise ApprovalError(detail, code="session_not_found")
+        if "archived" in lowered:
+            raise ApprovalError(detail, code="session_archived")
         raise ApprovalError(detail, code="target_rpc_error")
+    resp_agent_id = resp.get("agentId")
+    if resp_agent_id is not None and resp_agent_id != verified["agent_id"]:
+        raise ApprovalError(
+            f"box {box_name!r} Paseo acknowledged unexpected agentId {resp_agent_id!r}",
+            code="target_rpc_error",
+        )
     return {
         "agent_id": verified["agent_id"],
         "workspace_id": verified["workspace_id"],
