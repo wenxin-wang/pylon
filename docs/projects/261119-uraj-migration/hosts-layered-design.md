@@ -15,15 +15,14 @@
 
 1. **System 与 Home 解耦，正式安装态不再把 Guix Home 嵌入 System。**
    `lappie`、`hypie`、`storie` 与 foreign distro（如工作机 Ubuntu）统一通过独立的 `guix home reconfigure` 管理用户桌面与开发环境；Guix System 只负责内核、硬件 workaround、分区与挂载、系统级服务（NetworkManager、蓝牙、pcscd、PAM/keyring、polkit、rootless Podman 底座、strongSwan、autofs/NFS、SOPS 解密、`sysctl`）以及无桌面依赖的 System Shepherd 常驻服务。仅在桌面机型的 `TO_ISO=1` 活镜像路径按需内嵌最小图形救援 Home，避免安装态与活镜像互相拖累。
-2. **丢弃 `uraj` v1 遗产，桌面 `paseo-desktop` 与盒子使用同源包，平滑收敛服务与文档命名。**
-   不迁入 `contained-agent` v1、旧版 `uraj home llm` / `paseo` / `paseo-broker` / `contained-podman` 与 v1 GitHub PAT 体系。桌面端 `paseo-desktop` 直接使用 `pylon` 自身 `(pylon packages llm)` 维护的 `paseo`（当前 `0.23.0`），与 `box-host` / `box-guest` 同源构建。文档、术语表与命令中的 `contained-agent-v2` / `v2` 收敛到 `boxes`；线上 System Shepherd 服务 `paseo-host-v2` 按三阶段安全顺序（阶段 1 保留旧主名并追加新别名 `(provision '(paseo-host-v2 paseo-host))`，全宿主受控重启确认双名注册后再推进阶段 2 切换主名、阶段 3 删除旧别名）过渡到 `paseo-host`，避免在线 `reconfigure` 触发服务查找失败或端口冲突。
+2. **丢弃 `uraj` v1 遗产，桌面 `paseo-desktop` 与盒子使用同源包，一步改名 `paseo-host`。**
+   不迁入 `contained-agent` v1、旧版 `uraj home llm` / `paseo` / `paseo-broker` / `contained-podman` 与 v1 GitHub PAT 体系；宿主桌面 Home 也不重复安装盒内使用的 `claude-code`、`codex`、`opencode`、`agent-browser`。桌面端 `paseo-desktop` 直接使用 `pylon` 自身 `(pylon packages llm)` 维护的 `paseo`（当前 `0.23.0`），与 `box-host` / `box-guest` 同源构建。文档、术语表与命令中的 `contained-agent-v2` / `v2` 收敛到 `boxes`；线上 System Shepherd 服务一步改名为 `(provision '(paseo-host))`（日志 `/var/log/pylon/paseo-host.log`），首次从 `uraj` 切换前在空闲窗口手工停掉旧 `paseo-host-v2` 再执行 `reconfigure`，不再保留三阶段过渡与旧 `v2` 命名包袱。
 3. **剔除三个小众外部 channel，采用“同源基线双层 channel lock”。**
    将 `ghostty`（源自 `pantherx` 的 `.deb` 重打包定义）与 `scrcpy`（源自 `small-guix` 的 Meson 构建定义）迁入 `pylon` 自身包模块后，移除 `pantherx`、`small-guix`、`gocix` 三个 channel。保留 `env/guix/channels-lock.scm`（仅 `guix` + `nonguix`）供 `box-host`/`box-guest`/`box-harnesses`/`lark-cli` 使用；新增 `env/guix/channels-hosts-lock.scm`，与核心锁共享同一组 `guix` + `nonguix` 提交，并仅追加 `rosenthal`、`sops-guix`、`shikanox` 三个宿主/桌面必需 channel。Guix System 自身（`system/base.scm`）读取 `channels-hosts-lock.scm`。
-4. **严格切分公开仓、私有仓明文隐私与 SOPS 密文，并诚实划定 `/gnu/store` 可见边界。**
-   - 公开仓库 `pylon` 仅保留通用模块、公开模板、补丁和合成测试夹具（RFC 5737/2606 占位值），不含任何私人拓扑、个人密钥、真实密文或无分发许可的固件原件（`SSDT10.aml` 留在私有输入侧，公开仓仅维护补丁与 SHA-256 校验）。
-   - 非凭证的**宿主隐私**以明文纯数据存放在独立**私有配置仓库**（Guile 通过 `read` 读取数据，不以 `root` 执行私有脚本），通过 `PYLON_PRIVATE_DIR` 显式传入并默认失败关闭（fail-closed，即缺少配置或校验不通过时直接中止，不静默回退占位值）。
-   - 只有真正的凭据（密码、API token、私钥、以及知晓链接本身即可投递审批通知的 capability URL）才由 SOPS 加密，运行时由 `sops-guix` 解密至 `ramfs` `/run/secrets/`（`0400`），永不进入 `/gnu/store`。
-   - **明确 `/gnu/store` 可见面**：进入 `/gnu/store` 的配置不仅本机普通用户可读，还会对只读挂载 `/gnu/store` 的盒子以及访问 `guix-publish` 的局域网客户端可见。因此须把“允许进本机 store 的低敏宿主参数”（如账号名、NAS 挂载地址）与“须对盒子和局域网保密的运行时配置”（如 VPN 服务器域名/身份、密码）区分处理，并在 `lappie` 等便携设备上默认关闭面向全网口的 `guix-publish`（可按需开启）。
+4. **清晰二分“宿主秘密（SOPS）”与“宿主隐私（私有仓明文）”，保留防呆边界。**
+   - 公开仓库 `pylon` 仅保留通用模块、公开模板、补丁和合成测试夹具（RFC 5737/2606 占位值），不含任何私人拓扑、个人密钥、真实密文或无分发许可的固件原件（`SSDT10.aml` 留在私有仓输入侧，公开仓仅维护补丁与 SHA-256 校验）。
+   - **宿主隐私（privacy）**：非凭据的个人与主机拓扑（包括 VPN 服务器地址/端口/身份 ID、NAS 地址、账号/UID、SSH 公钥、substitute 公钥、显示器排布、`SSDT10.aml`），统一以**明文纯数据**存放在独立**私有配置仓库**（`$PYLON_PRIVATE_DIR/privacy/`），由 Guile 通过 `(read)` 读取（绝不 `eval`/`load`），通过 `PYLON_PRIVATE_DIR` 显式传入并默认失败关闭（fail-closed，缺少配置或校验不通过时直接中止，不静默回退占位值）。这些参数在本地构建时会进入本机 `/gnu/store`（盒内 agent 看到 VPN/NAS 等非凭据拓扑没有关系）；`lappie` 等便携设备默认关闭面向全网口的 `guix-publish`（`#:publish? #f`），避免在外部公共 Wi-Fi 向局域网广播本机 `/gnu/store`。
+   - **宿主秘密（secrets）**：真正的凭据（密码、API token、私钥、以及知晓链接本身即可投递审批通知的 capability URL），统一由 SOPS 加密存放在 `$PYLON_PRIVATE_DIR/secrets/`，运行时由 `sops-guix` 解密至 `ramfs` `/run/secrets/`（`0400`），明文永不进入 `/gnu/store`。加载器在导入前提供轻量的防手滑守卫（确认存在顶层 `sops:` 块、至少有一个 `ENC[` 密文且非 `sops:` 区域不含明显未加密标量，并将校验过的字节一次绑定为不可变 `plain-file`）。
 5. **领域表新增 `secrets`（`explain`）与 `hosts`（`operate`），不抬高既有领域级别。**
    `secrets` 独立维护秘密/隐私边界、纯数据私有配置校验与 SOPS 接入，不依赖 `guix-packages`、`boxes` 或 `skills`；`hosts` 按 `operate` 维护多宿主系统与桌面 Home，依赖 `guix-packages`、`boxes`、`secrets`。
 
@@ -165,18 +164,17 @@ Profile 分层（划分求值、部署、激活与回滚单位）与 channel loc
 | 资产类别 | 存放位置 | 是否加密 | 是否进入 `/gnu/store` | 可见范围与安全前提 |
 |---|---|---|---|---|
 | **公开能力、模板与补丁** | 公开仓 `pylon` | 否 | 是 | 全网公开；不含个人拓扑、凭据或无许可固件原件 |
-| **宿主隐私（A 类：允许进本机 store 的构建期参数）** | 私有配置仓库 `privacy/`、`keys/` | **否（明文纯数据）** | **是**（仅在宿主本地构建时进入本机 store） | **本机普通用户、只读挂载 `/gnu/store` 的所有盒子，以及能访问本机 `guix-publish` 的局域网客户端均可能读到**。只放非凭据且允许同机盒子知晓的构建期参数（如账号名、NAS 挂载地址、信任的 substitute 公钥、SSH 公钥、显示器排布） |
-| **宿主隐私（B 类：不进 `/gnu/store` 的运行时私有配置）** | 私有配置仓库 `privacy/`（或同步到宿主 `/etc/pylon-private/` `root:root 0600`） | **否（明文）** | **否** | 仅宿主 root 或指定运维账号可读，**盒子和 `guix-publish` 均不可见**。适用于不想暴露给盒内 agent 或局域网的非凭据隐私（例如 VPN 服务器域名/自定义端口/身份 ID） |
+| **宿主隐私（privacy）** | 私有配置仓库 `privacy/`（纯数据明文） | **否（明文纯数据）** | **是**（仅在宿主本地构建时进入本机 store） | 本机普通用户与只读挂载 `/gnu/store` 的盒子均可读取（盒内 agent 看到 VPN/NAS 等非凭据拓扑没有关系）；**绝不存放任何密码、token 或私钥**。装机与更新 VPN/NAS 等拓扑全部通过声明式 `reconfigure` 一步到位，无需在本机手工维护额外运行时私有目录 |
 | **宿主秘密（secrets）** | 私有配置仓库 `secrets/`（同仓 `.sops.yaml`） | **是（SOPS 加密）** | **仅密文进 store，明文永不进 store** | 仅目标机运行时由 `sops-guix` 从 `/etc/ssh/ssh_host_ed25519_key` 派生 `/var/lib/sops/age/keys.txt`（`0400`），解密至 `ramfs` `/run/secrets/`（`0400`）。适用于所有密码、API token、私钥与 capability URL（知晓 URL 本身即可投递/访问的链接） |
 
-> **对 `guix-publish` 的收口**：`uraj` 在共享 `base.scm` 中默认开启监听 `0.0.0.0:8080` 且启用 Avahi 广播的 `guix-publish`。便携笔记本（`lappie`）经常接入外部或不可信 Wi-Fi，在此场景下将含 A 类构建期隐私的本机 `/gnu/store` 向全网口发布并不合适。设计中将 `guix-publish` 改为**按宿主显式开关**（`#:publish?`，`lappie` 默认 `#f`，或在可信局域网按需开启；`storie` 等家庭内网机可显式设为 `#t`），并将此项列入需人最终拍板的清单。
+> **对 `guix-publish` 的收口**：`uraj` 在共享 `base.scm` 中默认开启监听 `0.0.0.0:8080` 且启用 Avahi 广播的 `guix-publish`。便携笔记本（`lappie`）经常接入外部公共 Wi-Fi，向全网口广播本机 `/gnu/store` 并不合适。因此将 `guix-publish` 设为**按宿主显式开关**（`#:publish?`，`lappie` 默认 `#f`；`storie` 等家庭内网机可显式设为 `#t`）。
 
 ### 5.2 `uraj/secrets/` 与隐性隐私资产全量分类（已核实）
 
 | `uraj` 原路径/字段 | 类别 | `pylon` 去向与处理 |
 |---|---|---|
 | `secrets/hosts/{lappie,hypie}/strongswan.yaml` 中的 `secrets.eap-*.secret`（及凭据 `id`） | **宿主秘密** | 私有仓 SOPS 密文（解密至 `/run/secrets/strongswan/<name>`，`root:root 0400`） |
-| `secrets/hosts/{lappie,hypie}/strongswan.yaml` 中的 `remote_addrs`、`local.id`、`local.eap_id`、`remote.id` 与模板自定义 `remote_port` | **宿主隐私（B 类，不进 store）** | 公开模板拆为仅含通用 IKEv2/EAP/MOBIKE/DPD 默认项的片段且加载在私有/密文之前（防止覆盖旧密文）；`remote_addrs`/`remote_port`/`local.id`/`local.eap_id`/`remote.id` 放运行时 `root:root 0600` 的私有 swanctl 片段（或过渡期继续由旧整段 SOPS 密文提供）。后续 `hypie` 的 `#:at-boot` DNS 等待从该运行时私有文件或密文读取 `remote_addrs` |
+| `secrets/hosts/{lappie,hypie}/strongswan.yaml` 中的 `remote_addrs`、`remote_port`、`local.id`、`local.eap_id`、`remote.id` | **宿主隐私（纯声明式）** | 统一放入私有仓纯数据 `privacy/hosts/<host>.scm` 的 `vpn` 条目中，由 `(pylon services strongswan)` 在构建期声明式生成 `swanctl.conf` 的拓扑片段（位于公开通用模板之后、SOPS 密码片段之前）；`#:at-boot` 等待 DNS 解析直接从声明式传入的 `remote-addrs` 读取 |
 | `secrets/hosts/storie/immich.yaml`（`db-password`） | **宿主秘密** | 私有仓 `secrets/hosts/storie/immich.yaml`（SOPS） |
 | `secrets/hosts/storie/openclaw.yaml`（`feishu-app-secret`、`new-api-token`、`gateway-token`） | **宿主秘密** | 私有仓 `secrets/hosts/storie/openclaw.yaml`（SOPS） |
 | `secrets/hosts/storie/openclaw-identities.yaml`（`feishu-app-id`、`command-owners`） | **宿主隐私** | 移出 SOPS，改存私有仓明文 `privacy/hosts/storie.scm` |
@@ -184,40 +182,39 @@ Profile 分层（划分求值、部署、激活与回滚单位）与 channel loc
 | `secrets/shared/github.yaml`（v1 三级 PAT） | **废弃** | 不迁入；`boxes` 已改用宿主 GitHub App 私钥 + 每盒短期 App token（待切换稳定不再回滚后人工吊销旧 PAT） |
 | `secrets/hosts/*/contained-agent.yaml`、`paseo.yaml`、`paseo-config.yaml` | **废弃** | 不迁入；已被策略仓库 `boxes/<name>.toml` 与运行时目录替代 |
 | `secrets/hosts/lappie/check.yaml` | **SOPS 解密验证夹具** | 迁至私有配置仓库 `secrets/hosts/lappie/check.yaml`，供管理员卡与主机 age 自检 |
-| `.sops.yaml`、`secrets/keys/`、`env/guix/os/keys/{wenxin-ssh,lappie-signing-key,storie-signing-key}.pub` | **私有仓公钥与规则元数据** | 迁至私有配置仓库 `.sops.yaml` 与 `keys/`，公开仓不保留个人 GPG 指纹、主机清单与密钥 |
-| `vendor/firmware/asus-adolbook-air14/acpi/SSDT10.aml` | **无分发许可的固件原件** | 不提交进公开 MIT 仓库 `pylon`；原件存放于 `$PYLON_PRIVATE_DIR/firmware/asus-adolbook-air14/SSDT10.aml`（构建前核对固定 SHA-256），公开仓仅保留补丁 `SSDT10.patch`、提取说明与合成测试夹具 |
-| `src/guix/uraj/services/storie-mounts.scm`（NAS IP）、`env/guix/os/{storie,hypie}.scm` 与 `deploy/*.scm`（私网网段、域名、磁盘序列号、MAC、多用户 UID） | **宿主隐私（A 类）** | 移出公开代码，改为参数化模块 + 私有仓纯数据 `privacy/hosts/<host>.scm` |
+| `.sops.yaml`、`secrets/keys/`、`env/guix/os/keys/{wenxin-ssh,lappie-signing-key,storie-signing-key}.pub` | **私有仓公钥与规则元数据** | 迁至私有配置仓库 `.sops.yaml` 与 `privacy/keys/`，公开仓不保留个人 GPG 指纹、主机清单与密钥 |
+| `vendor/firmware/asus-adolbook-air14/acpi/SSDT10.aml` | **无分发许可的固件原件** | 不提交进公开 MIT 仓库 `pylon`；原件存放于 `$PYLON_PRIVATE_DIR/privacy/firmware/asus-adolbook-air14/SSDT10.aml`（构建前核对固定 SHA-256），公开仓仅保留补丁 `SSDT10.patch`、提取说明与合成测试夹具 |
+| `src/guix/uraj/services/storie-mounts.scm`（NAS IP）、`env/guix/os/{storie,hypie}.scm` 与 `deploy/*.scm`（私网网段、域名、磁盘序列号、MAC、多用户 UID） | **宿主隐私** | 移出公开代码，改为参数化模块 + 私有仓纯数据 `privacy/hosts/<host>.scm` |
 | `env/dotfiles/desktop/apps/.local/bin/remote-maa`（默认私有域名及私网桥接地址）、`corplink.desktop`（硬编码用户目录）、`99-deprecated.sh`（个人 BBS 账号）、`niri/config.kdl`（个人显示器序列号） | **隐私/冗余** | `remote-maa` 改为从环境变量或 `~/.config/pylon/remote-maa.conf` 读取主机与目标地址（无私有默认值）；`corplink.desktop` 改为 `PATH` 解析；丢弃 `99-deprecated.sh`；`niri/config.kdl` 显示器段拆为可选私有/本机文件 |
 
 ### 5.3 公开仓 ↔ 私有仓 ↔ SOPS 接口契约
 
-私有配置仓库目录约定：
+私有配置仓库目录约定（所有明文隐私统一放 `privacy/`，所有 SOPS 密文统一放 `secrets/`）：
 
 ```text
 $PYLON_PRIVATE_DIR/
 ├── .sops.yaml
-├── firmware/
-│   └── asus-adolbook-air14/
-│       └── SSDT10.aml                # 本地提取的原厂 ACPI 表（无公开分发许可）
-├── keys/
-│   ├── admin.asc
-│   ├── ssh/admin.pub                 # 源自 uraj env/guix/os/keys/wenxin-ssh.pub
-│   └── hosts/
-│       ├── lappie.age.pub
-│       ├── lappie-signing-key.pub
-│       └── storie-signing-key.pub
 ├── privacy/
+│   ├── firmware/
+│   │   └── asus-adolbook-air14/
+│   │       └── SSDT10.aml                # 本地提取的原厂 ACPI 表（无公开分发许可）
+│   ├── keys/
+│   │   ├── admin.asc
+│   │   ├── main-ssh.pub                  # 源自 uraj env/guix/os/keys/wenxin-ssh.pub
+│   │   ├── lappie.age.pub
+│   │   ├── lappie-signing-key.pub
+│   │   └── storie-signing-key.pub
 │   ├── hosts/
-│   │   ├── lappie.scm                # 纯 S-expression 数据（非可执行代码！）
+│   │   ├── lappie.scm                    # 纯 S-expression 数据（非可执行代码！）
 │   │   ├── hypie.scm
 │   │   └── storie.scm
 │   └── dotfiles/
-│       └── niri/outputs.kdl          # 可选：个人显示器 EDID 排布
+│       └── niri/outputs.kdl              # 可选：个人显示器 EDID 排布
 └── secrets/
     ├── hosts/
     │   ├── lappie/
     │   │   ├── check.yaml
-    │   │   └── strongswan.yaml
+    │   │   └── strongswan.yaml           # 仅存 secrets.eap-* 密码段（SOPS 加密）
     │   ├── hypie/strongswan.yaml
     │   └── storie/{immich,openclaw}.yaml
     └── shared/sudo-tiers.yaml
@@ -225,25 +222,21 @@ $PYLON_PRIVATE_DIR/
 
 **加载与安全校验规则（`(pylon system private-config)`，归属 `secrets` `explain` 领域）**：
 
-1. **纯数据解析，绝不以 root `eval`/`load` 私有文件**：`privacy/hosts/<host>.scm` 必须是一个纯 S-expression 关联列表（alist），加载器只使用 Guile `(read port)` 读取并递归校验全部字段类型（仅允许符号、字符串、整数、布尔、列表/点对），拒绝任意过程求值，杜绝因私有仓写权限扩大为 root 构建期任意代码执行。
+1. **纯数据解析，绝不以 root `eval`/`load` 私有文件**：`privacy/hosts/<host>.scm` 必须是一个纯 S-expression 关联列表（alist），加载器只使用 Guile `(read port)` 读取并递归校验全部字段类型（仅允许符号、字符串、整数、布尔、列表/点对），拒绝任意过程求值，杜绝因私有仓写权限扩大为 root 构建期任意代码执行；同时检查所有相对路径不得通过 `..` 或符号链接逃出 `$PYLON_PRIVATE_DIR`，报错时不回显私有字段值。
 2. **System 层默认失败关闭（fail-closed）**：求值 `env/guix/hosts/lappie.scm` 必须显式传入 `PYLON_PRIVATE_DIR`；目录缺失、文件缺失、结构不合法、或声明的公钥/固件/密文路径不存在时直接报错退出。仅当显式设置 `PYLON_ALLOW_EXAMPLE_PRIVATE=1`（公开 CI、盒内求值测试或 dry-run）时，才允许使用 `env/guix/hosts/fixtures/example-private/` 中的 RFC 5737/2606 合成夹具。
-3. **防止将明文或部分明文文件误作 SOPS 密文输入**：由于 SOPS 支持部分字段加密且其 `sops:` 元数据自身也会出现 `ENC[`，仅检查文件级标记不足以阻止混有明文业务字段的文件经 `local-file` 进入 `/gnu/store`。加载器在导入前须解析 YAML 结构，要求存在顶层 `sops:` 元数据段，且**除顶层 `sops:` 段外文件内的每个业务叶节点均为 `ENC[...]` 密文**；任何非密文业务标量均直接拒绝导入，并配混合明密文的合成反例测试。
+3. **轻量防手滑 SOPS 守卫（非对抗恶意输入的完整 YAML 解析器）**：私有配置仓库由人自己维护，实际风险是“忘记运行 `sops -e` 或只加密了一半就跑 `reconfigure`，把明文密码导入 `/gnu/store`”。加载器将待导入的 SOPS 文件一次读入并直接绑定为不可变 `plain-file`，通过几十行直观逻辑确认：文件包含顶层 `sops:` 元数据块、非 `sops:` 区域至少有一个 `ENC[...]` 密文值、且非 `sops:` 区域不存在明显的未加密标量值；报错只输出文件路径和行号，不回显原始文本行。同时校验 `sops-key` 为非空安全路径片段，防止推导出 `/run/secrets/` 根目录。
 4. **独立 Home 层对 `PYLON_PRIVATE_DIR` 保持可选**：`env/guix/home/desktop.scm` 不依赖 SOPS 或主机系统隐私；若 `PYLON_PRIVATE_DIR` 已设置且存在 `privacy/dotfiles/niri/outputs.kdl` 则自动并入，未设置时静默跳过并保持外接显示器通用默认，方便 foreign distro 与无私人配置机器开箱执行 `guix home reconfigure`。
 
 ---
 
-## 六、命名收敛与 `paseo-host-v2` 安全过渡方案
+## 六、命名收敛与 `paseo-host` 一步改名方案
 
 1. **文档、术语表、CLI 帮助与注释**：
    - 将 `docs/glossary.md`、`docs/boxes.md`、`docs/boxes/*.md`、`docs/skills.md`、`docs/guix-packages.md`、`docs/priorities.md`、`docs/resources/guix-environment-composition.md`、`bin/pylon`、`src/python/pylon/box/__init__.py`、`env/guix/manifests/box-{host,guest}.scm` 中的 `contained-agent-v2` / `v2` 统一收敛为 `boxes` / 盒子。
    - 历史项目目录 `docs/projects/261126-contained-agent-v2/` 及 `docs/archive/` 保持原路径与历史记录不变。
-2. **线上 System Shepherd 服务名 `paseo-host-v2` → `paseo-host`（安全三阶段方案，已核实 Guix `da9a874de` 与 Shepherd `1.0.9` 源码）**：
-   - **已核实的陷阱**：`gnu/services/shepherd.scm` 的 `shepherd-service-upgrade` 虽能匹配重叠 provision，但 `guix/scripts/system/reconfigure.scm:219–227` 计算待启动服务 `to-start` 时只比较**首项 provision（canonical name）**；同时 Shepherd `1.0.9` 的 `service.scm:1325–1346` 会把运行中服务的新定义暂存为 replacement，在旧服务停止前不注册新别名。因此如果首项直接改名 `(provision '(paseo-host paseo-host-v2))`，在线 `reconfigure` 会尝试启动尚不存在的 `'paseo-host` 并报错中断，或拉起重复实例争抢端口与锁；`pylon-boxes-autostart` 提前依赖 `'paseo-host` 也会失败。
-   - **安全过渡方案（推荐）**：
-     - **阶段 1（本次 PR 2/3）**：保留原主名在首位，声明 `(provision '(paseo-host-v2 paseo-host))`，依赖方 `pylon-boxes-autostart` 维持要求 `'paseo-host-v2`。在线 `reconfigure` 时 `reconfigure.scm` 识别旧主名已在运行，不尝试重复启动；用户在空闲窗口重启一次服务（或重启机器）后，双名称同时生效。
-     - **阶段 2（`lappie` 与 `storie` 全部完成一次重启、确认 `paseo-host` 别名已注册后）**：将主名与依赖切到 `(provision '(paseo-host paseo-host-v2))` 和 `'paseo-host`。
-     - **阶段 3**：再移除旧别名 `'paseo-host-v2`。
-   - **备选方案（一步改名）**：在切换窗口前先人工 `sudo herd stop paseo-host-v2`，直接把服务定义命名为 `(provision '(paseo-host))`，随后 `reconfigure` 并启动（或直接重启）。代价是切换窗口内宿主 Paseo 短暂中断；好处是省去后续两轮清理 PR。两种方案在 PR 决策清单中一并交由人拍板，代码默认先采用零冲突的阶段 1 写法。
+2. **线上 System Shepherd 服务一步改名：`paseo-host-v2` → `paseo-host`**：
+   - **已核实的 Guix/Shepherd 行为**：`guix/scripts/system/reconfigure.scm:219–227` 计算待启动服务只比较首项 provision（canonical name），且 Shepherd `1.0.9` 在旧服务停止前不注册新别名；如果旧 `paseo-host-v2` 仍在运行就直接 `reconfigure` 改名，新旧实例会冲突。
+   - **已拍板的一步改名方案**：直接在 `src/guix/pylon/services/boxes.scm` 将宿主 Paseo 服务命名为 `(provision '(paseo-host))`、日志统一为 `/var/log/pylon/paseo-host.log`，`pylon-boxes-autostart` 直接依赖 `'paseo-host`，不保留任何 `v2` 过渡别名。首次从旧 `uraj` 切向 `pylon` 时，人在空闲窗口先手工执行 `sudo herd stop paseo-host-v2`（同时停掉旧 `uraj` v1 `paseo` 与临时 `tmux` 审批服务），再执行 `reconfigure` 由新服务 `paseo-host` 接管（或 `reconfigure` 后重启整机）。这样只需短暂中断一次宿主 Paseo，彻底省去多阶段过渡包袱。
 
 ---
 
@@ -257,7 +250,7 @@ $PYLON_PRIVATE_DIR/
 | ASUS SSDT10 ACPI initrd hack + microcode + zstd zswap initrd | `(uraj hardware asus)` + `(uraj packages asus)` + `(uraj system initrd)` | `(pylon hardware asus)` + `(pylon packages asus)` + `(pylon system initrd)` — **保留并修复许可边界** | 公开仓只维护 `SSDT10.patch` 与校验；无许可原件 `SSDT10.aml` 留在私有仓输入，公开测试用合成 `.dsl` |
 | Btrfs 6 子卷 + NVMe swap + `/tmp` tmpfs | `(uraj system storage)` + `(uraj system base)` | `(pylon system storage)` + `(pylon system base)` — **保留** | `btrfs-root-file-systems` 支持 `#:include-data?` 供 `hypie` 复用 |
 | Rootless Podman 系统底座 + 根挂载递归共享 | `rootless-podman-service-type`（`podman #f`、subuid/subgid、cgroup v2 委派 `cgroups2-fs-owner`）+ `%shared-mounts-service`（`MS_REC \| MS_SHARED`）+ `/run/privileged/bin` 优先 `PATH` | `(pylon system base)` + `(pylon services boxes)` — **保留** | 保障嵌套 Podman 与 autofs/NFS 传播 |
-| SSH（端口 23333）+ `guix-deploy` + rsyslog + `log-readers` + crate mirrors + substitute 信任 | `(uraj system base)` + `services/{rsyslog,logs,guix-mirrors}.scm` | `(pylon system base)` + `services/{rsyslog,logs,guix-mirrors}.scm` — **保留** | SSH 暂保持 `uraj` 既有配置（是否关闭密码认证交人拍板）；`guix-publish` 改为按宿主开关（`lappie` 默认 `#f`）；系统内置 `guix` 读取 `channels-hosts-lock.scm` |
+| SSH（端口 23333）+ `guix-deploy` + rsyslog + `log-readers` + crate mirrors + substitute 信任 | `(uraj system base)` + `services/{rsyslog,logs,guix-mirrors}.scm` | `(pylon system base)` + `services/{rsyslog,logs,guix-mirrors}.scm` — **保留** | SSH 保持现状（保留密码登录，不关闭 `password-authentication?`）；`guix-publish` 改为按宿主开关（`lappie` 默认 `#f`）；系统内置 `guix` 读取 `channels-hosts-lock.scm` |
 | 键位重映射 hwdb（CapsLock/Shift/Ctrl 轮换） | `env/desktop/61-keyboard-local.hwdb` + `(uraj hardware keyboard)` | `env/desktop/61-keyboard-local.hwdb` + `(pylon hardware keyboard)` — **保留** | 与后续 foreign distro playbook 共用 |
 | `greetd` + `tuigreet` + `elogind-with-shepherd-kexec` + 无 ModemManager | `(uraj system desktop)` + `(uraj packages elogind)` | `(pylon system desktop)` + `(pylon packages elogind)` — **保留** | 继续使用 `shepherd-1.0`（`1.0.9`），确保 `reboot --kexec` 有效 |
 | 蓝牙 GATT Release + 背光日夜调度 + rtkit + pcscd + gnome-keyring PAM + NM netdev polkit + `unix_chkpwd` + `wireless-regdb-signed` | `(uraj system desktop)` + `(uraj services desktop)` + `(uraj packages wireless)` | `(pylon system desktop)` + `(pylon services desktop)` + `(pylon packages wireless)` — **保留** | 行为一致 |
@@ -265,22 +258,20 @@ $PYLON_PRIVATE_DIR/
 | 输入法 fcitx5（`--replace`）+ Rime 雾凇拼音 + 缓存失效自动重启 | `(uraj home basic-desktop)` + `packages/{input-methods,rime}` | `(pylon home desktop)` + `packages/{input-methods,rime}` — **保留** | 状态戳目录迁至 `~/.cache/pylon/` |
 | 常用桌面与开发软件（Firefox、飞书、Ghostty、Wireshark、ksshaskpass-qtkeychain、scrcpy、adb、gpg-agent、gh、uv、podman、ansible、CLI 工具集） | `(uraj home basic-{sys,dev,desktop})` + `packages/{feishu,terminals,ssh,android}` | `(pylon home base)` + `(pylon home dev)` + `(pylon home desktop)` + `(pylon packages desktop)` — **保留** | 剔除 `pantherx`/`small-guix`/`gocix`；`remote-maa` 去掉私有默认域名与桥接地址；`corplink.desktop` 去掉硬编码用户目录 |
 | Emacs（`emacs-pgtk`、`pdf-tools`、23 个 tree-sitter 语法包、lsp-booster/clang/ruff/graphviz/imagemagick/poppler + `minimal-emacs.d` 叠加） | `(uraj home emacs)` + `env/emacs/` | `(pylon home emacs)` + `env/emacs/` — **保留** | 行为一致 |
-| strongSwan 按需 VPN（`fwd2home`） | `(uraj services strongswan)` + SOPS | `(pylon services strongswan)` + 运行时私有配置 + SOPS 密码 — **升级保留** | 拆分隐私与秘密，兼容旧整段 SOPS 过渡；保留 `eap-*` 独立凭据 `id` |
+| strongSwan 按需 VPN（`fwd2home`） | `(uraj services strongswan)` + SOPS | `(pylon services strongswan)` + 声明式私有拓扑 + SOPS 密码 — **升级保留** | 拓扑字段（`remote_addrs`/`remote_port`/`local.id`/`local.eap_id`/`remote.id`）从私有仓纯数据声明式生成，SOPS 仅存 `secrets.eap-*` 密码段 |
 | storie NFSv4 autofs 按需挂载 | `(uraj services storie-mounts)` | `(pylon services nfs-mounts)` — **升级保留** | 私有 IP 与共享列表迁入私有仓 |
 | `TO_ISO=1` 活镜像 | `(uraj system iso)` | `(pylon system iso)` — **升级保留** | 内嵌最小图形救援 Home（含会话 Shepherd 与 Polkit，可选 `ISO_CONSOLE=1`） |
-| 宿主 `pylon` 服务（`paseo-host-v2`/`paseo-host`、`pylon-host-ssh`、`pylon-agent-connect`、`pylon-boxes-autostart`、`pylon-auto-update`） | `(uraj services pylon)` + 子模块 | `(pylon services boxes)` — **升级保留** | 移除子模块绕道与对嵌入式 `guix-home-wenxin` 的依赖；`pylon-boxes-autostart` 保留 `cgroups2-fs-owner` 依赖 |
+| 宿主 `pylon` 服务（`paseo-host`、`pylon-host-ssh`、`pylon-agent-connect`、`pylon-boxes-autostart`、`pylon-auto-update`） | `(uraj services pylon)` + 子模块 | `(pylon services boxes)` — **升级保留** | 一步改名为 `paseo-host`；移除子模块绕道与对嵌入式 `guix-home-wenxin` 的依赖；`pylon-boxes-autostart` 保留 `cgroups2-fs-owner` 依赖 |
 | **【新增补齐 1】`pylon-approvals` System Shepherd 接入** | 临时 `tmux` 试跑 | `(pylon services boxes)` 封装 `(pylon services approvals)` — **新增** | 包裹 `ensure-pylon-runtime-gexp` 确保 `/run/pylon/<uid>` 就绪后再启动，消除开机竞态 |
 | **【新增补齐 2】桌面 `paseo-desktop` 同源新版** | `uraj` 旧版 `paseo` | `(pylon home desktop)` 直接使用 `(pylon packages llm) paseo` — **升级替代** | 与 `box-host`/`box-guest` 同源构建 |
 | **【新增补齐 3】持久化 `fs.inotify.max_user_instances`** | 默认 `128`，多盒子撞上限 | `(pylon system base)` 经 `sysctl-service-type` 设为 `1024` — **新增** | 由一次性 Shepherd `sysctl` 服务从 store 配置加载 |
 | **【新增补齐 4】修正 approvals 默认 `host_label` 重复后缀** | `lappie` + `-lappie` 拼出 `lappie-lappie` | `src/python/pylon/approvals/host.py` 去掉 `paseo.label_suffix` 拼接并同步更新 `docs/boxes/approvals-guide.md` — **修复** | 未配置 `[approvals].host_label` 时默认取 `socket.gethostname()` |
 | **【明确丢弃】v1 agent 遗产** | `contained-agent` v1、`uraj home llm` / `paseo` / `paseo-broker`、`contained-podman`、v1 GitHub PAT、v1 `uraj-*` 包装脚本、`99-deprecated.sh` | **不迁入** | 由 `boxes` 全面替代 |
 
-### 7.1 建议人确认的可选裁剪项
+### 7.1 已确认的裁剪边界
 
-1. **宿主桌面 Home 是否仍需安装原 `uraj home llm` 里的 CLI 与浏览器工具？**
-   原 `uraj home llm` 的 `llm-agent-packages` 包含 `claude-code`、`codex`、`opencode-bin`、`pi-coding-agent`、`qoder-cli`、`agent-browser`、`browser-profile`（不含 `agy`）。迁入 `pylon` 后，日常编码在盒子内经 `box-harnesses` 与 `box-guest` 运行。本次默认**不**把这组包重复装进宿主桌面 Home，避免宿主和盒内环境混淆；若人仍习惯在宿主终端直接调用其中部分工具，可按需选择保留或单独建可选 profile。
-2. **是否保留类似 `uraj-system-reconfigure` / `uraj-home-reconfigure` 的快捷包装脚本？**
-   本次默认在操作指南中提供显式 `guix time-machine` 命令，不在 dotfiles 中硬编码 `~/src/pylon`；若人希望保留快捷入口，可在后续小 PR 中做成统一的 `pylon` 子命令。
+1. **宿主桌面 Home 不安装盒内 coding agent CLI 与浏览器工具**：日常编码的 `claude-code`、`codex`、`opencode`、`agent-browser` 等只在盒子内使用，宿主桌面 Home 不重复安装。
+2. **不迁入硬编码路径的 `uraj-*` 快捷脚本**：操作指南提供显式 `guix time-machine` 命令，不在 dotfiles 中硬编码 `~/src/pylon`；若后续需要快捷入口，再做成统一的 `pylon` 子命令。
 
 ---
 
@@ -304,8 +295,8 @@ $PYLON_PRIVATE_DIR/
    - 记录 `readlink -f ~/.local/state/pylon/profiles/box-host` 与当前 `paseo-host-v2` 已安装的 `pylon-approvals` 插件路径。
    - 记录 `pylon box list` 与 `sudo herd status`。
 2. **建立私有配置仓库**（如 `~/src/pylon-private`）：
-   - 迁入 `.sops.yaml`、`keys/admin.asc`、`keys/ssh/admin.pub`（源自 `uraj/env/guix/os/keys/wenxin-ssh.pub`）、`keys/hosts/{lappie.age.pub,lappie-signing-key.pub,storie-signing-key.pub}`、`firmware/asus-adolbook-air14/SSDT10.aml`、`secrets/hosts/lappie/{check,strongswan}.yaml`（过渡期若沿用原 `strongswan.yaml`，须先核对旧密文是否已包含自定义 `remote_port`；若旧密文省略了原公共模板提供的端口，须同时在宿主 `root:root 0600` 的运行时私有 swanctl 片段中补齐 `remote_port`）。
-   - 按 `env/guix/hosts/fixtures/example-private/privacy/hosts/lappie.scm` 结构编写纯数据明文 `privacy/hosts/lappie.scm` 与可选 `privacy/dotfiles/niri/outputs.kdl`。
+   - 迁入 `.sops.yaml`、`privacy/keys/admin.asc`、`privacy/keys/main-ssh.pub`（源自 `uraj/env/guix/os/keys/wenxin-ssh.pub`）、`privacy/keys/{lappie.age.pub,lappie-signing-key.pub,storie-signing-key.pub}`、`privacy/firmware/asus-adolbook-air14/SSDT10.aml`、`secrets/hosts/lappie/{check,strongswan}.yaml`（SOPS 密文仅保留 `secrets.eap-*` 密码段）。
+   - 按 `env/guix/hosts/fixtures/example-private/privacy/hosts/lappie.scm` 结构编写纯数据明文 `privacy/hosts/lappie.scm`（含 VPN 拓扑字段 `remote-addrs`/`remote-port`/`local-id`/`local-eap-id`/`remote-id` 与 NFS 配置）及可选 `privacy/dotfiles/niri/outputs.kdl`。
 3. **只读预演（dry-run）**：
    ```sh
    export PYLON_PRIVATE_DIR="$HOME/src/pylon-private"
@@ -321,7 +312,8 @@ $PYLON_PRIVATE_DIR/
 1. **升级 `box-host` profile 与审批插件**（确保先有新版 `pylon approvals serve` 且确认 `host_label` 修正已生效）：
    - 构建新版 `~/.local/state/pylon/profiles/box-host`，运行 `pylon paseo-host check --json` 获取新的 `approvals_plugin_dir`。
    - 按[跨盒转交审批指南](../../boxes/approvals-guide.md)更新宿主 Paseo 的 `pylon-approvals` 插件路径。
-2. **停掉 v1 遗留与临时审批进程**：
+2. **停掉旧 `paseo-host-v2`、v1 遗留与临时审批进程**：
+   - 在盒子空闲窗口手工执行 `sudo herd stop paseo-host-v2`，避免一步改名到 `paseo-host` 时新旧实例争抢端口与锁。
    - 确认 v1 `paseo`（`127.0.0.1:6767`）已无进行中任务后，停掉用户 Shepherd 中的旧 `paseo` / `paseo-broker` / `contained-podman`。
    - 停止临时 `tmux` 中试跑的 `pylon approvals serve`（仅在紧邻 System 切换前停止，最小化审批中断窗口）。
 3. **切换独立桌面 Home（无需 `sudo`）**：
@@ -333,16 +325,14 @@ $PYLON_PRIVATE_DIR/
    核对 `~/.guix-home/profile/bin/paseo-desktop` 版本、dotfiles（niri、noctalia、fcitx5、ghostty、emacs）无断链，且 `~/.local/bin/contained-agent` 已不再被链接。
 4. **切换 System（使用 `umask 022` 与独立 root 缓存）**：
    ```sh
-   umask 022
    sudo env XDG_CACHE_HOME=/root/.cache PYLON_PRIVATE_DIR="$HOME/src/pylon-private" \
-     guix time-machine -C env/guix/channels-hosts-lock.scm -- \
-     system reconfigure -L src/guix -L src/guile env/guix/hosts/lappie.scm
+     sh -c 'umask 022 && exec guix time-machine -C env/guix/channels-hosts-lock.scm -- system reconfigure -L src/guix -L src/guile env/guix/hosts/lappie.scm'
    ```
-   阶段 1 定义保留 `paseo-host-v2` 为主名并追加 `paseo-host` 别名，因此 `reconfigure` 不会拉起冲突双实例；同时新接入的 `pylon-approvals` 随激活启动，`sysctl` 生效 `fs.inotify.max_user_instances = 1024`。
+   旧 `paseo-host-v2` 停止后，新服务 `paseo-host` 直接接管；同时新接入的 `pylon-approvals` 随激活启动，`sysctl` 生效 `fs.inotify.max_user_instances = 1024`。
 5. **切换后核验与受控重启**：
-   - 核对 `sysctl fs.inotify.max_user_instances` 输出 `1024`、`sudo herd status pylon-approvals` 运行中、日志 `host_label` 为 `lappie`。
+   - 核对 `sysctl fs.inotify.max_user_instances` 输出 `1024`、`sudo herd status paseo-host` 与 `sudo herd status pylon-approvals` 运行中、日志 `host_label` 为 `lappie`。
    - 核对 `sudo herd status autofs`、`/core-data`、`/media-data` 与 `sudo herd start vpn-fwd2home && sudo herd stop vpn-fwd2home`。
-   - 在盒子空闲窗口重启一次机器（或按顺序受控重启 `paseo-host-v2`），验证冷启动、双名注册与 `/run/secrets/` 清理（注：`sops-guix` 在线 `reconfigure` 不主动删除已移除声明的旧 `/run/secrets/` 文件，重启会清空 `ramfs` 中的 v1 残留）。
+   - 在盒子空闲窗口重启一次机器，验证冷启动与 `/run/secrets/` 清理（注：`sops-guix` 在线 `reconfigure` 不主动删除已移除声明的旧 `/run/secrets/` 文件，重启会清空 `ramfs` 中的 v1 残留）。
 6. **确认不再需要回滚后再退役旧凭据**：
    - 稳定运行确认无须回退到 `uraj` 后，再在 GitHub 吊销原 v1 `secrets/shared/github.yaml` 的三级 PAT。
 
