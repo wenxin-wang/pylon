@@ -101,7 +101,7 @@ System Shepherd 以目标普通用户运行，开机准备用户专属的 `/run`
 起停的服务。同一服务只交给一个管理者。
 
 例如，[盒子的宿主启动入口](../boxes.md#无桌面登录时启动)使用 `/run/pylon/<uid>`，
-System Shepherd 通过 `(pylon services boxes)` 统一管理常驻的宿主 Paseo（过渡期主名 `paseo-host-v2`，带别名 `paseo-host`）、`pylon-approvals`、`pylon-agent-connect`、`pylon-host-ssh`、`pylon-auto-update` 和一次性的 `pylon-boxes-autostart`。
+System Shepherd 通过 `(pylon services boxes)` 统一管理常驻的宿主 Paseo（`paseo-host`）、`pylon-approvals`、`pylon-agent-connect`、`pylon-host-ssh`、`pylon-auto-update` 和一次性的 `pylon-boxes-autostart`。
 [独立服务账号示例](../guix-packages/system-start-guide.md)使用不同的账号和软件组合。
 
 ## 参考
