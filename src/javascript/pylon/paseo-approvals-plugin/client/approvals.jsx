@@ -1,6 +1,6 @@
 import { useHosts, useRpc, useSubscription } from "@getpaseo/plugin/client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import {
   approvalChangesSub,
@@ -13,6 +13,8 @@ import {
   deriveHandoffPrimaryAction,
   formatTargetDestination,
   isHostOnline,
+  openApprovalSession,
+  resolveApprovalSessionNavigation,
 } from "./approval-action.js";
 import { openExternalHttps } from "./web.js";
 
@@ -56,7 +58,7 @@ const STATUS_LABELS = {
   uncertain: "结果未确认（请先核对目标盒）",
 };
 
-export function ApprovalsScreen({ host, theme, layout }) {
+export function ApprovalsScreen({ host, theme, layout, navigation }) {
   const hostId = host?.id ?? "default";
   const hosts = useHosts();
   const hostOnline = isHostOnline(hosts, host?.id);
@@ -70,6 +72,19 @@ export function ApprovalsScreen({ host, theme, layout }) {
   const [loadingId, setLoadingId] = useState(null);
   const [pendingId, setPendingId] = useState(null);
   const [subStatus, setSubStatus] = useState("connecting");
+  const mountedRef = useRef(true);
+  const hostsRef = useRef(hosts);
+  const navigationRef = useRef(navigation);
+  const boxServerIdsRef = useRef({});
+  hostsRef.current = hosts;
+  navigationRef.current = navigation;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!hostOnline) {
@@ -88,6 +103,9 @@ export function ApprovalsScreen({ host, theme, layout }) {
     refetchInterval: effectiveSubStatus === "live" ? 30_000 : 5_000,
   });
 
+  const boxServerIds = query.data?.boxServerIds ?? {};
+  boxServerIdsRef.current = boxServerIds;
+
   const decide = useMutation({
     mutationFn: async (vars) => {
       setPendingId(vars.requestId);
@@ -95,8 +113,30 @@ export function ApprovalsScreen({ host, theme, layout }) {
     },
     onSuccess: (res) => {
       const req = res.request;
+      void queryClient.invalidateQueries({ queryKey: approvalsQueryKey(hostId) });
       if (req.status === "approved") {
-        setNotice(`已批准 ${req.id}：已在 ${req.target_box} 创建工作区 ${req.result_workspace_id || ""}`);
+        const baseNotice = `已批准 ${req.id}：已在 ${req.target_box} 创建工作区 ${req.result_workspace_id || ""}`;
+        const navTarget = mountedRef.current
+          ? resolveApprovalSessionNavigation({
+              item: req,
+              targetServerId: res.targetServerId,
+              boxServerIds: boxServerIdsRef.current,
+              hosts: hostsRef.current,
+              navigation: navigationRef.current,
+            })
+          : null;
+        if (navTarget) {
+          setNotice(baseNotice);
+          try {
+            openApprovalSession(navTarget, navigationRef.current);
+          } catch (err) {
+            setNotice(
+              `${baseNotice}，自动跳转失败：${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
+        } else {
+          setNotice(`${baseNotice}，请手动切换到 ${req.target_box} 查看。`);
+        }
       } else if (req.status === "rejected") {
         setNotice(`已拒绝 ${req.id}`);
       } else if (req.status === "uncertain") {
@@ -109,7 +149,6 @@ export function ApprovalsScreen({ host, theme, layout }) {
       } else {
         setNotice(`已更新 ${req.id}：${req.status}`);
       }
-      void queryClient.invalidateQueries({ queryKey: approvalsQueryKey(hostId) });
     },
     onError: (err) => {
       setNotice(
@@ -310,6 +349,14 @@ export function ApprovalsScreen({ host, theme, layout }) {
       busy,
     });
     const destinationLabel = formatTargetDestination(item);
+    const sessionNavTarget = !isPending
+      ? resolveApprovalSessionNavigation({
+          item,
+          boxServerIds,
+          hosts,
+          navigation,
+        })
+      : null;
     const route =
       item.kind === "handoff"
         ? `${item.source_box} → ${item.target_box || "?"}`
@@ -417,6 +464,24 @@ export function ApprovalsScreen({ host, theme, layout }) {
               onPress={() => decide.mutate({ requestId: item.id, decision: "reject" })}
             >
               <Text style={styles.secondaryBtnText}>拒绝</Text>
+            </Pressable>
+          </View>
+        ) : sessionNavTarget ? (
+          <View style={styles.row}>
+            <Pressable
+              accessibilityRole="button"
+              style={styles.secondaryBtn}
+              onPress={() => {
+                try {
+                  openApprovalSession(sessionNavTarget, navigation);
+                } catch (err) {
+                  setNotice(
+                    `打开目标会话失败：${err instanceof Error ? err.message : String(err)}`,
+                  );
+                }
+              }}
+            >
+              <Text style={styles.secondaryBtnText}>{sessionNavTarget.label}</Text>
             </Pressable>
           </View>
         ) : null}

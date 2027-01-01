@@ -30,6 +30,90 @@ export function isHostOnline(hosts, hostId) {
   return entry?.status === "online";
 }
 
+function nonEmptyString(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed ? trimmed : null;
+}
+
+export function isHostRegistered(hosts, serverId) {
+  const id = nonEmptyString(serverId);
+  if (!id || !Array.isArray(hosts)) {
+    return false;
+  }
+  return hosts.some((item) => item?.serverId === id);
+}
+
+export function resolveApprovalSessionNavigation({
+  item,
+  targetServerId,
+  boxServerIds,
+  hosts,
+  navigation,
+}) {
+  if (!item || item.kind !== "handoff" || !navigation) {
+    return null;
+  }
+  const agentId = nonEmptyString(item.result_agent_id);
+  const workspaceId = nonEmptyString(item.result_workspace_id);
+  if (!agentId && !workspaceId) {
+    return null;
+  }
+  const targetBox = nonEmptyString(item.target_box);
+  const mappedServerId =
+    targetBox && boxServerIds && Object.hasOwn(boxServerIds, targetBox)
+      ? nonEmptyString(boxServerIds[targetBox])
+      : null;
+  const serverId = nonEmptyString(targetServerId) ?? mappedServerId;
+  if (!isHostRegistered(hosts, serverId)) {
+    return null;
+  }
+  const focusHost = Boolean(navigation.supportsFocusHost);
+  if (agentId && typeof navigation.openAgent === "function") {
+    return {
+      kind: "agent",
+      serverId,
+      agentId,
+      focusHost,
+      label: "打开会话",
+    };
+  }
+  if (workspaceId && typeof navigation.openWorkspace === "function") {
+    return {
+      kind: "workspace",
+      serverId,
+      workspaceId,
+      focusHost,
+      label: "打开工作区",
+    };
+  }
+  return null;
+}
+
+export function openApprovalSession(target, navigation) {
+  if (!target || !navigation) {
+    return false;
+  }
+  const focusOption = target.focusHost ? { focusHost: true } : {};
+  if (target.kind === "agent" && typeof navigation.openAgent === "function") {
+    navigation.openAgent({
+      agentId: target.agentId,
+      serverId: target.serverId,
+      ...focusOption,
+    });
+    return true;
+  }
+  if (target.kind === "workspace" && typeof navigation.openWorkspace === "function") {
+    navigation.openWorkspace({
+      workspaceId: target.workspaceId,
+      serverId: target.serverId,
+      ...focusOption,
+    });
+    return true;
+  }
+  return false;
+}
+
 export function deriveSidebarPendingBadge({ hostOnline, isError, isFetchedAfterMount, data }) {
   if (hostOnline === false || isError === true || isFetchedAfterMount === false) {
     return null;

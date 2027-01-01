@@ -6,6 +6,10 @@ import {
   listApprovalsRpc,
 } from "../shared/approvals.js";
 import {
+  lookupBoxServerIds,
+  requestHasSessionTarget,
+} from "./hosts.js";
+import {
   buildDecideSocketPayload,
   callDecisionSocket,
   createApprovalChangeHub,
@@ -113,7 +117,7 @@ export default function contribute(server) {
 
   connectSubscriber();
 
-  server.handle(listApprovalsRpc, async ({ status, limit }) => {
+  server.handle(listApprovalsRpc, async ({ status, limit }, ctx) => {
     const fallbackLabel = server.host.label ?? server.host.id;
     if (!sockPath) {
       return {
@@ -123,6 +127,7 @@ export default function contribute(server) {
         error: "PYLON_APPROVALS_SOCKET 未配置，请使用 pylon paseo-host 启动宿主 Paseo。",
         truncated: false,
         requests: [],
+        boxServerIds: {},
       };
     }
     try {
@@ -131,13 +136,18 @@ export default function contribute(server) {
         ...(status ? { status } : {}),
         ...(limit ? { limit } : {}),
       });
+      const requests = reply.requests || [];
+      const boxServerIds = requests.some(requestHasSessionTarget)
+        ? await lookupBoxServerIds(server.paseo ?? ctx?.paseo)
+        : {};
       return {
         connected: true,
         hostLabel: reply.host_label || fallbackLabel,
         socketPath: sockPath,
         error: null,
         truncated: Boolean(reply.truncated),
-        requests: reply.requests || [],
+        requests,
+        boxServerIds,
       };
     } catch (err) {
       return {
@@ -147,6 +157,7 @@ export default function contribute(server) {
         error: err instanceof Error ? err.message : String(err),
         truncated: false,
         requests: [],
+        boxServerIds: {},
       };
     }
   });
@@ -164,15 +175,24 @@ export default function contribute(server) {
 
   server.handle(approvalChangesSub, (_input, { push, signal }) => changeHub.subscribe(push, signal));
 
-  server.handle(decideApprovalRpc, async ({ requestId, decision, note, ackProject }) => {
+  server.handle(decideApprovalRpc, async ({ requestId, decision, note, ackProject }, ctx) => {
     const reply = await callDecisionSocket(
       sockPath,
       buildDecideSocketPayload({ requestId, decision, note, ackProject }),
     );
     changeHub.publish({ type: "changed" });
+    let targetServerId = null;
+    if (requestHasSessionTarget(reply.request)) {
+      const boxServerIds = await lookupBoxServerIds(server.paseo ?? ctx?.paseo);
+      const boxName = reply.request.target_box;
+      if (boxName && Object.hasOwn(boxServerIds, boxName)) {
+        targetServerId = boxServerIds[boxName];
+      }
+    }
     return {
       hostLabel: reply.host_label || server.host.label || server.host.id,
       request: reply.request,
+      targetServerId,
     };
   });
 

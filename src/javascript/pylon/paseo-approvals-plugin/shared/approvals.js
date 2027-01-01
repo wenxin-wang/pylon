@@ -38,6 +38,7 @@ export const listApprovalsRpc = defineRpc({
     error: z.string().nullable(),
     truncated: z.boolean().optional(),
     requests: z.array(ApprovalRequestSchema),
+    boxServerIds: z.record(z.string(), z.string()).optional(),
   }),
 });
 
@@ -50,6 +51,7 @@ export const getApprovalRpc = defineRpc({
   output: z.object({
     hostLabel: z.string(),
     request: ApprovalRequestSchema,
+    targetServerId: z.string().nullable().optional(),
   }),
 });
 
@@ -65,6 +67,7 @@ export const decideApprovalRpc = defineRpc({
   output: z.object({
     hostLabel: z.string(),
     request: ApprovalRequestSchema,
+    targetServerId: z.string().nullable().optional(),
   }),
 });
 

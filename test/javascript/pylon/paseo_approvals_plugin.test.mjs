@@ -6,6 +6,11 @@ import fs from "node:fs";
 import test from "node:test";
 
 import {
+  lookupBoxServerIds,
+  requestHasSessionTarget,
+  resolveBoxServerIds,
+} from "../../../src/javascript/pylon/paseo-approvals-plugin/server/hosts.js";
+import {
   buildDecideSocketPayload,
   callDecisionSocket,
   createApprovalChangeHub,
@@ -20,6 +25,9 @@ import {
   formatPendingBadge,
   formatTargetDestination,
   isHostOnline,
+  isHostRegistered,
+  openApprovalSession,
+  resolveApprovalSessionNavigation,
 } from "../../../src/javascript/pylon/paseo-approvals-plugin/client/approval-action.js";
 
 test("buildDecideSocketPayload forwards ack_project only when explicitly true", () => {
@@ -311,4 +319,274 @@ test("createApprovalChangeHub fans out, coalesces slow pushes, isolates failures
   aborted.abort();
   hub.subscribe(async () => {}, aborted.signal);
   assert.equal(hub.size(), 0);
+});
+
+test("resolveBoxServerIds maps unique sourceKeys, prefers single online entry, and omits ambiguous boxes", () => {
+  const mapped = resolveBoxServerIds({
+    hosts: [
+      {
+        serverId: "srv_priv",
+        enabled: true,
+        status: "online",
+        metadata: { sourceKey: "privileged" },
+      },
+      // Duplicate registration with the same serverId is unambiguous.
+      {
+        serverId: "srv_priv",
+        enabled: true,
+        status: "offline",
+        meta: { sourceKey: "privileged" },
+      },
+      // Disabled registration is ignored.
+      {
+        serverId: "srv_disabled",
+        enabled: false,
+        status: "online",
+        metadata: { sourceKey: "dev" },
+      },
+      {
+        serverId: "srv_dev_live",
+        enabled: true,
+        status: "online",
+        metadata: { sourceKey: "dev" },
+      },
+      // Stale offline entry with different serverId loses to single online entry.
+      {
+        serverId: "srv_dev_old",
+        enabled: true,
+        status: "offline",
+        metadata: { sourceKey: "dev" },
+      },
+      // Two distinct online serverIds for the same box are ambiguous -> omitted.
+      {
+        serverId: "srv_amb_1",
+        enabled: true,
+        status: "online",
+        metadata: { sourceKey: "ambiguous" },
+      },
+      {
+        serverId: "srv_amb_2",
+        enabled: true,
+        status: "online",
+        metadata: { sourceKey: "ambiguous" },
+      },
+      // Two distinct offline serverIds with no online winner -> omitted.
+      {
+        serverId: "srv_off_1",
+        enabled: true,
+        status: "offline",
+        metadata: { sourceKey: "offline_dup" },
+      },
+      {
+        serverId: "srv_off_2",
+        enabled: true,
+        status: "offline",
+        metadata: { sourceKey: "offline_dup" },
+      },
+      // Prototype keys are ignored safely.
+      {
+        serverId: "srv_proto",
+        enabled: true,
+        status: "online",
+        metadata: { sourceKey: "__proto__" },
+      },
+      {
+        serverId: null,
+        enabled: true,
+        status: "online",
+        metadata: { sourceKey: "missing_id" },
+      },
+    ],
+  });
+
+  assert.deepEqual(mapped, {
+    privileged: "srv_priv",
+    dev: "srv_dev_live",
+  });
+  assert.equal(Object.hasOwn(mapped, "__proto__"), false);
+  assert.equal(Object.prototype.polluted, undefined);
+});
+
+test("requestHasSessionTarget and lookupBoxServerIds handle missing APIs, rejections, and timeouts", async () => {
+  assert.equal(
+    requestHasSessionTarget({
+      kind: "handoff",
+      target_box: "privileged",
+      result_agent_id: "agt_1",
+      result_workspace_id: null,
+    }),
+    true,
+  );
+  assert.equal(
+    requestHasSessionTarget({
+      kind: "handoff",
+      target_box: "privileged",
+      result_agent_id: null,
+      result_workspace_id: "wks_1",
+    }),
+    true,
+  );
+  assert.equal(
+    requestHasSessionTarget({
+      kind: "handoff",
+      target_box: "privileged",
+      result_agent_id: null,
+      result_workspace_id: null,
+    }),
+    false,
+  );
+  assert.equal(
+    requestHasSessionTarget({
+      kind: "external_link",
+      target_box: "privileged",
+      result_agent_id: "agt_1",
+    }),
+    false,
+  );
+
+  assert.deepEqual(await lookupBoxServerIds(null), {});
+  assert.deepEqual(
+    await lookupBoxServerIds({
+      hosts: {
+        list: async () => ({
+          hosts: [{ serverId: "srv_priv", enabled: true, status: "online", metadata: { sourceKey: "privileged" } }],
+        }),
+      },
+    }),
+    { privileged: "srv_priv" },
+  );
+  assert.deepEqual(
+    await lookupBoxServerIds({
+      hosts: {
+        list: async () => {
+          throw new Error("daemon offline");
+        },
+      },
+    }),
+    {},
+  );
+  assert.deepEqual(
+    await lookupBoxServerIds(
+      {
+        hosts: {
+          list: () => new Promise(() => {}),
+        },
+      },
+      20,
+    ),
+    {},
+  );
+});
+
+test("resolveApprovalSessionNavigation and openApprovalSession guard host registration and support agent/workspace fallback", () => {
+  const hosts = [
+    { serverId: "srv_host", label: "lappie", status: "online" },
+    { serverId: "srv_priv", label: "privileged-lappie", status: "idle" },
+  ];
+  assert.equal(isHostRegistered(hosts, "srv_priv"), true);
+  assert.equal(isHostRegistered(hosts, "srv_unknown"), false);
+  assert.equal(isHostRegistered(null, "srv_priv"), false);
+
+  const calls = [];
+  const navWithFocus = {
+    supportsFocusHost: true,
+    openAgent: (input) => calls.push(["agent", input]),
+    openWorkspace: (input) => calls.push(["workspace", input]),
+  };
+  const navLegacy = {
+    openAgent: (input) => calls.push(["legacy-agent", input]),
+    openWorkspace: (input) => calls.push(["legacy-workspace", input]),
+  };
+
+  const approvedItem = {
+    kind: "handoff",
+    status: "approved",
+    target_box: "privileged",
+    result_workspace_id: "wks_1",
+    result_agent_id: "agt_1",
+  };
+
+  const agentTarget = resolveApprovalSessionNavigation({
+    item: approvedItem,
+    targetServerId: "srv_priv",
+    boxServerIds: { privileged: "srv_other" },
+    hosts,
+    navigation: navWithFocus,
+  });
+  assert.deepEqual(agentTarget, {
+    kind: "agent",
+    serverId: "srv_priv",
+    agentId: "agt_1",
+    focusHost: true,
+    label: "打开会话",
+  });
+  assert.equal(openApprovalSession(agentTarget, navWithFocus), true);
+
+  // Legacy navigation without supportsFocusHost omits focusHost.
+  const legacyTarget = resolveApprovalSessionNavigation({
+    item: approvedItem,
+    boxServerIds: { privileged: "srv_priv" },
+    hosts,
+    navigation: navLegacy,
+  });
+  assert.equal(openApprovalSession(legacyTarget, navLegacy), true);
+
+  // Partial workspace-only item falls back to openWorkspace.
+  const wsOnlyTarget = resolveApprovalSessionNavigation({
+    item: {
+      kind: "handoff",
+      status: "uncertain",
+      target_box: "privileged",
+      result_workspace_id: "wks_partial",
+      result_agent_id: null,
+    },
+    boxServerIds: { privileged: "srv_priv" },
+    hosts,
+    navigation: navWithFocus,
+  });
+  assert.deepEqual(wsOnlyTarget, {
+    kind: "workspace",
+    serverId: "srv_priv",
+    workspaceId: "wks_partial",
+    focusHost: true,
+    label: "打开工作区",
+  });
+  assert.equal(openApprovalSession(wsOnlyTarget, navWithFocus), true);
+
+  assert.deepEqual(calls, [
+    ["agent", { agentId: "agt_1", serverId: "srv_priv", focusHost: true }],
+    ["legacy-agent", { agentId: "agt_1", serverId: "srv_priv" }],
+    ["workspace", { workspaceId: "wks_partial", serverId: "srv_priv", focusHost: true }],
+  ]);
+
+  // Unregistered serverId must NOT navigate (prevents redirecting to a wrong host).
+  assert.equal(
+    resolveApprovalSessionNavigation({
+      item: approvedItem,
+      targetServerId: "srv_unregistered",
+      hosts,
+      navigation: navWithFocus,
+    }),
+    null,
+  );
+  // Missing navigation prop on older Paseo clients hides navigation cleanly.
+  assert.equal(
+    resolveApprovalSessionNavigation({
+      item: approvedItem,
+      targetServerId: "srv_priv",
+      hosts,
+      navigation: undefined,
+    }),
+    null,
+  );
+  // Prototype key lookup must not resolve.
+  assert.equal(
+    resolveApprovalSessionNavigation({
+      item: { ...approvedItem, target_box: "toString" },
+      boxServerIds: { privileged: "srv_priv" },
+      hosts,
+      navigation: navWithFocus,
+    }),
+    null,
+  );
 });
