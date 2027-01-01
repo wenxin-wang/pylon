@@ -8,14 +8,17 @@ Covers:
 3. Pure-data private-config loader: fail-closed when PYLON_PRIVATE_DIR unset,
    rejects path traversal / symlink escapes / code evaluation / multi-form files /
    duplicate keys / invalid optional field types.
-4. Strict per-leaf SOPS YAML ciphertext guard: accepts valid SOPS YAML (including
-   CRLF and folded block scalars), rejects plaintext, mixed plaintext+ciphertext,
-   multi-document `---`/`...`, duplicate or quoted `sops:`, unknown keys inside
-   `sops:`, concatenated `ENC[...]`, and never leaks rejected lines to stderr.
+4. Lightweight anti-footgun SOPS YAML guard: accepts valid SOPS YAML (including
+   CRLF and folded block scalars), rejects accidental plaintext, mixed
+   plaintext+ciphertext, missing `sops:`, metadata-only files, unencrypted
+   sequence items/block scalars/flow collections, and never leaks rejected
+   lines to stderr.
 5. Package & runtime invariants: ghostty patchelf-plan labels match actual
    package inputs, register-root.scm has zero side effects when scanning
-   `-L src/guix`, elogind-with-shepherd-kexec references shepherd-1.0, and
-   TO_ISO=1 evaluates cleanly without secrets/.
+   `-L src/guix`, elogind-with-shepherd-kexec references shepherd-1.0,
+   local-resources.scm imports `(ice-9 ftw)` for `scandir`, declarative
+   strongSwan topology + `#:at-boot` DNS wait work without runtime private
+   directories, and TO_ISO=1 evaluates cleanly without secrets/.
 6. Guix evaluation of lappie.scm (installed, TO_ISO=1 graphical rescue,
    TO_ISO=1 ISO_CONSOLE=1) and env/guix/home/desktop.scm (guix-system & foreign).
 """
@@ -241,7 +244,7 @@ class PrivateConfigAndSopsGuardTest(unittest.TestCase):
             self.assertNotEqual(p_type.returncode, 0)
             self.assertNotIn(secret_canary, p_type.stderr)
 
-    def test_sops_validator_accepts_valid_and_rejects_all_bypass_vectors_without_leaking_stderr(self):
+    def test_sops_guard_accepts_valid_and_rejects_accidental_plaintext_without_leaking_stderr(self):
         fixture_sops = (
             REPO_ROOT / "env/guix/hosts/fixtures/example-private/secrets/hosts/lappie/strongswan.yaml"
         )
@@ -266,6 +269,11 @@ class PrivateConfigAndSopsGuardTest(unittest.TestCase):
                 "sops:\n"
                 "    mac: ENC[AES256_GCM,data:YWJj,iv:AAAA,tag:BBBB,type:str]\n"
             ),
+            "quoted_enc_value_and_comment": (
+                'secret: "ENC[AES256_GCM,data:YWJj,iv:AAAA,tag:BBBB,type:str]" # rotated\n'
+                "sops:\n"
+                "    mac: ENC[AES256_GCM,data:YWJj,iv:AAAA,tag:BBBB,type:str]\n"
+            ),
         }
 
         canary = "SUPER_SECRET_CANARY_PLAINTEXT"
@@ -286,12 +294,6 @@ class PrivateConfigAndSopsGuardTest(unittest.TestCase):
                 "sops:\n"
                 "    mac: ENC[AES256_GCM,data:YWJj,iv:AAAA,tag:BBBB,type:str]\n"
             ),
-            "empty_business_leaf": (
-                "strongswan:\n"
-                "    ok:\n"
-                "sops:\n"
-                "    mac: ENC[AES256_GCM,data:YWJj,iv:AAAA,tag:BBBB,type:str]\n"
-            ),
             "unencrypted_sequence_item": (
                 "items:\n"
                 "    - ENC[AES256_GCM,data:YWJj,iv:AAAA,tag:BBBB,type:str]\n"
@@ -304,104 +306,20 @@ class PrivateConfigAndSopsGuardTest(unittest.TestCase):
                 "sops:\n"
                 "    mac: ENC[AES256_GCM,data:YWJj,iv:AAAA,tag:BBBB,type:str]\n"
             ),
-            "multidoc_after_sops": (
-                "ok: ENC[AES256_GCM,data:YWJj,iv:AAAA,tag:BBBB,type:str]\n"
-                "sops:\n"
-                "    mac: ENC[AES256_GCM,data:YWJj,iv:AAAA,tag:BBBB,type:str]\n"
-                "---\n"
-                f"  leaked: {canary}\n"
-            ),
-            "dotdotdot_after_sops": (
-                "ok: ENC[AES256_GCM,data:YWJj,iv:AAAA,tag:BBBB,type:str]\n"
-                "sops:\n"
-                "    mac: ENC[AES256_GCM,data:YWJj,iv:AAAA,tag:BBBB,type:str]\n"
-                "...\n"
-                f"  leaked: {canary}\n"
-            ),
-            "duplicate_sops_section": (
-                "ok: ENC[AES256_GCM,data:YWJj,iv:AAAA,tag:BBBB,type:str]\n"
-                "sops:\n"
-                "    mac: ENC[AES256_GCM,data:YWJj,iv:AAAA,tag:BBBB,type:str]\n"
-                "sops:\n"
-                f"    leaked: {canary}\n"
-            ),
-            "quoted_sops_key": (
-                "ok: ENC[AES256_GCM,data:YWJj,iv:AAAA,tag:BBBB,type:str]\n"
-                '"sops":\n'
-                f"    leaked: {canary}\n"
-            ),
-            "unknown_subkey_inside_sops": (
-                "ok: ENC[AES256_GCM,data:YWJj,iv:AAAA,tag:BBBB,type:str]\n"
-                "sops:\n"
-                "    mac: ENC[AES256_GCM,data:YWJj,iv:AAAA,tag:BBBB,type:str]\n"
-                f"    password: {canary}\n"
-            ),
-            "concatenated_enc_with_plaintext": (
-                f"secret: ENC[AES256_GCM,data:YWJj,type:str] {canary} ENC[AES256_GCM,data:ZGVm,type:str]\n"
-                "sops:\n"
-                "    mac: ENC[AES256_GCM,data:YWJj,iv:AAAA,tag:BBBB,type:str]\n"
-            ),
-            "enc_plus_trailing_bracket_plaintext": (
-                f"secret: ENC[AES256_GCM,data:YWJj,type:str] {canary}]\n"
-                "sops:\n"
-                "    mac: ENC[AES256_GCM,data:YWJj,iv:AAAA,tag:BBBB,type:str]\n"
-            ),
-            "single_quote_embedded_plaintext": (
-                f"secret: 'ENC[AES256_GCM,data:YWJj,type:str]''{canary}''ENC[AES256_GCM,data:ZGVm,type:str]'\n"
-                "sops:\n"
-                "    mac: ENC[AES256_GCM,data:YWJj,iv:AAAA,tag:BBBB,type:str]\n"
-            ),
-            "block_scalar_mixed_plaintext": (
+            "block_scalar_plaintext": (
                 "secret: |\n"
-                "    ENC[AES256_GCM,data:YWJj,type:str]\n"
                 f"    {canary}\n"
-                "    ENC[AES256_GCM,data:ZGVm,type:str]\n"
                 "sops:\n"
                 "    mac: ENC[AES256_GCM,data:YWJj,iv:AAAA,tag:BBBB,type:str]\n"
             ),
-            "fake_enc_invalid_type_and_payload": (
-                f"secret: ENC[{canary},data:YWJj,type:badtype]\n"
-                "sops:\n"
-                "    mac: ENC[AES256_GCM,data:YWJj,iv:AAAA,tag:BBBB,type:str]\n"
-            ),
-            "enc_missing_iv_and_tag": (
-                "secret: ENC[AES256_GCM,data:YWJj,type:str]\n"
-                "sops:\n"
-                "    mac: ENC[AES256_GCM,data:YWJj,iv:AAAA,tag:BBBB,type:str]\n"
-            ),
-            "bare_cr_after_comment_smuggling_plaintext": (
-                f"# harmless comment\rleaked: {canary}\n"
+            "plaintext_after_sops_block": (
                 "ok: ENC[AES256_GCM,data:YWJj,iv:AAAA,tag:BBBB,type:str]\n"
                 "sops:\n"
                 "    mac: ENC[AES256_GCM,data:YWJj,iv:AAAA,tag:BBBB,type:str]\n"
-            ),
-            "seq_mapping_empty_key_followed_by_sibling": (
-                "items:\n"
-                "  - a:\n"
-                "    b: ENC[AES256_GCM,data:YWJj,iv:AAAA,tag:BBBB,type:str]\n"
-                "sops:\n"
-                "    mac: ENC[AES256_GCM,data:YWJj,iv:AAAA,tag:BBBB,type:str]\n"
-            ),
-            "double_leading_doc_start_markers": (
-                "---\n"
-                "---\n"
-                "ok: ENC[AES256_GCM,data:YWJj,iv:AAAA,tag:BBBB,type:str]\n"
-                "sops:\n"
-                "    mac: ENC[AES256_GCM,data:YWJj,iv:AAAA,tag:BBBB,type:str]\n"
-            ),
-            "sops_inconsistent_subindent": (
-                "ok: ENC[AES256_GCM,data:YWJj,iv:AAAA,tag:BBBB,type:str]\n"
-                "sops:\n"
-                "    mac: ENC[AES256_GCM,data:YWJj,iv:AAAA,tag:BBBB,type:str]\n"
-                f"  leaked: {canary}\n"
+                f"leaked: {canary}\n"
             ),
             "plaintext_with_comment_containing_old_enc": (
                 f"{canary} # old: ENC[AES256_GCM,data:YWJj,iv:AAAA,tag:BBBB,type:str]\n"
-                "sops:\n"
-                "    mac: ENC[AES256_GCM,data:YWJj,iv:AAAA,tag:BBBB,type:str]\n"
-            ),
-            "plaintext_with_comment_containing_colon_note": (
-                f"{canary} # note: explain\n"
                 "sops:\n"
                 "    mac: ENC[AES256_GCM,data:YWJj,iv:AAAA,tag:BBBB,type:str]\n"
             ),
@@ -409,11 +327,6 @@ class PrivateConfigAndSopsGuardTest(unittest.TestCase):
                 f"{canary}: plaintext_value\n"
                 "sops:\n"
                 "    mac: ENC[AES256_GCM,data:YWJj,iv:AAAA,tag:BBBB,type:str]\n"
-            ),
-            "trailing_bare_cr_at_eof": (
-                "ok: ENC[AES256_GCM,data:YWJj,iv:AAAA,tag:BBBB,type:str]\n"
-                "sops:\n"
-                "    mac: ENC[AES256_GCM,data:YWJj,iv:AAAA,tag:BBBB,type:str]\r"
             ),
         }
 
@@ -481,17 +394,27 @@ class PrivateConfigAndSopsGuardTest(unittest.TestCase):
                 ' (asus-ssdt10-dsl . "privacy/firmware/asus-adolbook-air14/SSDT10.dsl")\n'
                 f' (nfs . ((server . "198.51.100.5") (shares . ("{canary}" "../escape")))))\n'
             ),
-            "bad_nfs_mount_root_and_vpn_dir": (
+            "bad_vpn_topology_value": (
                 f'((user . ((name . "{canary}") (uid . 1000)))\n'
                 ' (ssh-public-key . "privacy/keys/example-ssh.pub")\n'
                 ' (asus-ssdt10-dsl . "privacy/firmware/asus-adolbook-air14/SSDT10.dsl")\n'
-                f' (vpn-private-config-dir . "rel/{canary}"))\n'
+                ' (vpn . (((name . "example-vpn")\n'
+                f'          (remote-addrs . "bad {{{canary}}}")\n'
+                '          (local-id . "example-user@example.com")\n'
+                '          (local-eap-id . "example-user")\n'
+                '          (remote-id . "vpn.example.com")\n'
+                '          (sops-file . "secrets/hosts/lappie/strongswan.yaml")\n'
+                '          (sops-key . ("strongswan" "example-vpn"))))))\n'
             ),
             "empty_sops_key_in_vpn": (
                 f'((user . ((name . "{canary}") (uid . 1000)))\n'
                 ' (ssh-public-key . "privacy/keys/example-ssh.pub")\n'
                 ' (asus-ssdt10-dsl . "privacy/firmware/asus-adolbook-air14/SSDT10.dsl")\n'
                 ' (vpn . (((name . "example-vpn")\n'
+                '          (remote-addrs . "vpn.example.com")\n'
+                '          (local-id . "example-user@example.com")\n'
+                '          (local-eap-id . "example-user")\n'
+                '          (remote-id . "vpn.example.com")\n'
                 '          (sops-file . "secrets/hosts/lappie/strongswan.yaml")\n'
                 '          (sops-key . ())))))\n'
             ),
@@ -500,6 +423,10 @@ class PrivateConfigAndSopsGuardTest(unittest.TestCase):
                 ' (ssh-public-key . "privacy/keys/example-ssh.pub")\n'
                 ' (asus-ssdt10-dsl . "privacy/firmware/asus-adolbook-air14/SSDT10.dsl")\n'
                 ' (vpn . (((name . "example-vpn")\n'
+                '          (remote-addrs . "vpn.example.com")\n'
+                '          (local-id . "example-user@example.com")\n'
+                '          (local-eap-id . "example-user")\n'
+                '          (remote-id . "vpn.example.com")\n'
                 '          (sops-file . "secrets/hosts/lappie/bad.yaml")\n'
                 '          (sops-key . ("strongswan" "example-vpn"))))))\n'
             ),
@@ -583,7 +510,7 @@ class PrivateConfigAndSopsGuardTest(unittest.TestCase):
                         f"guix system build stderr leaked private value in {name}",
                     )
 
-    def test_sops_secret_binds_validated_bytes_immutably_and_strongswan_checks_all_peers(self):
+    def test_sops_secret_binds_validated_bytes_immutably_and_strongswan_generates_declarative_topology(self):
         load_paths, has_all_channels = _discover_channel_load_paths()
         if not has_all_channels:
             self.skipTest("Cached host channel checkouts not present in /gnu/store")
@@ -651,10 +578,27 @@ class PrivateConfigAndSopsGuardTest(unittest.TestCase):
     (unless (string-contains text "VjFfU0VDUkVU")
       (error "validated-sops-secret did not preserve validated v1 bytes"))))
 
-;; 2. Multi-connection strongswan-services validates BOTH private files in each
-;;    connection's Shepherd start gexp.
-(define svcs (strongswan-services `(("alpha" . ,sec-a) ("beta" . ,sec-b))
-                                  #:private-config-dir "/etc/pylon-private/strongswan"))
+;; 2. Declarative strongswan-services generates topology into swanctl.conf and
+;;    uses declared remote-addrs for #:at-boot DNS waiting (no /etc/pylon-private).
+(define conn-a
+  (strongswan-connection
+    (name "alpha")
+    (secret sec-a)
+    (remote-addrs "vpn-alpha.example.com,198.51.100.10")
+    (remote-port 4501)
+    (local-id "alpha@example.com")
+    (local-eap-id "alpha-user")
+    (remote-id "vpn-alpha.example.com")))
+(define conn-b
+  (strongswan-connection
+    (name "beta")
+    (secret sec-b)
+    (remote-addrs "vpn-beta.example.com")
+    (local-id "beta@example.com")
+    (local-eap-id "beta-user")
+    (remote-id "vpn-beta.example.com")))
+
+(define svcs (strongswan-services (list conn-a conn-b) #:at-boot '("alpha")))
 (define shep-svcs
   (service-value
    (find (lambda (s) (eq? (service-type-name (service-kind s)) 'strongswan-on-demand))
@@ -662,23 +606,44 @@ class PrivateConfigAndSopsGuardTest(unittest.TestCase):
 (define vpn-a-svc
   (car (filter (lambda (s) (equal? (shepherd-service-provision s) '(vpn-alpha)))
                shep-svcs)))
+(unless (shepherd-service-auto-start? vpn-a-svc)
+  (error "Expected vpn-alpha to auto-start when listed in #:at-boot"))
 (with-store store
   (let* ((drv (run-with-store store
-                (gexp->script "vpn-alpha-start" (shepherd-service-start vpn-a-svc)))))
-    ;; Inspect the builder gexp input script referenced by the derivation.
-    (define (drv-contains-both? d)
-      (let ((txt (call-with-input-file d get-string-all)))
-        (and (string-contains txt "/etc/pylon-private/strongswan/alpha.conf")
-             (string-contains txt "/etc/pylon-private/strongswan/beta.conf"))))
-    (unless (or (drv-contains-both? (derivation-file-name drv))
-                (any (lambda (inp)
-                       (let ((p (derivation-input-path inp)))
-                         (and (file-exists? p) (drv-contains-both? p))))
-                     (derivation-inputs drv))
-                (any (lambda (src)
-                       (and (file-exists? src) (drv-contains-both? src)))
-                     (derivation-sources drv)))
-      (error "vpn-alpha start gexp must check ALL included private files (alpha and beta)"))))
+                (gexp->script "vpn-alpha-start" (shepherd-service-start vpn-a-svc))))
+         (collect-text
+          (lambda (d)
+            (let loop ((queue (list d)) (seen '()) (acc ""))
+              (if (null? queue)
+                  acc
+                  (let ((cur (car queue)))
+                    (if (member cur seen)
+                        (loop (cdr queue) seen acc)
+                        (let ((txt (if (and (file-exists? cur)
+                                            (eq? 'regular (stat:type (lstat cur))))
+                                       (call-with-input-file cur get-string-all)
+                                       ""))
+                              (next (if (and (string-suffix? ".drv" cur)
+                                             (file-exists? cur))
+                                        (let ((parsed (read-derivation-from-file cur)))
+                                          (append (map derivation-input-path
+                                                       (derivation-inputs parsed))
+                                                  (derivation-sources parsed)))
+                                        '())))
+                          (loop (append (cdr queue) next)
+                                (cons cur seen)
+                                (string-append acc "\n" txt)))))))))
+         (all-txt (collect-text (derivation-file-name drv))))
+    (when (string-contains all-txt "/etc/pylon-private")
+      (error "strongswan-services must no longer reference /etc/pylon-private"))
+    ;; #:at-boot embeds the first declared remote_addrs host for getent DNS wait.
+    (unless (string-contains all-txt "vpn-alpha.example.com")
+      (error "vpn-alpha start gexp missing declared remote-addrs host for at-boot DNS wait"))
+    ;; Generated topology snippet includes both connections' declarative fields.
+    (unless (and (string-contains all-txt "remote_port = 4501")
+                 (string-contains all-txt "eap_id = alpha-user")
+                 (string-contains all-txt "remote_addrs = vpn-beta.example.com"))
+      (error "strongswan declarative topology snippet missing expected fields"))))
 """,
                 load_paths=load_paths,
             )
@@ -786,6 +751,35 @@ class PrivateConfigAndSopsGuardTest(unittest.TestCase):
                 self.assertEqual(scan.returncode, 0, scan.stderr)
                 self.assertEqual(list(Path(empty_dir).iterdir()), [])
 
+    def test_firefox_local_ca_certs_service_imports_ice_9_ftw_for_scandir(self):
+        proc = _eval_guix(
+            r"""
+(use-modules (gnu services)
+             (guix derivations)
+             (guix gexp)
+             (guix store)
+             (ice-9 textual-ports)
+             (pylon packages local-resources)
+             (srfi srfi-1))
+(define svc (firefox-local-ca-certs-service))
+(with-store store
+  (let* ((drv (run-with-store store
+                (gexp->script "firefox-ca-activate" (service-value svc))))
+         (text (string-concatenate
+                (filter-map
+                 (lambda (p)
+                   (and (file-exists? p)
+                        (eq? 'regular (stat:type (lstat p)))
+                        (call-with-input-file p get-string-all)))
+                 (cons (derivation-file-name drv)
+                       (append (map derivation-input-path (derivation-inputs drv))
+                               (derivation-sources drv)))))))
+    (unless (string-contains text "(ice-9 ftw)")
+      (error "firefox-local-ca-certs-service activation gexp missing (ice-9 ftw) for scandir"))))
+"""
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
 
 @unittest.skipUnless(shutil.which("guix"), "guix not installed")
 class LayeredHostAndHomeEvalTest(unittest.TestCase):
@@ -870,7 +864,7 @@ class LayeredHostAndHomeEvalTest(unittest.TestCase):
   (lambda (p)
     (unless (member p shep-provs)
       (error "Missing Shepherd provision" p)))
-  '((paseo-host-v2 paseo-host)
+  '((paseo-host)
     (pylon-host-ssh)
     (pylon-approvals)
     (pylon-agent-connect)

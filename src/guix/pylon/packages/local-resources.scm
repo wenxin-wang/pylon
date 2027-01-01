@@ -67,6 +67,7 @@ the NSS databases of existing Firefox profiles."
                   (with-imported-modules '((guix build utils))
                     #~(begin
                         (use-modules (guix build utils)
+                                     (ice-9 ftw)
                                      (ice-9 popen)
                                      (ice-9 textual-ports)
                                      (srfi srfi-1)

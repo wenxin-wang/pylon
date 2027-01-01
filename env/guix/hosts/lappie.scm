@@ -75,8 +75,8 @@
 (define (positive-exact-integer? v)
   (and (exact-integer? v) (positive? v)))
 
-(define (false-or-absolute-path? v)
-  (or (not v) (absolute-path-string? v)))
+(define (valid-port-number? v)
+  (and (exact-integer? v) (<= 1 v 65535)))
 
 (define (false-or-alist? v)
   (or (not v) (valid-alist? v)))
@@ -99,9 +99,14 @@
           (shares #f ,valid-share-list?)))
     (vpn #f alist-list
          ((name #t ,valid-vpn-name?)
+          (remote-addrs #t ,safe-swanctl-value?)
+          (remote-port #f ,valid-port-number?)
+          (local-id #t ,safe-swanctl-value?)
+          (local-eap-id #t ,safe-swanctl-value?)
+          (remote-id #t ,safe-swanctl-value?)
+          (at-boot? #f ,boolean?)
           (sops-file #t ,non-empty-string?)
           (sops-key #t ,valid-sops-key-path?)))
-    (vpn-private-config-dir #f ,false-or-absolute-path?)
     (pylon #f alist
            ((listen #f ,non-empty-string?)
             (auto-update? #f ,boolean?)
@@ -230,20 +235,33 @@ builds) before load-host-private-config returns host-cfg to the outer scope."
                (vpn-connections
                 (map (lambda (entry)
                        (let ((name (private-config-required entry 'name valid-vpn-name?))
+                             (remote-addrs (private-config-required entry 'remote-addrs non-empty-string?))
+                             (remote-port (private-config-optional entry 'remote-port valid-port-number? #f))
+                             (local-id (private-config-required entry 'local-id non-empty-string?))
+                             (local-eap-id (private-config-required entry 'local-eap-id non-empty-string?))
+                             (remote-id (private-config-required entry 'remote-id non-empty-string?))
                              (sops-rel (private-config-required entry 'sops-file non-empty-string?))
                              (sops-key (private-config-required entry 'sops-key valid-sops-key-path?)))
-                         (cons name
-                               (validated-sops-secret
-                                #:key sops-key
-                                #:file (private-file-path private-dir sops-rel)
-                                #:user "root"
-                                #:group "root"
-                                #:permissions #o400))))
+                         (strongswan-connection
+                           (name name)
+                           (remote-addrs remote-addrs)
+                           (remote-port remote-port)
+                           (local-id local-id)
+                           (local-eap-id local-eap-id)
+                           (remote-id remote-id)
+                           (secret
+                            (validated-sops-secret
+                             #:key sops-key
+                             #:file (private-file-path private-dir sops-rel)
+                             #:user "root"
+                             #:group "root"
+                             #:permissions #o400)))))
                      vpn-entries))
-               (vpn-private-dir
-                (private-config-optional host-cfg 'vpn-private-config-dir
-                                         false-or-absolute-path?
-                                         "/etc/pylon-private/strongswan"))
+               (vpn-at-boot
+                (filter-map (lambda (entry)
+                              (and (private-config-optional entry 'at-boot? boolean? #f)
+                                   (private-config-required entry 'name valid-vpn-name?)))
+                            vpn-entries))
                (pylon-cfg (or (private-config-optional host-cfg 'pylon false-or-alist? '()) '())))
           (append
            nfs-services
@@ -261,9 +279,9 @@ builds) before load-host-private-config returns host-cfg to the outer scope."
             #:box-groups (private-config-optional pylon-cfg 'box-groups string-list?
                                                   '("cgroup" "video" "log-readers")))
            (if (pair? vpn-connections)
-               (append (host-sops-services (map cdr vpn-connections))
+               (append (host-sops-services (map strongswan-connection-secret vpn-connections))
                        (strongswan-services vpn-connections
-                                            #:private-config-dir vpn-private-dir))
+                                            #:at-boot vpn-at-boot))
                (host-sops-services '()))))))
 
   (define lappie-os
