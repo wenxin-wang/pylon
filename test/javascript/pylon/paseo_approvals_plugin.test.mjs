@@ -517,12 +517,11 @@ test("resolveApprovalSessionNavigation and openApprovalSession guard host regist
     kind: "agent",
     serverId: "srv_priv",
     agentId: "agt_1",
-    focusHost: true,
     label: "打开会话",
   });
   assert.equal(openApprovalSession(agentTarget, navWithFocus), true);
 
-  // Legacy navigation without supportsFocusHost omits focusHost.
+  // Navigation without supportsFocusHost uses the same payload without focusHost.
   const legacyTarget = resolveApprovalSessionNavigation({
     item: approvedItem,
     boxServerIds: { privileged: "srv_priv" },
@@ -531,7 +530,7 @@ test("resolveApprovalSessionNavigation and openApprovalSession guard host regist
   });
   assert.equal(openApprovalSession(legacyTarget, navLegacy), true);
 
-  // Partial workspace-only item falls back to openWorkspace.
+  // Partial workspace-only item falls back to openWorkspace without setting focusHost.
   const wsOnlyTarget = resolveApprovalSessionNavigation({
     item: {
       kind: "handoff",
@@ -548,15 +547,14 @@ test("resolveApprovalSessionNavigation and openApprovalSession guard host regist
     kind: "workspace",
     serverId: "srv_priv",
     workspaceId: "wks_partial",
-    focusHost: true,
     label: "打开工作区",
   });
   assert.equal(openApprovalSession(wsOnlyTarget, navWithFocus), true);
 
   assert.deepEqual(calls, [
-    ["agent", { agentId: "agt_1", serverId: "srv_priv", focusHost: true }],
+    ["agent", { agentId: "agt_1", serverId: "srv_priv" }],
     ["legacy-agent", { agentId: "agt_1", serverId: "srv_priv" }],
-    ["workspace", { workspaceId: "wks_partial", serverId: "srv_priv", focusHost: true }],
+    ["workspace", { workspaceId: "wks_partial", serverId: "srv_priv" }],
   ]);
 
   // Unregistered serverId must NOT navigate (prevents redirecting to a wrong host).

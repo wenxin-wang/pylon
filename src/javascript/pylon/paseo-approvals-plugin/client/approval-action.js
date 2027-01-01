@@ -68,13 +68,11 @@ export function resolveApprovalSessionNavigation({
   if (!isHostRegistered(hosts, serverId)) {
     return null;
   }
-  const focusHost = Boolean(navigation.supportsFocusHost);
   if (agentId && typeof navigation.openAgent === "function") {
     return {
       kind: "agent",
       serverId,
       agentId,
-      focusHost,
       label: "打开会话",
     };
   }
@@ -83,7 +81,6 @@ export function resolveApprovalSessionNavigation({
       kind: "workspace",
       serverId,
       workspaceId,
-      focusHost,
       label: "打开工作区",
     };
   }
@@ -94,12 +91,10 @@ export function openApprovalSession(target, navigation) {
   if (!target || !navigation) {
     return false;
   }
-  const focusOption = target.focusHost ? { focusHost: true } : {};
   if (target.kind === "agent" && typeof navigation.openAgent === "function") {
     navigation.openAgent({
       agentId: target.agentId,
       serverId: target.serverId,
-      ...focusOption,
     });
     return true;
   }
@@ -107,7 +102,6 @@ export function openApprovalSession(target, navigation) {
     navigation.openWorkspace({
       workspaceId: target.workspaceId,
       serverId: target.serverId,
-      ...focusOption,
     });
     return true;
   }
