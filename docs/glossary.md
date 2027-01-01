@@ -78,7 +78,7 @@ GitHub 的 installation access token 首次写英文全名，后文简称 App to
 | 标签（tag） | 附在资料上的标记，供检索或组合浏览；一份资料可以有多个标签 |
 | 受控词表（controlled vocabulary） | 在一个检索范围内维护的一组标签及其定义，统一同义词、语言和词形 |
 
-## contained-agent-v2
+## 盒子（boxes）
 
 | 术语 | 含义 |
 |---|---|
@@ -86,7 +86,7 @@ GitHub 的 installation access token 首次写英文全名，后文简称 App to
 | 特权盒子（privileged box） | 允许通过 SSH 登录人的宿主普通账号、专门用来管理宿主的[盒子](projects/261126-contained-agent-v2/privileged-box-design.md) |
 | 跨盒转交（cross-box transfer） | 把任务交给另一个盒子，获批后由宿主在目标盒子的 Paseo 新建一个可见的主 agent |
 | boxes | 负责长期盒子的运行、授权执行、凭据入口和恢复的领域，入口为 [boxes](boxes.md) |
-| 盒子回收站（box trash） | 宿主存放已删除盒子专属数据的目录，每次删除生成独立的回收站 ID，恢复时可据此选中一份数据 |
+| 盒子回收站（box trash） | 宿主存放已删除盒子专属数据的目录（保留一个月，不包含从主机挂入的共享路径），每次删除生成独立的回收站 ID，恢复时可据此选中一份数据 |
 | 盒内文件树（box file tree） | 盒子里可见的全部目录和文件，包括系统目录、临时目录、盒内家目录和获准挂载 |
 | 文件系统层次标准（Filesystem Hierarchy Standard，FHS） | 约定 Linux 系统中常用文件和目录的位置。盒子只提供部分兼容路径，供预编译程序找到动态加载器和共享库 |
 | 盒内家目录（box home directory） | 盒子独立保存的用户主目录；沿用宿主的路径，内容由本盒数据和获准挂载组成，配置、登录和会话跨重建保留 |
@@ -101,7 +101,6 @@ GitHub 的 installation access token 首次写英文全名，后文简称 App to
 | GC root | Guix 垃圾回收时保留的根；它及其引用闭包不会作为无用对象回收，普通符号链接须登记后才起这个作用 |
 | 能力（capability） | 可供人查看和请求的已知操作定义，说明用途、实现、参数和允许的审批方式；有定义不等于某个盒子已获授权 |
 | 操作授权（operation grant） | 人批准可核实的身份在指定机器、权限范围和有效期内执行操作的许可；可覆盖多次 sudo，固定能力的授权也可按资源和参数限定 |
-| 盒子回收站（box trash） | 删除盒子后保留其专属状态和数据一个月、供恢复的存放处；不包含从主机挂入的共享路径 |
 | 仓库来源（repository source） | clone 到盒子里的仓库从哪里取得：代码托管平台的 Git 远端 URL，或主机上的本地仓库路径 |
 | 盒子策略（box policy） | 以声明式配置写明一个盒子有哪些资源授权（挂载、共享路径、网络、设备、凭据），逐盒部分放在策略仓库或宿主配置目录的 `boxes/<盒子名>.toml`，所有盒子共用的部分可放在 `boxes/_default.toml`；不选择本盒的全局偏好和 skills |
 | 默认策略（default policy） | 放在策略仓库或宿主配置目录的可选 `boxes/_default.toml`，格式与逐盒盒子策略相同，对每个盒子生效并追加到逐盒授权；不能逐盒排除，与逐盒文件重复或重叠的授权报冲突 |
@@ -130,6 +129,18 @@ GitHub 的 installation access token 首次写英文全名，后文简称 App to
 | generation（代际） | Guix 为 profile 或 Guix Home 保存的一次版本；当前选中的 generation 与运行进程实际使用的 generation 可以不同，切换时须分别核对；应用数据另行保留 |
 | Guix Home | 声明和部署一个用户的软件 profile、环境变量、配置文件和用户服务的 Guix 工具；可以独立部署，也可以嵌入 Guix System |
 | 环境组合（environment composition） | 用 Guix profile、程序启动入口和宿主配置组合出可运行的环境；profile 可以由 Guix Home 管理或单独安装，按实际更新范围划分部署单位 |
+| 独立 Home（standalone Home） | 不通过 `guix-home-service-type` 嵌入操作系统、直接由 `guix home reconfigure` 独立部署和回滚的 Guix Home，在 Guix System 与 foreign distro 上采用同一部署方式 |
+| 同源基线双层 channel lock（dual-layer shared-baseline channel lock） | 核心 `channels-lock.scm`（仅 `guix` + `nonguix`）供盒子与通用包使用，宿主扩展 `channels-hosts-lock.scm` 复用相同的 `guix` + `nonguix` 提交并仅追加宿主/桌面所需的外部 channel，常态共享 `/gnu/store`、异常时隔离第三方小 channel 波动 |
+
+## 宿主、秘密与隐私
+
+| 术语 | 含义 |
+|---|---|
+| 宿主配置（host configuration） | 面向具体机器的 Guix System 声明（内核、硬件、存储、网络、系统服务）及共享的独立桌面 Home，归属 [hosts](hosts.md) 领域 |
+| 宿主秘密（host secret） | 真正的凭据（密码、API token、私钥、具备投递/访问能力的私有 capability URL），泄露会直接导致未授权访问；仅此类资产由 SOPS 加密管理，运行时解密到 `/run/secrets/`，永不进入 `/gnu/store`，归属 [secrets](secrets.md) 领域 |
+| 宿主隐私（host privacy） | 非凭据、但不想放进公开仓库的个人或主机私有信息（内网 IP、私有域名、主机清单、公钥、VPN 服务器地址与端口、硬件序列号、显示器排布、账号/群号映射等）；不进 SOPS、不加密，以明文存放在私有配置仓库中 |
+| 私有配置仓库（private config repository） | 独立于公开仓库 `pylon` 的私有 Git 仓库，明文保存宿主隐私与公钥元数据，并在 `secrets/` 下保存 SOPS 加密后的宿主秘密；宿主求值时通过环境变量 `PYLON_PRIVATE_DIR` 显式传入 |
+| 合成测试夹具（synthetic test fixture） | 公开仓库 `pylon` 内置的无隐私占位配置（全部使用 RFC 5737/2606 保留地址与哑公钥/哑密文），仅在显式设置 `PYLON_ALLOW_EXAMPLE_PRIVATE=1` 时用于公开求值与 dry-run 验证，禁止用于真实宿主部署 |
 
 ## 浏览器
 
