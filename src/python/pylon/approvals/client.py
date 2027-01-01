@@ -157,14 +157,11 @@ def list_host_requests(
     *,
     status=None,
     limit=50,
-    supports_link_renew=True,
     timeout=CLIENT_TIMEOUT,
 ):
     req = {"op": "list", "limit": limit}
     if status is not None:
         req["status"] = status
-    if supports_link_renew:
-        req["supports_link_renew"] = True
     return _rpc(decision_sock, req, timeout=timeout)
 
 
@@ -178,16 +175,10 @@ def decide_host_request(
     decision,
     *,
     note=None,
-    ack_project=True,
-    ack_link=True,
     lease_seconds=None,
     timeout=25.0,
 ):
     req = {"op": "decide", "request_id": request_id, "decision": decision}
-    if ack_project:
-        req["ack_project"] = True
-    if ack_link:
-        req["ack_link"] = True
     if lease_seconds is not None:
         req["lease_seconds"] = lease_seconds
     if note is not None:

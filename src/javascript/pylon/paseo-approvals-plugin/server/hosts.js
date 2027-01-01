@@ -64,10 +64,25 @@ export function resolveBoxServerIds(directory) {
 export function requestHasSessionTarget(request) {
   return Boolean(
     request &&
-      request.kind === "handoff" &&
+      (request.kind === "handoff" || request.kind === "link_renew") &&
       nonEmptyString(request.target_box) &&
       (nonEmptyString(request.result_agent_id) || nonEmptyString(request.result_workspace_id)),
   );
+}
+
+export function linkHasSessionTarget(link) {
+  if (!link || typeof link !== "object") {
+    return false;
+  }
+  const hasSource = Boolean(
+    nonEmptyString(link.source_box) &&
+      (nonEmptyString(link.source_agent_id) || nonEmptyString(link.source_workspace_id)),
+  );
+  const hasTarget = Boolean(
+    nonEmptyString(link.target_box) &&
+      (nonEmptyString(link.target_agent_id) || nonEmptyString(link.target_workspace_id)),
+  );
+  return hasSource || hasTarget;
 }
 
 export async function lookupBoxServerIds(paseo, timeoutMs = HOST_LOOKUP_TIMEOUT_MS) {

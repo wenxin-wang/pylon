@@ -1547,43 +1547,7 @@ class ServiceIntegrationTest(unittest.TestCase):
             client._rpc(dev_sock, {"op": "decide", "request_id": created["id"], "decision": "approve"})
         self.assertEqual(ctx.exception.code, "unsupported_op")
 
-        # Legacy decision client (missing or non-boolean ack_project) cannot approve a
-        # project-bearing request, leaving it pending without invoking the executor.
-        for bad_payload in (
-            {"op": "decide", "request_id": created["id"], "decision": "approve"},
-            {"op": "decide", "request_id": created["id"], "decision": "approve", "ack_project": "true"},
-        ):
-            with self.assertRaises(protocol.ApprovalError) as ctx:
-                client._rpc(dec_sock, bad_payload)
-            self.assertEqual(ctx.exception.code, "client_upgrade_required")
-        self.assertEqual(client.get_host_request(dec_sock, created["id"])["request"]["status"], "pending")
-        self.assertEqual(executed, [])
-
-        legacy_no_proj = client.submit_handoff(
-            "privileged",
-            title="Legacy non-project",
-            prompt="No project field.",
-            cwd="/home/alice",
-            sock_path=dev_sock,
-        )
-        legacy_approved = client.decide_host_request(
-            dec_sock, legacy_no_proj["id"], "approve", ack_project=False
-        )["request"]
-        self.assertEqual(legacy_approved["status"], "approved")
-
-        legacy_reject_proj = client.submit_handoff(
-            "privileged",
-            title="Legacy reject with project",
-            prompt="Reject still works on old client.",
-            project="pylon",
-            sock_path=dev_sock,
-        )
-        legacy_rejected = client.decide_host_request(
-            dec_sock, legacy_reject_proj["id"], "reject", ack_project=False
-        )["request"]
-        self.assertEqual(legacy_rejected["status"], "rejected")
-
-        # Approve via updated host CLI -> executor runs once for created.
+        # Approve via host CLI -> executor runs once for created.
         approve = subprocess.run(
             [
                 sys.executable, str(CLI), "approvals", "approve",
@@ -1596,7 +1560,7 @@ class ServiceIntegrationTest(unittest.TestCase):
         self.assertEqual(approved_res["status"], "approved")
         self.assertEqual(approved_res["result_workspace_id"], "wks_handoff_1")
         self.assertEqual(approved_res["effective_cwd"], "/home/alice/src/pylon")
-        self.assertEqual(executed, [legacy_no_proj["id"], created["id"]])
+        self.assertEqual(executed, [created["id"]])
 
         # Explicit cwd fallback persists effective_cwd and displays fallback notice in CLI text output.
         fb_req = client.submit_handoff(
@@ -1630,7 +1594,7 @@ class ServiceIntegrationTest(unittest.TestCase):
             capture_output=True, text=True, env={**os.environ, **self.env},
         )
         self.assertNotEqual(again.returncode, 0)
-        self.assertEqual(executed, [legacy_no_proj["id"], created["id"], fb_req["id"]])
+        self.assertEqual(executed, [created["id"], fb_req["id"]])
 
         # Partial failure preserves created workspace/agent IDs and marks status 'uncertain'.
         partial_req = client.submit_handoff(
@@ -2101,19 +2065,19 @@ class BidirectionalLinkTest(unittest.TestCase):
             )
         self.assertEqual(ctx.exception.code, "invalid_source_agent")
 
-        # 2. Legacy plugin (ack_link omitted) approves safely as one-way without creating a link.
-        legacy_req = client.submit_handoff(
+        # 2. Explicit one-way approval (lease_seconds=0) creates no link even when source_agent_id is bound.
+        oneway_req = client.submit_handoff(
             "privileged",
-            title="Legacy plugin approval",
+            title="One-way approval",
             prompt="Check status",
             source_agent_id="agt_dev_1",
             sock_path=dev_sock,
         )
-        legacy_dec = client.decide_host_request(
-            dec_sock, legacy_req["id"], "approve", ack_link=False
+        oneway_dec = client.decide_host_request(
+            dec_sock, oneway_req["id"], "approve", lease_seconds=0
         )["request"]
-        self.assertEqual(legacy_dec["status"], "approved")
-        self.assertIsNone(legacy_dec.get("link_id"))
+        self.assertEqual(oneway_dec["status"], "approved")
+        self.assertIsNone(oneway_dec.get("link_id"))
         self.assertEqual(created_handoffs[-1]["link_id"], None)
 
         # 3. CLI submit with PASEO_AGENT_ID + host CLI approve opens 5m privileged link.
@@ -2223,14 +2187,9 @@ class BidirectionalLinkTest(unittest.TestCase):
             )
         self.assertEqual(ctx.exception.code, "renewal_already_pending")
 
-        # Old plugin listing without supports_link_renew omits link_renew; approving without ack_link fails.
-        old_list = client.list_host_requests(dec_sock, supports_link_renew=False)["requests"]
-        self.assertFalse(any(item["id"] == renew_id for item in old_list))
-        new_list = client.list_host_requests(dec_sock, supports_link_renew=True)["requests"]
-        self.assertTrue(any(item["id"] == renew_id for item in new_list))
-        with self.assertRaises(protocol.ApprovalError) as ctx:
-            client.decide_host_request(dec_sock, renew_id, "approve", ack_link=False)
-        self.assertEqual(ctx.exception.code, "client_upgrade_required")
+        # Host request listing includes link_renew requests directly.
+        host_list = client.list_host_requests(dec_sock)["requests"]
+        self.assertTrue(any(item["id"] == renew_id for item in host_list))
 
         # Approve renewal with 600s lease -> delivers queued message & reactivates link.
         ren_app = client.decide_host_request(
@@ -2487,7 +2446,7 @@ class BidirectionalLinkTest(unittest.TestCase):
         dev_sock = self.layout.approvals_boxes_dir / "dev" / protocol.REQUEST_SOCKET_NAME
         dec_sock = self.layout.approvals_host_dir / protocol.DECISION_SOCKET_NAME
 
-        # Connect one legacy subscriber (no supports_link_renew) and one link-aware subscriber.
+        # Connect a decision event subscriber and verify it receives link and link_renew events.
         import select
 
         def open_sub(payload):
@@ -2523,16 +2482,15 @@ class BidirectionalLinkTest(unittest.TestCase):
                 wait = 0.05
             return out
 
-        legacy_sub = open_sub({"op": "subscribe"})
-        modern_sub = open_sub({"op": "subscribe", "supports_link_renew": True})
+        sub = open_sub({"op": "subscribe"})
 
         # B1a: Close during verify in direct link.send must block delivery completely.
         req1 = client.submit_handoff(
             "privileged", title="Race direct", prompt="hi", source_agent_id="agt_dev_1", sock_path=dev_sock
         )
         link1 = client.decide_host_request(dec_sock, req1["id"], "approve")["link"]["id"]
-        drain(legacy_sub)
-        drain(modern_sub)
+        init_events = drain(sub)
+        self.assertTrue(any(e.get("event") == "link.created" for e in init_events))
         hook["close_during_verify"] = link1
         with self.assertRaises(protocol.ApprovalError) as ctx:
             client.send_link_message(link1, text="must not deliver", sender_agent_id="agt_dev_1", sock_path=dev_sock)
@@ -2540,7 +2498,7 @@ class BidirectionalLinkTest(unittest.TestCase):
         self.assertEqual(len(delivered), 0)
         self.assertEqual(client.get_host_link(dec_sock, link1)["link"]["message_count"], 0)
 
-        # B1b + D1: Expire link -> renewal event hidden from legacy subscriber, shown to modern subscriber;
+        # B1b + D1: Expire link -> renewal event is delivered to subscriber;
         # close during verify in link_renew approval blocks delivery cleanly.
         req2 = client.submit_handoff(
             "privileged", title="Race renew", prompt="hi", source_agent_id="agt_dev_1", sock_path=dev_sock
@@ -2549,17 +2507,13 @@ class BidirectionalLinkTest(unittest.TestCase):
         past = protocol.format_iso(protocol.utc_now() - timedelta(minutes=1))
         with service.store._tx() as conn:
             conn.execute("UPDATE links SET lease_expires_at = ? WHERE id = ?", (past, link2))
-        drain(legacy_sub)
-        drain(modern_sub)
+        drain(sub)
         ren2 = client.send_link_message(
             link2, text="renew blocked by close", sender_agent_id="agt_dev_1", sock_path=dev_sock
         )["request"]["id"]
 
-        leg_events = drain(legacy_sub)
-        mod_events = drain(modern_sub)
-        self.assertFalse(any(e.get("request", {}).get("kind") == "link_renew" for e in leg_events))
-        self.assertFalse(any(str(e.get("event", "")).startswith("link.") for e in leg_events))
-        self.assertTrue(any(e.get("request", {}).get("id") == ren2 for e in mod_events))
+        sub_events = drain(sub)
+        self.assertTrue(any(e.get("request", {}).get("id") == ren2 for e in sub_events))
 
         hook["close_during_verify"] = link2
         res_ren2 = client.decide_host_request(dec_sock, ren2, "approve")["request"]

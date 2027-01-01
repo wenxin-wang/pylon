@@ -6,14 +6,21 @@ import fs from "node:fs";
 import test from "node:test";
 
 import {
+  linkHasSessionTarget,
   lookupBoxServerIds,
   requestHasSessionTarget,
   resolveBoxServerIds,
 } from "../../../src/javascript/pylon/paseo-approvals-plugin/server/hosts.js";
 import {
   buildDecideSocketPayload,
+  buildLinkCloseSocketPayload,
+  buildLinkListSocketPayload,
+  buildLinkRenewSocketPayload,
+  buildListSocketPayload,
+  buildSubscribeSocketPayload,
   callDecisionSocket,
   createApprovalChangeHub,
+  formatApprovalNotification,
   LineFrameDecoder,
   mapHostSocketEventToChange,
 } from "../../../src/javascript/pylon/paseo-approvals-plugin/server/socket.js";
@@ -22,39 +29,45 @@ import {
   badgeRefetchIntervalMs,
   buildDecisionErrorNotice,
   buildDecisionNotice,
+  buildLinkActionNotice,
+  buildLinkErrorNotice,
+  defaultLeaseSecondsForTarget,
   deriveCardAlert,
   deriveHandoffPrimaryAction,
+  deriveLinkEffectiveStatus,
+  deriveLinkRenewActions,
   deriveSidebarPendingBadge,
+  formatLeaseDuration,
+  formatLinkClosedBy,
   formatPendingBadge,
+  formatSessionLabel,
   formatTargetDestination,
   hasExplicitCwdFallback,
   hasProjectDefaultFallback,
   isHostOnline,
   isHostRegistered,
+  leasePresetsForTarget,
+  mergeLinkBucketResults,
   openApprovalSession,
   resolveApprovalSessionNavigation,
+  resolveLinkEndpointNavigation,
+  resolveLinkRenewRecipientAgentId,
+  resolveSelectedLeaseSeconds,
+  splitLinksByState,
 } from "../../../src/javascript/pylon/paseo-approvals-plugin/client/approval-action.js";
 
-test("buildDecideSocketPayload forwards ack_project only when explicitly true", () => {
-  // Legacy client UI omits ackProject -> server must NOT vouch for it.
+test("buildDecideSocketPayload builds decide payloads with optional note", () => {
   assert.deepEqual(
     buildDecideSocketPayload({ requestId: "apr_1", decision: "approve" }),
     { op: "decide", request_id: "apr_1", decision: "approve" },
   );
-  // Non-boolean truthy values must not be coerced to ack_project: true.
-  assert.deepEqual(
-    buildDecideSocketPayload({ requestId: "apr_1", decision: "approve", ackProject: "yes" }),
-    { op: "decide", request_id: "apr_1", decision: "approve" },
-  );
-  // Updated client UI explicitly passes ackProject: true.
   assert.deepEqual(
     buildDecideSocketPayload({
       requestId: "apr_1",
       decision: "approve",
-      ackProject: true,
       note: "ok",
     }),
-    { op: "decide", request_id: "apr_1", decision: "approve", ack_project: true, note: "ok" },
+    { op: "decide", request_id: "apr_1", decision: "approve", note: "ok" },
   );
 });
 
@@ -765,6 +778,610 @@ test("resolveApprovalSessionNavigation and openApprovalSession guard host regist
       hosts,
       navigation: navWithFocus,
     }),
+    null,
+  );
+});
+
+test("socket payload builders construct list/subscribe/link/decide payloads and validate lease", () => {
+  assert.deepEqual(buildListSocketPayload({ status: "pending", limit: 25 }), {
+    op: "list",
+    status: "pending",
+    limit: 25,
+  });
+  assert.deepEqual(buildSubscribeSocketPayload(), {
+    op: "subscribe",
+  });
+  assert.deepEqual(buildLinkListSocketPayload({ status: "active", limit: 20 }), {
+    op: "link.list",
+    status: "active",
+    limit: 20,
+  });
+  assert.deepEqual(buildLinkCloseSocketPayload({ linkId: "apr_1" }), {
+    op: "link.close",
+    link_id: "apr_1",
+  });
+  assert.deepEqual(buildLinkRenewSocketPayload({ linkId: "apr_1" }), {
+    op: "link.renew",
+    link_id: "apr_1",
+  });
+  assert.deepEqual(buildLinkRenewSocketPayload({ linkId: "apr_1", leaseSeconds: 900 }), {
+    op: "link.renew",
+    link_id: "apr_1",
+    lease_seconds: 900,
+  });
+  assert.throws(() => buildLinkRenewSocketPayload({ linkId: "apr_1", leaseSeconds: 0 }), /between 60 and 86400/);
+  assert.throws(() => buildLinkRenewSocketPayload({ linkId: "apr_1", leaseSeconds: 59 }), /between 60 and 86400/);
+  assert.throws(() => buildLinkRenewSocketPayload({ linkId: "apr_1", leaseSeconds: 86401 }), /between 60 and 86400/);
+
+  assert.deepEqual(
+    buildDecideSocketPayload({
+      requestId: "apr_2",
+      decision: "approve",
+      leaseSeconds: 0,
+    }),
+    {
+      op: "decide",
+      request_id: "apr_2",
+      decision: "approve",
+      lease_seconds: 0,
+    },
+  );
+  assert.deepEqual(
+    buildDecideSocketPayload({
+      requestId: "apr_3",
+      decision: "approve",
+      leaseSeconds: 300,
+    }),
+    {
+      op: "decide",
+      request_id: "apr_3",
+      decision: "approve",
+      lease_seconds: 300,
+    },
+  );
+  assert.throws(
+    () => buildDecideSocketPayload({ requestId: "apr_3", decision: "approve", leaseSeconds: 30 }),
+    /must be 0 or an integer between 60 and 86400/,
+  );
+  assert.throws(
+    () => buildDecideSocketPayload({ requestId: "apr_3", decision: "approve", leaseSeconds: 1.5 }),
+    /must be 0 or an integer between 60 and 86400/,
+  );
+  assert.throws(
+    () => buildDecideSocketPayload({ requestId: "apr_3", decision: "approve", leaseSeconds: "300" }),
+    /must be 0 or an integer between 60 and 86400/,
+  );
+});
+
+test("mapHostSocketEventToChange, formatApprovalNotification, and callDecisionSocket error codes", async () => {
+  assert.deepEqual(mapHostSocketEventToChange({ event: "link.created" }), { type: "changed" });
+  assert.deepEqual(mapHostSocketEventToChange({ event: "link.updated" }), { type: "changed" });
+
+  assert.deepEqual(
+    formatApprovalNotification({
+      kind: "link_renew",
+      source_box: "dev",
+      target_box: "privileged",
+      host_label: "lappie",
+      title: "续期跨盒连接：查日志",
+      summary: "请补看 journalctl 报错",
+    }),
+    {
+      title: "跨盒连接续期审批：dev → privileged (lappie)",
+      body: "续期跨盒连接：查日志 — 请补看 journalctl 报错",
+    },
+  );
+  assert.match(
+    formatApprovalNotification({
+      kind: "handoff",
+      source_box: "dev",
+      target_box: "privileged",
+      host_label: "lappie",
+      title: "交接",
+      summary: "摘要",
+    }).title,
+    /^跨盒转交审批：dev → privileged/,
+  );
+
+  // Verify callDecisionSocket preserves backend error code on !ok replies.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pylon-plugin-code-"));
+  const sockPath = path.join(dir, "decision.sock");
+  const server = net.createServer((conn) => {
+    conn.once("data", () => {
+      conn.write(
+        `${JSON.stringify({ ok: false, code: "unsupported_op", error: "unsupported decision operation: 'link.list'" })}\n`,
+      );
+    });
+  });
+  await new Promise((resolve) => server.listen(sockPath, resolve));
+  try {
+    await assert.rejects(
+      () => callDecisionSocket(sockPath, { op: "link.list" }, 5000),
+      (err) => err instanceof Error && err.code === "unsupported_op" && /unsupported decision operation/.test(err.message),
+    );
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("lease presets, link status helpers, and bidirectional/renewal action derivations", () => {
+  assert.equal(defaultLeaseSecondsForTarget("privileged"), 300);
+  assert.equal(defaultLeaseSecondsForTarget("dev"), 1800);
+  assert.equal(formatLeaseDuration(0), "仅单次（不建连）");
+  assert.equal(formatLeaseDuration(300), "5 分钟");
+  assert.equal(formatLeaseDuration(1800), "30 分钟");
+  assert.equal(formatLeaseDuration(7200), "2 小时");
+  assert.equal(formatLeaseDuration(90), "90 秒");
+
+  const privHandoffPresets = leasePresetsForTarget("privileged", { includeOneWay: true });
+  assert.deepEqual(
+    privHandoffPresets.map((p) => p.seconds),
+    [300, 900, 1800, 0],
+  );
+  const devRenewPresets = leasePresetsForTarget("dev", { includeOneWay: false });
+  assert.deepEqual(
+    devRenewPresets.map((p) => p.seconds),
+    [900, 1800, 7200],
+  );
+
+  // Selected lease defaults and overrides.
+  assert.equal(
+    resolveSelectedLeaseSeconds({}, { id: "apr_1", kind: "handoff", target_box: "privileged", source_agent_id: "agt_1" }, { allowZero: true }),
+    300,
+  );
+  assert.equal(
+    resolveSelectedLeaseSeconds({}, { id: "apr_2", kind: "handoff", target_box: "dev", source_agent_id: null }, { allowZero: true }),
+    0,
+  );
+  assert.equal(
+    resolveSelectedLeaseSeconds({ apr_1: 0 }, { id: "apr_1", kind: "handoff", target_box: "privileged", source_agent_id: "agt_1" }, { allowZero: true }),
+    0,
+  );
+  // Zero is ignored when allowZero is false (e.g. renewal duration).
+  assert.equal(
+    resolveSelectedLeaseSeconds({ apr_r: 0 }, { id: "apr_r", kind: "link_renew", target_box: "privileged" }, { allowZero: false }),
+    300,
+  );
+
+  // Handoff action labels with bidirectional link selection.
+  assert.deepEqual(
+    deriveHandoffPrimaryAction({
+      hasPrompt: true,
+      promptReviewed: true,
+      loadingPrompt: false,
+      busy: false,
+      canLink: true,
+      leaseSeconds: 300,
+    }),
+    { action: "approve", disabled: false, label: "确认批准并建连（5 分钟）" },
+  );
+  assert.deepEqual(
+    deriveHandoffPrimaryAction({
+      hasPrompt: true,
+      promptReviewed: true,
+      loadingPrompt: false,
+      busy: false,
+      canLink: true,
+      leaseSeconds: 0,
+    }),
+    { action: "approve", disabled: false, label: "确认批准（仅单次转交）" },
+  );
+
+  // Link renewal actions require expanding full message before either renew or send-once.
+  assert.deepEqual(
+    deriveLinkRenewActions({
+      hasPrompt: true,
+      promptReviewed: false,
+      loadingPrompt: false,
+      busy: false,
+      leaseSeconds: 300,
+    }),
+    {
+      mode: "expand",
+      primary: { action: "expand", disabled: false, label: "审批（先展开全文）" },
+      sendOnce: null,
+    },
+  );
+  assert.deepEqual(
+    deriveLinkRenewActions({
+      hasPrompt: true,
+      promptReviewed: true,
+      loadingPrompt: false,
+      busy: false,
+      leaseSeconds: 300,
+    }),
+    {
+      mode: "approve",
+      primary: { action: "approve_renew", disabled: false, label: "批准并续期（5 分钟）" },
+      sendOnce: { action: "approve_once", disabled: false, label: "仅发本条并关闭" },
+    },
+  );
+
+  assert.equal(formatSessionLabel("agt_1", "修测试"), "修测试（agt_1）");
+  assert.equal(formatSessionLabel("agt_1", null), "agt_1");
+  assert.equal(formatLinkClosedBy("host"), "宿主");
+  assert.equal(formatLinkClosedBy("send_once"), "单次放行后关闭");
+  assert.equal(formatLinkClosedBy("peer_archived"), "对端会话已归档或删除");
+  assert.equal(formatLinkClosedBy("dev"), "盒子 dev");
+
+  const nowMs = Date.parse("2027-01-01T12:00:00Z");
+  const activeLink = {
+    id: "apr_a",
+    status: "active",
+    effective_status: "active",
+    lease_expires_at: "2027-01-01T12:10:00Z",
+  };
+  const expiredLink = {
+    id: "apr_e",
+    status: "active",
+    effective_status: "active",
+    lease_expires_at: "2027-01-01T11:55:00Z",
+  };
+  const closedLink = {
+    id: "apr_c",
+    status: "closed",
+    effective_status: "closed",
+    lease_expires_at: "2027-01-01T12:10:00Z",
+  };
+  assert.equal(deriveLinkEffectiveStatus(activeLink, nowMs), "active");
+  assert.equal(deriveLinkEffectiveStatus(expiredLink, nowMs), "expired");
+  assert.equal(deriveLinkEffectiveStatus(closedLink, nowMs), "closed");
+  const grouped = splitLinksByState([closedLink, expiredLink, activeLink], nowMs);
+  assert.deepEqual(grouped.activeLinks.map((l) => l.id), ["apr_a"]);
+  assert.deepEqual(grouped.expiredLinks.map((l) => l.id), ["apr_e"]);
+  assert.deepEqual(grouped.openLinks.map((l) => l.id), ["apr_a", "apr_e"]);
+  assert.deepEqual(grouped.closedLinks.map((l) => l.id), ["apr_c"]);
+});
+
+test("notices, alerts, and session navigation handle link_renew and cross-box links", () => {
+  const handoffWithLink = buildDecisionNotice(
+    {
+      id: "apr_h1",
+      kind: "handoff",
+      status: "approved",
+      target_box: "privileged",
+      result_workspace_id: "wks_1",
+      link_id: "apr_h1",
+      lease_seconds: 300,
+    },
+    { link: { id: "apr_h1", lease_expires_at: "2027-01-01T12:05:00Z" } },
+  );
+  assert.equal(handoffWithLink.tone, "info");
+  assert.match(handoffWithLink.text, /已建立双向连接 apr_h1（租约 5 分钟）/);
+
+  const renewApproved = buildDecisionNotice(
+    {
+      id: "apr_r1",
+      kind: "link_renew",
+      status: "approved",
+      target_box: "privileged",
+      link_id: "apr_h1",
+      lease_seconds: 900,
+    },
+    { link: { id: "apr_h1", lease_expires_at: "2027-01-01T12:15:00Z" } },
+  );
+  assert.equal(renewApproved.tone, "info");
+  assert.equal(renewApproved.title, "已批准并续期");
+  assert.match(renewApproved.text, /15 分钟/);
+  assert.match(renewApproved.text, /UTC\+8/);
+
+  const renewSendOnce = buildDecisionNotice({
+    id: "apr_r2",
+    kind: "link_renew",
+    status: "approved",
+    target_box: "privileged",
+    link_id: "apr_h1",
+    lease_seconds: 0,
+  });
+  assert.equal(renewSendOnce.title, "已批准并关闭连接");
+  assert.match(renewSendOnce.text, /单次放行关闭/);
+
+  const renewUncertainOnce = buildDecisionNotice({
+    id: "apr_r3",
+    kind: "link_renew",
+    status: "uncertain",
+    target_box: "privileged",
+    link_id: "apr_h1",
+    lease_seconds: 0,
+    error: "peer timed out",
+  });
+  assert.equal(renewUncertainOnce.tone, "warning");
+  assert.match(renewUncertainOnce.text, /连接已按单次放行关闭/);
+
+  const renewFailedAlert = deriveCardAlert({
+    id: "apr_r4",
+    kind: "link_renew",
+    status: "failed",
+    target_box: "privileged",
+    error: "recipient offline",
+  });
+  assert.equal(renewFailedAlert.tone, "error");
+  assert.match(renewFailedAlert.title, /续期投递失败/);
+
+  const linkRenewNotice = buildLinkActionNotice("renew", {
+    id: "apr_h1",
+    source_box: "dev",
+    target_box: "privileged",
+    lease_expires_at: "2027-01-01T12:30:00Z",
+  });
+  assert.equal(linkRenewNotice.tone, "info");
+  assert.equal(linkRenewNotice.title, "已续期连接");
+  assert.match(linkRenewNotice.text, /dev ↔ privileged/);
+
+  const linkCloseNotice = buildLinkActionNotice("close", {
+    id: "apr_h1",
+    source_box: "dev",
+    target_box: "privileged",
+  });
+  assert.equal(linkCloseNotice.title, "已关闭连接");
+
+  const linkErrNotice = buildLinkErrorNotice("close", new Error("link_closed"), "apr_h1");
+  assert.equal(linkErrNotice.tone, "error");
+  assert.match(linkErrNotice.text, /apr_h1/);
+
+  // Navigation for link_renew requests and link endpoints.
+  assert.equal(
+    requestHasSessionTarget({
+      kind: "link_renew",
+      target_box: "privileged",
+      result_agent_id: "agt_priv",
+    }),
+    true,
+  );
+  assert.equal(
+    linkHasSessionTarget({
+      source_box: "dev",
+      source_agent_id: "agt_dev",
+      target_box: "privileged",
+      target_agent_id: "agt_priv",
+    }),
+    true,
+  );
+
+  const hosts = [
+    { serverId: "srv_dev", status: "online" },
+    { serverId: "srv_priv", status: "online" },
+  ];
+  const boxServerIds = { dev: "srv_dev", privileged: "srv_priv" };
+  const nav = { openAgent: () => {}, openWorkspace: () => {} };
+
+  assert.deepEqual(
+    resolveApprovalSessionNavigation({
+      item: {
+        kind: "link_renew",
+        target_box: "privileged",
+        result_agent_id: "agt_priv",
+      },
+      boxServerIds,
+      hosts,
+      navigation: nav,
+    }),
+    {
+      kind: "agent",
+      serverId: "srv_priv",
+      agentId: "agt_priv",
+      label: "打开接收会话",
+    },
+  );
+
+  const sampleLink = {
+    source_box: "dev",
+    source_agent_id: "agt_dev",
+    source_workspace_id: "wks_dev",
+    target_box: "privileged",
+    target_agent_id: "agt_priv",
+    target_workspace_id: "wks_priv",
+  };
+  assert.deepEqual(
+    resolveLinkEndpointNavigation({
+      link: sampleLink,
+      side: "source",
+      boxServerIds,
+      hosts,
+      navigation: nav,
+    }),
+    {
+      kind: "agent",
+      serverId: "srv_dev",
+      agentId: "agt_dev",
+      label: "打开来源会话",
+    },
+  );
+  assert.deepEqual(
+    resolveLinkEndpointNavigation({
+      link: sampleLink,
+      side: "target",
+      boxServerIds,
+      hosts,
+      navigation: nav,
+    }),
+    {
+      kind: "agent",
+      serverId: "srv_priv",
+      agentId: "agt_priv",
+      label: "打开目标会话",
+    },
+  );
+  // Prototype keys and unregistered hosts must not navigate.
+  assert.equal(
+    resolveLinkEndpointNavigation({
+      link: { ...sampleLink, source_box: "__proto__" },
+      side: "source",
+      boxServerIds,
+      hosts,
+      navigation: nav,
+    }),
+    null,
+  );
+});
+
+test("R1 review regressions: mid-delivery link closure, bucketed link lists (>50), precheck errors, and recipient ID", () => {
+  // B1: link_renew approved while link closed mid-delivery must NOT claim renewed.
+  const closedMidDelivery = buildDecisionNotice(
+    {
+      id: "apr_r_closed",
+      kind: "link_renew",
+      status: "approved",
+      target_box: "privileged",
+      link_id: "apr_link_1",
+      lease_seconds: 300,
+    },
+    {
+      link: {
+        id: "apr_link_1",
+        status: "closed",
+        closed_by: "host",
+        lease_expires_at: "2027-01-01T12:00:00Z",
+      },
+    },
+  );
+  assert.equal(closedMidDelivery.tone, "warning");
+  assert.match(closedMidDelivery.title, /连接已关闭，未续期/);
+  assert.match(closedMidDelivery.text, /宿主/);
+  assert.doesNotMatch(closedMidDelivery.text, /已续期/);
+
+  // B2: split bucket merging preserves >50 expired links, deduplicates transitions, and flags limits.
+  const fiftyOneExpired = Array.from({ length: 51 }, (_, i) => ({
+    id: `apr_exp_${i}`,
+    status: "active",
+    effective_status: "expired",
+    lease_expires_at: "2027-01-01T11:00:00Z",
+  }));
+  const mergedOk = mergeLinkBucketResults({
+    active: {
+      connected: true,
+      truncated: false,
+      links: [{ id: "apr_exp_0", status: "active", effective_status: "active", lease_expires_at: "2027-01-01T12:30:00Z" }],
+      boxServerIds: { dev: "srv_dev" },
+    },
+    expired: {
+      connected: true,
+      truncated: false,
+      links: fiftyOneExpired,
+      boxServerIds: { privileged: "srv_priv" },
+    },
+    closed: {
+      connected: true,
+      truncated: false,
+      links: Array.from({ length: 50 }, (_, i) => ({
+        id: `apr_cls_${i}`,
+        status: "closed",
+        effective_status: "closed",
+        lease_expires_at: "2027-01-01T10:00:00Z",
+      })),
+      boxServerIds: {},
+    },
+    activeLimit: 200,
+    expiredLimit: 200,
+    closedLimit: 50,
+  });
+  assert.equal(mergedOk.connected, true);
+  assert.equal(mergedOk.links.length, 101);
+  // Transitioning link apr_exp_0 keeps stricter expired status over active.
+  assert.equal(mergedOk.links.find((l) => l.id === "apr_exp_0").effective_status, "expired");
+  assert.equal(mergedOk.activeMayBeIncomplete, false);
+  assert.equal(mergedOk.expiredMayBeIncomplete, false);
+  assert.equal(mergedOk.closedMayBeIncomplete, true);
+  assert.deepEqual(mergedOk.boxServerIds, { dev: "srv_dev", privileged: "srv_priv" });
+
+  // Reaching expiredLimit flags expiredMayBeIncomplete even when truncated is false.
+  const atLimit = mergeLinkBucketResults({
+    active: { connected: true, truncated: false, links: [] },
+    expired: {
+      connected: true,
+      truncated: false,
+      links: Array.from({ length: 200 }, (_, i) => ({ id: `e_${i}`, status: "active", effective_status: "expired" })),
+    },
+    closed: { connected: true, truncated: false, links: [] },
+    activeLimit: 200,
+    expiredLimit: 200,
+    closedLimit: 50,
+  });
+  assert.equal(atLimit.expiredMayBeIncomplete, true);
+
+  // Partial bucket error preserves other buckets while surfacing error.
+  const partialFail = mergeLinkBucketResults({
+    active: { connected: true, links: [{ id: "a_1", status: "active", effective_status: "active" }] },
+    expired: { connected: false, error: "socket error", links: [] },
+    closed: { connected: true, links: [] },
+  });
+  assert.equal(partialFail.connected, false);
+  assert.equal(partialFail.error, "socket error");
+  assert.equal(partialFail.links.length, 1);
+
+  // D1: send-once link_renew failure warns that the link may still be open.
+  const sendOnceFailedNotice = buildDecisionNotice({
+    id: "apr_r_fail0",
+    kind: "link_renew",
+    status: "failed",
+    target_box: "privileged",
+    lease_seconds: 0,
+    error: "peer offline",
+  });
+  assert.equal(sendOnceFailedNotice.tone, "error");
+  assert.match(sendOnceFailedNotice.text, /连接未自动关闭/);
+  const sendOnceFailedAlert = deriveCardAlert({
+    id: "apr_r_fail0",
+    kind: "link_renew",
+    status: "failed",
+    target_box: "privileged",
+    lease_seconds: 0,
+    error: "peer offline",
+  });
+  assert.match(sendOnceFailedAlert.text, /连接未因本次失败而关闭/);
+
+  // D2 (gemini): link precheck failure guides user to pick one-way instead of claiming outcome unknown.
+  const precheckErr = buildDecisionErrorNotice(
+    new Error("target box 'privileged' does not have an active request socket on this approval service; approve with --one-way"),
+    "apr_h_pre",
+  );
+  assert.equal(precheckErr.tone, "warning");
+  assert.match(precheckErr.title, /未创建目标会话/);
+  assert.match(precheckErr.text, /仅单次（不建连）/);
+
+  // D3 (astra): link renew/close transport timeout is marked uncertain, while explicit service error stays failed.
+  const linkTimeoutErr = buildLinkErrorNotice(
+    "close",
+    new Error("Timed out waiting for pylon approvals service; refresh to check final status"),
+    "apr_link_1",
+  );
+  assert.equal(linkTimeoutErr.tone, "warning");
+  assert.match(linkTimeoutErr.title, /未确认完成/);
+  const explicitClosedErr = Object.assign(new Error("cross-box link apr_link_1 is closed"), {
+    code: "link_closed",
+  });
+  const linkBusinessErr = buildLinkErrorNotice("renew", explicitClosedErr, "apr_link_1");
+  assert.equal(linkBusinessErr.tone, "error");
+  assert.match(linkBusinessErr.title, /续期连接失败/);
+
+  // D3 (gemini): pending link_renew resolves verified recipient agent ID from associated link in both directions.
+  const linkRecord = {
+    id: "apr_link_1",
+    source_box: "dev",
+    source_agent_id: "agt_dev_1",
+    target_box: "privileged",
+    target_agent_id: "agt_priv_1",
+  };
+  assert.equal(
+    resolveLinkRenewRecipientAgentId(
+      { kind: "link_renew", source_box: "dev", target_box: "privileged" },
+      linkRecord,
+    ),
+    "agt_priv_1",
+  );
+  assert.equal(
+    resolveLinkRenewRecipientAgentId(
+      { kind: "link_renew", source_box: "privileged", target_box: "dev" },
+      linkRecord,
+    ),
+    "agt_dev_1",
+  );
+  assert.equal(
+    resolveLinkRenewRecipientAgentId(
+      { kind: "link_renew", source_box: "dev", target_box: "other" },
+      linkRecord,
+    ),
     null,
   );
 });
