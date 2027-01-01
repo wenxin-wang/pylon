@@ -23,13 +23,13 @@
 | SOPS 主机身份与最小权限 | 主机基于 `/etc/ssh/ssh_host_ed25519_key` 在运行时派生 age 私钥至 `/var/lib/sops/age/keys.txt`（父目录 `0700`、密钥文件 `0400`，均为 `root:root`），构建阶段永不读取目标机私钥；每份密文仅向必需的主机与管理员加密子钥授权；消费服务按最小权限指定 `user`/`group`/`permissions`（如 VPN 密文强制 `root:root 0400`） |
 | Live ISO 隔离 | 桌面/服务器 `TO_ISO=1` 活镜像默认不声明宿主 SOPS 密文，也不挂载宿主私钥；需要临时解锁（如安装期连 VPN）时走独立人工 GPG 卡流程 |
 
-## 实现位置与设计
+## 实现位置、指南与设计
 
+- 操作与边界指南：[SOPS 秘密与私有配置边界指南](secrets/sops-and-privacy-guide.md)
 - 架构设计与边界论证：[分层系统架构设计](projects/261119-uraj-migration/hosts-layered-design.md#五秘密sops与隐私私有仓明文的严格边界)
-- 规划中的实现路径（随 [uraj-migration](projects/261119-uraj-migration/TODO.md) 子步 3c 落地，合入前 `main` 上尚未存在）：
-  - 主机 SOPS 接入模块：`src/guix/pylon/system/secrets.scm`
-  - 纯数据私有配置加载与校验模块：`src/guix/pylon/system/private-config.scm`（全部安全校验保留在 `secrets` 领域维护）
-  - 公开合成测试夹具：`env/guix/hosts/fixtures/example-private/`
+- 主机 SOPS 接入模块：`src/guix/pylon/system/secrets.scm`
+- 纯数据私有配置加载与校验模块：`src/guix/pylon/system/private-config.scm`（全部安全校验保留在 `secrets` 领域维护）
+- 公开合成测试夹具：`env/guix/hosts/fixtures/example-private/`
 
 ## 影响范围
 

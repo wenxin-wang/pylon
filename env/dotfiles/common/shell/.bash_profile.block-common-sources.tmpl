@@ -1,0 +1,5 @@
+# Each login shell must load its profile: an inherited HAS_MY_PROFILE does
+# not mean PATH survived login environment initialization.
+# Guix Home's ~/.profile also sources ~/.profile.d (see basic-sys).
+[[ -f ~/.profile ]] && . ~/.profile
+[[ -f ~/.bashrc ]] && . ~/.bashrc
