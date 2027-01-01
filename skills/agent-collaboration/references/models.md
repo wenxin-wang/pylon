@@ -24,14 +24,14 @@ Notes on model and harness behavior for tuning `~/.config/agent-collaboration/mo
 - **Strengths**: Capable of hard, multi-file implementation when given a clear design/handoff, and strong at independent PR/design review (catches edge cases, cross-service bugs, guardrail bypasses, and source discrepancies with low false-positive rate).
 - **Watch-outs (`review`, `codex` `xhigh`, `n=1`)**: Tends to over-classify narrow-window races and pre-existing edge cases as `Blocker` on low-frequency single-user changes. Keep `xhigh` for high-risk security, isolation, or concurrency audits; for routine changes, state concurrency non-goals explicitly in the brief and consider `--effort high` or a single lighter reviewer.
 - **Harness notes (`codex`)**:
-  - Soft-read-only in `auto` mode (maps to `workspace-write`, and its inner sandbox blocks `AF_INET` sockets—causes permission prompts on network unit tests). Use `full-access` for sandboxed/in-box writable tasks, and `snapshot --compare` for reviews.
+  - Soft-read-only in `auto` mode (maps to `workspace-write`, and its inner sandbox blocks `AF_INET` sockets and Unix sockets such as `/run/box/paseo.sock` with `EPERM`, so shell-level `paseo --host unix:///run/box/paseo.sock` CLI fallback fails inside `auto` while native Paseo MCP still works via the parent `app-server` loopback endpoint with per-tool approval prompts). Use `full-access` for sandboxed/in-box writable tasks, and `snapshot --compare` for reviews.
   - Under overly strict "no writes" wording in review briefs, it may skip running unit tests; keep the explicit `/tmp` test allowance in review briefs.
   - Full 44 Paseo MCP tools + global instructions + `workshop` skill took ~16.1k input tokens (~6.2% of 258k window, ~98% cache hit).
 
 ### `claude-opus-5-5` (`claude` / `opencode`, default `effort = high`)
 - **Strengths**: Strong alternative for independent review and repository-level implementation.
 - **Harness notes (`claude`)**:
-  - `plan` mode is read-only; Paseo v0.21.3 MCP injection requires Claude Code `>= 2.1.326` (fails on `2.1.287`).
+  - `plan` mode is read-only; Paseo MCP injection requires Claude Code `>= 2.1.326` (failed on `2.1.287`; verified on `2.1.358` + Paseo `0.23.0` in an isolated `/tmp` Unix-socket daemon with a local loopback Messages API mock: 47 deferred Paseo MCP tools loaded via `ToolSearch`).
 
 ### `qoder` models (`qoder` ACP, `mode = auto`)
 - **Tier split (`review` `n=1`, `search` `n=1`, `vision chart reading` `n=1`, `main-agent handoff` `n=1`; bounded `exec` still pending)**:

@@ -3582,7 +3582,13 @@ class BoxManagerTest(unittest.TestCase):
         )
         for name in expected:
             self.assertTrue((skills_root / name / "SKILL.md").is_file())
-        self.assertTrue((skills_root / "pylon-box/references/privileged.md").is_file())
+        privileged_guide = skills_root / "pylon-box/references/privileged.md"
+        self.assertTrue(privileged_guide.is_file())
+        privileged_text = privileged_guide.read_text(encoding="utf-8")
+        self.assertNotIn("Until cross-box communication is in place", privileged_text)
+        self.assertNotIn("temporary override", privileged_text)
+        self.assertIn("## Cross-box handoff intake", privileged_text)
+        self.assertIn("Verified Cross-Box Handoff Record", privileged_text)
         self.assertFalse((repo_root / "boxes").exists())
         self.assertFalse((repo_root / "preferences.md").exists())
         self.assertEqual(list((repo_root / "src/python/pylon/skill").rglob("SKILL.md")), [])
