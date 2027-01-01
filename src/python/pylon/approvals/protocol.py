@@ -267,10 +267,12 @@ def format_handoff_prompt(
     effective_cwd=None,
     effective_project=None,
     project_fallback_reason=None,
+    cwd_fallback_from=None,
 ):
     """Build the target-box initial prompt with verified host metadata separated from untrusted brief."""
     resolved_cwd = effective_cwd or record["cwd"]
     project_line = ""
+    cwd_fallback_line = ""
     if effective_project:
         project_line = f"- Matched Target Project (host-resolved): {effective_project}\n"
     elif record.get("project"):
@@ -278,6 +280,11 @@ def format_handoff_prompt(
         project_line = (
             f"- Requested Project Hint (from source box, untrusted): {record['project']} "
             f"({reason}; fell back to {resolved_cwd})\n"
+        )
+    if cwd_fallback_from and not record.get("project"):
+        cwd_fallback_line = (
+            f"- Requested Working Directory (from source box, untrusted): {cwd_fallback_from} "
+            f"(directory not found in target box; fell back to {resolved_cwd})\n"
         )
     privileged_note = ""
     if record["target_box"] == "privileged":
@@ -294,6 +301,7 @@ def format_handoff_prompt(
         f"- Verified Source Box: {record['source_box']}\n"
         f"- Verified Target Box: {record['target_box']}\n"
         f"{project_line}"
+        f"{cwd_fallback_line}"
         f"- Working Directory: {resolved_cwd}\n"
         f"- Approved At: {format_beijing(approved_at)}\n"
         "\n"

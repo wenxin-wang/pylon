@@ -56,7 +56,12 @@ def configure(commands):
     )
     req.add_argument(
         "--cwd",
-        help="explicit working directory in target box (disables automatic project matching; defaults to target home)",
+        help=(
+            "explicit working directory inside the target box (disables automatic project "
+            "matching; do not pass source-box-only or host SSH paths—omit --cwd or pass '~' "
+            "when handing off host work to privileged, and put host paths in the brief; "
+            "falls back to target home if missing)"
+        ),
     )
     req.add_argument("--prompt", help="handoff brief text (or pass --prompt-file / stdin)")
     req.add_argument("--prompt-file", type=Path, help="read handoff brief from UTF-8 file")
@@ -164,11 +169,21 @@ def _print_record(record, *, show_full=False):
     )
     print(f"{record['id']}\t{record['status']}\t{route}\t{record['title']}")
     print(f"  host: {record['host_label']}")
+    effective_cwd = record.get("effective_cwd")
     if record.get("project"):
         fallback = record.get("cwd") or "~"
-        print(f"  project: {record['project']} (fallback cwd: {fallback})")
+        if effective_cwd:
+            if record.get("cwd") and effective_cwd == record["cwd"]:
+                print(f"  project: {record['project']} (fell back to default cwd: {effective_cwd})")
+            else:
+                print(f"  project: {record['project']} (effective cwd: {effective_cwd})")
+        else:
+            print(f"  project: {record['project']} (fallback cwd: {fallback})")
     elif record.get("cwd"):
-        print(f"  cwd: {record['cwd']}")
+        if effective_cwd and effective_cwd != record["cwd"]:
+            print(f"  cwd: {record['cwd']} (not found in target box; fell back to {effective_cwd})")
+        else:
+            print(f"  cwd: {record['cwd']}")
     print(f"  expires: {format_beijing(record['expires_at'])}")
     if record.get("result_workspace_id") or record.get("result_agent_id"):
         print(

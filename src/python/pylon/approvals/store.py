@@ -40,6 +40,7 @@ CREATE TABLE IF NOT EXISTS requests (
     decision_note TEXT,
     result_workspace_id TEXT,
     result_agent_id TEXT,
+    effective_cwd TEXT,
     error TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_requests_status_created
@@ -67,6 +68,7 @@ COLUMNS = (
     "decision_note",
     "result_workspace_id",
     "result_agent_id",
+    "effective_cwd",
     "error",
 )
 
@@ -125,6 +127,8 @@ class ApprovalStore:
         }
         if "project" not in existing:
             conn.execute("ALTER TABLE requests ADD COLUMN project TEXT")
+        if "effective_cwd" not in existing:
+            conn.execute("ALTER TABLE requests ADD COLUMN effective_cwd TEXT")
 
     def close(self):
         if self._conn is not None:
@@ -368,7 +372,7 @@ class ApprovalStore:
                 code="request_expired",
             )
 
-    def finish_approve(self, request_id, *, workspace_id, agent_id):
+    def finish_approve(self, request_id, *, workspace_id, agent_id, effective_cwd=None):
         with self._tx() as conn:
             conn.execute(
                 """
@@ -376,10 +380,11 @@ class ApprovalStore:
                    SET status = 'approved',
                        result_workspace_id = ?,
                        result_agent_id = ?,
+                       effective_cwd = ?,
                        error = NULL
                  WHERE id = ? AND status = 'executing'
                 """,
-                (workspace_id, agent_id, request_id),
+                (workspace_id, agent_id, effective_cwd, request_id),
             )
             row = conn.execute("SELECT * FROM requests WHERE id = ?", (request_id,)).fetchone()
             return _row_to_dict(row)

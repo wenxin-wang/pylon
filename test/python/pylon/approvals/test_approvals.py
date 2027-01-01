@@ -222,6 +222,19 @@ class ProtocolTest(unittest.TestCase):
         self.assertIn("Requested Project Hint (from source box, untrusted): missing-repo", fallback_text)
         self.assertIn("no matching active project in target box; fell back to /home/alice", fallback_text)
 
+        cwd_fallback_text = protocol.format_handoff_prompt(
+            {**rec, "cwd": "/home/alice/only-in-source"},
+            approved_at="2026-12-31T04:00:00Z",
+            effective_cwd="/home/alice",
+            cwd_fallback_from="/home/alice/only-in-source",
+        )
+        self.assertIn(
+            "Requested Working Directory (from source box, untrusted): /home/alice/only-in-source "
+            "(directory not found in target box; fell back to /home/alice)",
+            cwd_fallback_text,
+        )
+        self.assertIn("Working Directory: /home/alice", cwd_fallback_text)
+
 
 class CliProjectInferenceTest(unittest.TestCase):
     def test_infer_git_project_name_checkout_worktree_and_non_repo(self):
@@ -419,6 +432,7 @@ class StoreTest(unittest.TestCase):
         with store.ApprovalStore(self.state_dir) as st:
             old_row = st.get("apr_legacy0000000001")
             self.assertIsNone(old_row["project"])
+            self.assertIsNone(old_row["effective_cwd"])
             created = st.create_handoff(
                 host_label="lab",
                 source_box="dev",
@@ -430,6 +444,15 @@ class StoreTest(unittest.TestCase):
                 prompt="Prompt",
             )
             self.assertEqual(created["project"], "pylon")
+            self.assertIsNone(created["effective_cwd"])
+            st.begin_approve(created["id"])
+            done = st.finish_approve(
+                created["id"],
+                workspace_id="wks_mig",
+                agent_id="agt_mig",
+                effective_cwd="/home/u/src/pylon",
+            )
+            self.assertEqual(done["effective_cwd"], "/home/u/src/pylon")
 
 
 class ExecutorTest(unittest.TestCase):
@@ -543,6 +566,7 @@ class ExecutorTest(unittest.TestCase):
                 "workspace_id": "wks_0123456789abcdef",
                 "agent_id": "agt_0123456789abcdef",
                 "provider": "codex",
+                "effective_cwd": "/home/alice",
             })
             self.assertTrue(captured[0]["capabilities"].get("projectless_workspaces"))
             create_msg = captured[3]["message"]
@@ -929,6 +953,378 @@ class ExecutorTest(unittest.TestCase):
                     self.assertIn(expected_prompt_snippet, create_msg["agent"]["initialPrompt"])
                 sock_path.unlink(missing_ok=True)
 
+    def test_execute_handoff_falls_back_to_home_when_cwd_not_found(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        base = Path(temp.name)
+        env = self._layout_in(base)
+        with mock.patch.dict(os.environ, env):
+            layout = config.Layout.default()
+            home_cwd = str(layout.owner_home)
+            missing_cwd = f"{home_cwd}/only-in-source-box"
+            sock_dir = layout.box_run_dir("privileged")
+            sock_dir.mkdir(mode=0o700, parents=True)
+            sock_path = sock_dir / config.PASEO_SOCKET_NAME
+
+            # Subtest 1: explicit --cwd with Paseo 0.23.0 errorCode + pre-allocated creation IDs.
+            # Subtest 2: explicit --cwd with message-only "Directory not found: ..." (no errorCode).
+            # Subtest 3: matched project whose projectRootPath no longer exists on disk.
+            for mode in ("error_code", "message_only", "stale_project_dir"):
+                captured = []
+
+                def fake_paseo(case=mode):
+                    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as srv:
+                        srv.bind(str(sock_path))
+                        srv.listen(2)
+                        conn, _ = srv.accept()
+                        with conn:
+                            buf = _ws_server_accept(conn)
+                            _ws_server_recv_text(conn, buf)  # hello
+                            _ws_server_send_text(conn, {
+                                "type": "session",
+                                "message": {"type": "status", "payload": {"status": "server_info", "serverId": "srv_priv"}},
+                            })
+                            if case == "stale_project_dir":
+                                _, proj_req = _ws_server_recv_text(conn, buf)
+                                _ws_server_send_text(conn, {
+                                    "type": "session",
+                                    "message": {
+                                        "type": "project.list.response",
+                                        "payload": {
+                                            "requestId": proj_req["message"]["requestId"],
+                                            "projects": [{
+                                                "projectId": "prj_stale",
+                                                "projectDisplayName": "pylon",
+                                                "projectRootPath": missing_cwd,
+                                            }],
+                                        },
+                                    },
+                                })
+                            _, create1 = _ws_server_recv_text(conn, buf)
+                            captured.append(create1["message"])
+                            fail_payload = {
+                                "requestId": create1["message"]["requestId"],
+                                "workspace": None,
+                                "setupTerminalId": None,
+                                "error": f"Directory not found: {missing_cwd}",
+                            }
+                            if case != "message_only":
+                                fail_payload["errorCode"] = "directory_not_found"
+                                fail_payload["creation"] = {
+                                    "phase": "failed",
+                                    "workspaceId": "wks_prealloc_unused",
+                                    "agentId": "agt_prealloc_unused",
+                                    "error": f"Directory not found: {missing_cwd}",
+                                    "errorCode": "directory_not_found",
+                                    "failedStage": "workspace",
+                                    "outcomeUnknown": False,
+                                }
+                            _ws_server_send_text(conn, {
+                                "type": "session",
+                                "message": {
+                                    "type": "workspace.create.response",
+                                    "payload": fail_payload,
+                                },
+                            })
+
+                            _, create2 = _ws_server_recv_text(conn, buf)
+                            captured.append(create2["message"])
+                            _ws_server_send_text(conn, {
+                                "type": "session",
+                                "message": {
+                                    "type": "workspace.create.response",
+                                    "payload": {
+                                        "requestId": create2["message"]["requestId"],
+                                        "workspace": {"id": "wks_home_1"},
+                                        "agent": {"id": "agt_home_1"},
+                                        "setupTerminalId": None,
+                                        "error": None,
+                                    },
+                                },
+                            })
+
+                thread = threading.Thread(target=fake_paseo, daemon=True)
+                thread.start()
+                for _ in range(50):
+                    if sock_path.exists():
+                        break
+                    threading.Event().wait(0.02)
+
+                record = {
+                    "id": f"apr_fb_{mode[:8]}",
+                    "host_label": "lappie",
+                    "source_box": "atk",
+                    "target_box": "privileged",
+                    "title": "Fallback missing cwd",
+                    "summary": "Summary",
+                    "cwd": home_cwd if mode == "stale_project_dir" else missing_cwd,
+                    "project": "pylon" if mode == "stale_project_dir" else None,
+                    "prompt": "Check host logs.",
+                    "decided_at": "2026-12-31T04:00:00Z",
+                }
+                with self.subTest(mode=mode):
+                    res = executor.execute_handoff(
+                        layout,
+                        record,
+                        approvals_cfg=config.HostApprovals(provider="codex"),
+                    )
+                    thread.join(timeout=5)
+                    self.assertEqual(res["workspace_id"], "wks_home_1")
+                    self.assertEqual(res["agent_id"], "agt_home_1")
+                    self.assertEqual(res["effective_cwd"], home_cwd)
+                    self.assertEqual(len(captured), 2)
+                    first, second = captured
+                    self.assertEqual(first["idempotencyKey"], f"pylon-handoff-{record['id']}")
+                    self.assertEqual(first["source"]["path"], missing_cwd)
+                    self.assertEqual(second["idempotencyKey"], f"pylon-handoff-{record['id']}-home-fallback")
+                    self.assertEqual(second["source"]["path"], home_cwd)
+                    self.assertNotIn("projectId", second["source"])
+                    self.assertEqual(second["agent"]["config"]["cwd"], home_cwd)
+                    prompt_text = second["agent"]["initialPrompt"]
+                    self.assertIn(f"- Working Directory: {home_cwd}", prompt_text)
+                    if mode == "stale_project_dir":
+                        self.assertIn("Requested Project Hint (from source box, untrusted): pylon", prompt_text)
+                        self.assertIn(missing_cwd, prompt_text)
+                        self.assertNotIn("Matched Target Project (host-resolved)", prompt_text)
+                    else:
+                        self.assertIn(
+                            f"- Requested Working Directory (from source box, untrusted): {missing_cwd} "
+                            f"(directory not found in target box; fell back to {home_cwd})",
+                            prompt_text,
+                        )
+                sock_path.unlink(missing_ok=True)
+
+    def test_execute_handoff_does_not_fallback_on_non_missing_errors_or_home_cwd(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        base = Path(temp.name)
+        env = self._layout_in(base)
+        with mock.patch.dict(os.environ, env):
+            layout = config.Layout.default()
+            home_cwd = str(layout.owner_home)
+            missing_cwd = f"{home_cwd}/only-in-source-box"
+            sock_dir = layout.box_run_dir("privileged")
+            sock_dir.mkdir(mode=0o700, parents=True)
+            sock_path = sock_dir / config.PASEO_SOCKET_NAME
+
+            cases = [
+                (
+                    "permission_error_code",
+                    missing_cwd,
+                    {
+                        "workspace": None,
+                        "error": f"Directory not found: {missing_cwd}",
+                        "errorCode": "permission_denied",
+                    },
+                    False,
+                ),
+                (
+                    "generic_rpc_error",
+                    missing_cwd,
+                    {
+                        "workspace": None,
+                        "error": "provider failed to start",
+                    },
+                    False,
+                ),
+                (
+                    "agent_stage_failure",
+                    missing_cwd,
+                    {
+                        "workspace": None,
+                        "error": f"Directory not found: {missing_cwd}",
+                        "errorCode": "directory_not_found",
+                        "creation": {"failedStage": "agent", "outcomeUnknown": False},
+                    },
+                    False,
+                ),
+                (
+                    "outcome_unknown_true",
+                    missing_cwd,
+                    {
+                        "workspace": None,
+                        "error": f"Directory not found: {missing_cwd}",
+                        "errorCode": "directory_not_found",
+                        "creation": {"failedStage": "workspace", "outcomeUnknown": True},
+                    },
+                    True,
+                ),
+                (
+                    "partial_workspace_created",
+                    missing_cwd,
+                    {
+                        "workspace": {"id": "wks_already"},
+                        "error": f"Directory not found: {missing_cwd}",
+                        "errorCode": "directory_not_found",
+                    },
+                    False,
+                ),
+                (
+                    "already_home_cwd",
+                    home_cwd,
+                    {
+                        "workspace": None,
+                        "error": f"Directory not found: {home_cwd}",
+                        "errorCode": "directory_not_found",
+                    },
+                    False,
+                ),
+            ]
+            for label, req_cwd, resp_fields, expect_unknown in cases:
+                create_count = []
+
+                def fake_paseo(payload_extra=resp_fields):
+                    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as srv:
+                        srv.bind(str(sock_path))
+                        srv.listen(2)
+                        conn, _ = srv.accept()
+                        with conn:
+                            buf = _ws_server_accept(conn)
+                            _ws_server_recv_text(conn, buf)  # hello
+                            _ws_server_send_text(conn, {
+                                "type": "session",
+                                "message": {"type": "status", "payload": {"status": "server_info", "serverId": "srv_priv"}},
+                            })
+                            _, create1 = _ws_server_recv_text(conn, buf)
+                            create_count.append(create1["message"]["idempotencyKey"])
+                            _ws_server_send_text(conn, {
+                                "type": "session",
+                                "message": {
+                                    "type": "workspace.create.response",
+                                    "payload": {
+                                        "requestId": create1["message"]["requestId"],
+                                        "setupTerminalId": None,
+                                        **payload_extra,
+                                    },
+                                },
+                            })
+
+                thread = threading.Thread(target=fake_paseo, daemon=True)
+                thread.start()
+                for _ in range(50):
+                    if sock_path.exists():
+                        break
+                    threading.Event().wait(0.02)
+
+                record = {
+                    "id": f"apr_nofb_{label[:6]}",
+                    "host_label": "lappie",
+                    "source_box": "atk",
+                    "target_box": "privileged",
+                    "title": "No fallback test",
+                    "summary": "Summary",
+                    "cwd": req_cwd,
+                    "prompt": "Prompt",
+                    "decided_at": "2026-12-31T04:00:00Z",
+                }
+                with self.subTest(case=label):
+                    with self.assertRaises(executor.HandoffExecutionError) as ctx:
+                        executor.execute_handoff(
+                            layout,
+                            record,
+                            approvals_cfg=config.HostApprovals(provider="codex"),
+                        )
+                    thread.join(timeout=5)
+                    self.assertEqual(len(create_count), 1)
+                    self.assertEqual(ctx.exception.outcome_unknown, expect_unknown)
+                sock_path.unlink(missing_ok=True)
+
+    def test_execute_handoff_home_fallback_failure_and_timeout_report_context(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        base = Path(temp.name)
+        env = self._layout_in(base)
+        with mock.patch.dict(os.environ, env):
+            layout = config.Layout.default()
+            home_cwd = str(layout.owner_home)
+            missing_cwd = f"{home_cwd}/missing-dir"
+            sock_dir = layout.box_run_dir("privileged")
+            sock_dir.mkdir(mode=0o700, parents=True)
+            sock_path = sock_dir / config.PASEO_SOCKET_NAME
+
+            for retry_behavior in ("error", "disconnect"):
+                def fake_paseo(behavior=retry_behavior):
+                    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as srv:
+                        srv.bind(str(sock_path))
+                        srv.listen(2)
+                        conn, _ = srv.accept()
+                        with conn:
+                            buf = _ws_server_accept(conn)
+                            _ws_server_recv_text(conn, buf)  # hello
+                            _ws_server_send_text(conn, {
+                                "type": "session",
+                                "message": {"type": "status", "payload": {"status": "server_info", "serverId": "srv_priv"}},
+                            })
+                            _, create1 = _ws_server_recv_text(conn, buf)
+                            _ws_server_send_text(conn, {
+                                "type": "session",
+                                "message": {
+                                    "type": "workspace.create.response",
+                                    "payload": {
+                                        "requestId": create1["message"]["requestId"],
+                                        "workspace": None,
+                                        "setupTerminalId": None,
+                                        "error": f"Directory not found: {missing_cwd}",
+                                        "errorCode": "directory_not_found",
+                                    },
+                                },
+                            })
+                            _, create2 = _ws_server_recv_text(conn, buf)
+                            self.assertTrue(create2["message"]["idempotencyKey"].endswith("-home-fallback"))
+                            if behavior == "error":
+                                _ws_server_send_text(conn, {
+                                    "type": "session",
+                                    "message": {
+                                        "type": "workspace.create.response",
+                                        "payload": {
+                                            "requestId": create2["message"]["requestId"],
+                                            "workspace": None,
+                                            "setupTerminalId": None,
+                                            "error": "home quota exceeded",
+                                        },
+                                    },
+                                })
+                            # behavior == "disconnect": drop connection without replying.
+
+                thread = threading.Thread(target=fake_paseo, daemon=True)
+                thread.start()
+                for _ in range(50):
+                    if sock_path.exists():
+                        break
+                    threading.Event().wait(0.02)
+
+                record = {
+                    "id": f"apr_fbf_{retry_behavior[:6]}",
+                    "host_label": "lappie",
+                    "source_box": "atk",
+                    "target_box": "privileged",
+                    "title": "Fallback fails",
+                    "summary": "Summary",
+                    "cwd": missing_cwd,
+                    "prompt": "Prompt",
+                    "decided_at": "2026-12-31T04:00:00Z",
+                }
+                with self.subTest(retry_behavior=retry_behavior):
+                    with self.assertRaises(executor.HandoffExecutionError) as ctx:
+                        executor.execute_handoff(
+                            layout,
+                            record,
+                            approvals_cfg=config.HostApprovals(provider="codex"),
+                        )
+                    thread.join(timeout=5)
+                    if retry_behavior == "error":
+                        self.assertFalse(ctx.exception.outcome_unknown)
+                        self.assertIn(f"fallback to {home_cwd} failed after {missing_cwd} was not found", str(ctx.exception))
+                        self.assertIn("home quota exceeded", str(ctx.exception))
+                    else:
+                        self.assertTrue(ctx.exception.outcome_unknown)
+                        self.assertEqual(ctx.exception.code, "target_outcome_unknown")
+                        self.assertIn(
+                            f"fallback to {home_cwd} failed after {missing_cwd} was not found",
+                            str(ctx.exception),
+                        )
+                sock_path.unlink(missing_ok=True)
+
 
 class ServiceIntegrationTest(unittest.TestCase):
     def setUp(self):
@@ -999,7 +1395,19 @@ class ServiceIntegrationTest(unittest.TestCase):
                     agent_id="agt_partial_keep",
                     outcome_unknown=True,
                 )
-            return {"workspace_id": "wks_handoff_1", "agent_id": "agt_handoff_1", "provider": "codex"}
+            if record["title"] == "Trigger cwd fallback":
+                return {
+                    "workspace_id": "wks_fb_1",
+                    "agent_id": "agt_fb_1",
+                    "provider": "codex",
+                    "effective_cwd": str(layout.owner_home),
+                }
+            return {
+                "workspace_id": "wks_handoff_1",
+                "agent_id": "agt_handoff_1",
+                "provider": "codex",
+                "effective_cwd": "/home/alice/src/pylon",
+            }
 
         self._run_service(executor_fn=fake_executor, max_pending=60)
 
@@ -1153,7 +1561,31 @@ class ServiceIntegrationTest(unittest.TestCase):
         approved_res = json.loads(approve.stdout)["request"]
         self.assertEqual(approved_res["status"], "approved")
         self.assertEqual(approved_res["result_workspace_id"], "wks_handoff_1")
+        self.assertEqual(approved_res["effective_cwd"], "/home/alice/src/pylon")
         self.assertEqual(executed, [legacy_no_proj["id"], created["id"]])
+
+        # Explicit cwd fallback persists effective_cwd and displays fallback notice in CLI text output.
+        fb_req = client.submit_handoff(
+            "privileged",
+            title="Trigger cwd fallback",
+            prompt="Check host.",
+            cwd="/home/alice/only-in-dev",
+            sock_path=dev_sock,
+        )
+        fb_approve = subprocess.run(
+            [
+                sys.executable, str(CLI), "approvals", "approve",
+                fb_req["id"], "--socket", str(dec_sock),
+            ],
+            capture_output=True, text=True, env={**os.environ, **self.env},
+        )
+        self.assertEqual(fb_approve.returncode, 0, fb_approve.stderr)
+        self.assertIn(
+            f"cwd: /home/alice/only-in-dev (not found in target box; fell back to {self.layout.owner_home})",
+            fb_approve.stdout,
+        )
+        fb_fetched = client.get_host_request(dec_sock, fb_req["id"])["request"]
+        self.assertEqual(fb_fetched["effective_cwd"], str(self.layout.owner_home))
 
         # Re-approving must fail and never re-run executor.
         again = subprocess.run(
@@ -1164,7 +1596,7 @@ class ServiceIntegrationTest(unittest.TestCase):
             capture_output=True, text=True, env={**os.environ, **self.env},
         )
         self.assertNotEqual(again.returncode, 0)
-        self.assertEqual(executed, [legacy_no_proj["id"], created["id"]])
+        self.assertEqual(executed, [legacy_no_proj["id"], created["id"], fb_req["id"]])
 
         # Partial failure preserves created workspace/agent IDs and marks status 'uncertain'.
         partial_req = client.submit_handoff(
@@ -1180,7 +1612,7 @@ class ServiceIntegrationTest(unittest.TestCase):
 
         # 50 Chinese long-prompt requests still list cleanly without exceeding frame limit.
         chinese_prompt = "核对宿主配置与实际记录是否一致。" * 120
-        for i in range(48):
+        for i in range(47):
             client.submit_handoff(
                 "privileged",
                 title=f"批量中文交接 {i}",

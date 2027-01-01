@@ -119,7 +119,13 @@ service.
     with the same name in the target box's Paseo, falling back to the target
     box's home directory (`~`) if no matching project exists. Pass `--project`
     only to override that name, or `--cwd <path>` to target an explicit
-    directory instead of project matching (for example `--cwd ~`).
+    directory **inside the target box** instead of project matching (for
+    example `--cwd ~`). Never pass a source-box-only path or a host path
+    reached over SSH to `--cwd`; when handing off host-login work to
+    `privileged`, omit `--cwd` (or pass `--cwd ~`) and put any host paths in
+    the handoff brief instead. If an explicit `--cwd` does not exist in the
+    target box, the host automatically falls back to `~` and records that
+    fallback in the verified handoff header.
   - Check your own request later with `pylon approvals status <id>` or
     `pylon approvals ls`.
   - The host identifies this box from its dedicated socket and asks the human to

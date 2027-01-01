@@ -21,6 +21,7 @@ export const ApprovalRequestSchema = z.object({
   decision_note: z.string().nullable(),
   result_workspace_id: z.string().nullable(),
   result_agent_id: z.string().nullable(),
+  effective_cwd: z.string().nullable().optional(),
   error: z.string().nullable(),
 });
 

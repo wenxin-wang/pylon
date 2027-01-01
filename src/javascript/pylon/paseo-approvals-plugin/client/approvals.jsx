@@ -10,6 +10,9 @@ import {
 } from "../shared/approvals.js";
 import {
   approvalsQueryKey,
+  buildDecisionErrorNotice,
+  buildDecisionNotice,
+  deriveCardAlert,
   deriveHandoffPrimaryAction,
   formatTargetDestination,
   isHostOnline,
@@ -67,6 +70,7 @@ export function ApprovalsScreen({ host, theme, layout, navigation }) {
   const getApproval = useRpc(getApprovalRpc);
   const decideApproval = useRpc(decideApprovalRpc);
   const [notice, setNotice] = useState(null);
+  const [cardFeedback, setCardFeedback] = useState({});
   const [expanded, setExpanded] = useState({});
   const [loadedPrompts, setLoadedPrompts] = useState({});
   const [loadingId, setLoadingId] = useState(null);
@@ -109,13 +113,18 @@ export function ApprovalsScreen({ host, theme, layout, navigation }) {
   const decide = useMutation({
     mutationFn: async (vars) => {
       setPendingId(vars.requestId);
+      setCardFeedback((prev) => {
+        if (!Object.hasOwn(prev, vars.requestId)) return prev;
+        const next = { ...prev };
+        delete next[vars.requestId];
+        return next;
+      });
       return await decideApproval(vars);
     },
     onSuccess: (res) => {
       const req = res.request;
       void queryClient.invalidateQueries({ queryKey: approvalsQueryKey(hostId) });
       if (req.status === "approved") {
-        const baseNotice = `已批准 ${req.id}：已在 ${req.target_box} 创建工作区 ${req.result_workspace_id || ""}`;
         const navTarget = mountedRef.current
           ? resolveApprovalSessionNavigation({
               item: req,
@@ -126,34 +135,30 @@ export function ApprovalsScreen({ host, theme, layout, navigation }) {
             })
           : null;
         if (navTarget) {
-          setNotice(baseNotice);
+          let navError = null;
           try {
             openApprovalSession(navTarget, navigationRef.current);
           } catch (err) {
-            setNotice(
-              `${baseNotice}，自动跳转失败：${err instanceof Error ? err.message : String(err)}`,
-            );
+            navError = err instanceof Error ? err.message : String(err);
           }
+          setNotice(buildDecisionNotice(req, { navTarget, navError }));
         } else {
-          setNotice(`${baseNotice}，请手动切换到 ${req.target_box} 查看。`);
+          setNotice(buildDecisionNotice(req));
         }
-      } else if (req.status === "rejected") {
-        setNotice(`已拒绝 ${req.id}`);
-      } else if (req.status === "uncertain") {
-        const partial = req.result_workspace_id || req.result_agent_id
-          ? `（已返回 workspace=${req.result_workspace_id || "-"} / agent=${req.result_agent_id || "-"}）`
-          : "";
-        setNotice(`批准已发出但结果未确认（${req.id}）${partial}：请先在 ${req.target_box} 的 Paseo 核对会话是否已创建，切勿盲目重试。${req.error || ""}`);
-      } else if (req.status === "failed") {
-        setNotice(`批准已记录，但创建目标会话失败（${req.id}）：${req.error || "未知错误"}`);
-      } else {
-        setNotice(`已更新 ${req.id}：${req.status}`);
+        return;
+      }
+      const nextNotice = buildDecisionNotice(req);
+      setNotice(nextNotice);
+      if (nextNotice && (req.status === "failed" || req.status === "uncertain")) {
+        setCardFeedback((prev) => ({ ...prev, [req.id]: nextNotice }));
       }
     },
-    onError: (err) => {
-      setNotice(
-        `操作未确认完成：${err instanceof Error ? err.message : String(err)}。请先刷新核对当前状态与目标盒会话，避免重复提交。`,
-      );
+    onError: (err, vars) => {
+      const errNotice = buildDecisionErrorNotice(err, vars?.requestId);
+      setNotice(errNotice);
+      if (vars?.requestId) {
+        setCardFeedback((prev) => ({ ...prev, [vars.requestId]: errNotice }));
+      }
       void queryClient.invalidateQueries({ queryKey: approvalsQueryKey(hostId) });
     },
     onSettled: () => {
@@ -182,21 +187,38 @@ export function ApprovalsScreen({ host, theme, layout, navigation }) {
       setLoadedPrompts((prev) => ({ ...prev, [id]: res.request.prompt ?? "" }));
       setExpanded((prev) => ({ ...prev, [id]: true }));
     } catch (err) {
-      setNotice(`读取完整交接内容失败（${id}）：${err instanceof Error ? err.message : String(err)}`);
+      setNotice({
+        tone: "error",
+        title: "读取完整交接内容失败",
+        text: `读取完整交接内容失败（${id}）：${err instanceof Error ? err.message : String(err)}`,
+      });
     } finally {
       setLoadingId((prev) => (prev === id ? null : prev));
     }
   };
 
-  const styles = useMemo(
-    () => ({
+  const styles = useMemo(() => {
+    const dangerColor = theme.colors.statusDanger ?? "#e5484d";
+    const warningColor = theme.colors.statusWarning ?? "#d97706";
+    return {
       screen: {
         flex: 1,
         backgroundColor: theme.colors.surface0,
       },
+      scroll: {
+        flex: 1,
+      },
       content: {
         padding: layout.compact ? 14 : 24,
         gap: 12,
+      },
+      pinnedNoticeWrap: {
+        paddingHorizontal: layout.compact ? 14 : 24,
+        paddingTop: layout.compact ? 10 : 14,
+        paddingBottom: 6,
+        backgroundColor: theme.colors.surface0,
+        borderBottomWidth: 1,
+        borderBottomColor: theme.colors.border ?? "#444",
       },
       headerRow: {
         flexDirection: "row",
@@ -219,6 +241,14 @@ export function ApprovalsScreen({ host, theme, layout, navigation }) {
       muted: {
         fontSize: 13,
         color: theme.colors.foregroundSecondary ?? theme.colors.foreground,
+      },
+      statusError: {
+        fontWeight: "700",
+        color: dangerColor,
+      },
+      statusWarning: {
+        fontWeight: "700",
+        color: warningColor,
       },
       card: {
         padding: 14,
@@ -245,10 +275,33 @@ export function ApprovalsScreen({ host, theme, layout, navigation }) {
         padding: 10,
         borderRadius: 6,
         borderWidth: 1,
-        borderColor: "#d97706",
-        backgroundColor: "rgba(217, 119, 6, 0.12)",
+        borderColor: warningColor,
+        backgroundColor: "rgba(217, 119, 6, 0.14)",
+        gap: 4,
+      },
+      warningTitle: {
+        fontSize: 13,
+        fontWeight: "700",
+        color: warningColor,
       },
       warningText: {
+        fontSize: 13,
+        color: theme.colors.foreground,
+      },
+      errorBox: {
+        padding: 10,
+        borderRadius: 6,
+        borderWidth: 1,
+        borderColor: dangerColor,
+        backgroundColor: "rgba(229, 72, 77, 0.14)",
+        gap: 4,
+      },
+      errorTitle: {
+        fontSize: 13,
+        fontWeight: "700",
+        color: dangerColor,
+      },
+      errorText: {
         fontSize: 13,
         color: theme.colors.foreground,
       },
@@ -324,10 +377,37 @@ export function ApprovalsScreen({ host, theme, layout, navigation }) {
         borderRadius: 8,
         borderWidth: 1,
         borderColor: theme.colors.border ?? "#666",
+        backgroundColor: theme.colors.surface1 ?? theme.colors.surface0,
+        gap: 4,
       },
-    }),
-    [theme, layout.compact],
-  );
+      noticeRow: {
+        flexDirection: "row",
+        justifyContent: "space-between",
+        alignItems: "flex-start",
+        gap: 10,
+      },
+      noticeBody: {
+        flex: 1,
+        gap: 3,
+      },
+      noticeInfoTitle: {
+        fontSize: 13,
+        fontWeight: "700",
+        color: theme.colors.foreground,
+      },
+      noticeDismissBtn: {
+        paddingVertical: 4,
+        paddingHorizontal: 8,
+        borderRadius: 4,
+        borderWidth: 1,
+        borderColor: theme.colors.border ?? "#666",
+      },
+      noticeDismissText: {
+        fontSize: 12,
+        color: theme.colors.foreground,
+      },
+    };
+  }, [theme, layout.compact]);
 
   const requests = query.data?.requests ?? [];
   const pendingItems = requests.filter((r) => r.status === "pending" || r.status === "executing");
@@ -349,6 +429,13 @@ export function ApprovalsScreen({ host, theme, layout, navigation }) {
       busy,
     });
     const destinationLabel = formatTargetDestination(item);
+    const cardAlert = deriveCardAlert(item, cardFeedback[item.id]);
+    const statusTextStyle =
+      item.status === "failed"
+        ? styles.statusError
+        : item.status === "uncertain"
+          ? styles.statusWarning
+          : null;
     const sessionNavTarget = !isPending
       ? resolveApprovalSessionNavigation({
           item,
@@ -371,7 +458,9 @@ export function ApprovalsScreen({ host, theme, layout, navigation }) {
           <Text style={styles.muted}>方向（已核实）：{route}</Text>
           {destinationLabel ? <Text style={styles.muted}>{destinationLabel}</Text> : null}
           <Text style={styles.muted}>
-            状态：{STATUS_LABELS[item.status] || item.status} · 请求 ID：{item.id}
+            状态：
+            <Text style={statusTextStyle}>{STATUS_LABELS[item.status] || item.status}</Text>
+            {" "}· 请求 ID：{item.id}
           </Text>
           <Text style={styles.muted}>到期：{formatBeijingTime(item.expires_at)}</Text>
           {item.decided_at ? (
@@ -382,8 +471,18 @@ export function ApprovalsScreen({ host, theme, layout, navigation }) {
               目标会话记录：workspace={item.result_workspace_id || "-"} / agent={item.result_agent_id || "-"}
             </Text>
           ) : null}
-          {item.error ? <Text style={styles.muted}>错误：{item.error}</Text> : null}
         </View>
+
+        {cardAlert ? (
+          <View style={cardAlert.tone === "error" ? styles.errorBox : styles.warningBox}>
+            <Text style={cardAlert.tone === "error" ? styles.errorTitle : styles.warningTitle}>
+              {cardAlert.title}
+            </Text>
+            <Text style={cardAlert.tone === "error" ? styles.errorText : styles.warningText}>
+              {cardAlert.text}
+            </Text>
+          </View>
+        ) : null}
 
         {isPrivilegedTarget ? (
           <View style={styles.warningBox}>
@@ -449,7 +548,11 @@ export function ApprovalsScreen({ host, theme, layout, navigation }) {
                 style={styles.primaryBtn}
                 onPress={() => {
                   void openExternalHttps(item.external_url).catch((err) => {
-                    setNotice(`打开外部链接失败：${err instanceof Error ? err.message : String(err)}`);
+                    setNotice({
+                      tone: "error",
+                      title: "打开外部链接失败",
+                      text: `打开外部链接失败：${err instanceof Error ? err.message : String(err)}`,
+                    });
                   });
                 }}
               >
@@ -475,9 +578,11 @@ export function ApprovalsScreen({ host, theme, layout, navigation }) {
                 try {
                   openApprovalSession(sessionNavTarget, navigation);
                 } catch (err) {
-                  setNotice(
-                    `打开目标会话失败：${err instanceof Error ? err.message : String(err)}`,
-                  );
+                  setNotice({
+                    tone: "error",
+                    title: "打开目标会话失败",
+                    text: `打开目标会话失败：${err instanceof Error ? err.message : String(err)}`,
+                  });
                 }
               }}
             >
@@ -489,67 +594,108 @@ export function ApprovalsScreen({ host, theme, layout, navigation }) {
     );
   };
 
+  const noticeBoxStyle =
+    notice?.tone === "error"
+      ? styles.errorBox
+      : notice?.tone === "warning"
+        ? styles.warningBox
+        : styles.notice;
+  const noticeTitleStyle =
+    notice?.tone === "error"
+      ? styles.errorTitle
+      : notice?.tone === "warning"
+        ? styles.warningTitle
+        : styles.noticeInfoTitle;
+  const noticeTextStyle =
+    notice?.tone === "error"
+      ? styles.errorText
+      : notice?.tone === "warning"
+        ? styles.warningText
+        : styles.muted;
+
   return (
-    <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
+    <View style={styles.screen}>
       {hostOnline ? (
         <ApprovalChangeSubscriber hostId={hostId} onStatusChange={setSubStatus} />
       ) : null}
-      <View style={styles.headerRow}>
-        <View>
-          <Text style={styles.heading}>Pylon 审批（Approvals）</Text>
-          <Text style={styles.muted}>
-            宿主：{query.data ? query.data.hostLabel : host?.label || "加载中..."} ·{" "}
-            {!hostOnline
-              ? "宿主 Paseo 已断开连接"
-              : query.data?.connected
-                ? "审批服务已连接"
-                : "未连接审批服务"}
-          </Text>
-        </View>
-        <Pressable
-          accessibilityRole="button"
-          style={styles.secondaryBtn}
-          onPress={() => {
-            void queryClient.invalidateQueries({ queryKey: approvalsQueryKey(hostId) });
-          }}
-        >
-          <Text style={styles.secondaryBtnText}>{query.isFetching ? "刷新中..." : "刷新"}</Text>
-        </Pressable>
-      </View>
 
       {notice ? (
-        <View style={styles.notice}>
-          <Text style={styles.muted}>{notice}</Text>
+        <View style={styles.pinnedNoticeWrap}>
+          <View style={noticeBoxStyle}>
+            <View style={styles.noticeRow}>
+              <View style={styles.noticeBody}>
+                {notice.title ? <Text style={noticeTitleStyle}>{notice.title}</Text> : null}
+                <Text style={noticeTextStyle}>{notice.text}</Text>
+              </View>
+              <Pressable
+                accessibilityRole="button"
+                style={styles.noticeDismissBtn}
+                onPress={() => setNotice(null)}
+              >
+                <Text style={styles.noticeDismissText}>关闭</Text>
+              </Pressable>
+            </View>
+          </View>
         </View>
       ) : null}
 
-      {query.data?.truncated ? (
-        <View style={styles.notice}>
-          <Text style={styles.muted}>历史记录较多，列表仅展示最新部分摘要。</Text>
+      <ScrollView style={styles.scroll} contentContainerStyle={styles.content}>
+        <View style={styles.headerRow}>
+          <View>
+            <Text style={styles.heading}>Pylon 审批（Approvals）</Text>
+            <Text style={styles.muted}>
+              宿主：{query.data ? query.data.hostLabel : host?.label || "加载中..."} ·{" "}
+              {!hostOnline
+                ? "宿主 Paseo 已断开连接"
+                : query.data?.connected
+                  ? "审批服务已连接"
+                  : "未连接审批服务"}
+            </Text>
+          </View>
+          <Pressable
+            accessibilityRole="button"
+            style={styles.secondaryBtn}
+            onPress={() => {
+              void queryClient.invalidateQueries({ queryKey: approvalsQueryKey(hostId) });
+            }}
+          >
+            <Text style={styles.secondaryBtnText}>{query.isFetching ? "刷新中..." : "刷新"}</Text>
+          </Pressable>
         </View>
-      ) : null}
 
-      {query.data?.error ? (
-        <View style={styles.warningBox}>
-          <Text style={styles.warningText}>审批服务不可用：{query.data.error}</Text>
-        </View>
-      ) : null}
+        {query.data?.truncated ? (
+          <View style={styles.notice}>
+            <Text style={styles.muted}>历史记录较多，列表仅展示最新部分摘要。</Text>
+          </View>
+        ) : null}
 
-      {query.error ? <Text style={styles.muted}>读取失败：{String(query.error)}</Text> : null}
+        {query.data?.error ? (
+          <View style={styles.warningBox}>
+            <Text style={styles.warningText}>审批服务不可用：{query.data.error}</Text>
+          </View>
+        ) : null}
 
-      <Text style={styles.sectionTitle}>待审批（{pendingItems.length}）</Text>
-      {pendingItems.length === 0 ? (
-        <Text style={styles.muted}>当前没有待审批请求。</Text>
-      ) : (
-        pendingItems.map(renderCard)
-      )}
+        {query.error ? (
+          <View style={styles.errorBox}>
+            <Text style={styles.errorTitle}>读取审批列表失败</Text>
+            <Text style={styles.errorText}>{String(query.error)}</Text>
+          </View>
+        ) : null}
 
-      {historyItems.length > 0 ? (
-        <>
-          <Text style={styles.sectionTitle}>最近记录（{historyItems.length}）</Text>
-          {historyItems.map(renderCard)}
-        </>
-      ) : null}
-    </ScrollView>
+        <Text style={styles.sectionTitle}>待审批（{pendingItems.length}）</Text>
+        {pendingItems.length === 0 ? (
+          <Text style={styles.muted}>当前没有待审批请求。</Text>
+        ) : (
+          pendingItems.map(renderCard)
+        )}
+
+        {historyItems.length > 0 ? (
+          <>
+            <Text style={styles.sectionTitle}>最近记录（{historyItems.length}）</Text>
+            {historyItems.map(renderCard)}
+          </>
+        ) : null}
+      </ScrollView>
+    </View>
   );
 }

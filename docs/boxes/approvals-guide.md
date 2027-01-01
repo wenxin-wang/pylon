@@ -23,6 +23,10 @@
   若请求带目标项目名（省略 `--cwd` 时 CLI 自动按当前 Git 仓库或 worktree 推导，或显式传 `--project`），
   宿主先通过目标盒 `project.list.request` 匹配目标盒中唯一对应的同名活跃项目并挂入该项目的 `projectId` 与目录；
   目标盒无匹配、存在多个同名项目或项目列表查询失败时，自动回退到目标盒默认家目录（`~`）。
+  若请求的目标目录（显式 `--cwd` 或已匹配项目对应的路径）在目标盒内不存在，且目标盒 Paseo 明确返回目录不存在错误、
+  确认未创建任何工作区或 agent，宿主审批服务会自动改用目标盒默认家目录（`~`）并以区分性幂等键
+  `pylon-handoff-<id>-home-fallback` 重试创建，同时在目标会话的宿主已核实头部写明原目录不存在及已回退到 `~`，
+  并在审批记录的 `effective_cwd` 字段中记录最终生效目录。
   发起盒不能指定目标盒的 `provider`、`model`、`modeId` 或 `bypassPermissions`。
 
 ## 宿主接入步骤
@@ -87,9 +91,10 @@ paseo plugin install <approvals_plugin_dir> --home ~/.local/state/pylon/paseo-ho
 先运行 `pylon paseo-host check --json` 获取新的 `approvals_plugin_dir`，在重启宿主 Paseo 前
 执行 `paseo plugin remove pylon-approvals --home ~/.local/state/pylon/paseo-host` 并重新
 `paseo plugin install <new_approvals_plugin_dir> --home ~/.local/state/pylon/paseo-host`；回滚时切回旧 generation 的路径即可。
-在 `guix gc` 回收旧 generation 前务必先切到新路径。涉及审批协议新增字段（如目标项目匹配）的升级时，
+在 `guix gc` 回收旧 generation 前务必先切到新路径。涉及审批协议新增安全展示字段（如 `project`）的升级时，
 请先同步更新宿主 `pylon-approvals` 插件和 `pylon-approvals` 服务，再更新盒内 `box-guest` CLI
 （旧插件不能直接批准带 `project` 的新请求，宿主服务会返回升级提示；过渡期盒内可显式传 `--cwd` 兼容旧服务）。
+仅在批准后写入的只读结果字段（如 `effective_cwd`）对旧插件与旧服务均保持向后兼容，不阻断审批。
 
 已知限制：Paseo 0.23.0 在 3 分钟内有任意客户端活跃时会抑制手机推送，离桌或推送未到达时
 可直接在桌面或手机侧边栏打开 **Approvals** 查看。审批界面默认只按摘要加载列表，批准前须
@@ -98,6 +103,8 @@ paseo plugin install <approvals_plugin_dir> --home ~/.local/state/pylon/paseo-ho
 批准成功后，如果目标盒已注册在宿主 Paseo 的已连接宿主中且当前客户端已接入该宿主，界面会
 自动跳转到目标盒新建的会话，但不改动客户端侧边栏的宿主筛选状态；「最近记录」中已生成目标会话的条目也提供
 「打开会话」按钮。若目标盒尚未接入当前客户端或客户端不支持插件导航，则停留在审批页并保留提示文案。
+若批准返回失败（`failed`）、结果未确认（`uncertain`）、RPC 报错或触发显式 `--cwd` 回退到默认目录，
+界面会在视口顶部固定区域显示对应红/橙色醒目横幅（不随列表滚动消失），同时在对应卡片内展示醒目告警块或目录回退提示。
 
 ## 盒内提交与宿主终端兜底
 
@@ -112,6 +119,9 @@ EOF
 - 省略 `--cwd` 和 `--project` 时，CLI 会自动从当前目录的 Git 仓库（含 worktree）推导项目名，
   批准后优先落入目标盒 Paseo 的同名活跃项目；目标盒无同名项目时回退到默认家目录（`~`）。
   需要显式指定项目名时传 `--project <name>`，需要固定目录或跳过项目匹配时传 `--cwd <path>`（两者互斥）。
+  `--cwd` 指定的是**目标盒内目录**，切勿传入仅存在于来源盒的路径或宿主 SSH 路径；转交 `privileged`
+  执行宿主操作时直接省略 `--cwd`（或显式传 `--cwd ~`），将宿主路径写在交接正文中即可。
+  若显式 `--cwd` 在目标盒不存在，宿主会自动回退到目标盒 `~` 并在交接头部与审批记录中标明。
 - 加 `--wait` 可等待结果直至批准、拒绝、过期或失败；不加则立即返回请求 ID。
 - `pylon approvals status <id>` 和 `pylon approvals ls` 只返回当前盒子自己提交的请求。
 - 宿主 Paseo 离线或排障时，可在宿主终端先核对全文再决定：
