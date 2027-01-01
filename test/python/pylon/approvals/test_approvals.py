@@ -2448,6 +2448,8 @@ class BidirectionalLinkTest(unittest.TestCase):
             entry = sessions.get((box_name, agent_id))
             if entry is None:
                 raise protocol.ApprovalError("not found", code="session_not_found")
+            if entry.get("archived"):
+                raise protocol.ApprovalError("archived", code="session_archived")
             return dict(entry)
 
         def fake_sender(layout, box_name, agent_id, text, *, message_id, timeout=20.0):
@@ -2713,6 +2715,40 @@ class BidirectionalLinkTest(unittest.TestCase):
         self.assertEqual(bind_fail_ok["request"]["status"], "approved")
         self.assertEqual(bind_fail_ok["request"]["lease_seconds"], 0)
         self.assertIsNone(bind_fail_ok["request"].get("link_id"))
+
+        # Source session archived while pending: explicit lease rejected, default degrades to one-way.
+        arch_req = client.submit_handoff(
+            "privileged", title="Source archived pending", prompt="hi", source_agent_id="agt_dev_1", sock_path=dev_sock
+        )
+        sessions[("dev", "agt_dev_1")]["archived"] = True
+        try:
+            with self.assertRaises(protocol.ApprovalError) as ctx:
+                client.decide_host_request(dec_sock, arch_req["id"], "approve", lease_seconds=600)
+            self.assertEqual(ctx.exception.code, "link_unavailable")
+            self.assertEqual(client.get_host_request(dec_sock, arch_req["id"])["request"]["status"], "pending")
+            arch_ok = client.decide_host_request(dec_sock, arch_req["id"], "approve")
+            self.assertEqual(arch_ok["request"]["status"], "approved")
+            self.assertEqual(arch_ok["request"]["lease_seconds"], 0)
+            self.assertIsNone(arch_ok["request"].get("link_id"))
+        finally:
+            sessions[("dev", "agt_dev_1")]["archived"] = False
+
+        # Source box listener missing at approval time: explicit lease rejected, default degrades to one-way.
+        src_miss_req = client.submit_handoff(
+            "privileged", title="Source listener missing", prompt="hi", source_agent_id="agt_dev_1", sock_path=dev_sock
+        )
+        saved_dev_server = service._box_servers.pop("dev")
+        try:
+            with self.assertRaises(protocol.ApprovalError) as ctx:
+                client.decide_host_request(dec_sock, src_miss_req["id"], "approve", lease_seconds=600)
+            self.assertEqual(ctx.exception.code, "link_unavailable")
+            self.assertEqual(client.get_host_request(dec_sock, src_miss_req["id"])["request"]["status"], "pending")
+            src_miss_ok = client.decide_host_request(dec_sock, src_miss_req["id"], "approve")
+            self.assertEqual(src_miss_ok["request"]["status"], "approved")
+            self.assertEqual(src_miss_ok["request"]["lease_seconds"], 0)
+            self.assertIsNone(src_miss_ok["request"].get("link_id"))
+        finally:
+            service._box_servers["dev"] = saved_dev_server
 
 
 if __name__ == "__main__":

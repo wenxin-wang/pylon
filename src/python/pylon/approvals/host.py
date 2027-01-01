@@ -208,8 +208,8 @@ class ApprovalService:
             return target_box in self.pinned_boxes or self.layout.box_meta(target_box).is_file()
         return self.layout.box_meta(target_box).is_file()
 
-    def _target_box_served(self, target_box):
-        return target_box in self._box_servers
+    def _box_served(self, box_name):
+        return box_name in self._box_servers
 
     def _broadcast_payload(self, payload, *, link_capable_only=False):
         for queue, supports_link_renew in list(self._subscribers):
@@ -879,7 +879,7 @@ class ApprovalService:
             self._broadcast("request.updated", executing)
             return await self._execute_link_renew(executing, effective_lease=effective_lease)
 
-        if ack_link:
+        if existing["status"] == "pending" and ack_link:
             if lease_seconds is not None and lease_seconds > 0:
                 if not existing.get("source_agent_id"):
                     raise ApprovalError(
@@ -887,17 +887,50 @@ class ApprovalService:
                         "source session (--one-way); approve with --one-way or omit --lease",
                         code="link_unavailable",
                     )
-                if not self._target_box_served(existing["target_box"]):
+                if not self._box_served(existing["source_box"]):
+                    raise ApprovalError(
+                        f"source box {existing['source_box']!r} does not have an active request socket "
+                        "on this approval service; approve with --one-way or restore the source box listener",
+                        code="link_unavailable",
+                    )
+                if not self._box_served(existing["target_box"]):
                     raise ApprovalError(
                         f"target box {existing['target_box']!r} does not have an active request socket "
                         "on this approval service; approve with --one-way or include/restore the target box listener",
                         code="target_box_not_served",
                     )
+                try:
+                    await self._verify_endpoint_alive(
+                        existing["source_box"],
+                        existing["source_agent_id"],
+                        role="source",
+                        timeout=5.0,
+                    )
+                except ApprovalError as error:
+                    raise ApprovalError(
+                        f"cannot open a bidirectional link because source session is no longer available ({error}); "
+                        "approve with --one-way or omit --lease",
+                        code="link_unavailable",
+                    ) from None
                 effective_lease = lease_seconds
             elif lease_seconds == 0:
                 effective_lease = 0
-            elif existing.get("source_agent_id") and self._target_box_served(existing["target_box"]):
-                effective_lease = default_lease_seconds(existing["target_box"])
+            elif (
+                existing.get("source_agent_id")
+                and self._box_served(existing["source_box"])
+                and self._box_served(existing["target_box"])
+            ):
+                try:
+                    await self._verify_endpoint_alive(
+                        existing["source_box"],
+                        existing["source_agent_id"],
+                        role="source",
+                        timeout=5.0,
+                    )
+                except ApprovalError:
+                    effective_lease = 0
+                else:
+                    effective_lease = default_lease_seconds(existing["target_box"])
             else:
                 effective_lease = 0
         else:
