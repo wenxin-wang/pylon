@@ -110,9 +110,12 @@ service.
   `/run/box-approvals/request.sock` exists, submit a short, secret-free brief
   with the target box, scoped goal (for `privileged`, only the host-login step),
   verified progress, and next action with explicit gaps:
-  - `pylon approvals request --to <target-box> --title "<short title>" [--project <name> | --cwd <path>]`
+  - `pylon approvals request --to <target-box> --title "<short title>" [--project <name> | --cwd <path>] [--one-way]`
     (pass the brief via stdin or `--prompt-file`; add `--wait` only when waiting
-    for the human's decision in the same turn).
+    for the human's decision in the same turn). When `PASEO_AGENT_ID` is set and
+    `--one-way` is omitted, the host verifies this session and can open a
+    bidirectional cross-box link using the same request ID upon approval
+    (default lease: 30 minutes for ordinary boxes, 5 minutes for `privileged`).
   - By default, omit both `--cwd` and `--project` (including when handing off
     host-login work to `privileged`; put any host paths in the handoff brief
     instead): `pylon approvals request` automatically infers the current git
@@ -129,6 +132,18 @@ service.
     handoff header.
   - Check your own request later with `pylon approvals status <id>` or
     `pylon approvals ls`.
+  - **Bidirectional cross-box link replies:** Once a bidirectional link `<id>`
+    is active, either bound session can send an explicit, secret-free update or
+    follow-up via `pylon approvals send <id> [--prompt ... | --prompt-file ... | stdin] [--wait]`,
+    list links involving this box via `pylon approvals ls-links`, or close a
+    link via `pylon approvals close <id>`. Messages are queued into the peer's
+    bound session without interrupting its active turn; normal human-agent chat
+    is never auto-forwarded. When an ordinary box's lease expires (including
+    after 5 minutes toward `privileged`), `pylon approvals send` automatically
+    submits a renewal approval request to the human instead of delivering
+    directly; return messages from `privileged` back to the originating ordinary
+    box remain allowed until the link is closed—always keep secrets and host
+    credentials out of returned summaries.
   - The host identifies this box from its dedicated socket and asks the human to
     approve or reject in host Paseo's **Approvals** screen (or host terminal)
     before creating a visible main agent in the target box.

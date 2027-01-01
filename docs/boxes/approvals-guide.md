@@ -3,7 +3,8 @@
 领域：[boxes](../boxes.md)。
 
 本指南说明怎样在宿主启用跨盒转交审批服务和宿主 Paseo 插件，让普通盒子提交转交请求、
-人在桌面或手机 Paseo 里查看并批准，再由宿主在目标盒子的 Paseo 中创建可见主 agent。
+人在桌面或手机 Paseo 里查看并批准，再由宿主在目标盒子的 Paseo 中创建可见主 agent，并按需为
+两端会话建立有编号、有时效的[跨盒连接](../glossary.md#contained-agent-v2)以便往返通信。
 
 宿主和远端的 `sudo` 提权仍使用 Arbiter（通行密钥在 root 侧独立验签），不经 Paseo
 直接批准。插件保留外部链接入口，后续可展示 `sudo` 提醒并一键打开 Arbiter 签名页。
@@ -92,9 +93,20 @@ paseo plugin install <approvals_plugin_dir> --home ~/.local/state/pylon/paseo-ho
 先运行 `pylon paseo-host check --json` 获取新的 `approvals_plugin_dir`，在重启宿主 Paseo 前
 执行 `paseo plugin remove pylon-approvals --home ~/.local/state/pylon/paseo-host` 并重新
 `paseo plugin install <new_approvals_plugin_dir> --home ~/.local/state/pylon/paseo-host`；回滚时切回旧 generation 的路径即可。
-在 `guix gc` 回收旧 generation 前务必先切到新路径。涉及审批协议新增安全展示字段（如 `project`）的升级时，
-请先同步更新宿主 `pylon-approvals` 插件和 `pylon-approvals` 服务，再更新盒内 `box-guest` CLI
-（旧插件不能直接批准带 `project` 的新请求，宿主服务会返回升级提示；过渡期盒内可显式传 `--cwd` 兼容旧服务）。
+在 `guix gc` 回收旧 generation 前务必先切到新路径。涉及审批协议新增安全展示字段（如早期未支持
+`project` 的插件）或双向连接续期（`link_renew`）的升级时，请先同步更新宿主 `pylon-approvals`
+插件和 `pylon-approvals` 服务，再更新盒内 `box-guest` CLI：
+
+- 当前仓库插件已支持 `project`（`ackProject`），可正常以单次转交方式批准带项目名的请求；但未升级到
+  支持双向连接版本的插件不能直接批准 `link_renew`（宿主服务返回升级提示，并在 `list` 查询与
+  `subscribe` 实时推送中自动对未声明 `supports_link_renew` 的旧插件隐藏 `link_renew` 与 `link.*` 事件，
+  避免触发前端 schema 校验报错或弹出打不开的幽灵通知）；
+- 旧插件批准普通 `handoff` 时不携带 `ack_link`，宿主会自动按**单次转交**安全处理，不会在界面未展示租约的情况下偷偷开通双向通道；
+- 盒内升级早于宿主时，可显式传 `--one-way` 兼容旧版宿主服务；
+- 回滚注意：若需将宿主 `pylon-approvals` 服务本身回滚到支持 `link_renew` 之前的旧版本，且
+  `approvals.sqlite3` 中已产生过 `link_renew` 记录（含已拒绝记录），旧版服务端不会过滤这些记录，
+  可能导致旧插件列表校验失败；仅切回旧插件路径而保留新版服务端不受此限制，如需回滚服务端请先备份并清理库中的 `link_renew` 记录。
+
 仅在批准后写入的只读结果字段（如 `effective_cwd`）对旧插件与旧服务均保持向后兼容，不阻断审批。
 
 已知限制：Paseo 0.23.0 在 3 分钟内有任意客户端活跃时会抑制手机推送，离桌或推送未到达时
@@ -125,14 +137,64 @@ EOF
   切勿向 `--cwd` 传入仅存在于来源盒的路径或宿主 SSH 路径；若显式 `--cwd` 在目标盒不存在，宿主会自动回退到
   目标盒 `~` 并在交接头部与审批记录中标明。
 - 加 `--wait` 可等待结果直至批准、拒绝、过期或失败；不加则立即返回请求 ID。
+- 加 `--one-way` 可跳过附带 `PASEO_AGENT_ID`，仅发起单次转交、不建立双向连接。
 - `pylon approvals status <id>` 和 `pylon approvals ls` 只返回当前盒子自己提交的请求。
 - 宿主 Paseo 离线或排障时，可在宿主终端先核对全文再决定：
 
 ```sh
 pylon approvals list
 pylon approvals show <id>
-pylon approvals approve <id>
+pylon approvals approve <id>            # 默认开启双向租约（普通盒 30 分钟，特权盒 5 分钟）
+pylon approvals approve <id> --lease 600
+pylon approvals approve <id> --one-way  # 仅单次转交（续期请求上表示仅发本条并关闭连接）
 pylon approvals reject <id> --note "改在原盒处理"
+```
+
+## 双向跨盒连接（租约、回传与续期）
+
+当盒内会话带着环境变量 `PASEO_AGENT_ID` 提交转交且未传 `--one-way` 时，宿主会先向来源盒
+`paseo.sock` 核实该会话真实存在且未归档。人在支持双向连接的客户端（宿主 CLI 或新版
+`pylon-approvals` 插件）批准后，宿主在目标盒新建可见主 agent 的同时，会以同一请求 ID 在
+`approvals.sqlite3` 中建立一条双向连接（`links` 表），把连接 ID 和显式回复命令写进目标会话的
+宿主核实头部。
+
+- **默认租约时长**：目标为普通盒子时默认 **30 分钟（1800 秒）**，目标为 `privileged` 时默认
+  **5 分钟（300 秒）**；批准时可用 `--lease <秒>`（范围 60–86400）调整，或用 `--one-way` /
+  `--lease 0` 退回单次转交。
+- **租约期内显式双向通信**：任一端调用 `pylon approvals send <link_id>`（支持 `--prompt`、
+  `--prompt-file` 或标准输入）发送整理后的消息。宿主按接入 socket 核实来源盒并核对当前
+  `PASEO_AGENT_ID` 与该连接绑定的会话一致，随后向对端 `paseo.sock` 以排队模式
+  （`activeTurnBehavior: "queue"`）投递消息并附带两行宿主核实来源头，不打断对端当前轮次。
+  人在 Paseo 界面中与任一端单独进行的对话绝不会自动转发给另一盒子。
+- **特权盒回传放行**：当普通盒向 `privileged` 建立连接后，5 分钟租约只约束**普通盒 → `privileged`**
+  方向；只要连接尚未关闭且来源会话未归档，**`privileged` → 原普通盒**的显式结果回传在 5 分钟后仍
+  可直接送回原会话，避免每次排障收尾都额外审批。批准连接或续期依然不授权修改宿主配置、重启服务
+  或执行 `sudo`。
+- **超时续期与关闭**：
+  - 非放行方向在租约到期后继续调用 `pylon approvals send <link_id>` 时，宿主先核实对端盒子在线且
+    两端会话均未归档，再自动创建一条 `link_renew` 待审请求（同一连接同一来源盒同时最多 1 条待审，
+    并计入单盒待审上限）；加 `--wait` 可等待人审批。
+  - 人批准 `link_renew` 时可延长租约并立刻投递该消息，或加 `--one-way`（`lease_seconds = 0`）仅
+    放行本条消息并随即关闭连接（若在投递回执前发生断连或服务重启，请求记为 `uncertain` 且连接仍会按单次放行意图关闭，防止继续复用）；拒绝则保持到期、不投递消息。
+  - 若对端盒子已停机，发送直接报错且**不会自动启盒**，连接保留；若任一端会话已被归档或删除，宿主
+    拒绝投递并自动关闭该连接（同时撤回该连接下待审的续期请求），不会悄悄新建会话替代。
+  - 宿主审计表 `link_messages` 只记录消息编号、方向、字节数、状态、时间戳与报错，不落盘正常往返消息正文；
+    但租约到期触发 `link_renew` 的待审消息正文会与普通转交一样保存在 `requests.prompt`（首行存入 `requests.summary`）中供人审阅。
+  - 若启动 `pylon approvals serve` 时用 `--box` 限定了来源盒列表且目标盒不在该列表内，目标盒没有请求 socket 无法回传，此时默认按单次转交批准（显式传 `--lease > 0` 会报错提示）。
+
+盒内与宿主连接管理命令：
+
+```sh
+# 盒内查看与使用连接
+pylon approvals ls-links [--status active|expired|closed|all]
+pylon approvals send <link_id> --prompt "整理好的结果或下一步说明" [--wait]
+pylon approvals close <link_id>
+
+# 宿主查看、提前续期或立即断开
+pylon approvals links [--status active|expired|closed|all]
+pylon approvals link-show <link_id>
+pylon approvals link-renew <link_id> [--lease 600]
+pylon approvals link-close <link_id>
 ```
 
 ## 故障与恢复

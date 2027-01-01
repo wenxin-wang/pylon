@@ -95,9 +95,10 @@
      待签发扩展 0.3.1 后，在安卓 Firefox 上用公共 ntfy.sh 验证两种签名；Arbiter 后续专供 `sudo` 接入。
    - **已实现跨盒转交审批服务与宿主 Paseo 插件（`pylon approvals` + `pylon-approvals` 插件）**：
      提供每盒独立请求 socket、宿主 SQLite 队列与防重放、`paseo-host-v2` 最小回执挂载、
-     目标盒 `workspace.create.request` 可见主 agent 创建及 System Shepherd 服务定义
-     （见[跨盒转交审批指南](../../boxes/approvals-guide.md)）；待宿主部署并验收真机桌面/手机
-     `paseo-host-v2` 插件审批与 `paseo access` 收紧。
+     目标盒 `workspace.create.request` 可见主 agent 创建、双向跨盒连接后端与 CLI（来源会话核实、
+     默认 30 分钟/特权盒 5 分钟租约、`privileged` 回传放行、排队投递与超时续期审批）及 System Shepherd
+     服务定义（见[跨盒转交审批指南](../../boxes/approvals-guide.md)）；待补齐 Paseo 插件双向租约与续期 UI，
+     并在宿主部署验收真机桌面/手机 `paseo-host-v2` 插件审批与 `paseo access` 收紧。
    - **待补特权盒子的接单指引。** 例如让特权盒子收到转交任务时加载专用 skill，核对任务来源、目标和人已批准的范围。
      验收时确认它能区分批准转交和批准修改宿主配置，缺少后者时先说明方案，等人批准再改。
 6. 逐项盘点宿主服务的日志，集中存放后[验证 system-dev 只能读取日志](shared-mounts-design.md#怎样验证提议)。
