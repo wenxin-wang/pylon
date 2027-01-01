@@ -2687,6 +2687,33 @@ class BidirectionalLinkTest(unittest.TestCase):
         self.assertEqual(pin_ok["request"]["lease_seconds"], 0)
         self.assertIsNone(pin_ok["request"].get("link_id"))
 
+        # Explicit --lease > 0 on a --one-way handoff (no source_agent_id) is rejected and stays pending.
+        ow_pin_req = client.submit_handoff(
+            "privileged", title="One-way explicit lease", prompt="hi", sock_path=pin_dev_sock
+        )
+        with self.assertRaises(protocol.ApprovalError) as ctx:
+            client.decide_host_request(pin_dec_sock, ow_pin_req["id"], "approve", lease_seconds=600)
+        self.assertEqual(ctx.exception.code, "link_unavailable")
+        self.assertEqual(client.get_host_request(pin_dec_sock, ow_pin_req["id"])["request"]["status"], "pending")
+        ow_pin_ok = client.decide_host_request(pin_dec_sock, ow_pin_req["id"], "approve")
+        self.assertEqual(ow_pin_ok["request"]["status"], "approved")
+        self.assertEqual(ow_pin_ok["request"]["lease_seconds"], 0)
+
+        # Target box in --box list whose listener failed to bind: explicit lease rejected, default degrades to one-way.
+        pin_svc._box_servers.pop("privileged", None)
+        pin_svc.pinned_boxes = ("dev", "privileged")
+        bind_fail_req = client.submit_handoff(
+            "privileged", title="Listener bind failed", prompt="hi", source_agent_id="agt_dev_1", sock_path=pin_dev_sock
+        )
+        with self.assertRaises(protocol.ApprovalError) as ctx:
+            client.decide_host_request(pin_dec_sock, bind_fail_req["id"], "approve", lease_seconds=600)
+        self.assertEqual(ctx.exception.code, "target_box_not_served")
+        self.assertEqual(client.get_host_request(pin_dec_sock, bind_fail_req["id"])["request"]["status"], "pending")
+        bind_fail_ok = client.decide_host_request(pin_dec_sock, bind_fail_req["id"], "approve")
+        self.assertEqual(bind_fail_ok["request"]["status"], "approved")
+        self.assertEqual(bind_fail_ok["request"]["lease_seconds"], 0)
+        self.assertIsNone(bind_fail_ok["request"].get("link_id"))
+
 
 if __name__ == "__main__":
     unittest.main()

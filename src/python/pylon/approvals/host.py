@@ -209,7 +209,7 @@ class ApprovalService:
         return self.layout.box_meta(target_box).is_file()
 
     def _target_box_served(self, target_box):
-        return self.pinned_boxes is None or target_box in self.pinned_boxes
+        return target_box in self._box_servers
 
     def _broadcast_payload(self, payload, *, link_capable_only=False):
         for queue, supports_link_renew in list(self._subscribers):
@@ -879,20 +879,27 @@ class ApprovalService:
             self._broadcast("request.updated", executing)
             return await self._execute_link_renew(executing, effective_lease=effective_lease)
 
-        if existing.get("source_agent_id") and ack_link:
-            if not self._target_box_served(existing["target_box"]):
-                if lease_seconds is not None and lease_seconds > 0:
+        if ack_link:
+            if lease_seconds is not None and lease_seconds > 0:
+                if not existing.get("source_agent_id"):
                     raise ApprovalError(
-                        f"target box {existing['target_box']!r} does not have a request socket on this "
-                        "approval service (--box restriction); approve with --one-way or include the target box",
+                        "cannot open a bidirectional link because this handoff request did not bind a "
+                        "source session (--one-way); approve with --one-way or omit --lease",
+                        code="link_unavailable",
+                    )
+                if not self._target_box_served(existing["target_box"]):
+                    raise ApprovalError(
+                        f"target box {existing['target_box']!r} does not have an active request socket "
+                        "on this approval service; approve with --one-way or include/restore the target box listener",
                         code="target_box_not_served",
                     )
+                effective_lease = lease_seconds
+            elif lease_seconds == 0:
                 effective_lease = 0
+            elif existing.get("source_agent_id") and self._target_box_served(existing["target_box"]):
+                effective_lease = default_lease_seconds(existing["target_box"])
             else:
-                effective_lease = (
-                    default_lease_seconds(existing["target_box"])
-                    if lease_seconds is None else lease_seconds
-                )
+                effective_lease = 0
         else:
             effective_lease = 0
 
