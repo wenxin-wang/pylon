@@ -375,7 +375,7 @@ Git。使用个人登录或 App 时还需要 `gh`，使用 App 签名还需要 O
 定时入口只在检出或来源有更新、或出现错误时记录带时间的日志；来源未变但修复缺失
 链接成功时不输出，错误不含本地 hook 的完整配置。它**只更新宿主 pylon 检出并更新
 agent 策略分发**，不重新构建或切换 `~/.local/state/pylon/profiles/box-host`，也不重启
-`paseo-host-v2` 或任何盒子；这些软件 profile 的更新以后由 CI 扩展。宿主服务需要提供
+`paseo-host` 或任何盒子；这些软件 profile 的更新以后由 CI 扩展。宿主服务需要提供
 目标用户的 `HOME` 和 CA 证书。使用 App 时还要能读取私钥。工具要求见[更新策略用的 GitHub 身份](#更新策略用的-github-身份)。
 宿主上由 System Shepherd 的 `pylon-auto-update` 服务运行 `pylon auto-update run`，服务定义和启停由
 宿主配置负责。停止服务即可停止定时更新，不会收回

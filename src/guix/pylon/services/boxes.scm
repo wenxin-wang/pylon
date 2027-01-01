@@ -24,7 +24,6 @@
 (define (valid-service-suffix? suffix)
   (and (string? suffix)
        (<= 1 (string-length suffix) 32)
-       (not (string=? suffix "v2")) ; reserved while Phase 1 provides paseo-host-v2
        (string-every (string->char-set "abcdefghijklmnopqrstuvwxyz0123456789-")
                      suffix)
        (not (string-prefix? "-" suffix))
@@ -154,15 +153,12 @@ and BOXES independently of Paseo and box autostart."
                               (box-groups '())
                               (service-suffix #f))
   "Return System Shepherd services running ACCOUNT's independently deployed
-pylon host Paseo daemon, one-shot box autostart, and optional host SSH
-listener, cross-box approvals server, agent-connect receiver, and periodic
-policy auto-update.
+pylon host Paseo daemon (`paseo-host'), one-shot box autostart, and optional
+host SSH listener, cross-box approvals server, agent-connect receiver, and
+periodic policy auto-update.
 
-In transition Phase 1 (when SERVICE-SUFFIX is #f), the host Paseo service
-keeps its historical canonical name 'paseo-host-v2 first alongside the new
-alias 'paseo-host so online `guix system reconfigure' never collides with an
-already-running daemon.  Multi-user hosts pass a distinct SERVICE-SUFFIX for
-secondary accounts (incompatible with HOST-SSH-UID)."
+Multi-user hosts pass a distinct SERVICE-SUFFIX for secondary accounts
+(incompatible with HOST-SSH-UID)."
   (unless (user-account? account)
     (error "Expected a <user-account> record" account))
   (when (and service-suffix (not (valid-service-suffix? service-suffix)))
@@ -188,15 +184,10 @@ secondary accounts (incompatible with HOST-SSH-UID)."
                            (if listen (list "--listen" listen) '())
                            '("run")))
          (paseo-provision
-          (if service-suffix
-              (list (suffixed-symbol "paseo-host" service-suffix))
-              ;; Phase 1: keep old canonical name first for safe online reconfigure.
-              '(paseo-host-v2 paseo-host)))
+          (list (suffixed-symbol "paseo-host" service-suffix)))
          (paseo-primary (car paseo-provision))
          (paseo-log
-          (if service-suffix
-              (suffixed-log-file "paseo-host" service-suffix)
-              "/var/log/pylon/paseo-host-v2.log"))
+          (suffixed-log-file "paseo-host" service-suffix))
          (autostart-sym (suffixed-symbol "pylon-boxes-autostart" service-suffix))
          (autostart-log (suffixed-log-file "boxes-autostart" service-suffix))
          (auto-update-sym (suffixed-symbol "pylon-auto-update" service-suffix))
