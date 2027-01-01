@@ -20,10 +20,15 @@ import {
 import {
   approvalsQueryKey,
   badgeRefetchIntervalMs,
+  buildDecisionErrorNotice,
+  buildDecisionNotice,
+  deriveCardAlert,
   deriveHandoffPrimaryAction,
   deriveSidebarPendingBadge,
   formatPendingBadge,
   formatTargetDestination,
+  hasExplicitCwdFallback,
+  hasProjectDefaultFallback,
   isHostOnline,
   isHostRegistered,
   openApprovalSession,
@@ -101,10 +106,185 @@ test("formatTargetDestination distinguishes project match fallback and explicit 
     "目标项目（发起盒建议）：pylon（未唯一匹配时回退 /home/wenxin）",
   );
   assert.equal(
+    formatTargetDestination({
+      project: "pylon",
+      cwd: "/home/wenxin",
+      effective_cwd: "/home/wenxin/src/pylon",
+    }),
+    "目标项目（发起盒建议）：pylon → 实际目录：/home/wenxin/src/pylon",
+  );
+  assert.equal(
+    formatTargetDestination({
+      project: "pylon",
+      cwd: "/home/wenxin",
+      effective_cwd: "/home/wenxin",
+    }),
+    "目标项目（发起盒建议）：pylon（未落入项目目录，已回退到默认目录 /home/wenxin）",
+  );
+  assert.equal(
     formatTargetDestination({ project: null, cwd: "/home/wenxin/src/pylon" }),
     "目标目录：/home/wenxin/src/pylon",
   );
+  assert.equal(
+    formatTargetDestination({
+      project: null,
+      cwd: "/home/wenxin/only-in-atk",
+      effective_cwd: "/home/wenxin",
+    }),
+    "目标目录：/home/wenxin/only-in-atk（目标盒不存在，已回退到默认目录 /home/wenxin）",
+  );
   assert.equal(formatTargetDestination({}), null);
+
+  assert.equal(
+    hasExplicitCwdFallback({
+      project: null,
+      cwd: "/home/wenxin/only-in-atk",
+      effective_cwd: "/home/wenxin",
+    }),
+    true,
+  );
+  assert.equal(
+    hasExplicitCwdFallback({
+      project: "pylon",
+      cwd: "/home/wenxin",
+      effective_cwd: "/home/wenxin/src/pylon",
+    }),
+    false,
+  );
+  assert.equal(
+    hasProjectDefaultFallback({
+      project: "pylon",
+      cwd: "/home/wenxin",
+      effective_cwd: "/home/wenxin",
+    }),
+    true,
+  );
+});
+
+test("buildDecisionNotice and buildDecisionErrorNotice assign tones for failure, uncertain, and cwd fallback", () => {
+  const normalApproved = buildDecisionNotice(
+    {
+      id: "apr_ok",
+      status: "approved",
+      target_box: "privileged",
+      cwd: "/home/wenxin",
+      effective_cwd: "/home/wenxin",
+      result_workspace_id: "wks_1",
+    },
+    { navTarget: { kind: "agent", serverId: "srv_priv", agentId: "agt_1" } },
+  );
+  assert.equal(normalApproved.tone, "info");
+  assert.match(normalApproved.text, /已批准 apr_ok/);
+
+  const fallbackApproved = buildDecisionNotice(
+    {
+      id: "apr_fb",
+      status: "approved",
+      target_box: "privileged",
+      project: null,
+      cwd: "/home/wenxin/only-in-atk",
+      effective_cwd: "/home/wenxin",
+      result_workspace_id: "wks_2",
+    },
+    { navTarget: null },
+  );
+  assert.equal(fallbackApproved.tone, "warning");
+  assert.match(fallbackApproved.title, /已回退到默认目录/);
+  assert.match(fallbackApproved.text, /\/home\/wenxin\/only-in-atk/);
+  assert.match(fallbackApproved.text, /\/home\/wenxin/);
+
+  const navFailed = buildDecisionNotice(
+    {
+      id: "apr_nav",
+      status: "approved",
+      target_box: "privileged",
+      cwd: "/home/wenxin",
+      effective_cwd: "/home/wenxin",
+      result_workspace_id: "wks_3",
+    },
+    { navTarget: { kind: "agent" }, navError: "route failed" },
+  );
+  assert.equal(navFailed.tone, "warning");
+  assert.match(navFailed.text, /route failed/);
+
+  const failed = buildDecisionNotice({
+    id: "apr_fail",
+    status: "failed",
+    target_box: "privileged",
+    error: "Directory not found: /missing",
+  });
+  assert.equal(failed.tone, "error");
+  assert.match(failed.title, /失败/);
+  assert.match(failed.text, /Directory not found/);
+
+  const uncertain = buildDecisionNotice({
+    id: "apr_unc",
+    status: "uncertain",
+    target_box: "privileged",
+    result_workspace_id: "wks_p",
+    result_agent_id: null,
+    error: "prompt dispatch timed out",
+  });
+  assert.equal(uncertain.tone, "warning");
+  assert.match(uncertain.title, /未确认/);
+  assert.match(uncertain.text, /wks_p/);
+  assert.match(uncertain.text, /prompt dispatch timed out/);
+
+  const rpcErr = buildDecisionErrorNotice(new Error("socket timeout"), "apr_rpc");
+  assert.equal(rpcErr.tone, "error");
+  assert.match(rpcErr.text, /apr_rpc/);
+  assert.match(rpcErr.text, /socket timeout/);
+});
+
+test("deriveCardAlert highlights failed, uncertain, explicit cwd fallback, and inline RPC errors", () => {
+  const failedAlert = deriveCardAlert(
+    { id: "apr_1", status: "failed", error: "provider crashed" },
+    { tone: "error", title: "old", text: "old" },
+  );
+  assert.equal(failedAlert.tone, "error");
+  assert.match(failedAlert.title, /执行失败/);
+  assert.equal(failedAlert.text, "provider crashed");
+
+  const uncertainAlert = deriveCardAlert({
+    id: "apr_2",
+    status: "uncertain",
+    target_box: "privileged",
+    error: "outcome unknown",
+  });
+  assert.equal(uncertainAlert.tone, "warning");
+  assert.match(uncertainAlert.title, /privileged/);
+  assert.equal(uncertainAlert.text, "outcome unknown");
+
+  const fallbackAlert = deriveCardAlert({
+    id: "apr_3",
+    status: "approved",
+    target_box: "privileged",
+    project: null,
+    cwd: "/home/wenxin/missing",
+    effective_cwd: "/home/wenxin",
+  });
+  assert.equal(fallbackAlert.tone, "warning");
+  assert.match(fallbackAlert.title, /回退到默认目录/);
+  assert.match(fallbackAlert.text, /\/home\/wenxin\/missing/);
+
+  assert.equal(
+    deriveCardAlert({
+      id: "apr_4",
+      status: "approved",
+      target_box: "privileged",
+      project: null,
+      cwd: "/home/wenxin",
+      effective_cwd: "/home/wenxin",
+    }),
+    null,
+  );
+
+  const inline = { tone: "error", title: "操作未确认完成", text: "timed out" };
+  assert.deepEqual(deriveCardAlert({ id: "apr_5", status: "pending" }, inline), inline);
+  assert.deepEqual(deriveCardAlert({ id: "apr_6", status: "executing" }, inline), inline);
+  assert.equal(deriveCardAlert({ id: "apr_7", status: "approved", cwd: "/home/wenxin", effective_cwd: "/home/wenxin" }, inline), null);
+  assert.equal(deriveCardAlert({ id: "apr_8", status: "rejected" }, inline), null);
+  assert.equal(deriveCardAlert({ id: "apr_9", status: "expired" }, inline), null);
 });
 
 test("LineFrameDecoder preserves multi-byte UTF-8 characters split mid-codepoint", () => {

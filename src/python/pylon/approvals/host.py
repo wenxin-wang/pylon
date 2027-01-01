@@ -502,6 +502,7 @@ class ApprovalService:
             request_id,
             workspace_id=result["workspace_id"],
             agent_id=result["agent_id"],
+            effective_cwd=result.get("effective_cwd"),
         )
         self._broadcast("request.updated", approved)
         return approved

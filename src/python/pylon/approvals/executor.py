@@ -565,15 +565,64 @@ def _resolve_target_project(conn, buf, requested_project, deadline):
     return _select_matching_project(resp.get("projects"), requested_project)
 
 
+def _is_directory_not_found_error(response):
+    """Return True only when target Paseo explicitly rejected workspace creation because cwd does not exist."""
+    creation = response.get("creation") if isinstance(response.get("creation"), dict) else {}
+    failed_stage = creation.get("failedStage")
+    if failed_stage is not None and failed_stage != "workspace":
+        return False
+    error_code = response.get("errorCode")
+    if not (isinstance(error_code, str) and error_code):
+        error_code = creation.get("errorCode")
+    if isinstance(error_code, str) and error_code:
+        return error_code == "directory_not_found"
+    resp_error = response.get("error")
+    if not (isinstance(resp_error, str) and resp_error):
+        resp_error = creation.get("error")
+    return isinstance(resp_error, str) and resp_error.startswith("Directory not found:")
+
+
+def _inspect_create_response(response):
+    workspace_id = _extract_optional_id(response.get("workspace"), "workspace_id")
+    agent_id = _extract_optional_id(response.get("agent"), "agent_id")
+    creation = response.get("creation") if isinstance(response.get("creation"), dict) else {}
+    outcome_unknown = bool(creation.get("outcomeUnknown"))
+    resp_error = response.get("error")
+    return workspace_id, agent_id, outcome_unknown, resp_error, creation
+
+
+def _send_workspace_create(conn, buf, create_payload, deadline):
+    try:
+        return _ws_call(
+            conn,
+            buf,
+            create_payload,
+            "workspace.create.response",
+            deadline,
+            raise_on_payload_error=False,
+        )
+    except ApprovalError as error:
+        if error.code in ("target_timeout", "target_unavailable"):
+            raise HandoffExecutionError(
+                f"handoff request was sent to target box Paseo, but outcome could not be confirmed; "
+                f"check target box Paseo before retrying ({error})",
+                code="target_outcome_unknown",
+                outcome_unknown=True,
+            ) from None
+        raise
+
+
 def execute_handoff(layout, record, *, approvals_cfg=None, timeout=HANDOFF_WS_TIMEOUT):
     """Create a visible main workspace and agent in the target box's Paseo daemon."""
     target_box = record["target_box"]
     sock_path = layout.box_run_dir(target_box) / PASEO_SOCKET_NAME
     host_opts = _resolve_target_agent_options(approvals_cfg, target_box)
     spawn_candidates = [] if host_opts.get("provider") else load_host_spawn_candidates(layout)
+    default_cwd = str(layout.owner_home)
     deadline = time.monotonic() + timeout
 
     conn, buf = _ws_connect(sock_path, deadline)
+    cwd_fallback_from = None
     try:
         target_cwd = record["cwd"]
         target_project_id = None
@@ -597,76 +646,121 @@ def execute_handoff(layout, record, *, approvals_cfg=None, timeout=HANDOFF_WS_TI
                     resolved[key] = host_opts[key]
 
         provider = resolved["provider"]
-        agent_config = {
-            "provider": provider,
-            "cwd": target_cwd,
-            "title": workspace_title_for_handoff(record["source_box"], record["title"]),
-        }
-        if resolved.get("model"):
-            agent_config["model"] = resolved["model"]
-        if resolved.get("mode"):
-            agent_config["modeId"] = resolved["mode"]
-        if resolved.get("thinking"):
-            agent_config["thinkingOptionId"] = resolved["thinking"]
+        workspace_title = workspace_title_for_handoff(record["source_box"], record["title"])
 
-        prompt_text = format_handoff_prompt(
-            record,
-            approved_at=record["decided_at"],
-            effective_cwd=target_cwd,
-            effective_project=matched_project_name,
-            project_fallback_reason=project_fallback_reason,
-        )
-        source = {
-            "kind": "directory",
-            "path": target_cwd,
-        }
-        if target_project_id:
-            source["projectId"] = target_project_id
-        create_payload = {
-            "type": "workspace.create.request",
-            "idempotencyKey": f"pylon-handoff-{record['id']}",
-            "title": workspace_title_for_handoff(record["source_box"], record["title"]),
-            "background": False,
-            "source": source,
-            "agent": {
-                "config": agent_config,
-                "initialPrompt": prompt_text,
-                "labels": {
-                    "pylon.handoff-id": record["id"],
-                    "pylon.handoff-source": record["source_box"],
-                    "pylon.handoff-host": record["host_label"],
-                },
-            },
-        }
-        try:
-            response = _ws_call(
-                conn,
-                buf,
-                create_payload,
-                "workspace.create.response",
-                deadline,
-                raise_on_payload_error=False,
+        def _build_create_payload(
+            *,
+            idempotency_key,
+            cwd,
+            project_id,
+            effective_project,
+            proj_fallback_reason,
+            fallback_from,
+        ):
+            agent_config = {
+                "provider": provider,
+                "cwd": cwd,
+                "title": workspace_title,
+            }
+            if resolved.get("model"):
+                agent_config["model"] = resolved["model"]
+            if resolved.get("mode"):
+                agent_config["modeId"] = resolved["mode"]
+            if resolved.get("thinking"):
+                agent_config["thinkingOptionId"] = resolved["thinking"]
+
+            prompt_text = format_handoff_prompt(
+                record,
+                approved_at=record["decided_at"],
+                effective_cwd=cwd,
+                effective_project=effective_project,
+                project_fallback_reason=proj_fallback_reason,
+                cwd_fallback_from=fallback_from,
             )
-        except ApprovalError as error:
-            if error.code in ("target_timeout", "target_unavailable"):
+            source = {
+                "kind": "directory",
+                "path": cwd,
+            }
+            if project_id:
+                source["projectId"] = project_id
+            return {
+                "type": "workspace.create.request",
+                "idempotencyKey": idempotency_key,
+                "title": workspace_title,
+                "background": False,
+                "source": source,
+                "agent": {
+                    "config": agent_config,
+                    "initialPrompt": prompt_text,
+                    "labels": {
+                        "pylon.handoff-id": record["id"],
+                        "pylon.handoff-source": record["source_box"],
+                        "pylon.handoff-host": record["host_label"],
+                    },
+                },
+            }
+
+        create_payload = _build_create_payload(
+            idempotency_key=f"pylon-handoff-{record['id']}",
+            cwd=target_cwd,
+            project_id=target_project_id,
+            effective_project=matched_project_name,
+            proj_fallback_reason=project_fallback_reason,
+            fallback_from=None,
+        )
+        response = _send_workspace_create(conn, buf, create_payload, deadline)
+        workspace_id, agent_id, outcome_unknown, resp_error, creation = _inspect_create_response(response)
+
+        can_fallback_to_home = (
+            bool(resp_error)
+            and target_cwd != default_cwd
+            and workspace_id is None
+            and agent_id is None
+            and creation.get("workspace") is None
+            and creation.get("agent") is None
+            and not outcome_unknown
+            and _is_directory_not_found_error(response)
+        )
+        if can_fallback_to_home:
+            cwd_fallback_from = target_cwd
+            fallback_project_reason = project_fallback_reason
+            if matched_project_name:
+                fallback_project_reason = (
+                    f"matched project {matched_project_name!r} directory {cwd_fallback_from} "
+                    f"not found in target box"
+                )
+            target_cwd = default_cwd
+            retry_payload = _build_create_payload(
+                idempotency_key=f"pylon-handoff-{record['id']}-home-fallback",
+                cwd=target_cwd,
+                project_id=None,
+                effective_project=None,
+                proj_fallback_reason=fallback_project_reason,
+                fallback_from=cwd_fallback_from,
+            )
+            try:
+                response = _send_workspace_create(conn, buf, retry_payload, deadline)
+            except HandoffExecutionError as error:
                 raise HandoffExecutionError(
-                    f"handoff request was sent to target box Paseo, but outcome could not be confirmed; "
-                    f"check target box Paseo before retrying ({error})",
-                    code="target_outcome_unknown",
-                    outcome_unknown=True,
+                    f"fallback to {default_cwd} failed after {cwd_fallback_from} was not found: {error}",
+                    code=error.code,
+                    workspace_id=error.workspace_id,
+                    agent_id=error.agent_id,
+                    outcome_unknown=error.outcome_unknown,
                 ) from None
-            raise
+            except ApprovalError as error:
+                raise ApprovalError(
+                    f"fallback to {default_cwd} failed after {cwd_fallback_from} was not found: {error}",
+                    code=error.code,
+                ) from None
+            workspace_id, agent_id, outcome_unknown, resp_error, creation = _inspect_create_response(response)
     finally:
         conn.close()
 
-    workspace_id = _extract_optional_id(response.get("workspace"), "workspace_id")
-    agent_id = _extract_optional_id(response.get("agent"), "agent_id")
-    creation = response.get("creation") if isinstance(response.get("creation"), dict) else {}
-    outcome_unknown = bool(creation.get("outcomeUnknown"))
-    resp_error = response.get("error")
-
     if resp_error or not workspace_id or not agent_id:
         detail = str(resp_error) if resp_error else "target Paseo did not return created workspace and agent IDs"
+        if cwd_fallback_from:
+            detail = f"fallback to {default_cwd} failed after {cwd_fallback_from} was not found: {detail}"
         if outcome_unknown or workspace_id or agent_id:
             detail = (
                 f"check target box Paseo before retrying (outcomeUnknown={outcome_unknown}): {detail}"
@@ -682,4 +776,5 @@ def execute_handoff(layout, record, *, approvals_cfg=None, timeout=HANDOFF_WS_TI
         "workspace_id": workspace_id,
         "agent_id": agent_id,
         "provider": provider,
+        "effective_cwd": target_cwd,
     }
