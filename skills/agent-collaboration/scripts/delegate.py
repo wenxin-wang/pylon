@@ -17,6 +17,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -28,6 +30,9 @@ from typing import Any
 DEFAULT_BOX_SOCKET = Path("/run/box/paseo.sock")
 DEFAULT_WAIT_TIMEOUT = "10m"
 PREFLIGHT_RETRY_DELAYS: tuple[float, ...] = (0.5, 1.0, 1.5, 2.0)
+REVIEW_TIERS = ("routine", "high-risk")
+KNOWN_TEXT_ONLY_BACKEND_MODELS: frozenset[str] = frozenset({"deepseek/deepseek-v4-pro"})
+_RUN_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 DEFAULT_ALIASES: dict[str, str] = {
     "gpt": "gpt-6.3-astra",
@@ -77,11 +82,13 @@ DEFAULT_MODELS: dict[str, dict[str, Any]] = {
 DEFAULT_HARNESSES: dict[str, dict[str, str]] = {
     "codex": {
         "read_mode": "auto",
+        "box_read_mode": "full-access",
         "write_mode": "full-access",
         "read_guarantee": "soft",
     },
     "antigravity": {
         "read_mode": "plan",
+        "box_read_mode": "full-access",
         "write_mode": "full-access",
         "read_guarantee": "soft",
     },
@@ -120,12 +127,23 @@ class ResolvedTarget:
     effort: str
     mode: str
     read_guarantee: str
+    vision: bool | None = None
 
 
 def default_config_path() -> Path:
     xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
     base = Path(xdg) if xdg else Path.home() / ".config"
     return base / "agent-collaboration" / "models.toml"
+
+
+def default_state_runs_dir() -> Path:
+    xdg = os.environ.get("XDG_STATE_HOME", "").strip()
+    base = Path(xdg) if xdg else Path.home() / ".local" / "state"
+    return base / "agent-collaboration" / "runs"
+
+
+def _is_box_daemon(host: str | None) -> bool:
+    return host == f"unix://{DEFAULT_BOX_SOCKET}"
 
 
 def detect_paseo_host(
@@ -217,7 +235,9 @@ def _flatten_default_slots(raw: list[str] | list[list[str]]) -> list[str]:
     return flat
 
 
-def load_config(config_path: Path | None = None) -> dict[str, Any]:
+def load_config(
+    config_path: Path | None = None, *, require_exists: bool = False
+) -> dict[str, Any]:
     """Load shared defaults overlaid with local XDG models.toml if present."""
     aliases = dict(DEFAULT_ALIASES)
     defaults: dict[str, list[str] | list[list[str]]] = {
@@ -231,7 +251,9 @@ def load_config(config_path: Path | None = None) -> dict[str, Any]:
         name: dict(entry) for name, entry in DEFAULT_HARNESSES.items()
     }
 
-    path = config_path if config_path is not None else default_config_path()
+    path = (config_path if config_path is not None else default_config_path()).expanduser()
+    if require_exists and not path.exists():
+        raise DelegateError(f"explicit config file not found: {path}")
     if path.exists():
         try:
             raw = tomllib.loads(path.read_text(encoding="utf-8"))
@@ -283,6 +305,11 @@ def load_config(config_path: Path | None = None) -> dict[str, Any]:
                     if not isinstance(val, str):
                         raise DelegateError(f"[models.{name!r}].effort must be a string")
                     merged["effort"] = val.strip()
+                if "vision" in entry:
+                    val = entry["vision"]
+                    if not isinstance(val, bool):
+                        raise DelegateError(f"[models.{name!r}].vision must be a boolean")
+                    merged["vision"] = val
                 if "harnesses" in entry:
                     if not isinstance(entry["harnesses"], dict):
                         raise DelegateError(f"[models.{name!r}.harnesses] must be a table")
@@ -290,6 +317,10 @@ def load_config(config_path: Path | None = None) -> dict[str, Any]:
                         if not isinstance(h_cfg, dict):
                             raise DelegateError(
                                 f"[models.{name!r}.harnesses.{h_name!r}] must be a table"
+                            )
+                        if "vision" in h_cfg and not isinstance(h_cfg["vision"], bool):
+                            raise DelegateError(
+                                f"[models.{name!r}.harnesses.{h_name!r}].vision must be a boolean"
                             )
                         existing_per_h[h_name] = {**existing_per_h.get(h_name, {}), **h_cfg}
                 merged["harnesses"] = existing_per_h
@@ -303,12 +334,14 @@ def load_config(config_path: Path | None = None) -> dict[str, Any]:
                 if not isinstance(entry, dict):
                     raise DelegateError(f"[harnesses.{name!r}] must be a table")
                 merged_h = dict(harnesses.get(name, {}))
-                for field in ("read_mode", "write_mode", "read_guarantee"):
+                for field in ("read_mode", "box_read_mode", "write_mode", "read_guarantee"):
                     if field in entry:
                         val = entry[field]
                         if not isinstance(val, str):
                             raise DelegateError(f"[harnesses.{name!r}].{field} must be a string")
                         merged_h[field] = val.strip()
+                if "read_mode" in entry and "box_read_mode" not in entry:
+                    merged_h.pop("box_read_mode", None)
                 harnesses[name] = merged_h
 
     if "search" not in defaults:
@@ -335,6 +368,7 @@ def resolve_target(
     harness: str | None = None,
     provider_model_id: str | None = None,
     mode: str | None = None,
+    host: str | None = None,
 ) -> ResolvedTarget:
     """Resolve task kind + alias/logical model + overrides in harness-first order."""
     if kind not in VALID_KINDS:
@@ -402,6 +436,12 @@ def resolve_target(
     mode_key = "read_mode" if kind in NON_MUTATING_KINDS else "write_mode"
     if mode is not None:
         final_mode = mode.strip()
+    elif (
+        kind in NON_MUTATING_KINDS
+        and _is_box_daemon(host)
+        and "box_read_mode" in harness_cfg
+    ):
+        final_mode = harness_cfg["box_read_mode"]
     elif mode_key in harness_cfg:
         final_mode = harness_cfg[mode_key]
     else:
@@ -433,6 +473,14 @@ def resolve_target(
     else:
         final_effort = base_effort
 
+    # Step 5: resolve explicit vision flag (per-harness > model default > None/auto).
+    if isinstance(per_harness, dict) and "vision" in per_harness:
+        final_vision: bool | None = bool(per_harness["vision"])
+    elif "vision" in model_cfg:
+        final_vision = bool(model_cfg["vision"])
+    else:
+        final_vision = None
+
     return ResolvedTarget(
         kind=kind,
         logical_model=logical_model,
@@ -441,7 +489,50 @@ def resolve_target(
         effort=final_effort,
         mode=final_mode,
         read_guarantee=read_guarantee,
+        vision=final_vision,
     )
+
+
+def _target_supports_vision(
+    target: ResolvedTarget, preflight: dict[str, Any] | None = None
+) -> bool:
+    if target.vision is True:
+        return True
+    if target.vision is False:
+        return False
+    if isinstance(preflight, dict) and preflight.get("vision_supported") is False:
+        return False
+    if target.provider_model_id in KNOWN_TEXT_ONLY_BACKEND_MODELS:
+        return False
+    return True
+
+
+def _resolve_excluded_models(
+    cfg: dict[str, Any], exclude_models: list[str] | None
+) -> set[str]:
+    if not exclude_models:
+        return set()
+    models_ci = _build_ci_map(cfg["models"], "models")
+    aliases_ci = _build_ci_map(cfg["aliases"], "aliases")
+    resolved: set[str] = set()
+    for raw in exclude_models:
+        query = (raw or "").strip()
+        if not query:
+            raise DelegateError("--exclude-model must be non-empty")
+        key = query.lower()
+        if key in models_ci:
+            resolved.add(models_ci[key])
+        elif key in aliases_ci:
+            target_name = cfg["aliases"][aliases_ci[key]]
+            target_key = target_name.lower()
+            if target_key not in models_ci:
+                raise DelegateError(
+                    f"--exclude-model alias {query!r} maps to unknown model {target_name!r}"
+                )
+            resolved.add(models_ci[target_key])
+        else:
+            raise DelegateError(f"unknown model or alias in --exclude-model: {query!r}")
+    return resolved
 
 
 def _order_slot_candidates(
@@ -454,6 +545,7 @@ def _order_slot_candidates(
     harness: str | None = None,
     provider_model_id: str | None = None,
     mode: str | None = None,
+    host: str | None = None,
     skipped_out: list[dict[str, Any]] | None = None,
     slot_num: int | None = None,
 ) -> list[ResolvedTarget]:
@@ -469,6 +561,7 @@ def _order_slot_candidates(
                 harness=harness,
                 provider_model_id=provider_model_id,
                 mode=mode,
+                host=host,
             )
         except DelegateError as exc:
             if skipped_out is None:
@@ -504,6 +597,7 @@ def order_default_slots(
     harness: str | None = None,
     provider_model_id: str | None = None,
     mode: str | None = None,
+    host: str | None = None,
     skipped_out: list[dict[str, Any]] | None = None,
 ) -> list[list[ResolvedTarget]]:
     """Build ordered fallback candidates for each configured default slot."""
@@ -521,6 +615,7 @@ def order_default_slots(
             harness=harness,
             provider_model_id=provider_model_id,
             mode=mode,
+            host=host,
             skipped_out=skipped_out,
             slot_num=(idx + 1) if is_multi else None,
         )
@@ -537,6 +632,7 @@ def order_default_candidates(
     harness: str | None = None,
     provider_model_id: str | None = None,
     mode: str | None = None,
+    host: str | None = None,
 ) -> list[ResolvedTarget]:
     """Build ordered default candidates for a task kind, optionally deprioritizing one model family."""
     raw_candidates = _flatten_default_slots(cfg.get("defaults", {}).get(kind) or [])
@@ -551,6 +647,7 @@ def order_default_candidates(
         harness=harness,
         provider_model_id=provider_model_id,
         mode=mode,
+        host=host,
     )
 
 
@@ -605,7 +702,7 @@ def _enforce_host_provider_guard(
     label: str = "",
     allow_host_provider: bool = False,
 ) -> bool:
-    is_box_daemon = host == f"unix://{DEFAULT_BOX_SOCKET}"
+    is_box_daemon = _is_box_daemon(host)
     is_host_provider = target.harness.endswith("-host") or label.startswith("宿主")
     if not is_box_daemon and is_host_provider and not allow_host_provider:
         suffix = f" ({label})" if label else ""
@@ -689,10 +786,18 @@ def preflight_target(
             f"supported: {', '.join(thinking_ids)}"
         )
 
+    vision_supported: bool | None = None
+    metadata = model_info.get("metadata")
+    if isinstance(metadata, dict) and isinstance(metadata.get("supportsAttachments"), bool):
+        vision_supported = metadata["supportsAttachments"]
+    elif isinstance(model_info.get("supportsAttachments"), bool):
+        vision_supported = model_info["supportsAttachments"]
+
     return {
         "provider_label": label,
         "is_host_provider": is_host_provider,
         "supported_thinking": thinking_ids,
+        "vision_supported": vision_supported,
     }
 
 
@@ -710,11 +815,29 @@ def select_targets(
     allow_host_provider: bool,
     no_preflight: bool,
     max_targets: int | None = None,
+    tier: str | None = None,
+    require_vision: bool = False,
+    exclude_models: list[str] | None = None,
+    slot: int | None = None,
+    selected_slots_out: list[int] | None = None,
 ) -> tuple[list[ResolvedTarget], list[dict[str, Any] | None], list[dict[str, Any]]]:
     """Resolve explicit model(s) or select one passing candidate per default slot."""
+    if tier is not None:
+        if kind != "review":
+            raise DelegateError(f"--tier is only valid for review tasks, not {kind!r}")
+        if tier not in REVIEW_TIERS:
+            raise DelegateError(f"unsupported --tier {tier!r}; expected {', '.join(REVIEW_TIERS)}")
+    if slot is not None and slot < 1:
+        raise DelegateError(f"--slot must be >= 1, got {slot}")
+
+    excluded = _resolve_excluded_models(cfg, exclude_models)
     skipped: list[dict[str, Any]] = []
     queries = [q for q in (model_queries or []) if q is not None]
     if queries:
+        if slot is not None:
+            raise DelegateError("--slot cannot be combined with explicit --model")
+        if tier == "routine" and len(queries) > 1:
+            raise DelegateError("--tier routine allows at most one explicit --model target")
         if len(queries) > 1:
             if kind not in NON_MUTATING_KINDS:
                 raise DelegateError(f"{kind} tasks do not support multiple --model targets")
@@ -732,6 +855,7 @@ def select_targets(
                 harness=harness,
                 provider_model_id=provider_model_id,
                 mode=mode,
+                host=host,
             )
             if target.logical_model in seen_models:
                 raise DelegateError(f"duplicate --model target {target.logical_model!r}")
@@ -741,11 +865,22 @@ def select_targets(
                 preflight = None
             else:
                 preflight = preflight_target(target, host=host, allow_host_provider=allow_host_provider)
+            if require_vision and not _target_supports_vision(target, preflight):
+                raise DelegateError(
+                    f"explicit model {target.logical_model!r} ({target.harness}/{target.provider_model_id}) "
+                    f"does not support vision"
+                )
             targets.append(target)
             preflights.append(preflight)
+            if selected_slots_out is not None:
+                selected_slots_out.append(len(targets))
             if max_targets is not None and len(targets) >= max_targets:
                 break
         return targets, preflights, skipped
+
+    effective_max = max_targets
+    if tier == "routine" and slot is None:
+        effective_max = 1 if effective_max is None else min(effective_max, 1)
 
     slots = order_default_slots(
         cfg,
@@ -755,10 +890,21 @@ def select_targets(
         harness=harness,
         provider_model_id=provider_model_id,
         mode=mode,
+        host=host,
         skipped_out=skipped,
     )
-    is_multi_slot = len(slots) > 1
-    if is_multi_slot and provider_model_id and (max_targets is None or max_targets > 1):
+    if slot is not None:
+        if slot > len(slots):
+            raise DelegateError(
+                f"--slot {slot} out of range for {kind!r} defaults ({len(slots)} slot(s) configured)"
+            )
+        indexed_slots = [(slot - 1, slots[slot - 1])]
+        is_multi_slot = len(slots) > 1
+    else:
+        indexed_slots = list(enumerate(slots))
+        is_multi_slot = len(slots) > 1
+
+    if len(indexed_slots) > 1 and provider_model_id and (effective_max is None or effective_max > 1):
         raise DelegateError(
             "--provider-model-id cannot be used with multi-slot defaults; pass --model explicitly"
         )
@@ -767,15 +913,35 @@ def select_targets(
     selected_preflights: list[dict[str, Any] | None] = []
     chosen_models: set[str] = set()
 
-    for slot_idx, candidates in enumerate(slots):
-        if max_targets is not None and len(selected_targets) >= max_targets:
+    for slot_idx, candidates in indexed_slots:
+        if effective_max is not None and len(selected_targets) >= effective_max:
             break
         for cand in candidates:
+            if cand.logical_model in excluded:
+                entry = {
+                    "model": cand.logical_model,
+                    "harness": cand.harness,
+                    "reason": "excluded by --exclude-model",
+                }
+                if is_multi_slot:
+                    entry["slot"] = slot_idx + 1
+                skipped.append(entry)
+                continue
             if cand.logical_model in chosen_models:
-                entry: dict[str, Any] = {
+                entry = {
                     "model": cand.logical_model,
                     "harness": cand.harness,
                     "reason": "already selected by an earlier slot",
+                }
+                if is_multi_slot:
+                    entry["slot"] = slot_idx + 1
+                skipped.append(entry)
+                continue
+            if require_vision and not _target_supports_vision(cand, None):
+                entry = {
+                    "model": cand.logical_model,
+                    "harness": cand.harness,
+                    "reason": "model does not support vision",
                 }
                 if is_multi_slot:
                     entry["slot"] = slot_idx + 1
@@ -791,8 +957,20 @@ def select_targets(
                     preflight = preflight_target(
                         cand, host=host, allow_host_provider=allow_host_provider
                     )
+                if require_vision and not _target_supports_vision(cand, preflight):
+                    entry = {
+                        "model": cand.logical_model,
+                        "harness": cand.harness,
+                        "reason": "model does not support vision",
+                    }
+                    if is_multi_slot:
+                        entry["slot"] = slot_idx + 1
+                    skipped.append(entry)
+                    continue
                 selected_targets.append(cand)
                 selected_preflights.append(preflight)
+                if selected_slots_out is not None:
+                    selected_slots_out.append(slot_idx + 1)
                 chosen_models.add(cand.logical_model)
                 break
             except DelegateError as exc:
@@ -985,7 +1163,11 @@ def extract_turn_reply(logs_payload: dict[str, Any], *, after_index: int = 0) ->
     errors = [
         item
         for item in turn_items
-        if isinstance(item, dict) and item.get("type") == "error"
+        if isinstance(item, dict)
+        and (
+            str(item.get("type") or "").lower() in ("error", "cancelled", "canceled", "aborted")
+            or str(item.get("status") or "").lower() in ("cancelled", "canceled", "aborted")
+        )
     ]
     return {
         "total_log_items": len(items),
@@ -1377,7 +1559,10 @@ def build_mcp_create_agent_args(
     workspace_id: str | None = None,
     round_num: int | None = None,
     background: bool | None = None,
-    notify_on_finish: bool | None = None,
+    subscribe: bool | None = None,
+    run_id: str | None = None,
+    slot_num: int | None = None,
+    attempt: int | None = None,
 ) -> dict[str, Any]:
     if target.kind != "review" and round_num is not None:
         raise DelegateError(f"{target.kind} tasks do not use review --round")
@@ -1386,8 +1571,8 @@ def build_mcp_create_agent_args(
     if target.kind == "review" and round_num is None:
         round_num = 1
 
-    if notify_on_finish is None:
-        notify_on_finish = target.kind != "spawn"
+    if subscribe is None:
+        subscribe = target.kind != "spawn"
     if target.kind == "spawn" and background is None:
         background = False
 
@@ -1400,13 +1585,20 @@ def build_mcp_create_agent_args(
     labels: dict[str, str] = {} if target.kind == "spawn" else {"kind": target.kind}
     if target.kind == "review" and round_num is not None:
         labels["round"] = str(round_num)
+    if target.kind != "spawn":
+        if run_id is not None:
+            labels["run"] = _validate_run_id(run_id)
+        if slot_num is not None:
+            labels["slot"] = str(slot_num)
+        if attempt is not None:
+            labels["attempt"] = str(attempt)
 
     payload: dict[str, Any] = {
         "title": _agent_title(target, title, round_num),
         "provider": f"{target.harness}/{target.provider_model_id}",
         "settings": settings,
         "labels": labels,
-        "notifyOnFinish": notify_on_finish,
+        "subscribe": subscribe,
     }
     if background is not None:
         payload["background"] = background
@@ -1467,6 +1659,10 @@ def cmd_resolve(args: argparse.Namespace) -> int:
         host=host,
         allow_host_provider=args.allow_host_provider,
         no_preflight=args.no_preflight,
+        tier=args.tier,
+        require_vision=args.vision,
+        exclude_models=args.exclude_model,
+        slot=args.slot,
     )
 
     is_fanout = len(targets) > 1
@@ -2016,6 +2212,868 @@ def cmd_collect(args: argparse.Namespace) -> int:
     return 0
 
 
+def _validate_run_id(run_id: str) -> str:
+    rid = (run_id or "").strip()
+    if not _RUN_ID_RE.fullmatch(rid):
+        raise DelegateError(
+            f"invalid run_id {run_id!r}; expected 1-64 ASCII letters, digits, '_' or '-'"
+        )
+    return rid
+
+
+def _run_state_path(run_id: str) -> Path:
+    return default_state_runs_dir() / f"{_validate_run_id(run_id)}.json"
+
+
+def _save_run_state(state: dict[str, Any]) -> Path:
+    rid = _validate_run_id(str(state.get("run_id") or ""))
+    runs_dir = default_state_runs_dir()
+    runs_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(runs_dir, 0o700)
+    dest = runs_dir / f"{rid}.json"
+    rendered = json.dumps(state, ensure_ascii=False, indent=2) + "\n"
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            "w", encoding="utf-8", dir=runs_dir, prefix=f".{rid}-", suffix=".tmp", delete=False
+        ) as tf:
+            tmp_path = Path(tf.name)
+            os.chmod(tmp_path, 0o600)
+            tf.write(rendered)
+        os.replace(tmp_path, dest)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+    return dest
+
+
+def _load_run_state(run_id: str) -> dict[str, Any]:
+    rid = _validate_run_id(run_id)
+    path = _run_state_path(rid)
+    if not path.exists():
+        raise DelegateError(f"run state not found for {rid!r}: {path}")
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise DelegateError(f"failed to read run state {path}: {exc}") from exc
+    if not isinstance(raw, dict) or raw.get("run_id") != rid or raw.get("kind") not in DELEGATION_KINDS:
+        raise DelegateError(f"invalid run state file {path}")
+    return raw
+
+
+def _ls_workspaces(host: str | None) -> list[dict[str, Any]]:
+    data = _parse_json_stdout(
+        _run_cmd([*paseo_base_cmd(host), "workspace", "ls", "--background", "--json"]),
+        "paseo workspace ls",
+    )
+    if not isinstance(data, list):
+        raise DelegateError("unexpected JSON from paseo workspace ls")
+    return [entry for entry in data if isinstance(entry, dict)]
+
+
+def _is_active_workspace(entry: dict[str, Any]) -> bool:
+    if entry.get("archivedAt"):
+        return False
+    status = str(entry.get("status") or "").strip().lower()
+    return status != "archived"
+
+
+def _find_workspace_by_id(host: str | None, workspace_id: str) -> dict[str, Any] | None:
+    needle = (workspace_id or "").strip()
+    if not needle:
+        return None
+    for entry in _ls_workspaces(host):
+        if str(entry.get("workspaceId") or "").strip() == needle:
+            return entry
+    return None
+
+
+def _find_workspace_by_cwd(host: str | None, target_cwd: Path) -> dict[str, Any] | None:
+    wanted = target_cwd.expanduser().resolve()
+    workspaces = _ls_workspaces(host)
+    caller_ws = os.environ.get("PASEO_WORKSPACE_ID", "").strip()
+    if caller_ws:
+        for entry in workspaces:
+            if (
+                str(entry.get("workspaceId") or "").strip() == caller_ws
+                and _is_active_workspace(entry)
+                and entry.get("cwd")
+            ):
+                if Path(str(entry["cwd"])).expanduser().resolve() == wanted:
+                    return entry
+    # Never auto-reuse another task's hidden background workspace (which that task may archive).
+    for entry in workspaces:
+        if not _is_active_workspace(entry) or not entry.get("cwd"):
+            continue
+        if entry.get("background") is True:
+            continue
+        if Path(str(entry["cwd"])).expanduser().resolve() == wanted:
+            return entry
+    return None
+
+
+def _git_main_checkout(target_cwd: Path) -> Path:
+    resolved = target_cwd.expanduser().resolve()
+    proc = _run_cmd(["git", "-C", str(resolved), "rev-parse", "--git-common-dir"], check=False)
+    if proc.returncode == 0 and proc.stdout.strip():
+        common = (resolved / proc.stdout.strip()).resolve()
+        return common.parent if common.name == ".git" else common
+    return resolved
+
+
+def _extract_project_id(payload: Any) -> str | None:
+    if isinstance(payload, dict):
+        for key in ("projectId", "ProjectId", "id", "Id"):
+            val = payload.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+        nested = payload.get("project")
+        if isinstance(nested, dict):
+            return _extract_project_id(nested)
+    elif isinstance(payload, list) and len(payload) == 1:
+        return _extract_project_id(payload[0])
+    return None
+
+
+def _ensure_project_id(host: str | None, target_cwd: Path) -> str:
+    main_checkout = _git_main_checkout(target_cwd)
+    projects = _parse_json_stdout(
+        _run_cmd([*paseo_base_cmd(host), "project", "ls", "--json"]),
+        "paseo project ls",
+    )
+    if not isinstance(projects, list):
+        raise DelegateError("unexpected JSON from paseo project ls")
+    for entry in projects:
+        if not isinstance(entry, dict) or not entry.get("path"):
+            continue
+        if Path(str(entry["path"])).expanduser().resolve() == main_checkout:
+            pid = _extract_project_id(entry)
+            if pid:
+                return pid
+    created = _parse_json_stdout(
+        _run_cmd([*paseo_base_cmd(host), "project", "create", str(main_checkout), "--json"]),
+        "paseo project create",
+    )
+    pid = _extract_project_id(created)
+    if not pid:
+        raise DelegateError(f"paseo project create did not return a project id for {main_checkout}")
+    return pid
+
+
+def _archive_workspace(host: str | None, workspace_id: str) -> bool:
+    entry = _find_workspace_by_id(host, workspace_id)
+    if entry is None or not _is_active_workspace(entry):
+        return False
+    _run_cmd([*paseo_base_cmd(host), "workspace", "archive", workspace_id])
+    return True
+
+
+def _build_mcp_payloads(
+    targets: list[ResolvedTarget],
+    *,
+    title: str | None,
+    workspace_id: str,
+    round_num: int | None,
+    run_id: str | None = None,
+    slot_numbers: list[int] | None = None,
+    attempts: list[int] | None = None,
+) -> list[dict[str, Any]]:
+    is_fanout = len(targets) > 1
+    payloads: list[dict[str, Any]] = []
+    for idx, target in enumerate(targets):
+        per_title = (
+            _format_fanout_title(title, target.logical_model)
+            if is_fanout and title is not None
+            else title
+        )
+        slot_num = slot_numbers[idx] if slot_numbers is not None else None
+        attempt = attempts[idx] if attempts is not None else None
+        payloads.append(
+            build_mcp_create_agent_args(
+                target,
+                title=per_title,
+                workspace_id=workspace_id,
+                round_num=round_num,
+                run_id=run_id,
+                slot_num=slot_num,
+                attempt=attempt,
+            )
+        )
+    return payloads
+
+
+def _require_git_repo(path: Path) -> Path:
+    resolved = path.expanduser().resolve()
+    if not resolved.exists():
+        raise DelegateError(f"target directory does not exist: {resolved}")
+    _run_cmd(["git", "-C", str(resolved), "rev-parse", "--show-toplevel"])
+    return resolved
+
+
+def _script_command_prefix() -> str:
+    return f"python3 {Path(__file__).resolve()}"
+
+
+def cmd_prepare(args: argparse.Namespace) -> int:
+    if args.kind not in DELEGATION_KINDS:
+        raise DelegateError("prepare accepts exec, search, or review")
+    if args.kind != "review" and args.round is not None:
+        raise DelegateError(f"{args.kind} tasks do not use review --round")
+    if args.round is not None and args.round not in (1, 2, 3):
+        raise DelegateError(f"review --round must be 1, 2, or 3, got {args.round}")
+
+    if args.run_id is not None:
+        conflict_flags = (
+            args.workspace,
+            args.current_workspace or None,
+            args.cwd,
+            args.base,
+            args.new_branch,
+            args.path,
+            args.project,
+            args.isolation,
+        )
+        if any(v is not None for v in conflict_flags):
+            raise DelegateError(
+                "--run-id cannot be combined with workspace, cwd, or branch creation options"
+            )
+        state = _load_run_state(args.run_id)
+        if state["kind"] != args.kind:
+            raise DelegateError(
+                f"run {args.run_id!r} has kind {state['kind']!r}, does not match --kind {args.kind!r}"
+            )
+        effective_round = state.get("round")
+        if args.round is not None and effective_round is not None and args.round != effective_round:
+            raise DelegateError(
+                f"run {args.run_id!r} is for review round {effective_round}, got --round {args.round}"
+            )
+        expected_slots = [str(s) for s in (state.get("expected_slots") or [])]
+        effective_slot = args.slot
+        if effective_slot is None:
+            if len(expected_slots) == 1:
+                effective_slot = int(expected_slots[0])
+            elif len(expected_slots) > 1:
+                raise DelegateError(
+                    f"run {args.run_id!r} has multiple slots ({', '.join(expected_slots)}); "
+                    f"pass --slot <n> to refill a specific slot"
+                )
+        if effective_slot is not None and expected_slots and str(effective_slot) not in expected_slots:
+            raise DelegateError(
+                f"--slot {effective_slot} is not part of run {args.run_id!r} slots ({', '.join(expected_slots)})"
+            )
+        if args.model and len(args.model) > 1:
+            raise DelegateError(
+                "prepare --run-id accepts at most one explicit --model per slot refill"
+            )
+        saved_config = state.get("explicit_config_path")
+        if args.config is not None:
+            explicit_cfg_path: Path | None = Path(args.config).expanduser().resolve()
+        elif saved_config:
+            explicit_cfg_path = Path(saved_config).expanduser().resolve()
+        else:
+            explicit_cfg_path = None
+        effective_cfg = load_config(explicit_cfg_path, require_exists=explicit_cfg_path is not None)
+        host = detect_paseo_host(args.host or state.get("host"))
+        constraints = dict(state.get("selection_constraints") or {})
+        effective_tier = args.tier
+        if effective_tier is None and args.kind == "review" and not args.model and effective_slot is None:
+            effective_tier = state.get("tier") or "routine"
+        effective_vision = bool(args.vision or constraints.get("vision"))
+        slot_mode_constraints = dict(state.get("slot_mode_constraints") or {})
+        slot_models = dict(state.get("slot_models") or {})
+        slot_harnesses = dict(state.get("slot_harnesses") or {})
+        slot_attempts = dict(state.get("slot_attempts") or {})
+
+        if args.mode is not None:
+            effective_mode = args.mode
+        elif effective_slot is not None and str(effective_slot) in slot_mode_constraints:
+            effective_mode = slot_mode_constraints[str(effective_slot)].get("mode")
+        else:
+            effective_mode = constraints.get("mode")
+
+        effective_effort = args.effort if args.effort is not None else constraints.get("effort")
+        effective_harness = args.harness if args.harness is not None else constraints.get("harness")
+        effective_avoid_family = (
+            args.avoid_family if args.avoid_family is not None else constraints.get("avoid_family")
+        )
+        effective_allow_host = bool(
+            args.allow_host_provider or constraints.get("allow_host_provider")
+        )
+        sibling_models: set[str] = set()
+        effective_exclude = list(args.exclude_model or [])
+        if effective_slot is not None:
+            for slot_key, model_name in slot_models.items():
+                if slot_key != str(effective_slot):
+                    sibling_models.add(model_name)
+                    if model_name not in effective_exclude:
+                        effective_exclude.append(model_name)
+
+        selected_slots: list[int] = []
+        targets, preflights, skipped = select_targets(
+            effective_cfg,
+            kind=args.kind,
+            model_queries=args.model,
+            effort=effective_effort,
+            harness=effective_harness,
+            provider_model_id=args.provider_model_id,
+            mode=effective_mode,
+            avoid_family=effective_avoid_family,
+            host=host,
+            allow_host_provider=effective_allow_host,
+            no_preflight=False,
+            tier=effective_tier,
+            require_vision=effective_vision,
+            exclude_models=effective_exclude or None,
+            slot=None if args.model else effective_slot,
+            selected_slots_out=selected_slots,
+        )
+        if args.model and targets[0].logical_model in sibling_models:
+            raise DelegateError(
+                f"explicit --model {targets[0].logical_model!r} is already active in another slot of run {args.run_id!r}"
+            )
+        slot_numbers = [effective_slot] if effective_slot is not None else selected_slots
+        if args.mode is None:
+            for slot_num, target in zip(slot_numbers, targets):
+                s_key = str(slot_num)
+                mc = slot_mode_constraints.get(s_key)
+                if mc and mc.get("mode") is not None:
+                    bound_harness = mc.get("harness") or slot_harnesses.get(s_key)
+                    if bound_harness and target.harness != bound_harness:
+                        raise DelegateError(
+                            f"refilling slot {slot_num} switched harness from {bound_harness!r} to "
+                            f"{target.harness!r} while explicit --mode {mc['mode']!r} was constrained; "
+                            f"pass --mode explicitly for {target.harness!r}"
+                        )
+        workspace_id = str(state["workspace_id"])
+        next_attempts: list[int] = []
+        for slot_num in slot_numbers:
+            s_key = str(slot_num)
+            next_attempts.append(int(slot_attempts.get(s_key, 1)) + 1)
+        mcp_payloads = _build_mcp_payloads(
+            targets,
+            title=args.title,
+            workspace_id=workspace_id,
+            round_num=effective_round,
+            run_id=state["run_id"],
+            slot_numbers=slot_numbers,
+            attempts=next_attempts,
+        )
+        prepared_models = list(state.get("prepared_models") or [])
+        for slot_num, target, attempt in zip(slot_numbers, targets, next_attempts):
+            s_key = str(slot_num)
+            slot_models[s_key] = target.logical_model
+            slot_harnesses[s_key] = target.harness
+            slot_attempts[s_key] = attempt
+            if args.mode is not None:
+                slot_mode_constraints[s_key] = {"mode": args.mode, "harness": target.harness}
+            if target.logical_model not in prepared_models:
+                prepared_models.append(target.logical_model)
+        state["prepared_models"] = prepared_models
+        state["slot_models"] = slot_models
+        state["slot_harnesses"] = slot_harnesses
+        state["slot_attempts"] = slot_attempts
+        state["slot_mode_constraints"] = slot_mode_constraints
+        state_path = _save_run_state(state)
+        is_fanout = len(targets) > 1
+        output = {
+            "run_id": state["run_id"],
+            "state_path": str(state_path),
+            "reused_run": True,
+            "host": host,
+            "kind": args.kind,
+            "tier": effective_tier,
+            "round": effective_round,
+            "workspace_id": workspace_id,
+            "project_id": state.get("project_id"),
+            "created_workspace": bool(state.get("created_workspace")),
+            "cwd": state.get("expected_cwd"),
+            "snapshot_captured": state.get("before_snapshot") is not None,
+            "fanout": is_fanout,
+            "target": targets[0].__dict__ if not is_fanout else None,
+            "targets": [t.__dict__ for t in targets],
+            "preflight": preflights[0] if not is_fanout else None,
+            "preflights": preflights,
+            "skipped_candidates": skipped,
+            "mcp_create_agent": mcp_payloads[0] if not is_fanout else None,
+            "mcp_create_agents": mcp_payloads,
+            "verify_command": f"{_script_command_prefix()} verify {state['run_id']} <agent_id...>",
+        }
+        print(json.dumps(output, ensure_ascii=False, indent=2))
+        return 0
+
+    explicit_cfg_path = Path(args.config).expanduser().resolve() if args.config else None
+    cfg = load_config(explicit_cfg_path, require_exists=explicit_cfg_path is not None)
+
+    _validate_workspace_options(args, current_workspace=args.current_workspace)
+    if (args.workspace or args.current_workspace) and any(
+        v is not None for v in (args.base, args.new_branch, args.path, args.project, args.isolation)
+    ):
+        raise DelegateError(
+            "--workspace/--current-workspace cannot be combined with "
+            "--isolation, --base, --new-branch, --path, or --project"
+        )
+    if args.base is not None and not args.base.strip():
+        raise DelegateError("--base must not be empty")
+    if args.new_branch is not None and not args.new_branch.strip():
+        raise DelegateError("--new-branch must not be empty")
+
+    effective_round = (args.round or 1) if args.kind == "review" else None
+    effective_tier = args.tier
+    if args.kind == "review" and effective_tier is None and not args.model and args.slot is None:
+        effective_tier = "routine"
+
+    # Pre-validate workspace plan before invoking preflight or creating any project/workspace.
+    if args.workspace is None and not args.current_workspace:
+        if args.isolation == "local" and (args.base is not None or args.new_branch is not None):
+            raise DelegateError("--isolation local cannot be combined with --base or --new-branch")
+        if args.new_branch is not None and not args.base:
+            raise DelegateError("--new-branch requires --base for a worktree workspace")
+        if args.kind == "exec":
+            planned_isolation = args.isolation or (
+                "local"
+                if (args.path or args.cwd) and args.base is None and args.new_branch is None
+                else "worktree"
+            )
+            if planned_isolation == "worktree" and not args.base:
+                raise DelegateError(
+                    "exec prepare requires --base for a new worktree, "
+                    "or --workspace / --current-workspace to reuse an existing workspace"
+                )
+            if planned_isolation == "local" and not (args.path or args.cwd):
+                raise DelegateError("local workspace requires --path or --cwd")
+        else:
+            if args.isolation == "worktree" and not args.base:
+                raise DelegateError("--isolation worktree requires --base")
+            planned_isolation = "worktree" if args.base else "local"
+        if planned_isolation == "local" and (args.base is not None or args.new_branch is not None):
+            raise DelegateError("local workspace cannot be combined with --base or --new-branch")
+    else:
+        planned_isolation = None
+
+    host = detect_paseo_host(args.host)
+    selected_slots = []
+    targets, preflights, skipped = select_targets(
+        cfg,
+        kind=args.kind,
+        model_queries=args.model,
+        effort=args.effort,
+        harness=args.harness,
+        provider_model_id=args.provider_model_id,
+        mode=args.mode,
+        avoid_family=args.avoid_family,
+        host=host,
+        allow_host_provider=args.allow_host_provider,
+        no_preflight=False,
+        tier=effective_tier,
+        require_vision=args.vision,
+        exclude_models=args.exclude_model,
+        slot=args.slot,
+        selected_slots_out=selected_slots,
+    )
+
+    run_id = f"run_{secrets.token_hex(6)}"
+    slot_numbers = [args.slot] if args.slot is not None else selected_slots
+    initial_attempts = [1] * len(targets)
+
+    # Validate agent titles before creating any Paseo project or workspace.
+    _build_mcp_payloads(
+        targets,
+        title=args.title,
+        workspace_id="wks_validation_placeholder",
+        round_num=effective_round,
+        run_id=run_id,
+        slot_numbers=slot_numbers,
+        attempts=initial_attempts,
+    )
+
+    workspace_id: str
+    project_id: str | None = args.project.strip() if args.project else None
+    created_workspace = False
+    expected_cwd: Path | None = None
+    before_snapshot: dict[str, Any] | None = None
+
+    if args.workspace is not None:
+        workspace_id = args.workspace.strip()
+        ws_entry = _find_workspace_by_id(host, workspace_id)
+        ws_cwd = (
+            Path(str(ws_entry["cwd"])).expanduser().resolve()
+            if ws_entry and ws_entry.get("cwd")
+            else _resolve_workspace_cwd(host, workspace_id)
+        )
+        if args.cwd:
+            req_cwd = Path(args.cwd).expanduser().resolve()
+            if ws_cwd is not None and ws_cwd != req_cwd:
+                raise DelegateError(
+                    f"--cwd {req_cwd} does not match workspace {workspace_id!r} cwd {ws_cwd}"
+                )
+            expected_cwd = req_cwd
+        else:
+            expected_cwd = ws_cwd
+        if args.kind in NON_MUTATING_KINDS:
+            if expected_cwd is None:
+                raise DelegateError(
+                    f"could not determine cwd for workspace {workspace_id!r}; pass --cwd explicitly"
+                )
+            if not expected_cwd.exists():
+                raise DelegateError(f"target cwd does not exist: {expected_cwd}")
+            before_snapshot = snapshot_workspace(expected_cwd)
+    elif args.current_workspace:
+        workspace_id = _current_workspace_id(host)
+        ws_entry = _find_workspace_by_id(host, workspace_id)
+        if ws_entry and ws_entry.get("cwd"):
+            expected_cwd = Path(str(ws_entry["cwd"])).expanduser().resolve()
+        elif os.environ.get("PASEO_AGENT_CWD", "").strip():
+            expected_cwd = Path(os.environ["PASEO_AGENT_CWD"].strip()).expanduser().resolve()
+        else:
+            expected_cwd = _resolve_workspace_cwd(host, workspace_id) or Path.cwd().resolve()
+        if args.cwd:
+            req_cwd = Path(args.cwd).expanduser().resolve()
+            if req_cwd != expected_cwd:
+                raise DelegateError(
+                    f"--cwd {req_cwd} does not match current workspace {workspace_id!r} cwd {expected_cwd}"
+                )
+        if args.kind in NON_MUTATING_KINDS:
+            if not expected_cwd.exists():
+                raise DelegateError(f"target cwd does not exist: {expected_cwd}")
+            before_snapshot = snapshot_workspace(expected_cwd)
+    elif planned_isolation == "worktree":
+        source_path = _require_git_repo(Path(args.path or args.cwd or Path.cwd()))
+        if project_id is None:
+            project_id = _ensure_project_id(host, source_path)
+        ws_title = args.title or _agent_title(targets[0], None, effective_round)
+        ws_cmd = build_create_workspace_command(
+            host,
+            isolation="worktree",
+            base_ref=args.base,
+            new_branch=args.new_branch,
+            path=str(source_path) if (args.path or args.cwd) else None,
+            project=project_id,
+            title=ws_title,
+            background=True,
+        )
+        ws_payload = _parse_json_stdout(_run_cmd(ws_cmd), "paseo workspace create")
+        created_id = _extract_workspace_id(ws_payload)
+        if not created_id:
+            raise DelegateError(f"paseo workspace create did not return a workspace id: {ws_payload!r}")
+        workspace_id = created_id
+        created_workspace = True
+        created_cwd = ws_payload.get("cwd") if isinstance(ws_payload, dict) else None
+        if isinstance(created_cwd, str) and created_cwd.strip():
+            expected_cwd = Path(created_cwd).expanduser().resolve()
+        if args.kind in NON_MUTATING_KINDS:
+            try:
+                if expected_cwd is None or not expected_cwd.exists():
+                    raise DelegateError(
+                        f"cannot snapshot created worktree {workspace_id!r}: missing cwd {expected_cwd!r}"
+                    )
+                before_snapshot = snapshot_workspace(expected_cwd)
+            except Exception:
+                _cleanup_failed_worktree(host, workspace_id, os.environ.copy())
+                raise
+    else:
+        # Local directory target (existing workspace reuse for search/review, or hidden local workspace).
+        target_cwd = Path(args.cwd or args.path or Path.cwd()).expanduser().resolve()
+        if not target_cwd.exists():
+            raise DelegateError(f"target directory does not exist: {target_cwd}")
+        expected_cwd = target_cwd
+        if args.kind in NON_MUTATING_KINDS:
+            before_snapshot = snapshot_workspace(expected_cwd)
+        existing = (
+            _find_workspace_by_cwd(host, expected_cwd)
+            if args.kind in NON_MUTATING_KINDS and args.isolation != "local"
+            else None
+        )
+        if existing is not None:
+            workspace_id = str(existing["workspaceId"]).strip()
+            created_workspace = False
+        else:
+            if project_id is None:
+                project_id = _ensure_project_id(host, expected_cwd)
+            ws_title = args.title or _agent_title(targets[0], None, effective_round)
+            ws_cmd = build_create_workspace_command(
+                host,
+                isolation="local",
+                base_ref=None,
+                path=str(expected_cwd),
+                project=project_id,
+                title=ws_title,
+                background=True,
+            )
+            ws_payload = _parse_json_stdout(_run_cmd(ws_cmd), "paseo workspace create")
+            created_id = _extract_workspace_id(ws_payload)
+            if not created_id:
+                raise DelegateError(
+                    f"paseo workspace create did not return a workspace id: {ws_payload!r}"
+                )
+            workspace_id = created_id
+            created_workspace = True
+
+    mcp_payloads = _build_mcp_payloads(
+        targets,
+        title=args.title,
+        workspace_id=workspace_id,
+        round_num=effective_round,
+        run_id=run_id,
+        slot_numbers=slot_numbers,
+        attempts=initial_attempts,
+    )
+    state = {
+        "version": 1,
+        "run_id": run_id,
+        "created_at": time.time(),
+        "host": host,
+        "explicit_config_path": str(Path(args.config).expanduser().resolve()) if args.config else None,
+        "kind": args.kind,
+        "tier": effective_tier,
+        "round": effective_round,
+        "workspace_id": workspace_id,
+        "project_id": project_id,
+        "created_workspace": created_workspace,
+        "workspace_isolation": planned_isolation,
+        "expected_cwd": str(expected_cwd) if expected_cwd is not None else None,
+        "prepared_target_count": len(targets),
+        "expected_slots": [str(s) for s in slot_numbers],
+        "slot_models": {str(s): t.logical_model for s, t in zip(slot_numbers, targets)},
+        "slot_harnesses": {str(s): t.harness for s, t in zip(slot_numbers, targets)},
+        "slot_attempts": {str(s): 1 for s in slot_numbers},
+        "slot_mode_constraints": (
+            {str(s): {"mode": args.mode, "harness": t.harness} for s, t in zip(slot_numbers, targets)}
+            if args.mode is not None
+            else {}
+        ),
+        "prepared_models": [t.logical_model for t in targets],
+        "selection_constraints": {
+            "mode": args.mode,
+            "vision": bool(args.vision),
+            "effort": args.effort,
+            "harness": args.harness,
+            "avoid_family": args.avoid_family,
+            "allow_host_provider": bool(args.allow_host_provider),
+        },
+        "before_snapshot": before_snapshot,
+        "agent_after_indices": {},
+    }
+    state_path = _save_run_state(state)
+
+    is_fanout = len(targets) > 1
+    output = {
+        "run_id": run_id,
+        "state_path": str(state_path),
+        "reused_run": False,
+        "host": host,
+        "kind": args.kind,
+        "tier": effective_tier,
+        "round": effective_round,
+        "workspace_id": workspace_id,
+        "project_id": project_id,
+        "created_workspace": created_workspace,
+        "cwd": str(expected_cwd) if expected_cwd is not None else None,
+        "snapshot_captured": before_snapshot is not None,
+        "fanout": is_fanout,
+        "target": targets[0].__dict__ if not is_fanout else None,
+        "targets": [t.__dict__ for t in targets],
+        "preflight": preflights[0] if not is_fanout else None,
+        "preflights": preflights,
+        "skipped_candidates": skipped,
+        "mcp_create_agent": mcp_payloads[0] if not is_fanout else None,
+        "mcp_create_agents": mcp_payloads,
+        "verify_command": f"{_script_command_prefix()} verify {run_id} <agent_id...>",
+    }
+    print(json.dumps(output, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_verify(args: argparse.Namespace) -> int:
+    if args.cleanup and args.keep_workspace:
+        raise DelegateError("--cleanup and --keep-workspace are mutually exclusive")
+    state = _load_run_state(args.run_id)
+    run_id = state["run_id"]
+    if args.cleanup and state["kind"] == "exec":
+        raise DelegateError(
+            "verify --cleanup is not allowed for exec runs; integrate changes first, then run delegate.py cleanup"
+        )
+    host = detect_paseo_host(args.host or state.get("host"))
+    expected_workspace_id = str(state.get("workspace_id") or "").strip() or None
+    expected_cwd_raw = state.get("expected_cwd")
+    expected_cwd = Path(expected_cwd_raw).expanduser().resolve() if expected_cwd_raw else None
+    before_snapshot = state.get("before_snapshot")
+    after_indices = dict(state.get("agent_after_indices") or {})
+    expected_slots = [str(s) for s in (state.get("expected_slots") or [])]
+    slot_attempts = dict(state.get("slot_attempts") or {})
+
+    ls_agents = _ls_agents(host)
+    seen_canonical: set[str] = set()
+    verified_slots: set[str] = set()
+    agent_results: list[dict[str, Any]] = []
+
+    for raw_id in args.agent_ids:
+        inspected = _inspect_agent(host, raw_id)
+        canonical_id = str(inspected.get("Id") or raw_id).strip()
+        if not canonical_id:
+            raise DelegateError(f"cannot verify agent {raw_id!r}: paseo inspect returned no Id")
+        if canonical_id in seen_canonical:
+            raise DelegateError(f"duplicate agent_id in verify: {canonical_id!r}")
+        seen_canonical.add(canonical_id)
+
+        ls_entry = _find_agent_in_ls(ls_agents, canonical_id, exact=True)
+        labels = (ls_entry.get("labels") or {}) if isinstance(ls_entry, dict) else {}
+        label_errors: list[str] = []
+        if labels.get("kind") != state["kind"]:
+            label_errors.append(
+                f"expected label kind={state['kind']!r}, got {labels.get('kind')!r}"
+            )
+        if state["kind"] == "review" and state.get("round") is not None:
+            if str(labels.get("round") or "") != str(state["round"]):
+                label_errors.append(
+                    f"expected label round={str(state['round'])!r}, got {labels.get('round')!r}"
+                )
+        if str(labels.get("run") or "") != run_id:
+            label_errors.append(
+                f"expected label run={run_id!r}, got {labels.get('run')!r}"
+            )
+        agent_slot = str(labels.get("slot") or "")
+        if expected_slots:
+            if agent_slot not in expected_slots:
+                label_errors.append(
+                    f"expected label slot in {expected_slots!r}, got {labels.get('slot')!r}"
+                )
+            elif agent_slot in verified_slots:
+                label_errors.append(f"duplicate agent for slot {agent_slot!r}")
+            else:
+                expected_attempt = slot_attempts.get(agent_slot)
+                if expected_attempt is not None and str(labels.get("attempt") or "") != str(expected_attempt):
+                    label_errors.append(
+                        f"expected label attempt={str(expected_attempt)!r} for slot {agent_slot!r}, "
+                        f"got {labels.get('attempt')!r}"
+                    )
+                else:
+                    verified_slots.add(agent_slot)
+
+        prev_idx = int(after_indices.get(canonical_id, 0))
+        res = _collect_agent_result(
+            host,
+            canonical_id,
+            after_index=prev_idx,
+            expected_cwd=expected_cwd,
+            expected_workspace_id=expected_workspace_id,
+            before_snapshot=None,
+            inspected=inspected,
+            ls_entry=ls_entry,
+        )
+        # In MCP verify, require settled idle status (not closed while active).
+        if res["status"] != "idle" or (res["ls_status"] is not None and res["ls_status"] != "idle"):
+            label_errors.append(
+                f"expected settled idle status, got status={res['status']!r} ls_status={res['ls_status']!r}"
+            )
+        if label_errors:
+            res["label_errors"] = label_errors
+            res["completed_normally"] = False
+        agent_results.append(res)
+
+    readonly_check: dict[str, Any] | None = None
+    if before_snapshot is not None:
+        if expected_cwd is not None and expected_cwd.exists():
+            after_snapshot = snapshot_workspace(expected_cwd)
+            readonly_check = compare_snapshots(before_snapshot, after_snapshot)
+        else:
+            readonly_check = {
+                "unchanged": False,
+                "error": f"expected cwd does not exist for snapshot verification: {expected_cwd!r}",
+            }
+
+    all_agents_ok = all(a["completed_normally"] for a in agent_results)
+    readonly_ok = (readonly_check is None) or bool(readonly_check["unchanged"])
+    ok = all_agents_ok and readonly_ok
+    all_slots_covered = (
+        verified_slots == set(expected_slots)
+        if expected_slots
+        else len(agent_results) >= int(state.get("prepared_target_count") or 1)
+    )
+
+    if args.cleanup and ok and not all_slots_covered:
+        raise DelegateError(
+            f"refusing --cleanup on partial batch: verified slots {sorted(verified_slots)!r} "
+            f"do not cover all expected slots {expected_slots!r}"
+        )
+
+    should_cleanup = False
+    if ok:
+        if args.cleanup:
+            should_cleanup = True
+        elif args.keep_workspace:
+            should_cleanup = False
+        elif state["kind"] == "review" and all_slots_covered:
+            should_cleanup = True
+
+    workspace_archived = False
+    state_cleaned = False
+    cleanup_error: str | None = None
+
+    if should_cleanup:
+        try:
+            if state.get("created_workspace") and expected_workspace_id:
+                workspace_archived = _archive_workspace(host, expected_workspace_id)
+        except DelegateError as exc:
+            cleanup_error = str(exc)
+        if cleanup_error is None:
+            _run_state_path(run_id).unlink(missing_ok=True)
+            state_cleaned = True
+    elif ok and state["kind"] in ("exec", "search"):
+        for res in agent_results:
+            after_indices[res["agent_id"]] = res["total_log_items"]
+        state["agent_after_indices"] = after_indices
+        _save_run_state(state)
+
+    output = {
+        "run_id": run_id,
+        "kind": state["kind"],
+        "round": state.get("round"),
+        "ok": ok,
+        "all_slots_covered": all_slots_covered,
+        "workspace_id": expected_workspace_id,
+        "created_workspace": bool(state.get("created_workspace")),
+        "expected_cwd": str(expected_cwd) if expected_cwd is not None else None,
+        "readonly_check": readonly_check,
+        "workspace_archived": workspace_archived,
+        "state_cleaned": state_cleaned,
+        "cleanup_error": cleanup_error,
+        "cleanup_command": (
+            None if state_cleaned else f"{_script_command_prefix()} cleanup {run_id}"
+        ),
+        "agents": agent_results,
+    }
+    print(json.dumps(output, ensure_ascii=False, indent=2))
+    if readonly_check is not None and not readonly_check["unchanged"]:
+        return 3
+    if not ok:
+        return 2
+    return 0
+
+
+def cmd_cleanup(args: argparse.Namespace) -> int:
+    state = _load_run_state(args.run_id)
+    run_id = state["run_id"]
+    host = detect_paseo_host(args.host or state.get("host"))
+    workspace_id = str(state.get("workspace_id") or "").strip() or None
+    created_workspace = bool(state.get("created_workspace"))
+
+    workspace_archived = False
+    if created_workspace and workspace_id:
+        workspace_archived = _archive_workspace(host, workspace_id)
+
+    _run_state_path(run_id).unlink(missing_ok=True)
+    output = {
+        "run_id": run_id,
+        "workspace_id": workspace_id,
+        "created_workspace": created_workspace,
+        "workspace_archived": workspace_archived,
+        "state_cleaned": True,
+    }
+    print(json.dumps(output, ensure_ascii=False, indent=2))
+    return 0
+
+
 def cmd_snapshot(args: argparse.Namespace) -> int:
     cwd = Path(args.cwd).expanduser().resolve()
     if not cwd.exists():
@@ -2082,9 +3140,32 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--wait-timeout", default=DEFAULT_WAIT_TIMEOUT, help="Wait timeout (default: 10m)")
         p.add_argument("--no-wait", action="store_true", help="Return immediately after launching agent")
 
+    def add_selection_filter_args(p: argparse.ArgumentParser) -> None:
+        p.add_argument(
+            "--tier",
+            choices=REVIEW_TIERS,
+            help="Review risk tier: routine (single model) or high-risk (parallel fan-out)",
+        )
+        p.add_argument(
+            "--vision",
+            action="store_true",
+            help="Require vision-capable model(s) (skips known text-only candidates)",
+        )
+        p.add_argument(
+            "--exclude-model",
+            action="append",
+            help="Skip this model or alias during default candidate resolution (repeatable)",
+        )
+        p.add_argument(
+            "--slot",
+            type=int,
+            help="1-based default slot index to resolve (e.g. when refilling one failed parallel slot)",
+        )
+
     p_resolve = sub.add_parser("resolve", help="Resolve model/defaults/harness/mode/effort and preview command")
     p_resolve.add_argument("--kind", required=True, choices=VALID_KINDS)
     add_common_target_args(p_resolve)
+    add_selection_filter_args(p_resolve)
     add_round_and_wait_args(p_resolve)
     p_resolve.add_argument(
         "--no-preflight",
@@ -2092,6 +3173,56 @@ def build_parser() -> argparse.ArgumentParser:
         help="Skip Paseo CLI preflight in resolve (static *-host guard still applies; verify label/model via MCP)",
     )
     p_resolve.set_defaults(func=cmd_resolve)
+
+    p_prepare = sub.add_parser(
+        "prepare",
+        help="Prepare an MCP delegation run: resolve models, ensure hidden workspace/project, and capture before-snapshot",
+    )
+    p_prepare.add_argument("--kind", required=True, choices=DELEGATION_KINDS)
+    add_common_target_args(p_prepare)
+    add_selection_filter_args(p_prepare)
+    p_prepare.add_argument("--round", type=int, help="Review round number (1, 2, or 3)")
+    p_prepare.add_argument("--cwd", help="Target directory for search/review or local exec workspace")
+    p_prepare.add_argument(
+        "--current-workspace",
+        action="store_true",
+        help="Reuse the caller workspace instead of creating or searching for a workspace",
+    )
+    p_prepare.add_argument("--isolation", choices=("worktree", "local"), help="New workspace type")
+    p_prepare.add_argument("--path", help="Source checkout for a worktree or directory for local workspace")
+    p_prepare.add_argument("--project", help="Existing project ID for a new workspace")
+    p_prepare.add_argument(
+        "--run-id",
+        help="Reuse an existing run's workspace and before-snapshot (e.g. to refill one failed slot)",
+    )
+    p_prepare.set_defaults(func=cmd_prepare)
+
+    p_verify = sub.add_parser(
+        "verify",
+        help="Verify completion invariants, extract full replies, check read-only snapshot, and optionally clean up",
+    )
+    p_verify.add_argument("run_id", help="Run ID returned by delegate.py prepare")
+    p_verify.add_argument("agent_ids", nargs="+", help="One or more launched Paseo agent IDs")
+    p_verify.add_argument("--host", help="Explicit Paseo --host endpoint")
+    p_verify.add_argument(
+        "--cleanup",
+        action="store_true",
+        help="Archive temporary workspace (if created by prepare) and remove run state when verification succeeds",
+    )
+    p_verify.add_argument(
+        "--keep-workspace",
+        action="store_true",
+        help="Keep temporary workspace and run state even when auto-cleanup would otherwise run",
+    )
+    p_verify.set_defaults(func=cmd_verify)
+
+    p_cleanup = sub.add_parser(
+        "cleanup",
+        help="Archive a temporary workspace created by prepare and remove its run state",
+    )
+    p_cleanup.add_argument("run_id", help="Run ID returned by delegate.py prepare")
+    p_cleanup.add_argument("--host", help="Explicit Paseo --host endpoint")
+    p_cleanup.set_defaults(func=cmd_cleanup)
 
     p_run = sub.add_parser("run", help="Launch a delegated agent for an exec, search, or review task")
     p_run.add_argument("--kind", required=True, metavar="{" + ",".join(DELEGATION_KINDS) + "}")

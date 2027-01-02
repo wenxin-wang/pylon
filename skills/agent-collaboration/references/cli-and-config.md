@@ -4,9 +4,9 @@
 
 `scripts/delegate.py` layers three configuration levels (lowest to highest priority):
 
-1. **Built-in defaults**: `gpt-6.3-astra` and `gpt-6.2-sol` (`xhigh`); `gemini-4-neon`, `claude-opus-5-5`, and `claude-sonnet-5-5` (`high`); aliases `gpt`, `astra`, `sol`, `claude`, `opus`, `sonnet`, `gemini`, `neon`; `codex` and `antigravity` default to `write_mode = "full-access"` (intended for sandboxed/in-box runs; on unsandboxed host daemons, override `[harnesses.<name>].write_mode` in local `models.toml` or pass `--mode`).
-2. **Per-host / per-box config**: `$XDG_CONFIG_HOME/agent-collaboration/models.toml` (default `~/.config/agent-collaboration/models.toml`; never commit to a public repo).
-3. **Per-call CLI overrides**: `--effort`, `--harness`, `--provider-model-id`, `--mode`.
+1. **Built-in defaults**: `gpt-6.3-astra` and `gpt-6.2-sol` (`xhigh`); `gemini-4-neon`, `claude-opus-5-5`, and `claude-sonnet-5-5` (`high`); aliases `gpt`, `astra`, `sol`, `claude`, `opus`, `sonnet`, `gemini`, `neon`; `codex` and `antigravity` default to `write_mode = "full-access"`, and inside pylon boxes (`/run/box/paseo.sock`) also default to `read_mode = "full-access"` (keeping `auto`/`plan` on host daemons; setting `[harnesses.<name>].read_mode` in local `models.toml` or passing `--mode` overrides both, and `box_read_mode` can be set separately if needed).
+2. **Per-host / per-box config**: `$XDG_CONFIG_HOME/agent-collaboration/models.toml` (default `~/.config/agent-collaboration/models.toml`; never commit to a public repo). Model entries also accept optional `vision = true|false` (per model or under `[models.<name>.harnesses.<h>]`) used by `--vision` (note: Paseo `0.23.0` CLI `provider models --thinking --json` omits `supportsAttachments`, so unknown models not marked `vision = false` pass `--vision` unless checked via MCP `list_models`).
+3. **Per-call CLI overrides**: `--effort`, `--harness`, `--provider-model-id`, `--mode`, `--tier`, `--vision`, `--exclude-model`, `--slot` (`prepare --kind review` defaults to `--tier routine`; `resolve --kind review` keeps all configured slots when `--tier` is omitted for backward compatibility).
 
 In existing host and box configs, rename `[defaults].write` to `[defaults].exec` and keep harness `write_mode` unchanged. Every `delegate.py` command that loads the config rejects the old key. There is no alias.
 
@@ -40,7 +40,17 @@ effort = "high"  # optional for new models; set effort = "" to clear a built-in 
 - **Daemon socket inside boxes**: Inside a v2 box (`/run/box/paseo.sock`), Paseo v0.21.3+ binds an internal `127.0.0.1:0` loopback MCP endpoint with per-agent Bearer tokens, and `delegate.py` auto-passes `--host unix:///run/box/paseo.sock`.
 - **Host-privileged providers**: On a host daemon, providers matching `*-host` or host-only labels starting with `宿主` are blocked unless `--allow-host-provider` is passed with explicit human approval.
 
-## Fallback Delegation Path: Paseo CLI (`delegate.py`)
+## Fallback Delegation Paths
+
+### Paseo MCP without `paseo` CLI in `PATH`
+
+If `paseo` CLI is unavailable (so `prepare`/`verify` cannot query Paseo directly):
+
+1. Run `delegate.py resolve --kind <exec|search|review> [--tier <routine|high-risk>] [--vision] --no-preflight` (static `*-host` checks still run).
+2. Verify provider availability, non-host `label`, model ID, and thinking/attachment metadata via MCP `list_providers` and `list_models`.
+3. Manage workspaces and snapshots manually: use `inspect_workspace()` / `list_workspaces()` to pass the repo's `projectId` to `create_workspace(..., background=true)`, capture `delegate.py snapshot <cwd> --out "$SNAP"` before `search`/`review`, check `get_agent_status` (`status`/`snapshot.status == "idle"`, `nextTurnPending != true`, `pendingPermissions == []`, `backgroundWork.count == 0`, `waitingOn == 0`, `cwd == expected_cwd`), fetch truncated replies via `get_agent_activity`, compare `"$SNAP"` with `snapshot --compare`, remove `"$SNAP"`, and archive only temporary workspaces created for the task.
+
+### Paseo CLI without Paseo MCP (`delegate.py run`/`send`/`collect`)
 
 When Paseo MCP tools are unavailable (for example, an external harness without MCP injection or a daemon with tools disabled), use `delegate.py` directly (requires `paseo` CLI in `PATH`).
 
