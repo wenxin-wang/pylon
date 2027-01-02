@@ -44,8 +44,10 @@ do not print their values or silently switch identities. Do not inspect or quote
 An `acquire` response of `denied` means this box lacks the requested grant.
 Use the `pylon-box` skill to check the assignment before requesting access.
 If unclear, ask the human first. If the work belongs in another box (keep
-repository development in an ordinary box), give the human a handoff brief and
-stop without filing a permission Issue for this box.
+repository development in an ordinary box), follow `pylon-box`'s cross-box
+handoff flow (submitting directly via `pylon approvals request` when the
+approval service is available, or providing the manual handoff brief
+otherwise) and stop without filing a permission Issue for this box.
 
 Only request access for work assigned to this box after confirming `acquire`
 returned `denied` for the intended repository. File the permission request
