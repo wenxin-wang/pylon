@@ -7,6 +7,7 @@ import base64
 import fcntl
 import hashlib
 import json
+import math
 import os
 import re
 import secrets
@@ -214,10 +215,69 @@ def _save_json_atomic(path, payload):
             tmp_path.unlink(missing_ok=True)
 
 
-def _list_active_handovers(exclude_id=None):
+def _current_boot_id():
+    try:
+        text = Path("/proc/sys/kernel/random/boot_id").read_text(encoding="utf-8").strip()
+        return text or None
+    except OSError:
+        return None
+
+
+def _proc_starttime(pid):
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return None
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    rparen = stat.rfind(")")
+    if rparen < 0:
+        return None
+    fields = stat[rparen + 2 :].split()
+    # Field 22 (1-indexed) is starttime -> index 19 after comm (field 2).
+    if len(fields) <= 19:
+        return None
+    return fields[19]
+
+
+def _is_record_live(record, *, current_boot_id=None):
+    if not isinstance(record, dict):
+        return False
+    if current_boot_id is None:
+        current_boot_id = _current_boot_id()
+    rec_boot = record.get("boot_id")
+    if rec_boot is not None and current_boot_id is not None and rec_boot != current_boot_id:
+        return False
+    pid = record.get("dashboard_pid")
+    if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0:
+        start = _proc_starttime(pid)
+        if start is None:
+            return False
+        rec_start = record.get("dashboard_starttime")
+        if rec_start is not None and start != rec_start:
+            return False
+    return True
+
+
+def _same_dashboard_instance(rec_a, rec_b):
+    if rec_a.get("port") != rec_b.get("port"):
+        return False
+    if rec_a.get("boot_id") != rec_b.get("boot_id"):
+        return False
+    pid_a, pid_b = rec_a.get("dashboard_pid"), rec_b.get("dashboard_pid")
+    if pid_a is not None and pid_b is not None:
+        if pid_a != pid_b:
+            return False
+        if rec_a.get("dashboard_starttime") != rec_b.get("dashboard_starttime"):
+            return False
+    return True
+
+
+def _list_active_handovers(exclude_id=None, *, prune_stale=False):
     directory = ROOT / "runtime" / "handovers"
     if not directory.is_dir():
         return []
+    boot_id = _current_boot_id()
     records = []
     for entry in sorted(directory.glob("*.json")):
         if entry.is_symlink():
@@ -229,14 +289,21 @@ def _list_active_handovers(exclude_id=None):
             data = json.loads(entry.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        if isinstance(data, dict) and data.get("handover_id") == hid:
-            records.append((entry, data))
+        if not isinstance(data, dict) or data.get("handover_id") != hid:
+            continue
+        if not _is_record_live(data, current_boot_id=boot_id):
+            if prune_stale:
+                entry.unlink(missing_ok=True)
+            continue
+        records.append((entry, data))
     return records
 
 
 def _parse_box_publish_list(stdout):
     forwards = []
     lines = [line.strip() for line in stdout.splitlines() if line.strip()]
+    if not lines:
+        raise RuntimeError("Empty output from 'pylon box-publish list'")
     if lines == ["no published ports"]:
         return forwards
     for line in lines:
@@ -245,13 +312,18 @@ def _parse_box_publish_list(stdout):
             raise RuntimeError(
                 f"Unexpected 'pylon box-publish list' output line: {line!r}"
             )
-        port_str, scope, url = parts
-        if not port_str.isdigit():
+        port_str, scope_raw, url = parts
+        if not (port_str.isascii() and port_str.isdigit()):
             raise RuntimeError(
                 f"Invalid guest port in 'pylon box-publish list': {line!r}"
             )
+        scope = scope_raw.strip()
+        if scope not in ("lan", "localhost"):
+            raise RuntimeError(
+                f"Unexpected scope {scope!r} in 'pylon box-publish list': {line!r}"
+            )
         port = _validate_port(int(port_str))
-        forwards.append((port, scope.strip(), url.strip()))
+        forwards.append((port, scope, url.strip()))
     return forwards
 
 
@@ -300,7 +372,8 @@ def _box_publish_localhost(port):
     parsed = urllib.parse.urlparse(url)
     if parsed.scheme != "http" or parsed.hostname != "127.0.0.1" or not parsed.port:
         raise RuntimeError(
-            f"pylon box-publish publish returned non-localhost URL: {url!r}"
+            f"pylon box-publish publish returned non-localhost URL: {url!r} — "
+            f"alert the human immediately and run 'pylon box-publish list' to verify port {port}"
         )
     return url, parsed.port
 
@@ -327,19 +400,60 @@ def _box_unpublish_localhost(port):
 
 def _dashboard_start(port):
     port = _validate_port(port)
-    subprocess.run(
-        ["agent-browser", "dashboard", "start", "--port", str(port)],
+    proc = subprocess.run(
+        ["agent-browser", "dashboard", "start", "--port", str(port), "--json"],
         env=_dashboard_env(),
-        check=True,
+        text=True,
+        capture_output=True,
+        check=False,
     )
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip()
+        raise RuntimeError(
+            f"agent-browser dashboard start failed (exit {proc.returncode}): {detail}"
+        )
+    text = (proc.stdout or "").strip()
+    if not text:
+        raise RuntimeError("agent-browser dashboard start --json returned empty output")
+    try:
+        payload = json.loads(text)
+    except ValueError as exc:
+        raise RuntimeError(
+            f"agent-browser dashboard start --json returned invalid JSON: {exc}"
+        ) from None
+    info = payload.get("data") if isinstance(payload, dict) and isinstance(payload.get("data"), dict) else payload
+    if not isinstance(info, dict):
+        raise RuntimeError(f"Unexpected dashboard start JSON: {text!r}")
+    already_running = bool(info.get("already_running", False))
+    pid = info.get("pid")
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        pid = None
+    actual_port = info.get("port")
+    if isinstance(actual_port, int) and not isinstance(actual_port, bool):
+        actual_port = _validate_port(actual_port)
+    else:
+        actual_port = port
+    return {
+        "started": not already_running,
+        "already_running": already_running,
+        "pid": pid,
+        "port": actual_port,
+    }
 
 
 def _dashboard_stop():
-    subprocess.run(
+    proc = subprocess.run(
         ["agent-browser", "dashboard", "stop"],
         env=_dashboard_env(),
-        check=True,
+        text=True,
+        capture_output=True,
+        check=False,
     )
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip()
+        raise RuntimeError(
+            f"agent-browser dashboard stop failed (exit {proc.returncode}): {detail}"
+        )
 
 
 def _probe_dashboard_sessions(port, timeout=2.0):
@@ -372,7 +486,7 @@ def _pick_free_loopback_port(forbidden_ports, default_port=4848):
             candidate = probe.getsockname()[1]
         if candidate not in forbidden_ports:
             return candidate
-    raise RuntimeError("Could not find a free loopback port without a 'lan' forward")
+    raise RuntimeError("Could not find a free loopback port without a non-localhost forward")
 
 
 def _poll_session_stream_port(port, session_name, timeout=10.0):
@@ -399,18 +513,52 @@ def _parse_viewport_output(stdout):
     data = json.loads(text)
     if isinstance(data, dict) and isinstance(data.get("data"), dict) and "result" in data["data"]:
         data = data["data"]["result"]
+    if isinstance(data, dict):
+        w, h = data.get("width"), data.get("height")
+        dpr = data.get("dpr", 1)
+        mobile_emulation = bool(data.get("touch") or data.get("coarse"))
+        if (
+            isinstance(w, (int, float))
+            and not isinstance(w, bool)
+            and math.isfinite(w)
+            and w >= 1
+            and isinstance(h, (int, float))
+            and not isinstance(h, bool)
+            and math.isfinite(h)
+            and h >= 1
+        ):
+            scale = (
+                float(dpr)
+                if isinstance(dpr, (int, float))
+                and not isinstance(dpr, bool)
+                and math.isfinite(dpr)
+                and dpr > 0
+                else 1.0
+            )
+            return int(round(w)), int(round(h)), scale, mobile_emulation
     if (
         isinstance(data, list)
         and len(data) == 2
-        and all(isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 1 for v in data)
+        and all(
+            isinstance(v, (int, float))
+            and not isinstance(v, bool)
+            and math.isfinite(v)
+            and v >= 1
+            for v in data
+        )
     ):
-        return int(round(data[0])), int(round(data[1]))
+        return int(round(data[0])), int(round(data[1])), 1.0, False
     raise RuntimeError(f"Unexpected viewport eval output: {text!r}")
 
 
 def _sync_viewport(profile, session_name):
     clear_stale_lock(profile)
     env = _browser_env()
+    expr = (
+        "(() => ({width: innerWidth, height: innerHeight, dpr: devicePixelRatio || 1, "
+        "touch: (navigator.maxTouchPoints || 0) > 0, "
+        "coarse: Boolean(window.matchMedia && window.matchMedia('(pointer: coarse)').matches)}))()"
+    )
     proc = subprocess.run(
         [
             "agent-browser",
@@ -419,16 +567,19 @@ def _sync_viewport(profile, session_name):
             "--profile",
             str(profile),
             "eval",
-            "[innerWidth, innerHeight]",
+            expr,
         ],
         env=env,
         text=True,
         capture_output=True,
-        check=True,
+        check=False,
     )
-    width, height = _parse_viewport_output(proc.stdout)
-    subprocess.run(
-        [
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip()
+        raise RuntimeError(f"browser viewport eval failed (exit {proc.returncode}): {detail}")
+    width, height, scale, mobile_emulation = _parse_viewport_output(proc.stdout)
+    if not mobile_emulation:
+        cmd = [
             "agent-browser",
             "--session",
             session_name,
@@ -438,10 +589,21 @@ def _sync_viewport(profile, session_name):
             "viewport",
             str(width),
             str(height),
-        ],
-        env=env,
-        check=True,
-    )
+        ]
+        if abs(scale - 1.0) > 1e-6:
+            cmd.append(f"{scale:g}")
+        set_proc = subprocess.run(
+            cmd,
+            env=env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        if set_proc.returncode != 0:
+            detail = (set_proc.stderr or set_proc.stdout or "").strip()
+            raise RuntimeError(
+                f"browser set viewport failed (exit {set_proc.returncode}): {detail}"
+            )
     return [width, height]
 
 
@@ -450,6 +612,7 @@ def _receive_ws_frame(port, stream_port, timeout=15.0):
     origin = f"http://127.0.0.1:{port}"
     key = base64.b64encode(os.urandom(16)).decode()
     deadline = time.monotonic() + timeout
+    max_message_bytes = 16 * 1024 * 1024
 
     def remaining():
         left = deadline - time.monotonic()
@@ -479,14 +642,24 @@ def _receive_ws_frame(port, stream_port, timeout=15.0):
             buffered += chunk
             if len(buffered) > 65536:
                 raise RuntimeError("Oversized WebSocket handshake response")
-        headers, buffered = buffered.split(b"\r\n\r\n", 1)
+        headers_raw, buffered = buffered.split(b"\r\n\r\n", 1)
+        header_lines = headers_raw.decode("iso-8859-1").split("\r\n")
+        if not header_lines or not header_lines[0].startswith("HTTP/1.1 101 "):
+            raise RuntimeError("Dashboard rejected WebSocket stream handshake")
         expected_accept = base64.b64encode(
             hashlib.sha1(
                 (key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode("ascii")
             ).digest()
-        )
-        if b" 101 " not in headers or expected_accept not in headers:
-            raise RuntimeError("Dashboard rejected WebSocket stream handshake")
+        ).decode("ascii")
+        accept_header = None
+        for line in header_lines[1:]:
+            if ":" in line:
+                name, value = line.split(":", 1)
+                if name.strip().lower() == "sec-websocket-accept":
+                    accept_header = value.strip()
+                    break
+        if accept_header != expected_accept:
+            raise RuntimeError("Dashboard returned invalid Sec-WebSocket-Accept")
 
         def read_exact(size):
             nonlocal buffered
@@ -499,40 +672,77 @@ def _receive_ws_frame(port, stream_port, timeout=15.0):
             out, buffered = buffered[:size], buffered[size:]
             return out
 
+        def check_text_message(raw_bytes):
+            try:
+                message = json.loads(raw_bytes)
+            except ValueError:
+                return None
+            if isinstance(message, dict) and message.get("type") == "frame":
+                raw_data = message.get("data")
+                if not isinstance(raw_data, str) or not raw_data:
+                    raise RuntimeError("Dashboard sent empty frame payload")
+                image = base64.b64decode(raw_data, validate=True)
+                if len(image) <= 100:
+                    raise RuntimeError("Dashboard sent an unexpectedly tiny frame")
+                return len(image)
+            return None
+
+        frag_opcode = None
+        frag_buf = bytearray()
+
         while True:
             first, second = read_exact(2)
+            fin = bool(first & 0x80)
             opcode = first & 0x0F
             length = second & 0x7F
             if length == 126:
                 length = struct.unpack("!H", read_exact(2))[0]
             elif length == 127:
                 length = struct.unpack("!Q", read_exact(8))[0]
-            if length >= 16 * 1024 * 1024:
+            if length >= max_message_bytes:
                 raise RuntimeError("Oversized WebSocket frame from dashboard")
             if second & 0x80:
                 raise RuntimeError("Server WebSocket frame must be unmasked")
+            if opcode >= 8 and (not fin or length > 125):
+                raise RuntimeError("Invalid WebSocket control frame from dashboard")
             payload = read_exact(length)
             if opcode == 8:
                 raise RuntimeError("Dashboard closed the image stream")
             if opcode == 9:
                 # Respond to ping with masked pong per RFC 6455.
                 mask = os.urandom(4)
-                masked = bytes(b ^ mask[i % 4] for i, b in enumerate(payload[:125]))
+                masked = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+                conn.settimeout(remaining())
                 conn.sendall(bytes([0x8A, 0x80 | len(masked)]) + mask + masked)
                 continue
-            if opcode == 1:
-                try:
-                    message = json.loads(payload)
-                except ValueError:
-                    continue
-                if isinstance(message, dict) and message.get("type") == "frame":
-                    raw_data = message.get("data")
-                    if not isinstance(raw_data, str) or not raw_data:
-                        raise RuntimeError("Dashboard sent empty frame payload")
-                    image = base64.b64decode(raw_data, validate=True)
-                    if len(image) <= 100:
-                        raise RuntimeError("Dashboard sent an unexpectedly tiny frame")
-                    return len(image)
+            if opcode == 10:
+                continue
+            if opcode in (1, 2):
+                if frag_opcode is not None:
+                    raise RuntimeError("Unexpected new data frame during fragmented WebSocket message")
+                if fin:
+                    if opcode == 1:
+                        size = check_text_message(payload)
+                        if size is not None:
+                            return size
+                else:
+                    frag_opcode = opcode
+                    frag_buf = bytearray(payload)
+            elif opcode == 0:
+                if frag_opcode is None:
+                    raise RuntimeError("Unexpected continuation WebSocket frame")
+                if len(frag_buf) + len(payload) >= max_message_bytes:
+                    raise RuntimeError("Oversized fragmented WebSocket message from dashboard")
+                frag_buf.extend(payload)
+                if fin:
+                    complete_opcode = frag_opcode
+                    complete_payload = bytes(frag_buf)
+                    frag_opcode = None
+                    frag_buf.clear()
+                    if complete_opcode == 1:
+                        size = check_text_message(complete_payload)
+                        if size is not None:
+                            return size
 
 
 def _rollback_handover(port, *, started_dashboard, created_localhost_forward):
@@ -550,14 +760,30 @@ def _rollback_handover(port, *, started_dashboard, created_localhost_forward):
     return errors
 
 
+def _format_rollback_alert(port, *, started_dashboard, rb_errors, reason_needs_other_alert=False):
+    parts = []
+    if rb_errors:
+        parts.append(
+            f"Rollback failed ({'; '.join(rb_errors)})—alert the human immediately "
+            f"and verify port {port} with 'pylon box-publish list'."
+        )
+    elif reason_needs_other_alert and not started_dashboard:
+        parts.append(
+            f"Dashboard on port {port} belongs to another session—alert the human immediately "
+            f"regarding exposure status on port {port}."
+        )
+    return (" " + " ".join(parts)) if parts else ""
+
+
 def _handover_start(target, requested_port=None):
     os.umask(0o077)
     if requested_port is not None:
         _validate_port(requested_port)
-    ROOT.mkdir(parents=True, exist_ok=True)
     if target == "identity":
         if IDENTITY_HINT:
             raise RuntimeError(IDENTITY_HINT)
+    ROOT.mkdir(parents=True, exist_ok=True)
+    if target == "identity":
         profile = identity()
         session_name = "role-identity"
     else:
@@ -567,135 +793,217 @@ def _handover_start(target, requested_port=None):
             raise RuntimeError("Unknown task")
         session_name = "task-" + target
 
-    # Step 1: Pre-check existing forwards; fail closed if box-publish list fails.
-    pre_forwards = _box_publish_list()
-    lan_ports = {p for p, scope, _ in pre_forwards if scope == "lan"}
-    localhost_ports = {p: url for p, scope, url in pre_forwards if scope == "localhost"}
-
-    # Step 2: Choose or validate dashboard port and start dashboard if not running.
-    started_dashboard = False
-    port = None
-    if requested_port is not None:
-        port = _validate_port(requested_port)
-        if port in lan_ports:
-            raise RuntimeError(
-                f"Refusing to use port {port}: guest port {port} already has a 'lan' forward"
-            )
-        if _probe_dashboard_sessions(port) is None:
-            _dashboard_start(port)
-            started_dashboard = True
-    else:
-        # Check any recorded active handover ports first, then default 4848.
-        candidate_ports = []
-        for _, record in _list_active_handovers():
-            rec_port = record.get("port")
-            if isinstance(rec_port, int) and rec_port not in candidate_ports:
-                candidate_ports.append(rec_port)
-        if 4848 not in candidate_ports:
-            candidate_ports.append(4848)
-        for cand in candidate_ports:
-            if _probe_dashboard_sessions(cand) is not None:
-                if cand in lan_ports:
-                    raise RuntimeError(
-                        f"Existing dashboard on port {cand} has a 'lan' forward; "
-                        f"refusing handover—alert the human immediately"
-                    )
-                port = cand
-                break
-        if port is None:
-            port = _pick_free_loopback_port(lan_ports, default_port=4848)
-            _dashboard_start(port)
-            started_dashboard = True
-
-    created_localhost_forward = False
-    try:
-        # Step 3: Verify dashboard readiness before publishing.
-        stream_port = _poll_session_stream_port(port, session_name)
-        viewport = _sync_viewport(profile, session_name)
-        frame_bytes = _receive_ws_frame(port, stream_port)
-
-        # Step 4: Publish to host loopback only.
-        had_localhost_before = port in localhost_ports
-        url, host_port = _box_publish_localhost(port)
-        created_localhost_forward = not had_localhost_before
-    except Exception as exc:
-        rb_errors = _rollback_handover(
-            port,
-            started_dashboard=started_dashboard,
-            created_localhost_forward=created_localhost_forward,
-        )
-        suffix = f" (rollback issues: {'; '.join(rb_errors)})" if rb_errors else ""
-        raise RuntimeError(f"Handover failed before completion: {exc}{suffix}") from None
-
-    # Step 5: Post-publish LAN check; abort immediately on LAN forward or list failure.
-    try:
-        post_forwards = _box_publish_list()
-    except Exception as exc:
-        rb_errors = _rollback_handover(
-            port,
-            started_dashboard=started_dashboard,
-            created_localhost_forward=created_localhost_forward,
-        )
-        alert = (
-            ""
-            if started_dashboard
-            else f" Dashboard on port {port} belongs to another session—alert the human immediately that exposure status on port {port} could not be verified."
-        )
-        suffix = f" (rollback issues: {'; '.join(rb_errors)})" if rb_errors else ""
-        raise RuntimeError(
-            f"Aborted handover: post-publish box-publish list failed: {exc}.{alert}{suffix}"
-        ) from None
-
-    post_lan_ports = {p for p, scope, _ in post_forwards if scope == "lan"}
-    if port in post_lan_ports:
-        rb_errors = _rollback_handover(
-            port,
-            started_dashboard=started_dashboard,
-            created_localhost_forward=created_localhost_forward,
-        )
-        alert = (
-            ""
-            if started_dashboard
-            else f" Dashboard on port {port} belongs to another session—alert the human immediately that port {port} is exposed on the LAN."
-        )
-        suffix = f" (rollback issues: {'; '.join(rb_errors)})" if rb_errors else ""
-        raise RuntimeError(
-            f"Aborted handover: guest port {port} has an active 'lan' forward.{alert}{suffix}"
-        )
-
-    handover_id = f"ho_{secrets.token_hex(6)}"
-    record = {
-        "handover_id": handover_id,
-        "target": target,
-        "session": session_name,
-        "port": port,
-        "stream_port": stream_port,
-        "url": url,
-        "host_port": host_port,
-        "started_dashboard": started_dashboard,
-        "created_localhost_forward": created_localhost_forward,
-        "created_at": time.time(),
-    }
+    # Prepare state directory and acquire the handover lock before inspecting or mutating resources.
+    handovers_dir = _handovers_dir()
     lock_path = ROOT / "runtime" / "handover.lock"
     lock_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+
     with lock_path.open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        _save_json_atomic(_handovers_dir() / f"{handover_id}.json", record)
+        boot_id = _current_boot_id()
+        active_handovers = _list_active_handovers(prune_stale=True)
 
-    return {
-        "handover_id": handover_id,
-        "session": session_name,
-        "port": port,
-        "stream_port": stream_port,
-        "url": url,
-        "host_port": host_port,
-        "viewport": viewport,
-        "frame_bytes": frame_bytes,
-        "started_dashboard": started_dashboard,
-        "created_localhost_forward": created_localhost_forward,
-        "ssh_forward_hint": f"ssh -N -L 4848:127.0.0.1:{host_port} USER@HOST",
-        "stop_command": f"browser-profile handover stop {handover_id}",
-    }
+        # Step 1: Pre-check existing forwards; fail closed if box-publish list fails.
+        pre_forwards = _box_publish_list()
+        non_localhost_ports = {p for p, scope, _ in pre_forwards if scope != "localhost"}
+        localhost_ports = {p: url for p, scope, url in pre_forwards if scope == "localhost"}
+
+        # Step 2: Choose or validate dashboard port and start dashboard if not running.
+        started_dashboard = False
+        created_localhost_forward = False
+        dashboard_pid = None
+        dashboard_starttime = None
+        port = None
+
+        if requested_port is not None:
+            port = _validate_port(requested_port)
+            if port in non_localhost_ports:
+                alert = (
+                    "—alert the human immediately"
+                    if _probe_dashboard_sessions(port) is not None
+                    else ""
+                )
+                raise RuntimeError(
+                    f"Refusing to use port {port}: guest port {port} already has a non-localhost forward{alert}"
+                )
+            if _probe_dashboard_sessions(port) is None:
+                start_info = _dashboard_start(port)
+                started_dashboard = bool(start_info["started"])
+                dashboard_pid = start_info.get("pid")
+                dashboard_starttime = _proc_starttime(dashboard_pid)
+                if start_info["port"] != port:
+                    # Existing dashboard was running on another port; check its safety too.
+                    port = start_info["port"]
+                    if port in non_localhost_ports:
+                        raise RuntimeError(
+                            f"Existing dashboard on port {port} has a non-localhost forward; "
+                            f"refusing handover—alert the human immediately"
+                        )
+            else:
+                for _, rec in active_handovers:
+                    if rec.get("port") == port and rec.get("dashboard_pid"):
+                        dashboard_pid = rec.get("dashboard_pid")
+                        dashboard_starttime = rec.get("dashboard_starttime")
+                        break
+        else:
+            candidate_ports = []
+            for _, rec in active_handovers:
+                rec_port = rec.get("port")
+                if (
+                    isinstance(rec_port, int)
+                    and not isinstance(rec_port, bool)
+                    and rec_port not in candidate_ports
+                ):
+                    candidate_ports.append(rec_port)
+            if 4848 not in candidate_ports:
+                candidate_ports.append(4848)
+            for cand in candidate_ports:
+                if _probe_dashboard_sessions(cand) is not None:
+                    if cand in non_localhost_ports:
+                        raise RuntimeError(
+                            f"Existing dashboard on port {cand} has a non-localhost forward; "
+                            f"refusing handover—alert the human immediately"
+                        )
+                    port = cand
+                    for _, rec in active_handovers:
+                        if rec.get("port") == port and rec.get("dashboard_pid"):
+                            dashboard_pid = rec.get("dashboard_pid")
+                            dashboard_starttime = rec.get("dashboard_starttime")
+                            break
+                    break
+            if port is None:
+                port = _pick_free_loopback_port(non_localhost_ports, default_port=4848)
+                start_info = _dashboard_start(port)
+                started_dashboard = bool(start_info["started"])
+                dashboard_pid = start_info.get("pid")
+                dashboard_starttime = _proc_starttime(dashboard_pid)
+                if start_info["port"] != port:
+                    port = start_info["port"]
+                    if port in non_localhost_ports:
+                        raise RuntimeError(
+                            f"Existing dashboard on port {port} has a non-localhost forward; "
+                            f"refusing handover—alert the human immediately"
+                        )
+
+        try:
+            # Step 3: Verify dashboard readiness before publishing.
+            stream_port = _poll_session_stream_port(port, session_name)
+            viewport = _sync_viewport(profile, session_name)
+            frame_bytes = _receive_ws_frame(port, stream_port)
+
+            # Step 4: Publish to host loopback only.
+            had_localhost_before = port in localhost_ports
+            url, host_port = _box_publish_localhost(port)
+            created_localhost_forward = not had_localhost_before
+
+            # Step 5: Post-publish safety check; verify no non-localhost forward and expected localhost entry exists.
+            try:
+                post_forwards = _box_publish_list()
+            except Exception as exc:
+                rb_errors = _rollback_handover(
+                    port,
+                    started_dashboard=started_dashboard,
+                    created_localhost_forward=created_localhost_forward,
+                )
+                started_dashboard = False
+                created_localhost_forward = False
+                alert = _format_rollback_alert(
+                    port,
+                    started_dashboard=started_dashboard,
+                    rb_errors=rb_errors,
+                    reason_needs_other_alert=True,
+                )
+                raise RuntimeError(
+                    f"Aborted handover: post-publish box-publish list failed: {exc}.{alert}"
+                ) from None
+
+            post_non_localhost = {p for p, scope, _ in post_forwards if scope != "localhost"}
+            if port in post_non_localhost:
+                orig_started = started_dashboard
+                rb_errors = _rollback_handover(
+                    port,
+                    started_dashboard=started_dashboard,
+                    created_localhost_forward=created_localhost_forward,
+                )
+                started_dashboard = False
+                created_localhost_forward = False
+                alert = _format_rollback_alert(
+                    port,
+                    started_dashboard=orig_started,
+                    rb_errors=rb_errors,
+                    reason_needs_other_alert=True,
+                )
+                raise RuntimeError(
+                    f"Aborted handover: guest port {port} has an active non-localhost forward.{alert}"
+                )
+
+            expected_localhost = any(
+                p == port
+                and scope == "localhost"
+                and urllib.parse.urlparse(fwd_url).hostname == "127.0.0.1"
+                and urllib.parse.urlparse(fwd_url).port == host_port
+                for p, scope, fwd_url in post_forwards
+            )
+            if not expected_localhost:
+                raise RuntimeError(
+                    f"Post-publish verification did not find localhost forward for port {port} -> 127.0.0.1:{host_port}"
+                )
+
+            # Step 6: Persist handover ownership record inside the same rollback-protected block.
+            handover_id = f"ho_{secrets.token_hex(6)}"
+            record = {
+                "handover_id": handover_id,
+                "target": target,
+                "session": session_name,
+                "port": port,
+                "stream_port": stream_port,
+                "url": url,
+                "host_port": host_port,
+                "boot_id": boot_id,
+                "dashboard_pid": dashboard_pid,
+                "dashboard_starttime": dashboard_starttime,
+                "started_dashboard": started_dashboard,
+                "created_localhost_forward": created_localhost_forward,
+                "created_at": time.time(),
+            }
+            _save_json_atomic(handovers_dir / f"{handover_id}.json", record)
+        except BaseException as exc:
+            if started_dashboard or created_localhost_forward:
+                rb_errors = _rollback_handover(
+                    port,
+                    started_dashboard=started_dashboard,
+                    created_localhost_forward=created_localhost_forward,
+                )
+                if isinstance(exc, KeyboardInterrupt):
+                    if rb_errors:
+                        print(
+                            f"Interrupted during handover; rollback failed ({'; '.join(rb_errors)})"
+                            f"—alert the human immediately and verify port {port} with 'pylon box-publish list'.",
+                            file=sys.stderr,
+                        )
+                    raise
+                alert = _format_rollback_alert(
+                    port,
+                    started_dashboard=started_dashboard,
+                    rb_errors=rb_errors,
+                )
+                raise RuntimeError(f"Handover failed before completion: {exc}{alert}") from None
+            raise
+
+        return {
+            "handover_id": handover_id,
+            "session": session_name,
+            "port": port,
+            "stream_port": stream_port,
+            "url": url,
+            "host_port": host_port,
+            "viewport": viewport,
+            "frame_bytes": frame_bytes,
+            "started_dashboard": started_dashboard,
+            "created_localhost_forward": created_localhost_forward,
+            "ssh_forward_hint": f"ssh -N -L 4848:127.0.0.1:{host_port} USER@HOST",
+            "stop_command": f"browser-profile handover stop {handover_id}",
+        }
 
 
 def _handover_stop(handover_id):
@@ -716,29 +1024,55 @@ def _handover_stop(handover_id):
             raise RuntimeError(f"Invalid handover state for {handover_id}")
 
         port = _validate_port(record["port"])
+        boot_id = _current_boot_id()
+        rec_boot = record.get("boot_id")
+        if rec_boot is not None and boot_id is not None and rec_boot != boot_id:
+            record_path.unlink(missing_ok=True)
+            return {
+                "handover_id": handover_id,
+                "port": port,
+                "stale_record": True,
+                "dashboard_stopped": False,
+                "localhost_unpublished": False,
+                "transferred_dashboard": False,
+                "transferred_localhost": False,
+                "state_cleaned": True,
+            }
+
         started_dashboard = bool(record.get("started_dashboard"))
         created_localhost_forward = bool(record.get("created_localhost_forward"))
 
-        others = _list_active_handovers(exclude_id=handover_id)
+        others = _list_active_handovers(exclude_id=handover_id, prune_stale=True)
+        same_instance_others = [(p, d) for p, d in others if _same_dashboard_instance(record, d)]
         same_port_others = [(p, d) for p, d in others if d.get("port") == port]
 
         dashboard_stopped = False
         localhost_unpublished = False
         transferred_dashboard = False
         transferred_localhost = False
+        errors = []
 
         if started_dashboard:
-            if others:
-                other_path, other_data = others[0]
+            if same_instance_others:
+                other_path, other_data = same_instance_others[0]
                 if not other_data.get("started_dashboard"):
                     other_data["started_dashboard"] = True
                     _save_json_atomic(other_path, other_data)
                 transferred_dashboard = True
+                record["started_dashboard"] = False
+                _save_json_atomic(record_path, record)
+            elif not _is_record_live(record, current_boot_id=boot_id):
+                # Recorded dashboard PID already exited; do not stop a different later instance.
+                record["started_dashboard"] = False
+                _save_json_atomic(record_path, record)
             else:
-                _dashboard_stop()
-                dashboard_stopped = True
-            record["started_dashboard"] = False
-            _save_json_atomic(record_path, record)
+                try:
+                    _dashboard_stop()
+                    dashboard_stopped = True
+                    record["started_dashboard"] = False
+                    _save_json_atomic(record_path, record)
+                except Exception as exc:
+                    errors.append(f"dashboard stop failed: {exc}")
 
         if created_localhost_forward:
             if same_port_others:
@@ -747,14 +1081,28 @@ def _handover_stop(handover_id):
                     other_data["created_localhost_forward"] = True
                     _save_json_atomic(other_path, other_data)
                 transferred_localhost = True
+                record["created_localhost_forward"] = False
+                _save_json_atomic(record_path, record)
             else:
-                _box_unpublish_localhost(port)
-                localhost_unpublished = True
+                try:
+                    _box_unpublish_localhost(port)
+                    localhost_unpublished = True
+                    record["created_localhost_forward"] = False
+                    _save_json_atomic(record_path, record)
+                except Exception as exc:
+                    errors.append(f"unpublish localhost:{port} failed: {exc}")
+
+        if errors:
+            raise RuntimeError(
+                f"Handover stop incomplete for {handover_id}: {'; '.join(errors)} — "
+                f"alert the human immediately or retry 'browser-profile handover stop {handover_id}'."
+            )
 
         record_path.unlink(missing_ok=True)
         return {
             "handover_id": handover_id,
             "port": port,
+            "stale_record": False,
             "dashboard_stopped": dashboard_stopped,
             "localhost_unpublished": localhost_unpublished,
             "transferred_dashboard": transferred_dashboard,

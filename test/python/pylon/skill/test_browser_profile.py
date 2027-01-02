@@ -252,10 +252,11 @@ class HandoverTest(unittest.TestCase):
                 (4850, "localhost", "http://127.0.0.1:40456"),
             ],
         )
-        with self.assertRaisesRegex(RuntimeError, "Unexpected"):
-            PROFILE._parse_box_publish_list("malformed line\n")
+        for bad in ("", "   \n", "malformed line\n", "4848\tpublic\thttp://1.2.3.4:4848\n", "４８４８\tlocalhost\thttp://127.0.0.1:4848\n"):
+            with self.subTest(bad=bad), self.assertRaises(RuntimeError):
+                PROFILE._parse_box_publish_list(bad)
 
-    def test_receive_ws_frame_real_loopback_handshake_ping_and_frame(self):
+    def test_receive_ws_frame_real_loopback_handshake_ping_and_fragmented_frame(self):
         import base64
         import hashlib
         import socket
@@ -264,9 +265,12 @@ class HandoverTest(unittest.TestCase):
 
         png_bytes = b"\x89PNG\r\n\x1a\n" + b"x" * 200
         frame_msg = json.dumps({"type": "frame", "data": base64.b64encode(png_bytes).decode()}).encode()
+        part1 = frame_msg[:20]
+        part2 = frame_msg[20:60]
+        part3 = frame_msg[60:]
 
-        def ws_frame(opcode, payload):
-            header = bytearray([0x80 | opcode])
+        def ws_frame(opcode, payload, *, fin=True):
+            header = bytearray([(0x80 if fin else 0x00) | opcode])
             n = len(payload)
             if n < 126:
                 header.append(n)
@@ -305,12 +309,14 @@ class HandoverTest(unittest.TestCase):
                         f"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
                         f"Connection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n".encode()
                     )
-                    # Send ping first, read masked pong, then non-frame text, then actual frame.
+                    # Non-frame status, then fragmented frame with an interleaved ping.
+                    conn.sendall(ws_frame(1, json.dumps({"type": "status", "screencasting": True}).encode()))
+                    conn.sendall(ws_frame(1, part1, fin=False))
                     conn.sendall(ws_frame(9, b"hi"))
                     pong = conn.recv(64)
                     seen_path["pong_opcode"] = pong[0] & 0x0F if pong else None
-                    conn.sendall(ws_frame(1, json.dumps({"type": "status", "screencasting": True}).encode()))
-                    conn.sendall(ws_frame(1, frame_msg))
+                    conn.sendall(ws_frame(0, part2, fin=False))
+                    conn.sendall(ws_frame(0, part3, fin=True))
                     conn.shutdown(socket.SHUT_WR)
                     conn.recv(64)
             finally:
@@ -325,11 +331,12 @@ class HandoverTest(unittest.TestCase):
         self.assertEqual(seen_path["pong_opcode"], 10)
 
     def test_handover_start_and_stop_full_lifecycle(self):
+        started_meta = {"started": True, "already_running": False, "pid": PROFILE.os.getpid(), "port": 4848}
         with (
-            mock.patch.object(PROFILE, "_box_publish_list", side_effect=[[], [(4848, "localhost", "http://127.0.0.1:4848")]]),
+            mock.patch.object(PROFILE, "_box_publish_list", side_effect=[[], [(4848, "localhost", "http://127.0.0.1:40100")]]),
             mock.patch.object(PROFILE, "_probe_dashboard_sessions", return_value=None),
             mock.patch.object(PROFILE, "_pick_free_loopback_port", return_value=4848),
-            mock.patch.object(PROFILE, "_dashboard_start") as d_start,
+            mock.patch.object(PROFILE, "_dashboard_start", return_value=started_meta) as d_start,
             mock.patch.object(PROFILE, "_dashboard_stop") as d_stop,
             mock.patch.object(PROFILE, "_poll_session_stream_port", return_value=9333),
             mock.patch.object(PROFILE, "_sync_viewport", return_value=[1280, 720]),
@@ -360,6 +367,7 @@ class HandoverTest(unittest.TestCase):
             self.assertFalse(state_file.exists())
 
     def test_handover_refuses_lan_port_and_aborts_on_post_check_lan_or_error(self):
+        started_meta = {"started": True, "already_running": False, "pid": PROFILE.os.getpid(), "port": 4848}
         # 1. Pre-check list failure stops immediately without starting dashboard.
         with (
             mock.patch.object(PROFILE, "_box_publish_list", side_effect=RuntimeError("socket missing")),
@@ -372,9 +380,10 @@ class HandoverTest(unittest.TestCase):
         # 2. Explicit --port with existing LAN forward is refused before starting dashboard.
         with (
             mock.patch.object(PROFILE, "_box_publish_list", return_value=[(4848, "lan", "http://192.168.1.5:40200")]),
+            mock.patch.object(PROFILE, "_probe_dashboard_sessions", return_value=None),
             mock.patch.object(PROFILE, "_dashboard_start") as d_start,
         ):
-            with self.assertRaisesRegex(RuntimeError, "already has a 'lan' forward"):
+            with self.assertRaisesRegex(RuntimeError, "non-localhost forward"):
                 self.invoke("handover", "start", "t1", "--port", "4848")
             d_start.assert_not_called()
 
@@ -387,7 +396,7 @@ class HandoverTest(unittest.TestCase):
             ),
             mock.patch.object(PROFILE, "_probe_dashboard_sessions", return_value=None),
             mock.patch.object(PROFILE, "_pick_free_loopback_port", return_value=4848),
-            mock.patch.object(PROFILE, "_dashboard_start"),
+            mock.patch.object(PROFILE, "_dashboard_start", return_value=started_meta),
             mock.patch.object(PROFILE, "_dashboard_stop") as d_stop,
             mock.patch.object(PROFILE, "_poll_session_stream_port", return_value=9333),
             mock.patch.object(PROFILE, "_sync_viewport", return_value=[1280, 720]),
@@ -395,12 +404,32 @@ class HandoverTest(unittest.TestCase):
             mock.patch.object(PROFILE, "_box_publish_localhost", return_value=("http://127.0.0.1:4848", 4848)),
             mock.patch.object(PROFILE, "_box_unpublish_localhost") as unpub,
         ):
-            with self.assertRaisesRegex(RuntimeError, "active 'lan' forward"):
+            with self.assertRaisesRegex(RuntimeError, "active non-localhost forward"):
                 self.invoke("handover", "start", "t1")
             d_stop.assert_called_once()
             unpub.assert_called_once_with(4848)
 
-        # 4. Reusing another session's dashboard: post-check failure does NOT stop their dashboard, alerts human.
+        # 4. Post-publish LAN forward with rollback failure ALWAYS alerts human even when started_dashboard=True.
+        with (
+            mock.patch.object(
+                PROFILE,
+                "_box_publish_list",
+                side_effect=[[], [(4848, "localhost", "http://127.0.0.1:4848"), (4848, "lan", "http://192.168.1.5:40201")]],
+            ),
+            mock.patch.object(PROFILE, "_probe_dashboard_sessions", return_value=None),
+            mock.patch.object(PROFILE, "_pick_free_loopback_port", return_value=4848),
+            mock.patch.object(PROFILE, "_dashboard_start", return_value=started_meta),
+            mock.patch.object(PROFILE, "_dashboard_stop", side_effect=RuntimeError("stop failed")),
+            mock.patch.object(PROFILE, "_poll_session_stream_port", return_value=9333),
+            mock.patch.object(PROFILE, "_sync_viewport", return_value=[1280, 720]),
+            mock.patch.object(PROFILE, "_receive_ws_frame", return_value=512),
+            mock.patch.object(PROFILE, "_box_publish_localhost", return_value=("http://127.0.0.1:4848", 4848)),
+            mock.patch.object(PROFILE, "_box_unpublish_localhost"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "alert the human immediately"):
+                self.invoke("handover", "start", "t1")
+
+        # 5. Reusing another session's dashboard: post-check failure does NOT stop their dashboard, alerts human.
         with (
             mock.patch.object(
                 PROFILE,
@@ -420,9 +449,23 @@ class HandoverTest(unittest.TestCase):
             d_stop.assert_not_called()
             unpub.assert_not_called()
 
-    def test_handover_overlapping_ownership_transfer(self):
+    def test_handover_overlapping_ownership_transfer_and_stale_boot_pruning(self):
         (self.root / "tasks" / "t2" / "profile").mkdir(parents=True)
+        started_meta = {"started": True, "already_running": False, "pid": PROFILE.os.getpid(), "port": 4848}
+
+        # Seed a stale handover record from an earlier box boot; it must be pruned and never receive ownership.
+        stale_path = self.root / "runtime" / "handovers" / "ho_oldboot.json"
+        stale_path.parent.mkdir(parents=True, exist_ok=True)
+        stale_path.write_text(json.dumps({
+            "handover_id": "ho_oldboot",
+            "port": 4848,
+            "boot_id": "old-boot-uuid",
+            "started_dashboard": False,
+            "created_localhost_forward": False,
+        }))
+
         with (
+            mock.patch.object(PROFILE, "_current_boot_id", return_value="new-boot-uuid"),
             mock.patch.object(
                 PROFILE,
                 "_box_publish_list",
@@ -439,7 +482,7 @@ class HandoverTest(unittest.TestCase):
                 side_effect=[None, [{"session": "task-t2", "port": 9444}]],
             ),
             mock.patch.object(PROFILE, "_pick_free_loopback_port", return_value=4848),
-            mock.patch.object(PROFILE, "_dashboard_start") as d_start,
+            mock.patch.object(PROFILE, "_dashboard_start", return_value=started_meta) as d_start,
             mock.patch.object(PROFILE, "_dashboard_stop") as d_stop,
             mock.patch.object(PROFILE, "_poll_session_stream_port", side_effect=[9333, 9444]),
             mock.patch.object(PROFILE, "_sync_viewport", return_value=[1280, 720]),
@@ -448,6 +491,7 @@ class HandoverTest(unittest.TestCase):
             mock.patch.object(PROFILE, "_box_unpublish_localhost") as unpub,
         ):
             h1 = self.invoke("handover", "start", "t1")
+            self.assertFalse(stale_path.exists())
             h2 = self.invoke("handover", "start", "t2")
             d_start.assert_called_once_with(4848)
             self.assertTrue(h1["started_dashboard"])
@@ -470,17 +514,127 @@ class HandoverTest(unittest.TestCase):
             d_stop.assert_called_once()
             unpub.assert_called_once_with(4848)
 
+    def test_handover_r1_regressions_already_running_state_fail_viewport_and_partial_stop(self):
+        # 1. dashboard start --json returning already_running=true does NOT claim ownership.
+        with (
+            mock.patch.object(
+                PROFILE.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess([], 0, json.dumps({"data": {"already_running": True, "pid": 999, "port": 4848}}), ""),
+            ),
+        ):
+            info = PROFILE._dashboard_start(4848)
+            self.assertFalse(info["started"])
+            self.assertTrue(info["already_running"])
+
+        with (
+            mock.patch.object(PROFILE, "_box_publish_list", return_value=[]),
+            mock.patch.object(PROFILE, "_probe_dashboard_sessions", return_value=None),
+            mock.patch.object(PROFILE, "_dashboard_start", return_value={"started": False, "already_running": True, "pid": 999, "port": 4848}),
+            mock.patch.object(PROFILE, "_dashboard_stop") as d_stop,
+            mock.patch.object(PROFILE, "_poll_session_stream_port", side_effect=RuntimeError("no session")),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "no session"):
+                self.invoke("handover", "start", "t1", "--port", "4848")
+            d_stop.assert_not_called()
+
+        # 2. Failure saving state file rolls back both dashboard and localhost forward.
+        started_meta = {"started": True, "already_running": False, "pid": PROFILE.os.getpid(), "port": 4848}
+        with (
+            mock.patch.object(PROFILE, "_box_publish_list", side_effect=[[], [(4848, "localhost", "http://127.0.0.1:4848")]]),
+            mock.patch.object(PROFILE, "_probe_dashboard_sessions", return_value=None),
+            mock.patch.object(PROFILE, "_pick_free_loopback_port", return_value=4848),
+            mock.patch.object(PROFILE, "_dashboard_start", return_value=started_meta),
+            mock.patch.object(PROFILE, "_dashboard_stop") as d_stop,
+            mock.patch.object(PROFILE, "_poll_session_stream_port", return_value=9333),
+            mock.patch.object(PROFILE, "_sync_viewport", return_value=[1280, 720]),
+            mock.patch.object(PROFILE, "_receive_ws_frame", return_value=512),
+            mock.patch.object(PROFILE, "_box_publish_localhost", return_value=("http://127.0.0.1:4848", 4848)),
+            mock.patch.object(PROFILE, "_box_unpublish_localhost") as unpub,
+            mock.patch.object(PROFILE, "_save_json_atomic", side_effect=OSError("disk full")),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "disk full"):
+                self.invoke("handover", "start", "t1")
+            d_stop.assert_called_once()
+            unpub.assert_called_once_with(4848)
+
+        # 3. Mobile device emulation skips set viewport; desktop retina preserves scale.
+        profile = self.root / "tasks" / "t1" / "profile"
+        with mock.patch.object(
+            PROFILE.subprocess,
+            "run",
+            return_value=subprocess.CompletedProcess(
+                [], 0, json.dumps({"width": 390, "height": 844, "dpr": 3, "touch": True, "coarse": True}), ""
+            ),
+        ) as sub_run:
+            vp = PROFILE._sync_viewport(profile, "task-t1")
+            self.assertEqual(vp, [390, 844])
+            self.assertEqual(sub_run.call_count, 1)
+
+        with mock.patch.object(
+            PROFILE.subprocess,
+            "run",
+            side_effect=[
+                subprocess.CompletedProcess([], 0, json.dumps({"width": 1280, "height": 800, "dpr": 2, "touch": False, "coarse": False}), ""),
+                subprocess.CompletedProcess([], 0, "✓ Done\n", ""),
+            ],
+        ) as sub_run:
+            vp = PROFILE._sync_viewport(profile, "task-t1")
+            self.assertEqual(vp, [1280, 800])
+            self.assertEqual(sub_run.call_count, 2)
+            self.assertEqual(sub_run.call_args_list[1].args[0][-4:], ["viewport", "1280", "800", "2"])
+
+        # 4. Partial stop failure: dashboard stop fails, localhost STILL unpublishes, retry only stops dashboard.
+        ho_path = self.root / "runtime" / "handovers" / "ho_partial.json"
+        ho_path.parent.mkdir(parents=True, exist_ok=True)
+        ho_path.write_text(json.dumps({
+            "handover_id": "ho_partial",
+            "port": 4848,
+            "boot_id": PROFILE._current_boot_id(),
+            "dashboard_pid": PROFILE.os.getpid(),
+            "dashboard_starttime": PROFILE._proc_starttime(PROFILE.os.getpid()),
+            "started_dashboard": True,
+            "created_localhost_forward": True,
+        }))
+        with (
+            mock.patch.object(PROFILE, "_dashboard_stop", side_effect=RuntimeError("dash err")),
+            mock.patch.object(PROFILE, "_box_unpublish_localhost") as unpub,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "alert the human immediately"):
+                self.invoke("handover", "stop", "ho_partial")
+            unpub.assert_called_once_with(4848)
+            saved = json.loads(ho_path.read_text())
+            self.assertTrue(saved["started_dashboard"])
+            self.assertFalse(saved["created_localhost_forward"])
+
+        with (
+            mock.patch.object(PROFILE, "_dashboard_stop") as d_stop,
+            mock.patch.object(PROFILE, "_box_unpublish_localhost") as unpub,
+        ):
+            res_retry = self.invoke("handover", "stop", "ho_partial")
+            self.assertTrue(res_retry["dashboard_stopped"])
+            self.assertFalse(res_retry["localhost_unpublished"])
+            d_stop.assert_called_once()
+            unpub.assert_not_called()
+            self.assertFalse(ho_path.exists())
+
     def test_handover_identity_respects_identity_hint_and_ws_failure_rolls_back(self):
-        with mock.patch.object(PROFILE, "IDENTITY_HINT", "Log in on the host"):
+        absent_root = self.root / "fork_absent"
+        with (
+            mock.patch.object(PROFILE, "ROOT", absent_root),
+            mock.patch.object(PROFILE, "IDENTITY_HINT", "Log in on the host"),
+        ):
             with self.assertRaisesRegex(RuntimeError, "Log in on the host"):
                 self.invoke("handover", "start", "identity")
+            self.assertFalse(absent_root.exists())
 
         # WebSocket frame failure stops started dashboard and never calls box-publish publish.
+        started_meta = {"started": True, "already_running": False, "pid": PROFILE.os.getpid(), "port": 4848}
         with (
             mock.patch.object(PROFILE, "_box_publish_list", return_value=[]),
             mock.patch.object(PROFILE, "_probe_dashboard_sessions", return_value=None),
             mock.patch.object(PROFILE, "_pick_free_loopback_port", return_value=4848),
-            mock.patch.object(PROFILE, "_dashboard_start"),
+            mock.patch.object(PROFILE, "_dashboard_start", return_value=started_meta),
             mock.patch.object(PROFILE, "_dashboard_stop") as d_stop,
             mock.patch.object(PROFILE, "_poll_session_stream_port", return_value=9333),
             mock.patch.object(PROFILE, "_sync_viewport", return_value=[1280, 720]),

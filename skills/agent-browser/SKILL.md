@@ -89,14 +89,20 @@ browser-profile handover start TASK_ID      # or: browser-profile handover start
 returning JSON with `handover_id`, `url`, `host_port`, and `ssh_forward_hint`:
 
 - Checks `pylon box-publish list` column 1 (`guest_port`) and refuses any port
-  with a `lan` forward (failing closed if `list` fails).
+  with a non-`localhost` forward (failing closed if `list` fails or returns
+  empty/malformed output).
 - Reuses a safe existing dashboard or starts one on a free loopback port,
-  verifies the target session on `/api/sessions`, synchronizes the viewport,
-  and confirms an actual WebSocket `frame` message before publishing.
+  verifies the target session on `/api/sessions`, synchronizes the viewport
+  (preserving active mobile/device emulation), and confirms an actual WebSocket
+  `frame` message before publishing.
 - Publishes with `--scope localhost` only (never `--scope lan`; the dashboard
   has no authentication) and re-checks `pylon box-publish list` afterward,
-  automatically rolling back anything it started if a `lan` forward appears or
-  the post-check fails.
+  automatically rolling back anything it started if a non-`localhost` forward
+  appears, the post-check fails, or saving state fails.
+
+If `handover start` or `handover stop` aborts with an alert (for example, an
+existing dashboard is exposed on the LAN, post-check could not be verified, or
+rollback/cleanup failed), alert the human immediately and do not share the URL.
 
 After `handover start` succeeds:
 
@@ -106,10 +112,7 @@ After `handover start` succeeds:
    `http://127.0.0.1:4848`.
 2. Pause all automation while the human interacts with the page until the human
    explicitly tells you to continue (do not test clicks on the human's page).
-3. If `handover start` aborts with an alert that an existing dashboard owned by
-   another session is exposed on the LAN (or could not be verified), alert the
-   human immediately and do not share the URL.
-4. When the handover ends, run:
+3. When the handover ends, run:
 
 ```sh
 browser-profile handover stop HANDOVER_ID
@@ -117,7 +120,10 @@ browser-profile handover stop HANDOVER_ID
 
    `handover stop` stops the dashboard and unpublishes the `localhost` forward
    only if this handover owns them (transferring ownership cleanly if another
-   handover is still active, without closing the browser).
+   live handover shares the same instance, without closing the browser). If
+   another session bypassed `browser-profile handover` and invoked
+   `pylon box-publish` directly, ownership of that forward is uncertain—leave
+   it in place and tell the human.
 
 ## Display, GPU, and nested sandboxes
 
