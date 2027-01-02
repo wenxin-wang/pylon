@@ -5,8 +5,8 @@
 `scripts/delegate.py` layers three configuration levels (lowest to highest priority):
 
 1. **Built-in defaults**: `gpt-6.3-astra` and `gpt-6.2-sol` (`xhigh`); `gemini-4-neon`, `claude-opus-5-5`, and `claude-sonnet-5-5` (`high`); aliases `gpt`, `astra`, `sol`, `claude`, `opus`, `sonnet`, `gemini`, `neon`; `codex` and `antigravity` default to `write_mode = "full-access"`, and inside pylon boxes (`/run/box/paseo.sock`) also default to `read_mode = "full-access"` (keeping `auto`/`plan` on host daemons; setting `[harnesses.<name>].read_mode` in local `models.toml` or passing `--mode` overrides both, and `box_read_mode` can be set separately if needed).
-2. **Per-host / per-box config**: `$XDG_CONFIG_HOME/agent-collaboration/models.toml` (default `~/.config/agent-collaboration/models.toml`; never commit to a public repo). Model entries also accept optional `vision = true|false` (per model or under `[models.<name>.harnesses.<h>]`) used by `--vision`.
-3. **Per-call CLI overrides**: `--effort`, `--harness`, `--provider-model-id`, `--mode`, `--tier`, `--vision`, `--exclude-model`, `--slot`.
+2. **Per-host / per-box config**: `$XDG_CONFIG_HOME/agent-collaboration/models.toml` (default `~/.config/agent-collaboration/models.toml`; never commit to a public repo). Model entries also accept optional `vision = true|false` (per model or under `[models.<name>.harnesses.<h>]`) used by `--vision` (note: Paseo `0.23.0` CLI `provider models --thinking --json` omits `supportsAttachments`, so unknown models not marked `vision = false` pass `--vision` unless checked via MCP `list_models`).
+3. **Per-call CLI overrides**: `--effort`, `--harness`, `--provider-model-id`, `--mode`, `--tier`, `--vision`, `--exclude-model`, `--slot` (`prepare --kind review` defaults to `--tier routine`; `resolve --kind review` keeps all configured slots when `--tier` is omitted for backward compatibility).
 
 In existing host and box configs, rename `[defaults].write` to `[defaults].exec` and keep harness `write_mode` unchanged. Every `delegate.py` command that loads the config rejects the old key. There is no alias.
 

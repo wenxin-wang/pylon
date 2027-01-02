@@ -59,15 +59,15 @@ Call MCP `create_agent` for each entry in `mcp_create_agents`, adding `initialPr
 
 ### 3. Verify and Clean Up (`delegate.py verify` / `cleanup`)
 
-After the completion notification arrives for all launched agents (and after every `search`/`exec` follow-up turn), run:
+Require a normal completion notification (`event="finished"` / settled idle—never `errored`, `cancelled`, or `closed`). After all launched agents finish normally (and after every `search`/`exec` follow-up turn), run:
 
 ```bash
-python3 ~/.agents/skills/agent-collaboration/scripts/delegate.py verify <run_id> <agent_id...>
+python3 ~/.agents/skills/agent-collaboration/scripts/delegate.py verify <run_id> <agent_id...> [--keep-workspace]
 ```
 
-`verify` checks all completion invariants (`idle`/`closed`, `nextTurnPending`, `pendingPermissions`, `backgroundWork`, `waitingOn`, `workspaceId`, `cwd`, `kind`/`round` labels, non-empty reply), fetches the full untruncated reply from Paseo logs, and verifies target-worktree immutability for `search`/`review` (exits `3` if modified, `2` if incomplete).
+`verify` checks all completion invariants (`status == "idle"`, `nextTurnPending`, `pendingPermissions`, `backgroundWork`, `waitingOn`, `workspaceId`, `cwd`, `kind`/`round`/`run`/`slot` labels, no turn errors/cancellations, non-empty reply), fetches the full untruncated reply from Paseo logs, and verifies target-worktree immutability for `search`/`review` (exits `3` if modified, `2` if incomplete).
 
-- **Cleanup**: For `review`, `verify` automatically archives a temporary workspace it created (and removes the run state) once the full prepared batch passes; pass `--keep-workspace` to defer. For `exec` (only after local integration/verification) and finished `search` runs, run `delegate.py cleanup <run_id>` (or pass `--cleanup` on the final `verify`). Never delete Paseo projects; report any stray project to the human.
+- **Cleanup**: For `review`, `verify` automatically archives a temporary workspace it created (and removes the run state) once every prepared slot passes; pass `--keep-workspace` if you see a plain-text safety refusal and plan to refill via `prepare --run-id <run_id>`. For `exec` (only after local integration/verification) and finished `search` runs, run `delegate.py cleanup <run_id>` (or pass `--cleanup` on a complete final `search` `verify`). Never delete Paseo projects; report any stray project to the human.
 
 ## Delegation Brief Checklists
 
@@ -79,7 +79,7 @@ Include in **all** briefs: max 2 delegation levels (do not delegate further); no
 
 ## Stop Rules and Boundaries
 
-1. **Require verified completion and immutability**: Never treat `timeout`, `permission`, `error`, an empty reply, or a non-zero `verify` exit (`2` incomplete / `3` mutated) as "no findings". For parallel reviews, synthesize and deduplicate findings while attributing source models.
+1. **Require verified completion and immutability**: Never treat `timeout`, `permission`, `error`, `cancelled`, `closed`, an empty reply, or a non-zero `verify` exit (`2` incomplete / `3` mutated) as "no findings" (MCP requires `event="finished"` plus exit `0` from `verify`; CLI requires `completed_normally == true`). For parallel reviews, synthesize and deduplicate findings while attributing source models.
 2. **Do not absorb failed delegations**: Never take over a failed delegation's multi-turn work in the main session or a built-in subagent without the human's approval.
    - **Stop and ask the human** on quota, billing, auth, permission, config, or other non-transient errors.
    - **Exceptions — transient errors** (5xx/timeouts) and **model safety/content-policy refusals** (e.g., false-positive cybersecurity flag on security/credential code): first verify the prior run failed, stopped, and is safe to repeat (especially for `exec`). Then for transient errors, retry once or—unless a specific model was requested—refill only the failed slot via `prepare --run-id <id> --slot <n> --exclude-model <model>`. For safety refusals (unless a specific model was requested), refill only the failed slot with the next unused same-tier or lower-cost candidate and report the refusal and fallback in your summary. Stop and ask if no suitable candidate remains or the fallback fails.
