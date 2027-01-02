@@ -1,6 +1,6 @@
 ---
 name: scheduled-handoff
-description: Hand off long waits (>= 10 min) or multi-hour polling from a long Paseo session to a fresh scheduled session via Paseo MCP create_schedule instead of waking the old session with heartbeats, timers, or sleep loops. Covers trigger boundaries, handoff state placement, create_schedule parameters, Paseo worktree archive safety, timezone/UTC pitfalls, and multi-round polling defaults.
+description: Hand off long waits (>= 10 min) or multi-hour polling from a long Paseo session to a fresh scheduled session via Paseo MCP create_schedule instead of waking the old session with heartbeats, timers, or sleep loops. Covers trigger boundaries, handoff state placement, create_schedule parameters, project ownership, sidebar title prefixes, Paseo worktree archive safety, timezone/UTC pitfalls, and chained polling with intermediate workspace cleanup.
 ---
 
 # Scheduled Handoff
@@ -58,18 +58,33 @@ Pass these fields and avoid the pitfalls below:
     following year.
   - Omit `provider` and `cwd` when continuing with the same harness, model,
     thinking settings, and directory—Paseo inherits them from the caller.
-- **Worktree project ownership**:
-  - For Paseo-managed worktrees under `~/.paseo/worktrees/`, `isolation: "local"`
-    inherits the parent repository's project (`inheritWorktreeProject`) without
-    creating a duplicate project.
-  - A manually created git worktree outside `~/.paseo/worktrees/` is not
-    treated as a Paseo worktree and registers a separate project; prefer a Paseo
-    worktree or the main repository checkout when possible.
-- **Put the task title on line 1 of `prompt`**: Paseo derives the new
+- **Project ownership (avoid stray duplicate projects)**:
+  - Paseo schedules do not store `projectId`. When `isolation: "local"` fires,
+    Paseo inherits the parent repository's project (`inheritWorktreeProject`)
+    only for Paseo-managed worktrees (by default under `~/.paseo/worktrees/`,
+    or plugin-managed worktrees recognized by Paseo metadata, with a resolvable
+    base ref). For any other path (outside Paseo's projectless managed
+    directory), Paseo looks up an active project by exact normalized `rootPath`
+    (without symlink expansion or parent-directory matching) and registers a
+    brand-new project if none matches.
+  - Omit `cwd` when continuing in the current project root or Paseo worktree.
+    If the current session is in a subdirectory of a **Paseo worktree**, omit
+    `cwd` or use that **worktree root**—do not switch `cwd` to the parent
+    repository root, because the new workspace would no longer hold a live
+    reference to the worktree directory.
+  - Do not schedule with a subdirectory of a regular (non-worktree) project, a
+    manually created git worktree outside Paseo-managed worktrees, or a
+    symlink-mismatched path as `cwd`. If the current session is in a regular
+    project subdirectory or manual worktree, pass the registered project root
+    as `cwd` and state the actual target path in `prompt` (or warn the human
+    that a separate project will be created).
+- **Put a prefixed task title on line 1 of `prompt`**: Paseo derives the new
   workspace's initial sidebar title from the first non-empty line of `prompt`
   (first 60 characters), not from `schedule.name` (auto-naming may later refine
-  it asynchronously). Start `prompt` with a short, scannable title rather than
-  template boilerplate.
+  it asynchronously). Start line 1 with a short, consistent prefix matching the
+  prompt language—such as `[续跑] <task title>` (or `[scheduled] <task title>`)—
+  instead of template boilerplate so scheduled workspaces stand out from
+  human-opened workspaces in the same project.
 - **Avoid silent overwrites on `name`**: MCP `create_schedule` uses
   `createOrReplace` keyed by `(name, target)` (ignoring `archiveOnFinish`
   differences), so reusing a name on the same target overwrites an existing
@@ -90,15 +105,48 @@ Pass these fields and avoid the pitfalls below:
 
 ## Multi-round polling
 
-- **Default (chained one-shot, `archiveOnFinish: false`)**: schedule a single
-  run (`maxRuns: 1`, `archiveOnFinish: false`). When that session wakes up, if
-  the waited-on work is still running, it schedules the next one-shot run with
-  updated status and exits; once the work finishes (or fails), it handles the
-  next step and stops without scheduling another run. This leaves short check
-  workspaces visible in Paseo, keeps every started run (including run-time
-  failures and final results) visible without needing a background helper
-  (startup failures before agent creation still archive the empty workspace and
-  are recorded in `schedule_logs`).
+- **Default (chained one-shot, `archiveOnFinish: false`, with intermediate check cleanup)**:
+  schedule a single run (`maxRuns: 1`, `archiveOnFinish: false`,
+  `isolation: "local"`). When that session wakes up, if the waited-on work is
+  still running, it schedules the next one-shot run with updated status and
+  exits; once the work finishes (or fails), it handles the next step and stops
+  without scheduling another run. This keeps every started failure and final
+  result visible without needing a background helper (startup failures before
+  agent creation still archive the empty workspace and are recorded in
+  `schedule_logs`). To keep multi-round polling from cluttering the sidebar:
+  - **Never archive the originating session**: when handing off from the
+    human's originating session, do **not** pass its `workspaceId` for cleanup.
+    The originating session stays open until the human archives it.
+  - **Hand off only check-only scheduled rounds for cleanup**: when a scheduled
+    polling round finds the work still running with no errors or findings that
+    the human needs to inspect, call `inspect_workspace` with no `workspaceId`
+    argument to read its own `workspaceId` and `cwd`, and include a clear line
+    in the next round's `prompt` identifying that check-only `workspaceId`
+    (and, if known, the schedule ID that spawned it) to archive after startup.
+  - **Archive the previous check round safely on startup**: once the next
+    scheduled round has started, verify all of the following before calling
+    `archive_workspace(workspaceId: "<prev-id>")` **without `force`** (never
+    pass `force: true`):
+    1. Call `inspect_workspace` twice—once with no `workspaceId` (current
+       workspace) and once with `workspaceId: "<prev-id>"` (target)—and confirm
+       the IDs differ and both live workspaces share the exact same `cwd`
+       (so a distinct active sibling workspace holds a reference to that
+       directory/worktree).
+    2. If the previous round's schedule ID was provided, check `schedule_logs`
+       to confirm the run matching `<prev-id>` ended `succeeded` (do not
+       archive a round that errored after scheduling the next one).
+    3. For a Paseo worktree, confirm the project does not configure
+       `worktree.teardown` commands that could disrupt the shared worktree or
+       running task: Paseo runs `worktree.teardown` hooks during workspace
+       archive **before** checking remaining sibling references, even when the
+       worktree directory itself is kept (`removedDirectory: false`). If
+       teardown commands are configured—or cannot be confirmed absent—skip
+       auto-archiving.
+    If any check fails, or if `archive_workspace` returns `blocked` or an
+    error, leave the previous workspace untouched and continue.
+  - **Keep errors and final rounds visible**: if a round errors, produces
+    noteworthy findings, or finishes polling, do not schedule another run and
+    do not pass its `workspaceId` for cleanup.
 - **Exception (silent background checks, `archiveOnFinish: true`)**: use only
   when explicitly requested for high-frequency or long-horizon checks where
   empty runs should stay hidden. Paseo snapshots `archiveOnFinish` when a run
@@ -117,7 +165,9 @@ Pass these fields and avoid the pitfalls below:
   (`Working directory no longer exists`).
 - When handing off from a Paseo worktree, **explicitly tell the human not to
   archive the current workspace until the scheduled session has started** (once
-  the new workspace is active, archiving the old one is safe).
+  another active workspace references that same worktree—not merely the parent
+  repository root—archiving the old one will not delete the worktree directory,
+  though configured `worktree.teardown` commands still run on archive).
 - Include in the closing summary: schedule ID, verified trigger time
   (`nextRunAt` converted to the human's timezone), target `cwd`, handoff file
   path (if used), and the worktree-archive reminder when applicable.
