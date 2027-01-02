@@ -63,120 +63,61 @@ Choose between temporary and persistent login:
      browser-profile login https://example.com
      ```
   2. Hand over `role-identity` to the human using the dashboard handover flow
-     below (using `browser-profile identity` in place of
-     `browser-profile run TASK_ID` during readiness checks) and pause automation
+     below (`browser-profile handover start identity`) and pause automation
      until the human confirms they finished signing in.
   3. After the human confirms login is done, publish a new snapshot:
      ```sh
      browser-profile publish
      ```
      This closes `role-identity` and updates `published/current`.
-  4. Clean up any dashboard and `localhost` port forward started for this
-     handover, then create a new task (`browser-profile create`) to pick up the
-     new snapshot. Already-running tasks keep their earlier copy. Login state
-     can still expire or rotate on the site.
+  4. Stop the handover (`browser-profile handover stop HANDOVER_ID`), then
+     create a new task (`browser-profile create`) to pick up the new snapshot.
+     Already-running tasks keep their earlier copy. Login state can still
+     expire or rotate on the site.
 
 ## Human control (dashboard handover)
 
-When handing over a task session (`task-TASK_ID`) or the identity session
-(`role-identity`) to the human:
-
-1. Check existing port forwards before choosing or reusing a dashboard port:
+When handing over a task session (`TASK_ID`) or the identity session
+(`identity`) to the human, use `browser-profile handover`:
 
 ```sh
-pylon box-publish list
+browser-profile handover start TASK_ID      # or: browser-profile handover start identity
+# Optional: pass --port PORT to request a specific loopback port.
 ```
 
-   If `pylon box-publish list` fails, **stop immediately**—do not start a
-   dashboard or publish a port when you cannot verify whether a `lan` forward
-   already exists.
+`handover start` enforces every safety and readiness check in code before
+returning JSON with `handover_id`, `url`, `host_port`, and `ssh_forward_hint`:
 
-   When forwards exist, each output line of `pylon box-publish list` reports
-   `guest_port / scope / url` (when none exist, it prints `no published ports`).
-   Always compare the **first column**
-   (`guest_port`) against `PORT`, not the host port in the URL (when `PORT` is
-   already busy on the host, the URL uses an allocated host port such as
-   `40000-49999` while `guest_port` is still `PORT`).
+- Checks `pylon box-publish list` column 1 (`guest_port`) and refuses any port
+  with a `lan` forward (failing closed if `list` fails).
+- Reuses a safe existing dashboard or starts one on a free loopback port,
+  verifies the target session on `/api/sessions`, synchronizes the viewport,
+  and confirms an actual WebSocket `frame` message before publishing.
+- Publishes with `--scope localhost` only (never `--scope lan`; the dashboard
+  has no authentication) and re-checks `pylon box-publish list` afterward,
+  automatically rolling back anything it started if a `lan` forward appears or
+  the post-check fails.
 
-   **Never start or reuse a dashboard on a port that already has a `lan`
-   forward** (even if the previous service on that port has exited, the stale
-   `lan` forward remains active and publishing `localhost` does not remove it).
-   Reuse this box's existing dashboard only if its `guest_port` has no `lan`
-   forward, or pick a free loopback port (4848 is a default, not a requirement)
-   with no `lan` forward and start it inside the box without stopping another
-   dashboard:
+After `handover start` succeeds:
+
+1. Give the human the returned loopback `url` (`http://127.0.0.1:HOST_PORT`).
+   If the box host is remote, include the returned `ssh_forward_hint`
+   (`ssh -N -L 4848:127.0.0.1:HOST_PORT USER@HOST`) so they can open
+   `http://127.0.0.1:4848`.
+2. Pause all automation while the human interacts with the page until the human
+   explicitly tells you to continue (do not test clicks on the human's page).
+3. If `handover start` aborts with an alert that an existing dashboard owned by
+   another session is exposed on the LAN (or could not be verified), alert the
+   human immediately and do not share the URL.
+4. When the handover ends, run:
 
 ```sh
-browser-profile dashboard start --port PORT
+browser-profile handover stop HANDOVER_ID
 ```
 
-   Record whether this task started the dashboard (only stop it later if this
-   task started it) and whether `PORT` already had a `localhost` forward before
-   step 3.
-
-2. Verify dashboard readiness before publishing:
-   - Poll `http://127.0.0.1:PORT/api/sessions` briefly with header
-     `Origin: http://127.0.0.1:PORT` and confirm `task-TASK_ID` (or
-     `role-identity`) is listed; read that session's `port` field from the API
-     response and use it as `STREAM_PORT` below (the dashboard port differs from
-     a session's stream port).
-   - Synchronize the viewport using
-     `browser-profile run TASK_ID eval '[innerWidth, innerHeight]'` followed by
-     `browser-profile run TASK_ID set viewport WIDTH HEIGHT` (retain intentional
-     device emulation). For `role-identity`, use `browser-profile identity` in
-     place of `browser-profile run TASK_ID`.
-   - Confirm an actual `frame` message on
-     `ws://127.0.0.1:PORT/api/session/STREAM_PORT/stream`. HTTP success or
-     `screencasting: true` alone is insufficient; do not treat startup output
-     alone as readiness, and do not test clicks on the human's page.
-   - Diagnose task sessions only through `browser-profile run TASK_ID` (and
-     `role-identity` through `browser-profile identity`). If session lookup,
-     viewport sync, or WebSocket frame verification fails, stop the dashboard
-     immediately (`browser-profile dashboard stop`) **only if this task started
-     it** and report failure.
-3. Publish the dashboard port to the **host loopback only**:
-
-```sh
-pylon box-publish publish PORT --scope localhost
-```
-
-   **Never use `--scope lan`**: the `agent-browser` dashboard has no
-   authentication and must not be exposed on the LAN.
-
-   If `pylon box-publish publish` fails, stop the dashboard immediately if this
-   task started it and report the error.
-
-4. Re-run `pylon box-publish list` immediately after publishing and confirm the
-   first column (`guest_port`) has no `lan` forward for `PORT`.
-   - If a `lan` forward is present on `PORT`, **abort the handover
-     immediately** (do not share the port or URL): stop the dashboard right
-     away if this task started it, unpublish the `localhost` forward if this
-     task created it, and if the dashboard belongs to another session, alert
-     the human immediately that `PORT` is exposed on the LAN.
-   - If the post-check `pylon box-publish list` fails, **abort the handover
-     immediately**: stop the dashboard if this task started it, unpublish the
-     `localhost` forward if this task created it, and if the dashboard belongs
-     to another session, alert the human immediately that exposure status on
-     `PORT` could not be verified.
-5. Give the human the returned host loopback URL (`http://127.0.0.1:HOST_PORT`).
-   If the box host is remote, remind the human to forward it from their own
-   machine first:
-
-```sh
-ssh -N -L 4848:127.0.0.1:HOST_PORT USER@HOST
-```
-
-   and open `http://127.0.0.1:4848`.
-6. Pause all automation while the human interacts with the page until the human
-   explicitly tells you to continue.
-7. When the handover ends, clean up only what this task created:
-   - Run `browser-profile dashboard stop` only if this task started the
-     dashboard (`dashboard stop` does not close the browser).
-   - Run `pylon box-publish unpublish PORT --scope localhost` only if this task
-     created that `localhost` forward (i.e., it was absent in step 1). Note
-     that `pylon box-publish publish` prints only the URL and does not indicate
-     whether another session raced to create the same `localhost` forward; if
-     ownership is uncertain, leave the forward in place and tell the human.
+   `handover stop` stops the dashboard and unpublishes the `localhost` forward
+   only if this handover owns them (transferring ownership cleanly if another
+   handover is still active, without closing the browser).
 
 ## Display, GPU, and nested sandboxes
 

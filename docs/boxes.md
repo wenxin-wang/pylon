@@ -161,10 +161,10 @@ OpenCode 可执行文件，脚本会通过回环地址查询旧服务的 `/api/s
 （工具命令见[浏览器指南](guix-packages/browser-guide.md#浏览和登录)；与独立 Home 指南禁止 agent
 代为发布不同，盒内 `identity/` 本身与同盒进程处于同一信任边界，在人明确同意保存并确认完成登录后，
 允许由盒内 agent 执行 `browser-profile publish`）。在盒内通过 dashboard 交接页面时，
-须先用 `pylon box-publish list` 对照第一列 `guest_port` 排除已有 `lan` 转发的端口，启动
-`browser-profile dashboard start --port PORT` 并确认就绪与真实画面帧后，仅用
-`pylon box-publish publish PORT --scope localhost` 发布到宿主回环地址，再复核该端口不存在
-`lan` 转发，禁止用 `--scope lan` 对外暴露。
+统一用 `browser-profile handover start <TASK_ID|identity>` 与 `browser-profile handover stop <HANDOVER_ID>`：
+命令内部会先核对 `pylon box-publish list` 第一列 `guest_port` 排除已有 `lan` 转发的端口，
+验证 `/api/sessions`、同步 viewport 并确认 WebSocket 真实画面帧后仅以 `--scope localhost`
+发布，再复核该端口不存在 `lan` 转发，结束后仅清理本交接创建的 dashboard 与 `localhost` 转发。
 
 所有盒子启动时都会在只读的 `/etc/codex/config.toml` 中设置
 `features.omit_skill_descriptions = false`。盒内命令行和 Paseo 启动的 Codex 默认会在
