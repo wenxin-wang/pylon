@@ -97,19 +97,18 @@ service.
 
 ## Cross-box handoff
 
-- **Propose before submitting at a boundary:** When work in an ordinary box
-  reaches a box or host boundary (for example, code, tests, and PRs are ready
-  and only the host-login step remains for `privileged`), proactively ask the
-  human whether to hand off to that target box and present the proposed brief
-  in the conversation first: target box, target project or directory, scoped
-  goal (for `privileged`, only the host-login step), verified progress, and
-  next action with explicit gaps. Wait for confirmation before submitting the
-  request unless the human already explicitly asked you to submit the handoff
-  right away (in which case still summarize what you submitted).
-- **Submit via host approval service when available:** If
-  `/run/box-approvals/request.sock` exists, submit a short, secret-free brief
-  with the target box, scoped goal (for `privileged`, only the host-login step),
-  verified progress, and next action with explicit gaps:
+- **Submit directly at a clear boundary:** When work in an ordinary box reaches
+  a clear box or host boundary (for example, code, tests, and PRs are ready and
+  only the host-login step remains for `privileged`) and
+  `/run/box-approvals/request.sock` exists, submit the handoff request directly
+  via `pylon approvals request` and summarize the submitted request ID, target
+  box, scoped goal, verified progress, and next action in the conversation—the
+  host Approvals UI already gates whether the target session is created, so do
+  not ask for verbal permission before submitting. Ask first only when the
+  target box or whether to hand off at all is genuinely unclear.
+- **Submit via host approval service (`pylon approvals request`):** Pass a
+  short, secret-free brief (target box, scoped goal—for `privileged`, only the
+  host-login step—verified progress, and next action with explicit gaps):
   - `pylon approvals request --to <target-box> --title "<short title>" [--project <name> | --cwd <path>] [--one-way]`
     (pass the brief via stdin or `--prompt-file`; add `--wait` only when waiting
     for the human's decision in the same turn). When `PASEO_AGENT_ID` is set and
