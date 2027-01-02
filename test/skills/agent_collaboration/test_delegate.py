@@ -1872,7 +1872,7 @@ class PrepareVerifyCleanupTest(unittest.TestCase):
         self.assertEqual(prep["mcp_create_agent"]["workspaceId"], "wks_tmp")
         self.assertEqual(
             prep["mcp_create_agent"]["labels"],
-            {"kind": "review", "round": "1", "run": prep["run_id"], "slot": "1"},
+            {"kind": "review", "round": "1", "run": prep["run_id"], "slot": "1", "attempt": "1"},
         )
         state_path = Path(prep["state_path"])
         self.assertTrue(state_path.exists())
@@ -1895,7 +1895,7 @@ class PrepareVerifyCleanupTest(unittest.TestCase):
                         "nextTurnPending": False,
                         "backgroundWork": {"count": 0},
                         "waitingOn": 0,
-                        "labels": {"kind": "review", "round": "1", "run": prep["run_id"], "slot": "1"},
+                        "labels": {"kind": "review", "round": "1", "run": prep["run_id"], "slot": "1", "attempt": "1"},
                     }]),
                     "",
                 )
@@ -1968,8 +1968,8 @@ class PrepareVerifyCleanupTest(unittest.TestCase):
 
         # Partial verify (only 1 of 2 agents) keeps state alive.
         ls_two = [
-            {"id": "ag-1", "workspaceId": "wks_existing", "status": "idle", "nextTurnPending": False, "waitingOn": 0, "labels": {"kind": "review", "round": "1", "run": prep["run_id"], "slot": "1"}},
-            {"id": "ag-2", "workspaceId": "wks_existing", "status": "idle", "nextTurnPending": False, "waitingOn": 0, "labels": {"kind": "review", "round": "1", "run": prep["run_id"], "slot": "2"}},
+            {"id": "ag-1", "workspaceId": "wks_existing", "status": "idle", "nextTurnPending": False, "waitingOn": 0, "labels": {"kind": "review", "round": "1", "run": prep["run_id"], "slot": "1", "attempt": "1"}},
+            {"id": "ag-2", "workspaceId": "wks_existing", "status": "idle", "nextTurnPending": False, "waitingOn": 0, "labels": {"kind": "review", "round": "1", "run": prep["run_id"], "slot": "2", "attempt": "2"}},
         ]
 
         def make_verify_runner(ls_items, inspect_map):
@@ -2059,7 +2059,7 @@ class PrepareVerifyCleanupTest(unittest.TestCase):
             sub = args[3:]
             if sub[:2] == ["ls", "-g"]:
                 return subprocess.CompletedProcess(
-                    args, 0, json.dumps([{"id": "ag-s", "workspaceId": "wks_s1", "status": "idle", "nextTurnPending": False, "waitingOn": 0, "labels": {"kind": "search", "run": sp["run_id"], "slot": "1"}}]), ""
+                    args, 0, json.dumps([{"id": "ag-s", "workspaceId": "wks_s1", "status": "idle", "nextTurnPending": False, "waitingOn": 0, "labels": {"kind": "search", "run": sp["run_id"], "slot": "1", "attempt": "1"}}]), ""
                 )
             if sub[:1] == ["inspect"]:
                 return subprocess.CompletedProcess(args, 0, json.dumps({"Id": "ag-s", "Status": "idle", "Cwd": str(repo.resolve()), "PendingPermissions": []}), "")
@@ -2119,7 +2119,7 @@ class PrepareVerifyCleanupTest(unittest.TestCase):
             sub = args[3:]
             if sub[:2] == ["ls", "-g"]:
                 return subprocess.CompletedProcess(
-                    args, 0, json.dumps([{"id": "ag-e", "workspaceId": "wks_e1", "status": "idle", "nextTurnPending": False, "waitingOn": 0, "labels": {"kind": "exec", "run": ep["run_id"], "slot": "1"}}]), ""
+                    args, 0, json.dumps([{"id": "ag-e", "workspaceId": "wks_e1", "status": "idle", "nextTurnPending": False, "waitingOn": 0, "labels": {"kind": "exec", "run": ep["run_id"], "slot": "1", "attempt": "1"}}]), ""
                 )
             if sub[:1] == ["inspect"]:
                 return subprocess.CompletedProcess(args, 0, json.dumps({"Id": "ag-e", "Status": "idle", "Cwd": str(wt_exec.resolve()), "PendingPermissions": []}), "")
@@ -2326,13 +2326,131 @@ class PrepareVerifyCleanupTest(unittest.TestCase):
         # Partial batch with --cleanup -> rejected (exit 1).
         run_verify_case(
             [{"id": "ag-1", "workspaceId": "wks_r1", "status": "idle", "nextTurnPending": False, "waitingOn": 0,
-              "labels": {"kind": "review", "round": "1", "run": b2["run_id"], "slot": "1"}}],
+              "labels": {"kind": "review", "round": "1", "run": b2["run_id"], "slot": "1", "attempt": "2"}}],
             {"ag-1": {**ok_inspect, "Id": "ag-1"}},
             {"ag-1": ok_logs},
             ["ag-1"],
             extra_args=("--cleanup",),
             expected_rc=1,
         )
+
+    @mock.patch.object(delegate, "preflight_target", return_value={"provider_label": "ok", "is_host_provider": False, "supported_thinking": ["high", "xhigh"], "vision_supported": None})
+    def test_r2_review_regressions_slot_numbers_config_attempts_and_background_reuse(self, _preflight):
+        repo = self._init_repo("r2_repo")
+        orig_run = delegate._run_cmd
+
+        # 1. Blank --base / --new-branch rejected before any Paseo call.
+        with mock.patch.object(delegate, "_run_cmd", side_effect=AssertionError("should not call paseo")):
+            self._cli(["prepare", "--kind", "exec", "--base", "   ", "--path", str(repo)], expected_rc=1)
+            self._cli(["prepare", "--kind", "exec", "--base", "main", "--new-branch", "  ", "--path", str(repo)], expected_rc=1)
+
+        # 2. Skipped first slot preserves original 1-based slot numbers (2 and 3, not 1 and 2).
+        custom_cfg = self.tmp / "custom_r2.toml"
+        custom_cfg.write_text(
+            '[harnesses.codex]\nread_mode = "auto"\n\n'
+            '[defaults]\n'
+            'review = [["text-only"], ["sol", "opus"], ["neon", "sonnet"]]\n\n'
+            '[models."text-only"]\nharness = "codex"\nmodel = "gpt-text"\nvision = false\n',
+            encoding="utf-8",
+        )
+        # Existing background=True workspace must NOT be auto-reused; a new hidden workspace is created.
+        ws_list = [{"workspaceId": "wks_other_bg", "cwd": str(repo.resolve()), "status": "idle", "background": True}]
+
+        def fake_prep(args, *, check=True, env=None):
+            if args[0] == "git":
+                return orig_run(args, check=check, env=env)
+            sub = args[3:]
+            if sub[:2] == ["workspace", "ls"]:
+                return subprocess.CompletedProcess(args, 0, json.dumps(ws_list), "")
+            if sub[:2] == ["project", "ls"]:
+                return subprocess.CompletedProcess(args, 0, json.dumps([{"projectId": "prj_r2", "path": str(repo.resolve())}]), "")
+            if sub[:2] == ["workspace", "create"]:
+                return subprocess.CompletedProcess(args, 0, json.dumps({"workspaceId": "wks_mine", "cwd": str(repo.resolve())}), "")
+            raise AssertionError(f"unexpected cmd: {args}")
+
+        box_host = f"unix://{delegate.DEFAULT_BOX_SOCKET}"
+        with mock.patch.object(delegate, "_run_cmd", side_effect=fake_prep):
+            _, out_p, _ = self._cli([
+                "prepare", "--kind", "review", "--tier", "high-risk", "--cwd", str(repo),
+                "--vision", "--config", str(custom_cfg), "--host", box_host,
+            ])
+        p = json.loads(out_p)
+        self.assertEqual(p["workspace_id"], "wks_mine")
+        self.assertTrue(p["created_workspace"])
+        self.assertEqual([m["labels"]["slot"] for m in p["mcp_create_agents"]], ["2", "3"])
+        self.assertEqual([t["logical_model"] for t in p["targets"]], ["gpt-6.2-sol", "gemini-4-neon"])
+        self.assertEqual(p["targets"][0]["mode"], "auto")  # custom_cfg read_mode respected in box
+
+        # Refilling slot 3 omitting --config still uses custom_cfg and picks sonnet (slot 3 fallback), NOT opus (slot 2).
+        _, out_ref3, _ = self._cli([
+            "prepare", "--kind", "review", "--run-id", p["run_id"], "--slot", "3", "--exclude-model", "neon",
+        ])
+        ref3 = json.loads(out_ref3)
+        self.assertEqual(ref3["target"]["logical_model"], "claude-sonnet-5-5")
+        self.assertEqual(ref3["mcp_create_agent"]["labels"]["slot"], "3")
+        self.assertEqual(ref3["mcp_create_agent"]["labels"]["attempt"], "2")
+
+        # Multi-slot refill omitting --slot fails loudly.
+        self._cli(["prepare", "--kind", "review", "--run-id", p["run_id"], "--exclude-model", "sol"], expected_rc=1)
+
+        # Old attempt=1 agent for slot 3 is rejected by verify after slot 3 was refilled to attempt=2.
+        def fake_ver(args, *, check=True, env=None):
+            if args[0] == "git":
+                return orig_run(args, check=check, env=env)
+            sub = args[3:]
+            if sub[:2] == ["ls", "-g"]:
+                return subprocess.CompletedProcess(
+                    args,
+                    0,
+                    json.dumps([
+                        {"id": "ag-s2", "workspaceId": "wks_mine", "status": "idle", "nextTurnPending": False, "waitingOn": 0,
+                         "labels": {"kind": "review", "round": "1", "run": p["run_id"], "slot": "2", "attempt": "1"}},
+                        {"id": "ag-s3-old", "workspaceId": "wks_mine", "status": "idle", "nextTurnPending": False, "waitingOn": 0,
+                         "labels": {"kind": "review", "round": "1", "run": p["run_id"], "slot": "3", "attempt": "1"}},
+                    ]),
+                    "",
+                )
+            if sub[:1] == ["inspect"]:
+                return subprocess.CompletedProcess(
+                    args, 0, json.dumps({"Id": sub[1], "Status": "idle", "Cwd": str(repo.resolve()), "PendingPermissions": []}), ""
+                )
+            if sub[:1] == ["logs"]:
+                return subprocess.CompletedProcess(
+                    args, 0, json.dumps({"items": [{"type": "assistant_message", "text": "reply"}]}), ""
+                )
+            raise AssertionError(f"unexpected cmd: {args}")
+
+        with mock.patch.object(delegate, "_run_cmd", side_effect=fake_ver):
+            _, out_old, _ = self._cli(["verify", p["run_id"], "ag-s2", "ag-s3-old"], expected_rc=2)
+        self.assertFalse(json.loads(out_old)["ok"])
+        self.assertTrue(Path(p["state_path"]).exists())
+
+        # Double refill of slot 2 with explicit --mode updates mode_harness binding so second refill keeps new mode safely.
+        self.config.write_text('[defaults]\nreview = [["astra", "opus", "sonnet"]]\n', encoding="utf-8")
+        vis_ws = [{"workspaceId": "wks_vis", "cwd": str(repo.resolve()), "status": "idle", "background": False}]
+
+        def fake_vis(args, *, check=True, env=None):
+            if args[0] == "git":
+                return orig_run(args, check=check, env=env)
+            if args[3:5] == ["workspace", "ls"]:
+                return subprocess.CompletedProcess(args, 0, json.dumps(vis_ws), "")
+            raise AssertionError(f"unexpected cmd: {args}")
+
+        with mock.patch.object(delegate, "_run_cmd", side_effect=fake_vis):
+            _, out_m1, _ = self._cli(["prepare", "--kind", "review", "--cwd", str(repo), "--mode", "auto"])
+        m1 = json.loads(out_m1)
+        # First refill crosses codex -> claude with explicit --mode plan.
+        _, out_m2, _ = self._cli([
+            "prepare", "--kind", "review", "--run-id", m1["run_id"], "--exclude-model", "astra", "--mode", "plan",
+        ])
+        self.assertEqual(json.loads(out_m2)["target"]["mode"], "plan")
+        # Second refill stays on claude (sonnet) without --mode -> inherits "plan" (NOT stale "auto"!).
+        _, out_m3, _ = self._cli([
+            "prepare", "--kind", "review", "--run-id", m1["run_id"], "--exclude-model", "astra", "--exclude-model", "opus",
+        ])
+        m3 = json.loads(out_m3)
+        self.assertEqual(m3["target"]["logical_model"], "claude-sonnet-5-5")
+        self.assertEqual(m3["target"]["mode"], "plan")
 
 
 if __name__ == "__main__":

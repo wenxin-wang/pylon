@@ -815,6 +815,7 @@ def select_targets(
     require_vision: bool = False,
     exclude_models: list[str] | None = None,
     slot: int | None = None,
+    selected_slots_out: list[int] | None = None,
 ) -> tuple[list[ResolvedTarget], list[dict[str, Any] | None], list[dict[str, Any]]]:
     """Resolve explicit model(s) or select one passing candidate per default slot."""
     if tier is not None:
@@ -867,6 +868,8 @@ def select_targets(
                 )
             targets.append(target)
             preflights.append(preflight)
+            if selected_slots_out is not None:
+                selected_slots_out.append(len(targets))
             if max_targets is not None and len(targets) >= max_targets:
                 break
         return targets, preflights, skipped
@@ -962,6 +965,8 @@ def select_targets(
                     continue
                 selected_targets.append(cand)
                 selected_preflights.append(preflight)
+                if selected_slots_out is not None:
+                    selected_slots_out.append(slot_idx + 1)
                 chosen_models.add(cand.logical_model)
                 break
             except DelegateError as exc:
@@ -1553,6 +1558,7 @@ def build_mcp_create_agent_args(
     subscribe: bool | None = None,
     run_id: str | None = None,
     slot_num: int | None = None,
+    attempt: int | None = None,
 ) -> dict[str, Any]:
     if target.kind != "review" and round_num is not None:
         raise DelegateError(f"{target.kind} tasks do not use review --round")
@@ -1580,6 +1586,8 @@ def build_mcp_create_agent_args(
             labels["run"] = _validate_run_id(run_id)
         if slot_num is not None:
             labels["slot"] = str(slot_num)
+        if attempt is not None:
+            labels["attempt"] = str(attempt)
 
     payload: dict[str, Any] = {
         "title": _agent_title(target, title, round_num),
@@ -2290,8 +2298,11 @@ def _find_workspace_by_cwd(host: str | None, target_cwd: Path) -> dict[str, Any]
             ):
                 if Path(str(entry["cwd"])).expanduser().resolve() == wanted:
                     return entry
+    # Never auto-reuse another task's hidden background workspace (which that task may archive).
     for entry in workspaces:
         if not _is_active_workspace(entry) or not entry.get("cwd"):
+            continue
+        if entry.get("background") is True:
             continue
         if Path(str(entry["cwd"])).expanduser().resolve() == wanted:
             return entry
@@ -2362,6 +2373,7 @@ def _build_mcp_payloads(
     round_num: int | None,
     run_id: str | None = None,
     slot_numbers: list[int] | None = None,
+    attempts: list[int] | None = None,
 ) -> list[dict[str, Any]]:
     is_fanout = len(targets) > 1
     payloads: list[dict[str, Any]] = []
@@ -2372,6 +2384,7 @@ def _build_mcp_payloads(
             else title
         )
         slot_num = slot_numbers[idx] if slot_numbers is not None else None
+        attempt = attempts[idx] if attempts is not None else None
         payloads.append(
             build_mcp_create_agent_args(
                 target,
@@ -2380,6 +2393,7 @@ def _build_mcp_payloads(
                 round_num=round_num,
                 run_id=run_id,
                 slot_num=slot_num,
+                attempt=attempt,
             )
         )
     return payloads
@@ -2433,17 +2447,41 @@ def cmd_prepare(args: argparse.Namespace) -> int:
                 f"run {args.run_id!r} is for review round {effective_round}, got --round {args.round}"
             )
         expected_slots = [str(s) for s in (state.get("expected_slots") or [])]
-        if args.slot is not None and expected_slots and str(args.slot) not in expected_slots:
+        effective_slot = args.slot
+        if effective_slot is None and not args.model:
+            if len(expected_slots) == 1:
+                effective_slot = int(expected_slots[0])
+            elif len(expected_slots) > 1:
+                raise DelegateError(
+                    f"run {args.run_id!r} has multiple slots ({', '.join(expected_slots)}); "
+                    f"pass --slot <n> to refill a specific slot"
+                )
+        if effective_slot is not None and expected_slots and str(effective_slot) not in expected_slots:
             raise DelegateError(
-                f"--slot {args.slot} is not part of run {args.run_id!r} slots ({', '.join(expected_slots)})"
+                f"--slot {effective_slot} is not part of run {args.run_id!r} slots ({', '.join(expected_slots)})"
             )
+        saved_config = state.get("explicit_config_path")
+        effective_cfg = load_config(
+            Path(args.config) if args.config else (Path(saved_config) if saved_config else None)
+        )
         host = detect_paseo_host(args.host or state.get("host"))
         constraints = dict(state.get("selection_constraints") or {})
         effective_tier = args.tier
-        if effective_tier is None and args.kind == "review" and not args.model and args.slot is None:
+        if effective_tier is None and args.kind == "review" and not args.model and effective_slot is None:
             effective_tier = state.get("tier") or "routine"
         effective_vision = bool(args.vision or constraints.get("vision"))
-        effective_mode = args.mode if args.mode is not None else constraints.get("mode")
+        slot_mode_constraints = dict(state.get("slot_mode_constraints") or {})
+        slot_models = dict(state.get("slot_models") or {})
+        slot_harnesses = dict(state.get("slot_harnesses") or {})
+        slot_attempts = dict(state.get("slot_attempts") or {})
+
+        if args.mode is not None:
+            effective_mode = args.mode
+        elif effective_slot is not None and str(effective_slot) in slot_mode_constraints:
+            effective_mode = slot_mode_constraints[str(effective_slot)].get("mode")
+        else:
+            effective_mode = constraints.get("mode")
+
         effective_effort = args.effort if args.effort is not None else constraints.get("effort")
         effective_harness = args.harness if args.harness is not None else constraints.get("harness")
         effective_avoid_family = (
@@ -2452,16 +2490,15 @@ def cmd_prepare(args: argparse.Namespace) -> int:
         effective_allow_host = bool(
             args.allow_host_provider or constraints.get("allow_host_provider")
         )
-        slot_models = dict(state.get("slot_models") or {})
-        slot_harnesses = dict(state.get("slot_harnesses") or {})
         effective_exclude = list(args.exclude_model or [])
-        if args.slot is not None:
+        if effective_slot is not None:
             for slot_key, model_name in slot_models.items():
-                if slot_key != str(args.slot) and model_name not in effective_exclude:
+                if slot_key != str(effective_slot) and model_name not in effective_exclude:
                     effective_exclude.append(model_name)
 
+        selected_slots: list[int] = []
         targets, preflights, skipped = select_targets(
-            cfg,
+            effective_cfg,
             kind=args.kind,
             model_queries=args.model,
             effort=effective_effort,
@@ -2475,18 +2512,27 @@ def cmd_prepare(args: argparse.Namespace) -> int:
             tier=effective_tier,
             require_vision=effective_vision,
             exclude_models=effective_exclude or None,
-            slot=args.slot,
+            slot=effective_slot,
+            selected_slots_out=selected_slots,
         )
-        if args.mode is None and constraints.get("mode") is not None and args.slot is not None:
-            prev_harness = slot_harnesses.get(str(args.slot))
-            if prev_harness and targets[0].harness != prev_harness:
-                raise DelegateError(
-                    f"refilling slot {args.slot} switched harness from {prev_harness!r} to "
-                    f"{targets[0].harness!r} while explicit --mode {constraints['mode']!r} was constrained; "
-                    f"pass --mode explicitly for {targets[0].harness!r}"
-                )
+        slot_numbers = [effective_slot] if effective_slot is not None else selected_slots
+        if args.mode is None:
+            for slot_num, target in zip(slot_numbers, targets):
+                s_key = str(slot_num)
+                mc = slot_mode_constraints.get(s_key)
+                if mc and mc.get("mode") is not None:
+                    bound_harness = mc.get("harness") or slot_harnesses.get(s_key)
+                    if bound_harness and target.harness != bound_harness:
+                        raise DelegateError(
+                            f"refilling slot {slot_num} switched harness from {bound_harness!r} to "
+                            f"{target.harness!r} while explicit --mode {mc['mode']!r} was constrained; "
+                            f"pass --mode explicitly for {target.harness!r}"
+                        )
         workspace_id = str(state["workspace_id"])
-        slot_numbers = [args.slot] if args.slot is not None else list(range(1, len(targets) + 1))
+        next_attempts: list[int] = []
+        for slot_num in slot_numbers:
+            s_key = str(slot_num)
+            next_attempts.append(int(slot_attempts.get(s_key, 1)) + 1)
         mcp_payloads = _build_mcp_payloads(
             targets,
             title=args.title,
@@ -2494,16 +2540,23 @@ def cmd_prepare(args: argparse.Namespace) -> int:
             round_num=effective_round,
             run_id=state["run_id"],
             slot_numbers=slot_numbers,
+            attempts=next_attempts,
         )
         prepared_models = list(state.get("prepared_models") or [])
-        for slot_num, target in zip(slot_numbers, targets):
-            slot_models[str(slot_num)] = target.logical_model
-            slot_harnesses[str(slot_num)] = target.harness
+        for slot_num, target, attempt in zip(slot_numbers, targets, next_attempts):
+            s_key = str(slot_num)
+            slot_models[s_key] = target.logical_model
+            slot_harnesses[s_key] = target.harness
+            slot_attempts[s_key] = attempt
+            if args.mode is not None:
+                slot_mode_constraints[s_key] = {"mode": args.mode, "harness": target.harness}
             if target.logical_model not in prepared_models:
                 prepared_models.append(target.logical_model)
         state["prepared_models"] = prepared_models
         state["slot_models"] = slot_models
         state["slot_harnesses"] = slot_harnesses
+        state["slot_attempts"] = slot_attempts
+        state["slot_mode_constraints"] = slot_mode_constraints
         state_path = _save_run_state(state)
         is_fanout = len(targets) > 1
         output = {
@@ -2540,6 +2593,10 @@ def cmd_prepare(args: argparse.Namespace) -> int:
             "--workspace/--current-workspace cannot be combined with "
             "--isolation, --base, --new-branch, --path, or --project"
         )
+    if args.base is not None and not args.base.strip():
+        raise DelegateError("--base must not be empty")
+    if args.new_branch is not None and not args.new_branch.strip():
+        raise DelegateError("--new-branch must not be empty")
 
     effective_round = (args.round or 1) if args.kind == "review" else None
     effective_tier = args.tier
@@ -2575,6 +2632,7 @@ def cmd_prepare(args: argparse.Namespace) -> int:
         planned_isolation = None
 
     host = detect_paseo_host(args.host)
+    selected_slots = []
     targets, preflights, skipped = select_targets(
         cfg,
         kind=args.kind,
@@ -2591,10 +2649,12 @@ def cmd_prepare(args: argparse.Namespace) -> int:
         require_vision=args.vision,
         exclude_models=args.exclude_model,
         slot=args.slot,
+        selected_slots_out=selected_slots,
     )
 
     run_id = f"run_{secrets.token_hex(6)}"
-    slot_numbers = [args.slot] if args.slot is not None else list(range(1, len(targets) + 1))
+    slot_numbers = [args.slot] if args.slot is not None else selected_slots
+    initial_attempts = [1] * len(targets)
 
     # Validate agent titles before creating any Paseo project or workspace.
     _build_mcp_payloads(
@@ -2604,6 +2664,7 @@ def cmd_prepare(args: argparse.Namespace) -> int:
         round_num=effective_round,
         run_id=run_id,
         slot_numbers=slot_numbers,
+        attempts=initial_attempts,
     )
 
     workspace_id: str
@@ -2735,12 +2796,14 @@ def cmd_prepare(args: argparse.Namespace) -> int:
         round_num=effective_round,
         run_id=run_id,
         slot_numbers=slot_numbers,
+        attempts=initial_attempts,
     )
     state = {
         "version": 1,
         "run_id": run_id,
         "created_at": time.time(),
         "host": host,
+        "explicit_config_path": str(Path(args.config).expanduser().resolve()) if args.config else None,
         "kind": args.kind,
         "tier": effective_tier,
         "round": effective_round,
@@ -2753,6 +2816,12 @@ def cmd_prepare(args: argparse.Namespace) -> int:
         "expected_slots": [str(s) for s in slot_numbers],
         "slot_models": {str(s): t.logical_model for s, t in zip(slot_numbers, targets)},
         "slot_harnesses": {str(s): t.harness for s, t in zip(slot_numbers, targets)},
+        "slot_attempts": {str(s): 1 for s in slot_numbers},
+        "slot_mode_constraints": (
+            {str(s): {"mode": args.mode, "harness": t.harness} for s, t in zip(slot_numbers, targets)}
+            if args.mode is not None
+            else {}
+        ),
         "prepared_models": [t.logical_model for t in targets],
         "selection_constraints": {
             "mode": args.mode,
@@ -2811,6 +2880,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
     before_snapshot = state.get("before_snapshot")
     after_indices = dict(state.get("agent_after_indices") or {})
     expected_slots = [str(s) for s in (state.get("expected_slots") or [])]
+    slot_attempts = dict(state.get("slot_attempts") or {})
 
     ls_agents = _ls_agents(host)
     seen_canonical: set[str] = set()
@@ -2851,7 +2921,14 @@ def cmd_verify(args: argparse.Namespace) -> int:
             elif agent_slot in verified_slots:
                 label_errors.append(f"duplicate agent for slot {agent_slot!r}")
             else:
-                verified_slots.add(agent_slot)
+                expected_attempt = slot_attempts.get(agent_slot)
+                if expected_attempt is not None and str(labels.get("attempt") or "") != str(expected_attempt):
+                    label_errors.append(
+                        f"expected label attempt={str(expected_attempt)!r} for slot {agent_slot!r}, "
+                        f"got {labels.get('attempt')!r}"
+                    )
+                else:
+                    verified_slots.add(agent_slot)
 
         prev_idx = int(after_indices.get(canonical_id, 0))
         res = _collect_agent_result(
