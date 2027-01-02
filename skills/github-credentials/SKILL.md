@@ -44,13 +44,17 @@ do not print their values or silently switch identities. Do not inspect or quote
 An `acquire` response of `denied` means this box lacks the requested grant.
 Use the `pylon-box` skill to check the assignment before requesting access.
 If unclear, ask the human first. If the work belongs in another box (keep
-repository development in an ordinary box), give the human a handoff brief and
-stop without filing a permission Issue for this box.
+repository development in an ordinary box), follow `pylon-box`'s cross-box
+handoff flow (submitting directly via `pylon approvals request` when the
+approval service is available, or providing the manual handoff brief
+otherwise) and stop without filing a permission Issue for this box.
 
-Only request access for work assigned to this box. State the task, repository,
-required operation and why it is needed. With the human's approval to file
-the Issue, use the configured policy issue repository and its separate
-issue-only purpose:
+Only request access for work assigned to this box after confirming `acquire`
+returned `denied` for the intended repository. File the permission request
+Issue directly (creating an Issue grants no access; the human decides on
+approval) using the configured policy issue repository and its separate
+issue-only purpose—stating the task, repository, required operation, and why
+it is needed—then share the Issue URL and stop waiting for authorization:
 
 ```sh
 pylon github-credentials acquire --repository POLICY_REPO --purpose permission-issue

@@ -53,7 +53,11 @@ Unless already authorized, stop and ask the human before:
 - Adding an implementation language outside `AGENTS.md` (experiments under `exp/`
   may choose freely), an external dependency (package, service or third-party repo),
   or changing the declared layout.
-- Adding a file over 1 MB or archiving an independent experiment.
+
+Routine branch/PR work that is reversible and stays within the boundaries above
+(such as tidying directories, adding files, or archiving an inactive independent
+experiment) needs no upfront confirmation—include it in the PR with clear
+rationale for the human to review on merge.
 
 Outcomes and priorities do not themselves grant deployment, permission or design
 authority. Bring new work back for prioritization before expanding agreed scope.

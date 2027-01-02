@@ -10,7 +10,9 @@ the inputs and instructions needed to reproduce experiments:
   in `TODO.md`. Temporarily blocked or paused work can stay open while still intended;
   work set aside with no active plan can be archived with its last status and reason.
 - Experiments and project workspaces: move to `exp/archive/<original-name>/`.
-  Agents may recommend archiving an independent experiment; the human decides when.
+  Agents may archive an inactive independent experiment directly in a PR
+  (explaining why and verifying nothing depends on it) so the human decides on
+  merge.
   Archive a project's workspace in the same PR that archives the project, including
   completion, cancellation or work set aside, without a separate approval for each
   workspace item. Material still in active use must first have an active home.
