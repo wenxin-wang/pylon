@@ -280,7 +280,8 @@ def _is_record_live(record, *, current_boot_id=None):
 def _same_dashboard_instance(rec_a, rec_b):
     if rec_a.get("port") != rec_b.get("port"):
         return False
-    if rec_a.get("boot_id") != rec_b.get("boot_id"):
+    boot_a, boot_b = rec_a.get("boot_id"), rec_b.get("boot_id")
+    if not isinstance(boot_a, str) or not boot_a or boot_a != boot_b:
         return False
     pid_a, pid_b = rec_a.get("dashboard_pid"), rec_b.get("dashboard_pid")
     start_a, start_b = rec_a.get("dashboard_starttime"), rec_b.get("dashboard_starttime")
@@ -291,8 +292,10 @@ def _same_dashboard_instance(rec_a, rec_b):
         or not isinstance(pid_b, int)
         or isinstance(pid_b, bool)
         or pid_b <= 0
-        or start_a is None
-        or start_b is None
+        or not isinstance(start_a, str)
+        or not start_a
+        or not isinstance(start_b, str)
+        or not start_b
     ):
         return False
     return pid_a == pid_b and start_a == start_b
@@ -770,13 +773,33 @@ def _receive_ws_frame(port, stream_port, timeout=15.0):
                             return size
 
 
-def _rollback_handover(port, *, started_dashboard, created_localhost_forward):
+def _rollback_handover(
+    port,
+    *,
+    started_dashboard,
+    created_localhost_forward,
+    dashboard_pid=None,
+    dashboard_starttime=None,
+):
     errors = []
     if started_dashboard:
-        try:
-            _dashboard_stop()
-        except BaseException as exc:
-            errors.append(f"dashboard stop failed: {exc}")
+        pid_still_ours = True
+        if isinstance(dashboard_pid, int) and not isinstance(dashboard_pid, bool) and dashboard_pid > 0:
+            try:
+                cur_start = _proc_starttime(dashboard_pid)
+            except BaseException:
+                cur_start = None
+            if cur_start is None or (dashboard_starttime is not None and cur_start != dashboard_starttime):
+                pid_still_ours = False
+        if pid_still_ours:
+            try:
+                _dashboard_stop()
+            except BaseException as exc:
+                errors.append(f"dashboard stop failed: {exc}")
+        else:
+            errors.append(
+                f"original dashboard pid {dashboard_pid} already exited or could not be verified; skipped global dashboard stop"
+            )
     if created_localhost_forward and port is not None:
         try:
             _box_unpublish_localhost(port)
@@ -845,6 +868,23 @@ def _handover_start(target, requested_port=None):
         pre_forwards = _box_publish_list()
         non_localhost_ports = {p for p, scope, _ in pre_forwards if scope != "localhost"}
         localhost_ports = {p: url for p, scope, url in pre_forwards if scope == "localhost"}
+        localhost_host_ports = {
+            (p, urllib.parse.urlparse(url).port)
+            for p, scope, url in pre_forwards
+            if scope == "localhost"
+        }
+        # Prune dead-dashboard records whose recorded localhost forward is no longer active.
+        live_handovers = []
+        for rec_path, rec in active_handovers:
+            if (
+                not _is_dashboard_live(rec, current_boot_id=boot_id)
+                and rec.get("created_localhost_forward")
+                and (rec.get("port"), rec.get("host_port")) not in localhost_host_ports
+            ):
+                rec_path.unlink(missing_ok=True)
+                continue
+            live_handovers.append((rec_path, rec))
+        active_handovers = live_handovers
 
         started_dashboard = False
         created_localhost_forward = False
@@ -945,6 +985,8 @@ def _handover_start(target, requested_port=None):
                     port,
                     started_dashboard=started_dashboard,
                     created_localhost_forward=created_localhost_forward,
+                    dashboard_pid=dashboard_pid,
+                    dashboard_starttime=dashboard_starttime,
                 )
                 started_dashboard = False
                 created_localhost_forward = False
@@ -966,6 +1008,8 @@ def _handover_start(target, requested_port=None):
                     port,
                     started_dashboard=started_dashboard,
                     created_localhost_forward=created_localhost_forward,
+                    dashboard_pid=dashboard_pid,
+                    dashboard_starttime=dashboard_starttime,
                 )
                 started_dashboard = False
                 created_localhost_forward = False
@@ -1018,6 +1062,8 @@ def _handover_start(target, requested_port=None):
                     port,
                     started_dashboard=started_dashboard,
                     created_localhost_forward=created_localhost_forward,
+                    dashboard_pid=dashboard_pid,
+                    dashboard_starttime=dashboard_starttime,
                 )
                 if uncertain_publish and port is not None:
                     rb_errors.append(
@@ -1090,6 +1136,7 @@ def _handover_stop(handover_id):
 
         started_dashboard = bool(record.get("started_dashboard"))
         created_localhost_forward = bool(record.get("created_localhost_forward"))
+        recorded_host_port = record.get("host_port")
 
         others = _list_active_handovers(exclude_id=handover_id, prune_stale=True)
         same_instance_others = [
@@ -1097,7 +1144,20 @@ def _handover_stop(handover_id):
             for p, d in others
             if _same_dashboard_instance(record, d) and _is_dashboard_live(d, current_boot_id=boot_id)
         ]
-        same_port_others = [(p, d) for p, d in others if d.get("port") == port]
+        uncertain_same_port_others = [
+            (p, d)
+            for p, d in others
+            if d.get("port") == port
+            and d.get("dashboard_pid") is None
+            and _is_same_boot(d, current_boot_id=boot_id)
+        ]
+        same_port_live_others = [
+            (p, d)
+            for p, d in others
+            if d.get("port") == port
+            and _is_dashboard_live(d, current_boot_id=boot_id)
+            and (recorded_host_port is None or d.get("host_port") == recorded_host_port)
+        ]
 
         dashboard_stopped = False
         localhost_unpublished = False
@@ -1115,6 +1175,11 @@ def _handover_stop(handover_id):
                     transferred_dashboard = True
                     record["started_dashboard"] = False
                     _save_json_atomic(record_path, record)
+                elif uncertain_same_port_others:
+                    errors.append(
+                        f"another handover on port {port} has unverified dashboard identity; "
+                        f"kept dashboard running to avoid interrupting it"
+                    )
                 elif not _is_dashboard_live(record, current_boot_id=boot_id):
                     # Recorded dashboard PID already exited or lacked identity; do not stop a different instance.
                     record["started_dashboard"] = False
@@ -1129,8 +1194,8 @@ def _handover_stop(handover_id):
 
         if created_localhost_forward:
             try:
-                if same_port_others:
-                    other_path, other_data = same_port_others[0]
+                if same_port_live_others:
+                    other_path, other_data = same_port_live_others[0]
                     if not other_data.get("created_localhost_forward"):
                         other_data["created_localhost_forward"] = True
                         _save_json_atomic(other_path, other_data)
@@ -1138,10 +1203,28 @@ def _handover_stop(handover_id):
                     record["created_localhost_forward"] = False
                     _save_json_atomic(record_path, record)
                 else:
-                    _box_unpublish_localhost(port)
-                    localhost_unpublished = True
-                    record["created_localhost_forward"] = False
-                    _save_json_atomic(record_path, record)
+                    current_forwards = _box_publish_list()
+                    matching_localhost = [
+                        (p, urllib.parse.urlparse(fwd_url).port)
+                        for p, scope, fwd_url in current_forwards
+                        if p == port and scope == "localhost"
+                    ]
+                    if not matching_localhost:
+                        record["created_localhost_forward"] = False
+                        _save_json_atomic(record_path, record)
+                    elif (
+                        recorded_host_port is not None
+                        and all(hp != recorded_host_port for _, hp in matching_localhost)
+                    ):
+                        errors.append(
+                            f"localhost forward on guest port {port} now uses a different host port "
+                            f"than recorded ({recorded_host_port}); kept forward intact"
+                        )
+                    else:
+                        _box_unpublish_localhost(port)
+                        localhost_unpublished = True
+                        record["created_localhost_forward"] = False
+                        _save_json_atomic(record_path, record)
             except Exception as exc:
                 errors.append(f"localhost forward cleanup failed: {exc}")
 

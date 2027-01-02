@@ -78,7 +78,9 @@ Choose between temporary and persistent login:
 ## Human control (dashboard handover)
 
 When handing over a task session (`TASK_ID`) or the identity session
-(`identity`) to the human, use `browser-profile handover`:
+(`identity`) to the human, use `browser-profile handover` (if an older box's
+`browser-profile` lacks the `handover` subcommand, stop and ask the human to
+rebuild/upgrade the box rather than improvising port forwards):
 
 ```sh
 browser-profile handover start TASK_ID      # or: browser-profile handover start identity

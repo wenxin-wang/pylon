@@ -333,7 +333,15 @@ class HandoverTest(unittest.TestCase):
     def test_handover_start_and_stop_full_lifecycle(self):
         started_meta = {"started": True, "already_running": False, "pid": PROFILE.os.getpid(), "port": 4848}
         with (
-            mock.patch.object(PROFILE, "_box_publish_list", side_effect=[[], [(4848, "localhost", "http://127.0.0.1:40100")]]),
+            mock.patch.object(
+                PROFILE,
+                "_box_publish_list",
+                side_effect=[
+                    [],
+                    [(4848, "localhost", "http://127.0.0.1:40100")],
+                    [(4848, "localhost", "http://127.0.0.1:40100")],
+                ],
+            ),
             mock.patch.object(PROFILE, "_probe_dashboard_sessions", return_value=None),
             mock.patch.object(PROFILE, "_pick_free_loopback_port", return_value=4848),
             mock.patch.object(PROFILE, "_dashboard_start", return_value=started_meta) as d_start,
@@ -474,6 +482,7 @@ class HandoverTest(unittest.TestCase):
                     [(4848, "localhost", "http://127.0.0.1:4848")],
                     [(4848, "localhost", "http://127.0.0.1:4848")],
                     [(4848, "localhost", "http://127.0.0.1:4848")],
+                    [(4848, "localhost", "http://127.0.0.1:4848")],
                 ],
             ),
             mock.patch.object(
@@ -598,6 +607,7 @@ class HandoverTest(unittest.TestCase):
         }))
         with (
             mock.patch.object(PROFILE, "_dashboard_stop", side_effect=RuntimeError("dash err")),
+            mock.patch.object(PROFILE, "_box_publish_list", return_value=[(4848, "localhost", "http://127.0.0.1:4848")]),
             mock.patch.object(PROFILE, "_box_unpublish_localhost") as unpub,
         ):
             with self.assertRaisesRegex(RuntimeError, "alert the human immediately"):
@@ -655,7 +665,7 @@ class HandoverTest(unittest.TestCase):
             mock.patch.object(PROFILE, "_probe_dashboard_sessions", return_value=None),
             mock.patch.object(PROFILE, "_pick_free_loopback_port", return_value=4848),
             mock.patch.object(PROFILE, "_dashboard_start", return_value=started_meta),
-            mock.patch.object(PROFILE, "_proc_starttime", side_effect=KeyboardInterrupt()),
+            mock.patch.object(PROFILE, "_proc_starttime", side_effect=[KeyboardInterrupt(), "9999"]),
             mock.patch.object(PROFILE, "_dashboard_stop") as d_stop,
         ):
             with self.assertRaises(KeyboardInterrupt):
@@ -727,6 +737,98 @@ class HandoverTest(unittest.TestCase):
         (self.root / "tasks" / "t_gone" / "profile").rmdir()
         with self.assertRaisesRegex(RuntimeError, "Unknown task"):
             PROFILE._sync_viewport_locked("t_gone")
+
+    def test_handover_r3_regressions_host_port_guard_uncertain_peer_and_rollback_pid(self):
+        # 1. _same_dashboard_instance rejects None boot_id even when both are None.
+        rec_none = {
+            "port": 4848, "boot_id": None,
+            "dashboard_pid": PROFILE.os.getpid(),
+            "dashboard_starttime": PROFILE._proc_starttime(PROFILE.os.getpid()),
+        }
+        self.assertFalse(PROFILE._same_dashboard_instance(rec_none, dict(rec_none)))
+
+        # 2. Stale dead-dashboard record does NOT receive a live handover's forward; mismatched host_port is NOT unpublished.
+        boot = PROFILE._current_boot_id() or "boot-test"
+        ho_dead = self.root / "runtime" / "handovers" / "ho_dead.json"
+        ho_dead.parent.mkdir(parents=True, exist_ok=True)
+        ho_dead.write_text(json.dumps({
+            "handover_id": "ho_dead",
+            "port": 4848,
+            "host_port": 40100,
+            "boot_id": boot,
+            "dashboard_pid": 99999999,
+            "dashboard_starttime": "1",
+            "started_dashboard": False,
+            "created_localhost_forward": True,
+        }))
+        ho_live = self.root / "runtime" / "handovers" / "ho_live.json"
+        ho_live.write_text(json.dumps({
+            "handover_id": "ho_live",
+            "port": 4848,
+            "host_port": 40200,
+            "boot_id": boot,
+            "dashboard_pid": PROFILE.os.getpid(),
+            "dashboard_starttime": PROFILE._proc_starttime(PROFILE.os.getpid()),
+            "started_dashboard": True,
+            "created_localhost_forward": True,
+        }))
+        with (
+            mock.patch.object(PROFILE, "_current_boot_id", return_value=boot),
+            mock.patch.object(PROFILE, "_dashboard_stop") as d_stop,
+            mock.patch.object(PROFILE, "_box_publish_list", return_value=[(4848, "localhost", "http://127.0.0.1:40200")]),
+            mock.patch.object(PROFILE, "_box_unpublish_localhost") as unpub,
+        ):
+            res_live = self.invoke("handover", "stop", "ho_live")
+            self.assertTrue(res_live["dashboard_stopped"])
+            self.assertTrue(res_live["localhost_unpublished"])
+            self.assertFalse(res_live["transferred_localhost"])
+            d_stop.assert_called_once()
+            unpub.assert_called_once_with(4848)
+
+        # Retrying ho_dead when port 4848 now belongs to a different host_port (40200 vs 40100) does NOT unpublish it.
+        with (
+            mock.patch.object(PROFILE, "_current_boot_id", return_value=boot),
+            mock.patch.object(PROFILE, "_box_publish_list", return_value=[(4848, "localhost", "http://127.0.0.1:40200")]),
+            mock.patch.object(PROFILE, "_box_unpublish_localhost") as unpub,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "different host port"):
+                self.invoke("handover", "stop", "ho_dead")
+            unpub.assert_not_called()
+        ho_dead.unlink(missing_ok=True)
+
+        # 3. Uncertain same-port peer (dashboard_pid=None) prevents stopping the shared dashboard under it.
+        ho_a = self.root / "runtime" / "handovers" / "ho_a.json"
+        ho_b = self.root / "runtime" / "handovers" / "ho_b.json"
+        ho_a.write_text(json.dumps({
+            "handover_id": "ho_a", "port": 4848, "host_port": 4848, "boot_id": boot,
+            "dashboard_pid": PROFILE.os.getpid(),
+            "dashboard_starttime": PROFILE._proc_starttime(PROFILE.os.getpid()),
+            "started_dashboard": True, "created_localhost_forward": False,
+        }))
+        ho_b.write_text(json.dumps({
+            "handover_id": "ho_b", "port": 4848, "host_port": 4848, "boot_id": boot,
+            "dashboard_pid": None, "dashboard_starttime": None,
+            "started_dashboard": False, "created_localhost_forward": False,
+        }))
+        with (
+            mock.patch.object(PROFILE, "_current_boot_id", return_value=boot),
+            mock.patch.object(PROFILE, "_dashboard_stop") as d_stop,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "unverified dashboard identity"):
+                self.invoke("handover", "stop", "ho_a")
+            d_stop.assert_not_called()
+
+        # 4. Rollback skips global _dashboard_stop if our started dashboard PID already exited.
+        with mock.patch.object(PROFILE, "_dashboard_stop") as d_stop:
+            errs = PROFILE._rollback_handover(
+                4848,
+                started_dashboard=True,
+                created_localhost_forward=False,
+                dashboard_pid=99999999,
+                dashboard_starttime="1",
+            )
+            d_stop.assert_not_called()
+            self.assertTrue(any("already exited" in e for e in errs))
 
 
 if __name__ == "__main__":
