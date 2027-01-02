@@ -2296,32 +2296,35 @@ class PrepareVerifyCleanupTest(unittest.TestCase):
         # Wrong run label -> rejected (exit 2).
         res_old = run_verify_case(
             [{"id": "ag-old", "workspaceId": "wks_r1", "status": "idle", "nextTurnPending": False, "waitingOn": 0,
-              "labels": {"kind": "review", "round": "1", "run": "run_other", "slot": "1"}}],
+              "labels": {"kind": "review", "round": "1", "run": "run_other", "slot": "1", "attempt": "2"}}],
             {"ag-old": ok_inspect},
             {"ag-old": ok_logs},
             ["ag-old"],
         )
         self.assertFalse(res_old["ok"])
+        self.assertIn("expected label run=", "; ".join(res_old["agents"][0]["label_errors"]))
 
         # Closed agent with progress text -> rejected (exit 2).
         res_closed = run_verify_case(
             [{"id": "ag-c", "workspaceId": "wks_r1", "status": "closed", "nextTurnPending": False, "waitingOn": 0,
-              "labels": {"kind": "review", "round": "1", "run": b2["run_id"], "slot": "1"}}],
+              "labels": {"kind": "review", "round": "1", "run": b2["run_id"], "slot": "1", "attempt": "2"}}],
             {"ag-c": {**ok_inspect, "Id": "ag-c", "Status": "closed"}},
             {"ag-c": ok_logs},
             ["ag-c"],
         )
         self.assertFalse(res_closed["ok"])
+        self.assertIn("settled idle", "; ".join(res_closed["agents"][0]["label_errors"]))
 
         # Idle agent with cancelled log item -> rejected (exit 2).
         res_cancel = run_verify_case(
             [{"id": "ag-x", "workspaceId": "wks_r1", "status": "idle", "nextTurnPending": False, "waitingOn": 0,
-              "labels": {"kind": "review", "round": "1", "run": b2["run_id"], "slot": "1"}}],
+              "labels": {"kind": "review", "round": "1", "run": b2["run_id"], "slot": "1", "attempt": "2"}}],
             {"ag-x": {**ok_inspect, "Id": "ag-x"}},
             {"ag-x": {"items": [{"type": "assistant_message", "text": "working..."}, {"type": "tool_call", "status": "cancelled"}]}},
             ["ag-x"],
         )
         self.assertFalse(res_cancel["ok"])
+        self.assertTrue(res_cancel["agents"][0]["turn_errors"])
 
         # Partial batch with --cleanup -> rejected (exit 1).
         run_verify_case(
@@ -2451,6 +2454,37 @@ class PrepareVerifyCleanupTest(unittest.TestCase):
         m3 = json.loads(out_m3)
         self.assertEqual(m3["target"]["logical_model"], "claude-sonnet-5-5")
         self.assertEqual(m3["target"]["mode"], "plan")
+
+        # R3-1: Explicit --model refill on single-slot run still inherits slot_mode_constraints ("plan", NOT "auto").
+        _, out_m4, _ = self._cli([
+            "prepare", "--kind", "review", "--run-id", m1["run_id"], "--model", "opus",
+        ])
+        m4 = json.loads(out_m4)
+        self.assertEqual(m4["target"]["logical_model"], "claude-opus-5-5")
+        self.assertEqual(m4["target"]["mode"], "plan")
+        self.assertEqual(m4["mcp_create_agent"]["labels"]["slot"], "1")
+        self.assertEqual(m4["mcp_create_agent"]["labels"]["attempt"], "4")
+
+        # R3-1: Multi-slot explicit --model refill requires --slot, binds to that slot, and rejects sibling model duplicate.
+        self._cli(["prepare", "--kind", "review", "--run-id", p["run_id"], "--model", "opus"], expected_rc=1)
+        self._cli(["prepare", "--kind", "review", "--run-id", p["run_id"], "--slot", "3", "--model", "sol"], expected_rc=1)
+        _, out_ms, _ = self._cli(["prepare", "--kind", "review", "--run-id", p["run_id"], "--slot", "3", "--model", "opus"])
+        ms = json.loads(out_ms)
+        self.assertEqual(ms["mcp_create_agent"]["labels"]["slot"], "3")
+        self.assertEqual(ms["mcp_create_agent"]["labels"]["attempt"], "3")
+
+        # R3-2: Missing saved explicit config fails fast instead of silently falling back to built-in defaults;
+        # broken unrelated default config does NOT block refill using a valid saved explicit config.
+        self.config.write_text("[defaults]\nwrite = ['astra']\n", encoding="utf-8")
+        _, out_ok_cfg, _ = self._cli(["prepare", "--kind", "review", "--run-id", p["run_id"], "--slot", "3", "--model", "sonnet"])
+        self.assertEqual(json.loads(out_ok_cfg)["target"]["logical_model"], "claude-sonnet-5-5")
+        custom_cfg.unlink()
+        _, _, err_missing_cfg = self._cli(["prepare", "--kind", "review", "--run-id", p["run_id"], "--slot", "3", "--model", "opus"], expected_rc=1)
+        self.assertIn("explicit config file not found", err_missing_cfg)
+
+        # R3-3: Empty --run-id fails validation without touching Paseo or creating a fresh run.
+        with mock.patch.object(delegate, "_run_cmd", side_effect=AssertionError("should not call paseo")):
+            self._cli(["prepare", "--kind", "review", "--run-id", ""], expected_rc=1)
 
 
 if __name__ == "__main__":

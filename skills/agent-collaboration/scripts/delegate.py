@@ -235,7 +235,9 @@ def _flatten_default_slots(raw: list[str] | list[list[str]]) -> list[str]:
     return flat
 
 
-def load_config(config_path: Path | None = None) -> dict[str, Any]:
+def load_config(
+    config_path: Path | None = None, *, require_exists: bool = False
+) -> dict[str, Any]:
     """Load shared defaults overlaid with local XDG models.toml if present."""
     aliases = dict(DEFAULT_ALIASES)
     defaults: dict[str, list[str] | list[list[str]]] = {
@@ -249,7 +251,9 @@ def load_config(config_path: Path | None = None) -> dict[str, Any]:
         name: dict(entry) for name, entry in DEFAULT_HARNESSES.items()
     }
 
-    path = config_path if config_path is not None else default_config_path()
+    path = (config_path if config_path is not None else default_config_path()).expanduser()
+    if require_exists and not path.exists():
+        raise DelegateError(f"explicit config file not found: {path}")
     if path.exists():
         try:
             raw = tomllib.loads(path.read_text(encoding="utf-8"))
@@ -2419,9 +2423,7 @@ def cmd_prepare(args: argparse.Namespace) -> int:
     if args.round is not None and args.round not in (1, 2, 3):
         raise DelegateError(f"review --round must be 1, 2, or 3, got {args.round}")
 
-    cfg = load_config(Path(args.config) if args.config else None)
-
-    if args.run_id:
+    if args.run_id is not None:
         conflict_flags = (
             args.workspace,
             args.current_workspace or None,
@@ -2448,7 +2450,7 @@ def cmd_prepare(args: argparse.Namespace) -> int:
             )
         expected_slots = [str(s) for s in (state.get("expected_slots") or [])]
         effective_slot = args.slot
-        if effective_slot is None and not args.model:
+        if effective_slot is None:
             if len(expected_slots) == 1:
                 effective_slot = int(expected_slots[0])
             elif len(expected_slots) > 1:
@@ -2460,10 +2462,18 @@ def cmd_prepare(args: argparse.Namespace) -> int:
             raise DelegateError(
                 f"--slot {effective_slot} is not part of run {args.run_id!r} slots ({', '.join(expected_slots)})"
             )
+        if args.model and len(args.model) > 1:
+            raise DelegateError(
+                "prepare --run-id accepts at most one explicit --model per slot refill"
+            )
         saved_config = state.get("explicit_config_path")
-        effective_cfg = load_config(
-            Path(args.config) if args.config else (Path(saved_config) if saved_config else None)
-        )
+        if args.config is not None:
+            explicit_cfg_path: Path | None = Path(args.config).expanduser().resolve()
+        elif saved_config:
+            explicit_cfg_path = Path(saved_config).expanduser().resolve()
+        else:
+            explicit_cfg_path = None
+        effective_cfg = load_config(explicit_cfg_path, require_exists=explicit_cfg_path is not None)
         host = detect_paseo_host(args.host or state.get("host"))
         constraints = dict(state.get("selection_constraints") or {})
         effective_tier = args.tier
@@ -2490,11 +2500,14 @@ def cmd_prepare(args: argparse.Namespace) -> int:
         effective_allow_host = bool(
             args.allow_host_provider or constraints.get("allow_host_provider")
         )
+        sibling_models: set[str] = set()
         effective_exclude = list(args.exclude_model or [])
         if effective_slot is not None:
             for slot_key, model_name in slot_models.items():
-                if slot_key != str(effective_slot) and model_name not in effective_exclude:
-                    effective_exclude.append(model_name)
+                if slot_key != str(effective_slot):
+                    sibling_models.add(model_name)
+                    if model_name not in effective_exclude:
+                        effective_exclude.append(model_name)
 
         selected_slots: list[int] = []
         targets, preflights, skipped = select_targets(
@@ -2512,9 +2525,13 @@ def cmd_prepare(args: argparse.Namespace) -> int:
             tier=effective_tier,
             require_vision=effective_vision,
             exclude_models=effective_exclude or None,
-            slot=effective_slot,
+            slot=None if args.model else effective_slot,
             selected_slots_out=selected_slots,
         )
+        if args.model and targets[0].logical_model in sibling_models:
+            raise DelegateError(
+                f"explicit --model {targets[0].logical_model!r} is already active in another slot of run {args.run_id!r}"
+            )
         slot_numbers = [effective_slot] if effective_slot is not None else selected_slots
         if args.mode is None:
             for slot_num, target in zip(slot_numbers, targets):
@@ -2584,6 +2601,9 @@ def cmd_prepare(args: argparse.Namespace) -> int:
         }
         print(json.dumps(output, ensure_ascii=False, indent=2))
         return 0
+
+    explicit_cfg_path = Path(args.config).expanduser().resolve() if args.config else None
+    cfg = load_config(explicit_cfg_path, require_exists=explicit_cfg_path is not None)
 
     _validate_workspace_options(args, current_workspace=args.current_workspace)
     if (args.workspace or args.current_workspace) and any(
