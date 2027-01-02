@@ -34,5 +34,5 @@ python3 ~/.agents/skills/agent-collaboration/scripts/delegate.py spawn \
 If `paseo` CLI is not in `PATH`:
 
 1. Run `delegate.py resolve --kind spawn --no-preflight` and verify provider availability, non-host `label`, model ID, and thinking options via MCP `list_providers` and `list_models`.
-2. Call MCP `create_workspace(..., background=false)` if a new workspace is needed, then `create_agent(..., background=false, notifyOnFinish=false, labels={})` with the resolved settings and handoff.
+2. Call MCP `create_workspace(..., background=false)` if a new workspace is needed, then `create_agent(..., background=false, subscribe=false, labels={})` with the resolved settings and handoff.
 3. Explain the limitation to the human: MCP cannot clear `parentWorkspaceId` or detach `ParentAgentId`. Detaching the agent requires CLI `paseo agent detach <agent_id>` and leaves the workspace link in place.
