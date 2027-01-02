@@ -240,7 +240,7 @@ def _proc_starttime(pid):
     return fields[19]
 
 
-def _is_record_live(record, *, current_boot_id=None):
+def _is_same_boot(record, *, current_boot_id=None):
     if not isinstance(record, dict):
         return False
     if current_boot_id is None:
@@ -248,14 +248,32 @@ def _is_record_live(record, *, current_boot_id=None):
     rec_boot = record.get("boot_id")
     if rec_boot is not None and current_boot_id is not None and rec_boot != current_boot_id:
         return False
+    return True
+
+
+def _is_dashboard_live(record, *, current_boot_id=None):
+    if not _is_same_boot(record, current_boot_id=current_boot_id):
+        return False
+    pid = record.get("dashboard_pid")
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return False
+    start = _proc_starttime(pid)
+    if start is None:
+        return False
+    rec_start = record.get("dashboard_starttime")
+    if rec_start is None or start != rec_start:
+        return False
+    return True
+
+
+def _is_record_live(record, *, current_boot_id=None):
+    if not _is_same_boot(record, current_boot_id=current_boot_id):
+        return False
+    if record.get("created_localhost_forward"):
+        return True
     pid = record.get("dashboard_pid")
     if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0:
-        start = _proc_starttime(pid)
-        if start is None:
-            return False
-        rec_start = record.get("dashboard_starttime")
-        if rec_start is not None and start != rec_start:
-            return False
+        return _is_dashboard_live(record, current_boot_id=current_boot_id)
     return True
 
 
@@ -265,12 +283,19 @@ def _same_dashboard_instance(rec_a, rec_b):
     if rec_a.get("boot_id") != rec_b.get("boot_id"):
         return False
     pid_a, pid_b = rec_a.get("dashboard_pid"), rec_b.get("dashboard_pid")
-    if pid_a is not None and pid_b is not None:
-        if pid_a != pid_b:
-            return False
-        if rec_a.get("dashboard_starttime") != rec_b.get("dashboard_starttime"):
-            return False
-    return True
+    start_a, start_b = rec_a.get("dashboard_starttime"), rec_b.get("dashboard_starttime")
+    if (
+        not isinstance(pid_a, int)
+        or isinstance(pid_a, bool)
+        or pid_a <= 0
+        or not isinstance(pid_b, int)
+        or isinstance(pid_b, bool)
+        or pid_b <= 0
+        or start_a is None
+        or start_b is None
+    ):
+        return False
+    return pid_a == pid_b and start_a == start_b
 
 
 def _list_active_handovers(exclude_id=None, *, prune_stale=False):
@@ -750,12 +775,12 @@ def _rollback_handover(port, *, started_dashboard, created_localhost_forward):
     if started_dashboard:
         try:
             _dashboard_stop()
-        except Exception as exc:
+        except BaseException as exc:
             errors.append(f"dashboard stop failed: {exc}")
-    if created_localhost_forward:
+    if created_localhost_forward and port is not None:
         try:
             _box_unpublish_localhost(port)
-        except Exception as exc:
+        except BaseException as exc:
             errors.append(f"unpublish localhost:{port} failed: {exc}")
     return errors
 
@@ -775,6 +800,26 @@ def _format_rollback_alert(port, *, started_dashboard, rb_errors, reason_needs_o
     return (" " + " ".join(parts)) if parts else ""
 
 
+def _resolve_target_profile(target):
+    if target == "identity":
+        if IDENTITY_HINT:
+            raise RuntimeError(IDENTITY_HINT)
+        return identity(), "role-identity"
+    path = task_path(target)
+    profile = path / "profile"
+    if not profile.is_dir():
+        raise RuntimeError("Unknown task")
+    return profile, "task-" + target
+
+
+def _sync_viewport_locked(target):
+    """Acquire profile-manager.lock so viewport sync never races with publish/finish."""
+    with (ROOT / "profile-manager.lock").open("a") as prof_lock:
+        fcntl.flock(prof_lock, fcntl.LOCK_EX)
+        profile, session_name = _resolve_target_profile(target)
+        return _sync_viewport(profile, session_name)
+
+
 def _handover_start(target, requested_port=None):
     os.umask(0o077)
     if requested_port is not None:
@@ -783,17 +828,10 @@ def _handover_start(target, requested_port=None):
         if IDENTITY_HINT:
             raise RuntimeError(IDENTITY_HINT)
     ROOT.mkdir(parents=True, exist_ok=True)
-    if target == "identity":
-        profile = identity()
-        session_name = "role-identity"
-    else:
-        path = task_path(target)
-        profile = path / "profile"
-        if not profile.is_dir():
-            raise RuntimeError("Unknown task")
-        session_name = "task-" + target
+    _, session_name = _resolve_target_profile(target)
 
     # Prepare state directory and acquire the handover lock before inspecting or mutating resources.
+    # Lock ordering: always acquire handover.lock before profile-manager.lock.
     handovers_dir = _handovers_dir()
     lock_path = ROOT / "runtime" / "handover.lock"
     lock_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -808,91 +846,93 @@ def _handover_start(target, requested_port=None):
         non_localhost_ports = {p for p, scope, _ in pre_forwards if scope != "localhost"}
         localhost_ports = {p: url for p, scope, url in pre_forwards if scope == "localhost"}
 
-        # Step 2: Choose or validate dashboard port and start dashboard if not running.
         started_dashboard = False
         created_localhost_forward = False
+        publish_attempted = False
+        had_localhost_before = False
         dashboard_pid = None
         dashboard_starttime = None
         port = None
 
-        if requested_port is not None:
-            port = _validate_port(requested_port)
-            if port in non_localhost_ports:
-                alert = (
-                    "—alert the human immediately"
-                    if _probe_dashboard_sessions(port) is not None
-                    else ""
-                )
-                raise RuntimeError(
-                    f"Refusing to use port {port}: guest port {port} already has a non-localhost forward{alert}"
-                )
-            if _probe_dashboard_sessions(port) is None:
-                start_info = _dashboard_start(port)
-                started_dashboard = bool(start_info["started"])
-                dashboard_pid = start_info.get("pid")
-                dashboard_starttime = _proc_starttime(dashboard_pid)
-                if start_info["port"] != port:
-                    # Existing dashboard was running on another port; check its safety too.
-                    port = start_info["port"]
-                    if port in non_localhost_ports:
-                        raise RuntimeError(
-                            f"Existing dashboard on port {port} has a non-localhost forward; "
-                            f"refusing handover—alert the human immediately"
-                        )
-            else:
-                for _, rec in active_handovers:
-                    if rec.get("port") == port and rec.get("dashboard_pid"):
-                        dashboard_pid = rec.get("dashboard_pid")
-                        dashboard_starttime = rec.get("dashboard_starttime")
-                        break
-        else:
-            candidate_ports = []
-            for _, rec in active_handovers:
-                rec_port = rec.get("port")
-                if (
-                    isinstance(rec_port, int)
-                    and not isinstance(rec_port, bool)
-                    and rec_port not in candidate_ports
-                ):
-                    candidate_ports.append(rec_port)
-            if 4848 not in candidate_ports:
-                candidate_ports.append(4848)
-            for cand in candidate_ports:
-                if _probe_dashboard_sessions(cand) is not None:
-                    if cand in non_localhost_ports:
-                        raise RuntimeError(
-                            f"Existing dashboard on port {cand} has a non-localhost forward; "
-                            f"refusing handover—alert the human immediately"
-                        )
-                    port = cand
+        try:
+            # Step 2: Choose or validate dashboard port and start dashboard inside the rollback block.
+            if requested_port is not None:
+                port = _validate_port(requested_port)
+                if port in non_localhost_ports:
+                    alert = (
+                        "—alert the human immediately"
+                        if _probe_dashboard_sessions(port) is not None
+                        else ""
+                    )
+                    raise RuntimeError(
+                        f"Refusing to use port {port}: guest port {port} already has a non-localhost forward{alert}"
+                    )
+                if _probe_dashboard_sessions(port) is None:
+                    start_info = _dashboard_start(port)
+                    started_dashboard = bool(start_info["started"])
+                    dashboard_pid = start_info.get("pid")
+                    dashboard_starttime = _proc_starttime(dashboard_pid)
+                    if start_info["port"] != port:
+                        port = start_info["port"]
+                        if port in non_localhost_ports:
+                            raise RuntimeError(
+                                f"Existing dashboard on port {port} has a non-localhost forward; "
+                                f"refusing handover—alert the human immediately"
+                            )
+                else:
                     for _, rec in active_handovers:
-                        if rec.get("port") == port and rec.get("dashboard_pid"):
+                        if rec.get("port") == port and _is_dashboard_live(rec, current_boot_id=boot_id):
                             dashboard_pid = rec.get("dashboard_pid")
                             dashboard_starttime = rec.get("dashboard_starttime")
                             break
-                    break
-            if port is None:
-                port = _pick_free_loopback_port(non_localhost_ports, default_port=4848)
-                start_info = _dashboard_start(port)
-                started_dashboard = bool(start_info["started"])
-                dashboard_pid = start_info.get("pid")
-                dashboard_starttime = _proc_starttime(dashboard_pid)
-                if start_info["port"] != port:
-                    port = start_info["port"]
-                    if port in non_localhost_ports:
-                        raise RuntimeError(
-                            f"Existing dashboard on port {port} has a non-localhost forward; "
-                            f"refusing handover—alert the human immediately"
-                        )
+            else:
+                candidate_ports = []
+                for _, rec in active_handovers:
+                    rec_port = rec.get("port")
+                    if (
+                        isinstance(rec_port, int)
+                        and not isinstance(rec_port, bool)
+                        and rec_port not in candidate_ports
+                    ):
+                        candidate_ports.append(rec_port)
+                if 4848 not in candidate_ports:
+                    candidate_ports.append(4848)
+                for cand in candidate_ports:
+                    if _probe_dashboard_sessions(cand) is not None:
+                        if cand in non_localhost_ports:
+                            raise RuntimeError(
+                                f"Existing dashboard on port {cand} has a non-localhost forward; "
+                                f"refusing handover—alert the human immediately"
+                            )
+                        port = cand
+                        for _, rec in active_handovers:
+                            if rec.get("port") == port and _is_dashboard_live(rec, current_boot_id=boot_id):
+                                dashboard_pid = rec.get("dashboard_pid")
+                                dashboard_starttime = rec.get("dashboard_starttime")
+                                break
+                        break
+                if port is None:
+                    port = _pick_free_loopback_port(non_localhost_ports, default_port=4848)
+                    start_info = _dashboard_start(port)
+                    started_dashboard = bool(start_info["started"])
+                    dashboard_pid = start_info.get("pid")
+                    dashboard_starttime = _proc_starttime(dashboard_pid)
+                    if start_info["port"] != port:
+                        port = start_info["port"]
+                        if port in non_localhost_ports:
+                            raise RuntimeError(
+                                f"Existing dashboard on port {port} has a non-localhost forward; "
+                                f"refusing handover—alert the human immediately"
+                            )
 
-        try:
             # Step 3: Verify dashboard readiness before publishing.
             stream_port = _poll_session_stream_port(port, session_name)
-            viewport = _sync_viewport(profile, session_name)
+            viewport = _sync_viewport_locked(target)
             frame_bytes = _receive_ws_frame(port, stream_port)
 
             # Step 4: Publish to host loopback only.
             had_localhost_before = port in localhost_ports
+            publish_attempted = True
             url, host_port = _box_publish_localhost(port)
             created_localhost_forward = not had_localhost_before
 
@@ -900,6 +940,7 @@ def _handover_start(target, requested_port=None):
             try:
                 post_forwards = _box_publish_list()
             except Exception as exc:
+                orig_started = started_dashboard
                 rb_errors = _rollback_handover(
                     port,
                     started_dashboard=started_dashboard,
@@ -907,9 +948,10 @@ def _handover_start(target, requested_port=None):
                 )
                 started_dashboard = False
                 created_localhost_forward = False
+                publish_attempted = False
                 alert = _format_rollback_alert(
                     port,
-                    started_dashboard=started_dashboard,
+                    started_dashboard=orig_started,
                     rb_errors=rb_errors,
                     reason_needs_other_alert=True,
                 )
@@ -927,6 +969,7 @@ def _handover_start(target, requested_port=None):
                 )
                 started_dashboard = False
                 created_localhost_forward = False
+                publish_attempted = False
                 alert = _format_rollback_alert(
                     port,
                     started_dashboard=orig_started,
@@ -940,6 +983,7 @@ def _handover_start(target, requested_port=None):
             expected_localhost = any(
                 p == port
                 and scope == "localhost"
+                and urllib.parse.urlparse(fwd_url).scheme == "http"
                 and urllib.parse.urlparse(fwd_url).hostname == "127.0.0.1"
                 and urllib.parse.urlparse(fwd_url).port == host_port
                 for p, scope, fwd_url in post_forwards
@@ -968,16 +1012,22 @@ def _handover_start(target, requested_port=None):
             }
             _save_json_atomic(handovers_dir / f"{handover_id}.json", record)
         except BaseException as exc:
-            if started_dashboard or created_localhost_forward:
+            uncertain_publish = publish_attempted and not had_localhost_before and not created_localhost_forward
+            if started_dashboard or created_localhost_forward or uncertain_publish:
                 rb_errors = _rollback_handover(
                     port,
                     started_dashboard=started_dashboard,
                     created_localhost_forward=created_localhost_forward,
                 )
+                if uncertain_publish and port is not None:
+                    rb_errors.append(
+                        f"publish outcome for localhost:{port} was interrupted/uncertain; "
+                        f"verify with 'pylon box-publish list'"
+                    )
                 if isinstance(exc, KeyboardInterrupt):
                     if rb_errors:
                         print(
-                            f"Interrupted during handover; rollback failed ({'; '.join(rb_errors)})"
+                            f"Interrupted during handover; rollback incomplete ({'; '.join(rb_errors)})"
                             f"—alert the human immediately and verify port {port} with 'pylon box-publish list'.",
                             file=sys.stderr,
                         )
@@ -1025,8 +1075,7 @@ def _handover_stop(handover_id):
 
         port = _validate_port(record["port"])
         boot_id = _current_boot_id()
-        rec_boot = record.get("boot_id")
-        if rec_boot is not None and boot_id is not None and rec_boot != boot_id:
+        if not _is_same_boot(record, current_boot_id=boot_id):
             record_path.unlink(missing_ok=True)
             return {
                 "handover_id": handover_id,
@@ -1043,7 +1092,11 @@ def _handover_stop(handover_id):
         created_localhost_forward = bool(record.get("created_localhost_forward"))
 
         others = _list_active_handovers(exclude_id=handover_id, prune_stale=True)
-        same_instance_others = [(p, d) for p, d in others if _same_dashboard_instance(record, d)]
+        same_instance_others = [
+            (p, d)
+            for p, d in others
+            if _same_dashboard_instance(record, d) and _is_dashboard_live(d, current_boot_id=boot_id)
+        ]
         same_port_others = [(p, d) for p, d in others if d.get("port") == port]
 
         dashboard_stopped = False
@@ -1053,44 +1106,44 @@ def _handover_stop(handover_id):
         errors = []
 
         if started_dashboard:
-            if same_instance_others:
-                other_path, other_data = same_instance_others[0]
-                if not other_data.get("started_dashboard"):
-                    other_data["started_dashboard"] = True
-                    _save_json_atomic(other_path, other_data)
-                transferred_dashboard = True
-                record["started_dashboard"] = False
-                _save_json_atomic(record_path, record)
-            elif not _is_record_live(record, current_boot_id=boot_id):
-                # Recorded dashboard PID already exited; do not stop a different later instance.
-                record["started_dashboard"] = False
-                _save_json_atomic(record_path, record)
-            else:
-                try:
+            try:
+                if same_instance_others:
+                    other_path, other_data = same_instance_others[0]
+                    if not other_data.get("started_dashboard"):
+                        other_data["started_dashboard"] = True
+                        _save_json_atomic(other_path, other_data)
+                    transferred_dashboard = True
+                    record["started_dashboard"] = False
+                    _save_json_atomic(record_path, record)
+                elif not _is_dashboard_live(record, current_boot_id=boot_id):
+                    # Recorded dashboard PID already exited or lacked identity; do not stop a different instance.
+                    record["started_dashboard"] = False
+                    _save_json_atomic(record_path, record)
+                else:
                     _dashboard_stop()
                     dashboard_stopped = True
                     record["started_dashboard"] = False
                     _save_json_atomic(record_path, record)
-                except Exception as exc:
-                    errors.append(f"dashboard stop failed: {exc}")
+            except Exception as exc:
+                errors.append(f"dashboard cleanup failed: {exc}")
 
         if created_localhost_forward:
-            if same_port_others:
-                other_path, other_data = same_port_others[0]
-                if not other_data.get("created_localhost_forward"):
-                    other_data["created_localhost_forward"] = True
-                    _save_json_atomic(other_path, other_data)
-                transferred_localhost = True
-                record["created_localhost_forward"] = False
-                _save_json_atomic(record_path, record)
-            else:
-                try:
+            try:
+                if same_port_others:
+                    other_path, other_data = same_port_others[0]
+                    if not other_data.get("created_localhost_forward"):
+                        other_data["created_localhost_forward"] = True
+                        _save_json_atomic(other_path, other_data)
+                    transferred_localhost = True
+                    record["created_localhost_forward"] = False
+                    _save_json_atomic(record_path, record)
+                else:
                     _box_unpublish_localhost(port)
                     localhost_unpublished = True
                     record["created_localhost_forward"] = False
                     _save_json_atomic(record_path, record)
-                except Exception as exc:
-                    errors.append(f"unpublish localhost:{port} failed: {exc}")
+            except Exception as exc:
+                errors.append(f"localhost forward cleanup failed: {exc}")
 
         if errors:
             raise RuntimeError(

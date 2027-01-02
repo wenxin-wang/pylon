@@ -646,6 +646,88 @@ class HandoverTest(unittest.TestCase):
             d_stop.assert_called_once()
             pub.assert_not_called()
 
+    def test_handover_r2_regressions_rollback_forward_retention_pid_identity_and_profile_lock(self):
+        started_meta = {"started": True, "already_running": False, "pid": PROFILE.os.getpid(), "port": 4848}
+
+        # 1. Interrupt right after _dashboard_start (inside _proc_starttime) still rolls back dashboard.
+        with (
+            mock.patch.object(PROFILE, "_box_publish_list", return_value=[]),
+            mock.patch.object(PROFILE, "_probe_dashboard_sessions", return_value=None),
+            mock.patch.object(PROFILE, "_pick_free_loopback_port", return_value=4848),
+            mock.patch.object(PROFILE, "_dashboard_start", return_value=started_meta),
+            mock.patch.object(PROFILE, "_proc_starttime", side_effect=KeyboardInterrupt()),
+            mock.patch.object(PROFILE, "_dashboard_stop") as d_stop,
+        ):
+            with self.assertRaises(KeyboardInterrupt):
+                self.invoke("handover", "start", "t1")
+            d_stop.assert_called_once()
+
+        # 2. Uncertain publish failure when no prior localhost forward existed alerts human to verify list.
+        with (
+            mock.patch.object(PROFILE, "_box_publish_list", return_value=[]),
+            mock.patch.object(PROFILE, "_probe_dashboard_sessions", return_value=None),
+            mock.patch.object(PROFILE, "_pick_free_loopback_port", return_value=4848),
+            mock.patch.object(PROFILE, "_dashboard_start", return_value=started_meta),
+            mock.patch.object(PROFILE, "_dashboard_stop") as d_stop,
+            mock.patch.object(PROFILE, "_poll_session_stream_port", return_value=9333),
+            mock.patch.object(PROFILE, "_sync_viewport", return_value=[1280, 720]),
+            mock.patch.object(PROFILE, "_receive_ws_frame", return_value=512),
+            mock.patch.object(PROFILE, "_box_publish_localhost", side_effect=RuntimeError("eof")),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "alert the human immediately"):
+                self.invoke("handover", "start", "t1")
+            d_stop.assert_called_once()
+
+        # 3. Post-check list failure when THIS handover started & rolled back dashboard does NOT falsely say "belongs to another session".
+        with (
+            mock.patch.object(PROFILE, "_box_publish_list", side_effect=[[], RuntimeError("list err")]),
+            mock.patch.object(PROFILE, "_probe_dashboard_sessions", return_value=None),
+            mock.patch.object(PROFILE, "_pick_free_loopback_port", return_value=4848),
+            mock.patch.object(PROFILE, "_dashboard_start", return_value=started_meta),
+            mock.patch.object(PROFILE, "_dashboard_stop") as d_stop,
+            mock.patch.object(PROFILE, "_poll_session_stream_port", return_value=9333),
+            mock.patch.object(PROFILE, "_sync_viewport", return_value=[1280, 720]),
+            mock.patch.object(PROFILE, "_receive_ws_frame", return_value=512),
+            mock.patch.object(PROFILE, "_box_publish_localhost", return_value=("http://127.0.0.1:4848", 4848)),
+            mock.patch.object(PROFILE, "_box_unpublish_localhost") as unpub,
+        ):
+            with self.assertRaises(RuntimeError) as ctx:
+                self.invoke("handover", "start", "t1")
+            self.assertNotIn("belongs to another session", str(ctx.exception))
+            d_stop.assert_called_once()
+            unpub.assert_called_once_with(4848)
+
+        # 4. Same-boot record whose dashboard PID died but still owns created_localhost_forward is NOT pruned!
+        ho_pending = self.root / "runtime" / "handovers" / "ho_pending_fwd.json"
+        ho_pending.parent.mkdir(parents=True, exist_ok=True)
+        ho_pending.write_text(json.dumps({
+            "handover_id": "ho_pending_fwd",
+            "port": 4848,
+            "boot_id": PROFILE._current_boot_id(),
+            "dashboard_pid": 99999999,
+            "dashboard_starttime": "12345",
+            "started_dashboard": False,
+            "created_localhost_forward": True,
+        }))
+        active = PROFILE._list_active_handovers(prune_stale=True)
+        self.assertEqual([d["handover_id"] for _, d in active], ["ho_pending_fwd"])
+        self.assertTrue(ho_pending.exists())
+
+        # 5. Record lacking dashboard_pid cannot receive started_dashboard ownership transfer.
+        rec_with_pid = {
+            "port": 4848, "boot_id": "b1",
+            "dashboard_pid": PROFILE.os.getpid(),
+            "dashboard_starttime": PROFILE._proc_starttime(PROFILE.os.getpid()),
+        }
+        rec_no_pid = {"port": 4848, "boot_id": "b1", "dashboard_pid": None, "dashboard_starttime": None}
+        self.assertFalse(PROFILE._same_dashboard_instance(rec_with_pid, rec_no_pid))
+
+        # 6. _sync_viewport_locked acquires profile-manager.lock and verifies target profile still exists.
+        (self.root / "tasks" / "t_gone" / "profile").mkdir(parents=True)
+        (self.root / "tasks" / "t_gone" / "profile").rmdir()
+        with self.assertRaisesRegex(RuntimeError, "Unknown task"):
+            PROFILE._sync_viewport_locked("t_gone")
+
 
 if __name__ == "__main__":
     unittest.main()
